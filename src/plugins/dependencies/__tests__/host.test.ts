@@ -75,6 +75,13 @@ describe("plugin dependency host install", () => {
     expect((await sealPluginDependencies(manifest(moved), { originAuthority: "user", fetchArchive })).sealedNow).toBe(1);
   });
 
+  it("refuses stale dependency approval before opening the stream", async () => {
+    await pluginDependencyStore().commit("demo", (await sealPluginDependencies(manifest(github), { originAuthority: "user", fetchArchive })).records);
+    await expect(sealPluginDependencies(manifest(moved), { originAuthority: "user", reviewedDependencies: "0".repeat(64), fetchArchive }))
+      .rejects.toMatchObject({ code: "dependency-origin-review" });
+    expect(fetchArchive).toHaveBeenCalledOnce();
+  });
+
   it("an unattended update adding a dependency to a plugin that had none waits for review", async () => {
     await expect(sealPluginDependencies(manifest(github), { originAuthority: "committed", fetchArchive })).rejects.toMatchObject({ code: "dependency-origin-review" });
     expect(fetchArchive).not.toHaveBeenCalled();

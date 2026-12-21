@@ -1,6 +1,6 @@
 /** Git installs use the artifact transaction and v4 provenance receipt without envelope verification. */
 import { pluginDependencyStore, sealPluginDependencies, setPluginDependencyStoreForTest } from "../dependencies/host.js";
-import { currentDependencyPlatform } from "../dependencies/declaration.js";
+import { currentDependencyPlatform, dependencyReviewDigest } from "../dependencies/declaration.js";
 import { PluginDependencyStore } from "../dependencies/store.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../marketplace-artifact-limits.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
@@ -174,6 +174,24 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     const { requires, runtimeDependencies } = dependencyManifest;
     return plan("2.0.0", { minAppVersion: requires.minAppVersion, authority: authority({ requires, runtimeDependencies }) });
   }
+
+  it("checks an update's exact host review under the install lock before fetching", async () => {
+    await install(plan());
+    const deps = pluginDependencyStore();
+    const original = deps.seal.bind(deps);
+    const seal = vi.spyOn(deps, "seal").mockImplementation((id, pin) => original(id, pin, async () => tool));
+    const next = dependencyPlan();
+    const apply = (reviewedDependencies?: string) => service.installGitPlugin(next, {
+      stage: async () => staged(next), activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
+      ...(reviewedDependencies ? { reviewedDependencies } : {}),
+    });
+    await expect(apply()).rejects.toBeInstanceOf(UpdateNeedsReviewError);
+    await expect(apply(dependencyReviewDigest({ tool: "retired.example.com" }, dependencyManifest.runtimeDependencies))).rejects.toBeInstanceOf(UpdateNeedsReviewError);
+    expect(seal).not.toHaveBeenCalled();
+    await apply(dependencyReviewDigest({}, dependencyManifest.runtimeDependencies));
+    expect(seal).toHaveBeenCalledOnce();
+    expect((await deps.readReceipt("alpha")).committed[0].origin).toBe("assets.example.com");
+  });
 
   async function stageTool() {
     const deps = pluginDependencyStore();

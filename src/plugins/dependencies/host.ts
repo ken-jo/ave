@@ -12,6 +12,7 @@ import {
   currentDependencyPlatform,
   declaredRuntimeDependencies,
   dependencyOriginChanges,
+  dependencyReviewDigest,
   type DependencyOriginChange,
   type SelectedDependencyArtifact,
   selectDependencyArtifact,
@@ -94,6 +95,7 @@ export interface SealPluginDependenciesOptions {
    * - "committed-or-installed": first start; with nothing committed, the installed manifest (reviewed at install) is the baseline.
    */
   originAuthority: "user" | "committed" | "committed-or-installed";
+  reviewedDependencies?: string;
   reportProgress?: (done: number, total: number) => void;
   fetchArchive?: DependencyArchiveFetch;
   signal?: AbortSignal;
@@ -108,6 +110,11 @@ export async function sealPluginDependencies(
   options: SealPluginDependenciesOptions,
 ): Promise<{ records: DependencySealRecord[]; sealedNow: number }> {
   const plan = await planPluginDependencies(manifest);
+  const changes = dependencyOriginChanges(plan.committedOrigins, Object.fromEntries(plan.selected.map((item) => [item.declaration.id, item.origin])));
+  if (options.reviewedDependencies !== undefined && options.reviewedDependencies !== dependencyReviewDigest(plan.committedOrigins, declaredRuntimeDependencies(manifest))) {
+    throw new PluginDependencyOriginReviewError(manifest.id, changes);
+  }
+  if (options.originAuthority === "committed" && changes.length) throw new PluginDependencyOriginReviewError(manifest.id, changes);
   if (plan.selected.length === 0) return { records: [], sealedNow: 0 };
   const deps = pluginDependencyStore();
   const records: DependencySealRecord[] = [];
@@ -118,11 +125,9 @@ export async function sealPluginDependencies(
     else missing.push(item);
   }
   if (missing.length === 0) return { records, sealedNow: 0 };
-  // Only an artifact that still needs a fetch contacts a host; a root already sealed for its exact seal key does not.
-  const firstInstall = options.originAuthority === "committed-or-installed" && Object.keys(plan.committedOrigins).length === 0;
-  if (options.originAuthority !== "user" && !firstInstall) {
-    const changes = dependencyOriginChanges(plan.committedOrigins, Object.fromEntries(missing.map((item) => [item.declaration.id, item.origin])));
-    if (changes.length > 0) throw new PluginDependencyOriginReviewError(manifest.id, changes);
+  // Activation can resolve already sealed candidate roots while the install still owns rollback.
+  if (options.originAuthority === "committed-or-installed" && Object.keys(plan.committedOrigins).length > 0 && changes.length) {
+    throw new PluginDependencyOriginReviewError(manifest.id, changes);
   }
   await deps.announce(manifest.id, missing.map((item) => ({ dependencyId: item.declaration.id, sealKey: item.sealKey })));
   options.onAnnounced?.();

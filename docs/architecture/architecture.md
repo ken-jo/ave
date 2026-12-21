@@ -3177,7 +3177,9 @@ the SHA-256 and exact size of the download, the archive kind (`zip`,
 `tar.gz`, `tar.xz` or a single `file`), `stripComponents` and the paths of its
 executables. The declaration requires `requires.minAppVersion` 0.17.0. It is
 part of the descriptor authority, so a staged manifest that differs stops with
-MANIFEST_MISMATCH, but it is not a consent field.
+MANIFEST_MISMATCH. Update review shows changes to declared download hosts
+separately from runtime grants. Approval binds the previous hosts and the
+staged declarations to the single-use plan before any dependency fetch.
 
 Installing these artifacts is host install work, not a plugin effect, and runs
 no plugin code ([permission decision tree](permission-decision-tree.md),

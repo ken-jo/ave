@@ -1,4 +1,6 @@
 /** Binds single-use install plans to reviewed snapshot and version commits. */
+import { currentDependencyPlatform, declaredRuntimeDependencies, dependencyOriginChanges, dependencyOriginFingerprint, dependencyReviewDigest } from "../../plugins/dependencies/declaration.js";
+import { manifestAuthority } from "../resolve/manifest-rules.js";
 import { discardMarketplaceScratch, proveRemoval, removeContent } from "../content/removal.js";
 import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -151,7 +153,7 @@ function installIdentity(record: InstalledRecord | null): InstallIdentity {
 /** Plans expire on policy or installed-identity changes; direct servers replace only unbound servers. */
 type HeldPlan = { policyDigest: string; folder: CapturedFolder | null } & (
   /** Execution reuses these reviewed bytes without another download. */
-  | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact }
+  | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact; dependencyReview?: string }
   | { kind: "content"; plan: ContentPlan; switchSource: boolean; adopt: boolean; installed: InstallIdentity; staged?: StagedContent }
   | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity }
   | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec }
@@ -1671,11 +1673,23 @@ export class MarketplaceService implements RetirementEntryLookup {
       const rungs = held.kind === "plugin" && held.staged ? stagedRungViews(plan.rungs, held.staged) : plan.rungs;
       let consentDelta = staged ? stagedDelta(baseline.consent, staged.consent, catalog) : catalog;
       if (staged?.files && baseline.files) consentDelta = withChangedFiles(consentDelta, baseline.files, staged.files, staged.declaring);
+      let changedDownloadHost = false;
       let delta: UpdatePlanView["authorityDelta"] = null;
       let componentsDelta: UpdatePlanView["componentsDelta"] = null;
       if (key.kind === "plugin" && plan.authority) {
         // Consent baseline comes from installed bytes, never the catalog copy.
         const previous: PluginAuthority | null = await this.options.installers.plugin.installedAuthority(key.name);
+        if (held.kind === "plugin" && held.staged) {
+          const platform = currentDependencyPlatform();
+          const before = dependencyOriginFingerprint(declaredRuntimeDependencies(previous ?? {}), platform);
+          const declarations = declaredRuntimeDependencies(manifestAuthority(held.staged.manifestDocument) ?? {});
+          const changes = dependencyOriginChanges(before, dependencyOriginFingerprint(declarations, platform));
+          changedDownloadHost = changes.length > 0;
+          for (const change of changes) {
+            consentDelta.push({ field: `dependencyOrigin:${change.dependencyId}`, checkpoint: "staged", before: change.before, after: change.after });
+          }
+          if (declarations.length) held.dependencyReview = dependencyReviewDigest(before, declarations);
+        }
         delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
       }
       const components = staged?.components ?? plan.components;
@@ -1691,7 +1705,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         authorityDelta: delta,
         componentsDelta,
         historyRewritten,
-        needsConfirmation: widensAuthority(delta) || historyRewritten !== null,
+        needsConfirmation: changedDownloadHost || widensAuthority(delta) || historyRewritten !== null,
         consentDelta,
         codeFreeChange: isCodeFreeChange(consentDelta),
         reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
@@ -1849,6 +1863,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         ...(review.reviewedAppVersion ? { reviewedAppVersion: review.reviewedAppVersion } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
         ...(review.unattended ? { unattended: true } : {}),
+        ...(review.explicit && reviewed && held.dependencyReview ? { reviewedDependencies: held.dependencyReview } : {}),
         ...(extensionConsents.length > 0 ? { componentConsents: extensionConsents } : {}),
         // Install the reviewed staged bytes without another download.
         stage: reviewed

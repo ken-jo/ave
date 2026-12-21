@@ -66,6 +66,7 @@ export interface PluginInstallerPort {
       stage: (plan: PluginInstallPlan) => Promise<StagedPluginArtifact>;
       signal?: AbortSignal;
       reviewedAppVersion?: string;
+      reviewedDependencies?: string;
       componentConsents?: readonly ExtensionComponentConsent[];
     },
   ): Promise<{ action: InstallAction; staged: StagedPluginArtifact }>;

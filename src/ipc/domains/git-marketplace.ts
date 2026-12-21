@@ -163,6 +163,7 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.assertConsent ? { assertConsent: options.assertConsent } : {}),
           ...(options.unattended ? { unattended: true } : {}),
+          ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
           activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>(prepared),
         });
         const result = consents.length > 0 ? await bundles().withComponentConsents(pluginId, consents, install) : await install();

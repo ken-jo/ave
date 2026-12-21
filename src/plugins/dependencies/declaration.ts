@@ -198,6 +198,11 @@ export function dependencyOriginFingerprint(
   return fingerprint;
 }
 
+/** An approval covers the previous download hosts and the complete staged declarations on this platform. */
+export function dependencyReviewDigest(previous: Readonly<Record<string, string>>, declarations: readonly PluginRuntimeDependencyDeclaration[]): string {
+  return sha256Hex(canonicalStringify({ previous, declarations, platform: currentDependencyPlatform() }));
+}
+
 export interface DependencyOriginChange {
   dependencyId: string;
   before: string | null;

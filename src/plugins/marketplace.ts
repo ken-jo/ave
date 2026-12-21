@@ -550,6 +550,7 @@ export class PluginMarketplaceService {
       assertConsent?: (consent: ConsentFingerprint) => void;
       /** An automatic or required update applied without the user: a changed dependency download host waits for review. */
       unattended?: boolean;
+      reviewedDependencies?: string;
     },
   ): Promise<{ pluginId: string; installed: true; version: string; action: InstallAction; staged: StagedPluginArtifact; consent: ConsentFingerprint }> {
     assertAveHomeAcceptsInstalls();
@@ -613,7 +614,11 @@ export class PluginMarketplaceService {
           installedConsent = consent;
           if (!stagedManifest) throw new Error(`git plugin install of ${pluginId}: the manifest was not checked before its receipt`);
           // Seal declared runtime dependencies before promotion: a failure installs nothing (owner decision 2026-12-21).
-          dependencyRecords = await sealGitInstallDependencies(pluginId, stagedManifest, options.unattended === true, options.signal, () => {
+          dependencyRecords = await sealGitInstallDependencies(pluginId, stagedManifest, {
+            originAuthority: options.unattended || (existingEntry && !options.reviewedDependencies) ? "committed" : "user",
+            ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+          }, () => {
             dependenciesAnnounced = true;
           });
           if (dependencyRecords.length || (await deps.readReceipt(pluginId)).committed.length) {
@@ -976,11 +981,11 @@ export class PluginMarketplaceService {
 }
 
 /** Unattended updates hold a changed or new dependency download host for review; a user-reviewed install seals it. */
-async function sealGitInstallDependencies(pluginId: string, manifest: PluginManifest, unattended: boolean, signal: AbortSignal | undefined, onAnnounced: () => void): Promise<DependencySealRecord[]> {
+async function sealGitInstallDependencies(pluginId: string, manifest: PluginManifest, options: import("./dependencies/host.js").SealPluginDependenciesOptions, onAnnounced: () => void): Promise<DependencySealRecord[]> {
   if ((manifest.runtimeDependencies?.length ?? 0) === 0) return [];
   const { sealPluginDependencies, PluginDependencyOriginReviewError } = await import("./dependencies/host.js");
   try {
-    return (await sealPluginDependencies(manifest, { originAuthority: unattended ? "committed" : "user", onAnnounced, ...(signal ? { signal } : {}) })).records;
+    return (await sealPluginDependencies(manifest, { ...options, onAnnounced })).records;
   } catch (error) {
     if (error instanceof PluginDependencyOriginReviewError) {
       throw new UpdateNeedsReviewError(pluginId, error.changes.map((change) => ({
