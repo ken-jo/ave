@@ -5,6 +5,7 @@ import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { enforceMutatingEffects, runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { aveHome } from "../../shared/ave-home.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import * as authority from "../../shared/ave-home-authority.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -95,6 +96,31 @@ describe("moving worker output to plugin data", () => {
     } finally {
       fault.mockRestore();
     }
+  });
+
+  it.each(["publication", "cleanup"])("rechecks the controller before %s", async boundary => {
+    const staging: boolean[] = [];
+    const refreshCurrent = vi.fn(async () => {
+      staging.push(readdirSync(data).some(name => name.endsWith(".tmp")));
+      return boundary === "cleanup" && staging.length === 1;
+    });
+    const sessionId = "transfer";
+    const remoteControllerAuthority = bindRemoteControllerToSession({
+      kind: "tailnet-controller", actorId: "tailnet:owner",
+      pairedShare: { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" },
+      pairedShareGuard: { isCurrent: () => true, refreshCurrent },
+    }, sessionId);
+    const transfer = runWithEffectGateContext({
+      headless: false, toolName: "moveWorkerOutput", sessionId, permissionContext: { remoteControllerAuthority },
+    }, () => move());
+    if (boundary === "publication") await expect(transfer).rejects.toThrow(/refused/);
+    else await transfer;
+    expect(staging).toEqual(boundary === "publication" ? [true] : [true, false]);
+    expect(readFileSync(target, "utf8")).toBe(boundary === "publication" ? "previous" : "output");
+    expect(readFileSync(source, "utf8")).toBe("output");
+    expect(readdirSync(data)).toEqual(["segments"]);
+    expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer",
+      expect.objectContaining({ outcome: boundary === "publication" ? "refused" : "published" }), "warn");
   });
 
   it("leaves both files intact on revocation after staging", async () => {

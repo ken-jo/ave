@@ -3,7 +3,8 @@ import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
-import { verifyStorageEffectTargets } from "../permissions/effect-enforcement.js";
+import { currentEffectGateContext, verifyStorageEffectTargets } from "../permissions/effect-enforcement.js";
+import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { openSealedReadTarget, sealReadTargets } from "../permissions/target-seal.js";
 import { bindAveHomeFiles, bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { isOrdinaryFileHandle, verifiedFileIdentity, windowsHandleMetadata } from "../shared/verified-file-identity.js";
@@ -94,6 +95,15 @@ async function copyOutput(input: FileHandle, opened: BigIntStats,
 /** Only the host names the plugin and its roots. No transfer is a grant to a worker. */
 export async function moveWorkerOutput(pluginId: string, data: string, relPath: string, workerId: string, fileName: string,
   assertActive: () => void): Promise<void> {
+  const context = currentEffectGateContext();
+  const controller = context?.permissionContext?.remoteControllerAuthority;
+  const session = context?.sessionId;
+  const commit = async (effect: () => void) => {
+    if (!await refreshRemoteControllerBoundToSession(controller, session)) throw new Error("remote-controller-revoked");
+    assertActive();
+    if (!isRemoteControllerBoundToSession(controller, session)) throw new Error("remote-controller-revoked");
+    effect();
+  };
   const root = dirname(data);
   let outcome = "refused";
   try {
@@ -132,18 +142,22 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
           const output = await bindAveHomeFiles(temp).createExclusive(temp, 0o600);
           staged = true;
           const written = await copyOutput(input, opened, output);
-          assertActive();
-          verifyStorageEffectTargets();
-          checkRoots();
-          checkFile(source, opened);
-          checkFile(temp, written);
-          checkTarget(target);
-          destination.publish(temp);
-          staged = false;
-          outcome = "published";
-          checkFile(source, opened);
-          bindAveHomeFilesSync(source).unlink(source);
-          outcome = "moved";
+          await commit(() => {
+            verifyStorageEffectTargets();
+            checkRoots();
+            checkFile(source, opened);
+            checkFile(temp, written);
+            checkTarget(target);
+            destination.publish(temp);
+            staged = false;
+            outcome = "published";
+          });
+          await commit(() => {
+            checkRoots();
+            checkFile(source, opened);
+            bindAveHomeFilesSync(source).unlink(source);
+            outcome = "moved";
+          });
         } finally {
           try {
             if (staged) writer.unlink(temp);
