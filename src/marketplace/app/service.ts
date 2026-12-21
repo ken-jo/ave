@@ -184,6 +184,8 @@ interface InstallReview {
   explicit?: true;
   reviewedAppVersion: string | null;
   assertConsent?: (consent: ConsentFingerprint) => void;
+  /** The update scheduler applies this without the user. */
+  unattended?: true;
 }
 
 interface InstalledBaseline {
@@ -1846,6 +1848,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         switchSource: held.switchSource,
         ...(review.reviewedAppVersion ? { reviewedAppVersion: review.reviewedAppVersion } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
+        ...(review.unattended ? { unattended: true } : {}),
         ...(extensionConsents.length > 0 ? { componentConsents: extensionConsents } : {}),
         // Install the reviewed staged bytes without another download.
         stage: reviewed
@@ -2202,8 +2205,8 @@ export class MarketplaceService implements RetirementEntryLookup {
     try {
       if (view.version !== target.to) return { state: "superseded" };
       const review: InstallReview = required
-        ? { reviewedAppVersion: getAveAppVersion() }
-        : { reviewedAppVersion: baseline.reviewedAppVersion, assertConsent: requireConsentEqual(key.name, baseline.consent) };
+        ? { reviewedAppVersion: getAveAppVersion(), unattended: true }
+        : { reviewedAppVersion: baseline.reviewedAppVersion, assertConsent: requireConsentEqual(key.name, baseline.consent), unattended: true };
       try {
         await this.executeHeld(view.planId, held, [], review);
       } catch (error) {

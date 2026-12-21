@@ -1263,6 +1263,7 @@ export const en = {
   // be_pluginRuntime
   "be_pluginRuntime.overlaySummaryTruncationMarker": "\n…[truncated — view full in chat]",
   "be_pluginRuntime.pluginRuntimePreparationStarting": "Preparing extension runtime…",
+  "be_pluginRuntime.pluginDependenciesInstalling": "Installing extension dependencies ({done}/{total})…",
   "be_pluginRuntime.pluginRuntimeReady": "Extension runtime ready",
   "be_pluginRuntime.overlayPrimaryActionLabel": "Review",
 
@@ -3435,6 +3436,7 @@ export const en = {
   "gitMarketplace.warning.unencryptedUpdates": "Updates from {source} arrive over http. Anyone on the network path could replace them with their own code, and it would install without asking. Turn on automatic updates anyway?",
   "gitMarketplace.consent.field.mcpServer": "MCP server {id}",
   "gitMarketplace.consent.field.hook": "Hook {id}",
+  "gitMarketplace.consent.field.dependencyOrigin": "Download host of dependency {id}",
   "gitMarketplace.consent.field.all": "Everything you agreed to (it could not be read for the installed version)",
   "gitMarketplace.consent.field.minAppVersion": "Minimum Ave version",
   "gitMarketplace.consent.field.hostProtocol": "Host protocol",

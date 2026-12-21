@@ -7,9 +7,12 @@ const DOWNLOAD_STALL_MS = 60_000;
 
 export interface DownloadOptions {
   gate: NetworkGate;
-  catalog: CatalogSource;
+  /** Null for host-chosen targets, such as a plugin's pinned runtime dependency. */
+  catalog: CatalogSource | null;
   official: boolean;
   maxBytes: number;
+  /** A pinned exact length: a server-announced length other than this is refused before the body is read. */
+  exactBytes?: number;
   headers?: Record<string, string>;
   stallMs?: number;
   signal?: AbortSignal;
@@ -49,6 +52,10 @@ async function gatedGet(url: string, options: Omit<DownloadOptions, "maxBytes" |
 export async function downloadBounded(url: string, options: DownloadOptions): Promise<Buffer> {
   const response = await gatedGet(url, options);
   const declared = Number(response.headers.get("content-length") ?? "NaN");
+  if (options.exactBytes !== undefined && Number.isFinite(declared) && declared !== options.exactBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${new URL(url).host}: the server announces ${declared} bytes, the pin is ${options.exactBytes}`);
+  }
   if (Number.isFinite(declared) && declared > options.maxBytes) {
     await response.body?.cancel().catch(() => undefined);
     throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${new URL(url).host}: the artifact is ${declared} bytes, over ${options.maxBytes}`);

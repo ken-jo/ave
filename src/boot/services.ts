@@ -1,4 +1,5 @@
 import type { MainWindow } from "../main/main-window-host.js";
+import { configureMarketplaceProxyResolver } from "../marketplace/net/host-network-gate.js";
 import type { BootHost } from "./host-runtime.js";
 import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
@@ -103,6 +104,8 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   // Install the catalog before model resolution; synchronous readers throw if boot order is wrong.
   await installBootModelCatalog();
 
+  // Plugin runtime dependencies download through the marketplace gate on the same proxy route as host requests.
+  configureMarketplaceProxyResolver(host.resolveProxy);
   // Runtime assets and plugin dependencies are prepared lazily by plugins.
   const pythonRuntime = new PythonRuntimeBootstrapper({
     // The unsandboxed runtime downloader needs the same configured proxy route as host requests.

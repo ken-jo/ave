@@ -3168,6 +3168,46 @@ Key boundaries:
   approved, with a Review link that opens its Review row (for an unpinned
   source it asks for a reinstall instead); the notice approves nothing.
 
+### Plugin runtime dependencies
+
+A plugin that needs native binaries declares them in `runtimeDependencies`
+(owner decision 2026-12-21). Each entry pins one artifact per platform key
+(`win32-x64`, `darwin-arm64`, `linux-x64` and the like) with an https URL,
+the SHA-256 and exact size of the download, the archive kind (`zip`,
+`tar.gz`, `tar.xz` or a single `file`), `stripComponents` and the paths of its
+executables. The declaration requires `requires.minAppVersion` 0.17.0. It is
+part of the descriptor authority, so a staged manifest that differs stops with
+MANIFEST_MISMATCH, but it is not a consent field.
+
+Installing these artifacts is host install work, not a plugin effect, and runs
+no plugin code ([permission decision tree](permission-decision-tree.md),
+Standalone reverse HostApi effects). The host seals them during a marketplace
+install or update, before the new generation is promoted, and at first start
+when a root is missing. Downloads use the marketplace network gate with an
+exact announced length and the marketplace compressed-artifact limit. The host
+checks size and digest before it reads the archive, and decodes `.xz` only after
+the digest check, up to the output limit. Extraction refuses unportable or
+escaping paths, case collisions, hard links, devices and FIFOs. It allows a
+relative symbolic link only when it resolves inside the root, and allows none on
+Windows. Header parsing checks that the binaries are relocatable: PE imports
+beside the executable, ELF run paths under `$ORIGIN`, and Mach-O load names
+under `@loader_path`, `@rpath` or `@executable_path`. A failure is
+`dependency-not-relocatable`.
+
+A sealed root lives at `runtime/plugin-deps/<plugin>/<dependency>/<seal key>`.
+The seal key hashes the whole artifact entry. Files are read-only, and a
+`.ave-seal.json` mirror records the archive digest and the tree digest. Each
+plugin's dependency receipt names the committed roots and the roots an install
+announced. A root is deleted only when no row names it, under that root's own
+lock. Staging under `runtime/.staging` is removed at boot. The first resolution
+of a root in each boot recomputes its tree digest; a mismatch is
+`dependency-seal-mismatch`. Uninstall removes the roots and the receipt and keeps
+the plugin's `data/`.
+
+An unattended update seals only from download hosts that the committed
+generation already uses. A new or changed host stops the update as needs-review
+until the user applies it. A hash mismatch is always refused.
+
 ### Process plugin lifecycle
 
 On the macOS and Linux holder routes, admitted process-kind extensions use
