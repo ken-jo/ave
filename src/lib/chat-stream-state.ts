@@ -205,8 +205,6 @@ export type ChatEntry =
       createdAt?: number;
       /** Use durable row ids for rewind, edit, and fork; compaction invalidates positions. Only non-history entries lack ids. */
       messageId?: string;
-      /** Renderer identity of an optimistic prompt, retained when the host assigns its message id. */
-      clientId?: string;
       /** Only explicitly pending optimistic echoes may claim announced row ids; guidance and restored rows must never absorb them. This renderer-local marker is never persisted. */
       awaitingHostId?: true;
       /** Restored unanswered questions belong to interrupted prior runs; this marker is display-only. */
@@ -219,8 +217,6 @@ export type ChatEntry =
   | {
       kind: "reasoning";
       text: string;
-      /** A live round keeps this identity across deltas and finalization. */
-      clientId?: string;
       streaming?: boolean;
       createdAt?: number;
       lastDeltaAt?: number;
@@ -418,7 +414,6 @@ export function appendUserEntry(
       kind: "user",
       text,
       createdAt: Date.now(),
-      clientId: crypto.randomUUID(),
       awaitingHostId: true,
       ...(injectHint ? { injectHint } : {}),
       ...(resumesInterruptedTurn ? { resumesInterruptedTurn } : {}),
@@ -528,7 +523,7 @@ export function upsertStreamingReasoning(
     return next;
   }
   const reasoning = {
-    kind: "reasoning" as const, clientId: crypto.randomUUID(), text, streaming: true,
+    kind: "reasoning" as const, text, streaming: true,
     createdAt: arrival?.createdAt ?? lastDeltaAt, lastDeltaAt,
   };
 

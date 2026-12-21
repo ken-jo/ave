@@ -1078,29 +1078,10 @@ describe("transcript row identity", () => {
     return (
       <TooltipProvider>
         <TranscriptRenderer entries={rows} streaming={streaming} processingDisplayLevel={level} currentSessionId="s1"
-          scheduleRunRecords={scheduled ? records : []} onOpenRoutine={onOpenRoutine} />
+          scheduleRunRecords={scheduled ? records : undefined} onOpenRoutine={onOpenRoutine} />
       </TooltipProvider>
     );
   }
-
-  it("keeps distinct staged messages from one source session keyed through history replay", () => {
-    const replay = (ids: string[]) => historyToEntries(ids.map((messageId, index) => serializeHistoryMessage({
-      role: "user", content: messageId, meta: { messageId, importedTrigger: {
-        sessionId: "shared", source: "overlay:notes", prompt: messageId, summary: messageId,
-        toolCallCount: 0, importedAt: "2026-05-20T00:00:00.000Z",
-      } },
-    }, index)));
-    const errors = vi.spyOn(console, "error");
-    try {
-      const view = render(show({ rows: replay(["first", "second"]) }));
-      const second = view.getByText("second", { selector: "p" });
-      view.rerender(show({ rows: replay(["second", "third"]) }));
-      expect(errors.mock.calls.filter(([message]) => /same key|unique .*key/i.test(String(message)))).toEqual([]);
-      expect(view.getByText("second", { selector: "p" })).toBe(second);
-    } finally {
-      errors.mockRestore();
-    }
-  });
 
   it("keeps the active work header when leading reasoning commits a tool round", () => {
     const live = applyReasoningDelta([next], "Looking");
@@ -1116,10 +1097,12 @@ describe("transcript row identity", () => {
     expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
   });
 
-  it("skips browser control subscriptions for work that cannot open pages", () => {
+  it("reuses completed browser page lines during live updates", () => {
     const control = vi.spyOn(browserControl, "useBrowserControlState");
     try {
       const view = render(show({ streaming: true }));
+      expect(control).toHaveBeenCalled();
+      control.mockClear();
       view.rerender(show({ rows: applyReasoningDelta(entries, "Thinking"), streaming: true }));
       expect(control).not.toHaveBeenCalled();
     } finally {
@@ -1157,28 +1140,6 @@ describe("transcript row identity", () => {
     }
   }
 
-  it("preserves surviving rows across combinations of neighbouring entries, visibility and schedules", () => {
-    const updates: Timeline[] = [];
-    const hidden: ChatEntry[] = [
-      assistant("Planning", { phase: "work", messageId: "plan" }),
-      { kind: "context_usage", tokensIn: 100, source: "compact-estimate" },
-    ];
-    for (const rows of [
-      entries,
-      [userEntry("Earlier"), assistant("Earlier answer"), ...entries],
-      [entries[0], ...hidden, ...entries.slice(1)],
-    ]) {
-      for (const level of ["reasoning", "tools"] as const) {
-        for (const scheduled of [false, true]) {
-          for (const streaming of [true, false]) {
-            updates.push({ rows, streaming, level, scheduled });
-          }
-        }
-      }
-    }
-    checkTransitions({}, updates);
-  });
-
   it("keeps focus when an empty work group disappears at turn end", () => {
     checkTransitions({ streaming: true }, [{}]);
   });
@@ -1197,39 +1158,6 @@ describe("transcript row identity", () => {
 
   it("keeps focus when a new prompt arrives during streaming", () => {
     checkTransitions({ streaming: true }, [{ rows: [...entries, next], streaming: true }]);
-  });
-
-  it("replaces only the changed message inside an expanded group even when its text is identical", () => {
-    const withStatus = (messageId: string) => show({ rows: [
-      ...entries.slice(0, 3),
-      assistant("[Progress](https://example.org/progress)", { phase: "status", messageId }),
-      ...entries.slice(3),
-    ] });
-    const view = render(withStatus("initial"));
-    const group = view.getByTestId("work-group");
-    const toggle = within(group).getByRole("button");
-    fireEvent.click(toggle);
-    const progress = within(group).getByRole("link", { name: "Progress" });
-    progress.focus();
-    view.rerender(withStatus("replacement"));
-    expect(view.getByTestId("work-group")).toBe(group);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(progress).not.toHaveFocus();
-    expect(within(group).getByRole("link", { name: "Progress" })).not.toBe(progress);
-  });
-
-  it("does not transfer expanded state or focus to replacement ids at the same positions", () => {
-    const view = render(show({}));
-    const group = view.getByTestId("work-group");
-    fireEvent.click(within(group).getByRole("button"));
-    const reply = view.getByRole("link", { name: "Result" });
-    reply.focus();
-    const rows = entries.map(entry => entry.kind === "user" || entry.kind === "assistant"
-      ? { ...entry, messageId: `replacement-${entry.messageId}` } : entry);
-    view.rerender(show({ rows }));
-    expect(reply).not.toHaveFocus();
-    expect(view.getByRole("link", { name: "Result" })).not.toBe(reply);
-    expect(within(view.getByTestId("work-group")).getByRole("button")).toHaveAttribute("aria-expanded", "false");
   });
 });
 

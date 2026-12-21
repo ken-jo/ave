@@ -23,7 +23,7 @@ import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
 import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
-import { BrowserToolPageLines, browserPageTrail, canOpenBrowserPage } from "./BrowserToolPageLine.js";
+import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
@@ -197,19 +197,6 @@ interface RenderedTurn extends TurnInputs {
   nextRecord: number;
 }
 
-// Unsaved prompts and other entries without durable ids retain their object identity across publications.
-const localEntryIds = new WeakMap<ChatEntry, number>();
-let nextEntryId = 0;
-
-function localEntryId(entry: ChatEntry): number {
-  let id = localEntryIds.get(entry);
-  if (id === undefined) {
-    id = nextEntryId++;
-    localEntryIds.set(entry, id);
-  }
-  return id;
-}
-
 function sameMembership(turn: TranscriptTurn, a?: ReadonlySet<number>, b?: ReadonlySet<number>) {
   return a === b || turn.entries.every((_, i) => !!a?.has(turn.start + i) === !!b?.has(turn.start + i));
 }
@@ -337,32 +324,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cached turns contribute siblings to one list. A schedule line can cross a turn boundary
   // and a filtered group can disappear without reparenting any surviving row.
   const rendered: React.ReactElement[] = [];
-  const turnKey = latestPrompt?.kind === "user"
-    ? JSON.stringify([currentSessionId, "user", latestPrompt.clientId ?? latestPrompt.messageId ?? localEntryId(latestPrompt)])
-    : latestPrompt?.kind === "imported_trigger"
-      ? JSON.stringify([currentSessionId, "trigger", latestPrompt.messageId ?? localEntryId(latestPrompt)])
-      : JSON.stringify([currentSessionId, "preamble"]);
-  const entryKey = (entry: ChatEntry): string => {
-    switch (entry.kind) {
-      case "user":
-      case "imported_trigger":
-        return turnKey;
-      case "tool_group": return `${turnKey}:tools:${entry.groupId}`;
-      case "permission_review": return `${turnKey}:review:${entry.toolUseId}`;
-      case "ask_user_answer": return `${turnKey}:answer:${entry.sourceToolUseId}`;
-      case "reasoning":
-        if (entry.clientId !== undefined) return `${turnKey}:reasoning:${entry.clientId}`;
-        break;
-      case "assistant":
-        if (entry.messageId !== undefined) return JSON.stringify([currentSessionId, "assistant", entry.messageId]);
-        break;
-    }
-    // Each turn has one live stream per kind. Its entry object changes on every delta.
-    if ((entry.kind === "reasoning" || entry.kind === "assistant") && entry.streaming) {
-      return `${turnKey}:${entry.kind}:live`;
-    }
-    return `${turnKey}:${entry.kind}:${localEntryId(entry)}`;
-  };
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
     const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
@@ -370,7 +331,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   };
   // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
-    if (groups.some(canOpenBrowserPage)) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
+    if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
   };
   // Reasoning, permission-review and tool-group rows draw the same whether the entry is the live tail of a turn or an
   // unclassified straggler.
@@ -383,7 +344,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       if (processingDisplayLevel !== "tools") {
         rendered.push(
           <div
-            key={entryKey(entry)}
+            key={idx}
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
@@ -395,23 +356,22 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     if (entry.kind === "permission_review") {
       if (!rendersOnToolRow(entry)) {
-        rendered.push(<PermissionReviewStatusCard key={entryKey(entry)} entry={entry} />);
+        rendered.push(<PermissionReviewStatusCard key={`permission-review-${entry.toolUseId}`} entry={entry} />);
       }
       return true;
     }
     if (entry.kind === "tool_group") {
-      const key = entryKey(entry);
       rendered.push(
         <ToolGroupCard
-          key={key}
+          key={entry.groupId}
           group={entry}
           sessionId={currentSessionId}
           permissionReviews={permissionReviewsByToolUseId}
           sandboxModes={sandboxModesByToolUseId}
         />,
       );
-      pushTerminalCommands([entry], `terminal:${key}`);
-      pushBrowserPages([entry], `pages:${key}`);
+      pushTerminalCommands([entry], `terminal-${entry.groupId}`);
+      pushBrowserPages([entry], `pages-${entry.groupId}`);
       return true;
     }
     return false;
@@ -427,7 +387,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine key={`schedule:${currentSessionId}:${record.id}`} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   while (i < end) {
@@ -471,7 +431,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       if (entry.injectHint === "sub-agent") {
         rendered.push(
           <div
-            key={entryKey(entry)}
+            key={idx}
             data-chat-entry-index={idx}
             data-testid="subagent-report-entry"
             className={`mr-auto w-fit min-w-0 max-w-[85%] ${userGapCls}`}
@@ -499,7 +459,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         );
       } else if (editingEntryIdx === i && setEditingEntryIdx && onEditSave) {
         rendered.push(
-          <div key={entryKey(entry)} className={userGapCls}>
+          <div key={idx} className={userGapCls}>
             <UserMessageEditor
               initialText={entry.text}
               busy={editBusy}
@@ -522,7 +482,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         const sentAtLabel = formatHhMm(entry.createdAt, locale);
         rendered.push(
           <div
-            key={entryKey(entry)}
+            key={idx}
             data-chat-entry-index={idx}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
             onContextMenu={(event) =>
@@ -602,7 +562,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       }
       if (renderAfterUserMessage && entry.messageId) {
         const after = renderAfterUserMessage(entry.messageId);
-        if (after) rendered.push(<div key={`after:${turnKey}`} className="min-w-0">{after}</div>);
+        if (after) rendered.push(<div key={`after-${idx}`} className="min-w-0">{after}</div>);
       }
       // Only the active turn's start can need the placeholder, so only it pays for the scan (a scan per user message made long
       // sessions quadratic).
@@ -620,7 +580,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       if (needsActiveStart) {
         rendered.push(
           <WorkGroup
-            key={`progress:${turnKey}`}
+            key={`wg-${currentSessionId}:${idx}:active-start`}
             stepCount={0}
             streaming
             revision={`${currentSessionId}:${idx}:active-start`}
@@ -634,7 +594,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
 
     if (entry.kind === "ask_user_answer") {
-      rendered.push(<AskUserAnswerBubble key={entryKey(entry)} entry={entry} />);
+      rendered.push(<AskUserAnswerBubble key={idx} entry={entry} />);
       i++;
       continue;
     }
@@ -642,7 +602,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (entry.kind === "system") {
       rendered.push(
         <div
-          key={entryKey(entry)}
+          key={idx}
           data-testid="system-entry"
           className="mx-auto text-center text-micro text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
         >
@@ -664,7 +624,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (entry.kind === "checkpoint") {
       rendered.push(
         <CheckpointDivider
-          key={entryKey(entry)}
+          key={`cp-${idx}`}
           trigger={entry.trigger}
           messageCount={entry.removedMessages}
           compactNum={entry.compactNum}
@@ -682,7 +642,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (entry.kind === "session_resume") {
       rendered.push(
         <SessionResumeDivider
-          key={entryKey(entry)}
+          key={`sr-${idx}`}
           preambleChars={entry.preambleChars}
         />,
       );
@@ -693,7 +653,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (entry.kind === "imported_trigger") {
       rendered.push(
         <ImportedTriggerCard
-          key={entryKey(entry)}
+          key={`trigger:${entry.sessionId}`}
           entry={entry}
         />,
       );
@@ -703,8 +663,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
 
     if (entryClassMap.get(i - start) === "intermediate") {
       const groupStart = i;
-      // A turn can have several work groups. Anchor each to its first unfiltered entry.
-      const groupKey = `work:${entryKey(entry)}`;
       const groupTurnStart = start;
       // Spinner is shown only while this WorkGroup belongs to the currently active turn
       const groupIsActiveTurn = groupTurnStart === lastTurnStartIdx && streaming;
@@ -717,7 +675,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           groupIsActiveTurn,
         });
       }
-      const groupEntries: { idx: number; key: string; node: React.ReactNode }[] = [];
+      const groupEntries: { idx: number; node: React.ReactNode }[] = [];
       const groupRevisions: string[] = [];
       let groupHasPermissionReview = false;
       let progressLabel: string | undefined;
@@ -733,7 +691,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
             if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, key: entryKey(e), node: <ReasoningCard entry={e} enterId={`entry:${i}`} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -750,8 +708,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             if (!rendersOnToolRow(e)) {
               groupEntries.push({
                 idx: i,
-                key: entryKey(e),
-                node: <PermissionReviewStatusCard entry={e} />,
+                node: <PermissionReviewStatusCard key={`permission-review-${e.toolUseId}`} entry={e} />,
               });
             }
           } else {
@@ -769,9 +726,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             groupRevisions.push(`sandbox:${e.tools.map((tool) => sandboxModesByToolUseId.get(tool.toolUseId) ?? "").join(",")}`);
             groupEntries.push({
               idx: i,
-              key: entryKey(e),
               node: (
                 <ToolGroupCard
+                  key={e.groupId}
                   group={e}
                   sessionId={currentSessionId}
                   permissionReviews={permissionReviewsByToolUseId}
@@ -791,9 +748,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             } else if (shouldShowAssistantEntry(e, cls, processingDisplayLevel)) {
               groupEntries.push({
                 idx: i,
-                key: entryKey(e),
                 node: (
                   <AssistantCard
+                    key={i}
                     entry={e}
                     isStarred={starred}
                     isFinal={false}
@@ -810,8 +767,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
             groupEntries.push({
               idx: i,
-              key: entryKey(e),
-              node: <AskUserAnswerBubble entry={e} />,
+              node: <AskUserAnswerBubble key={`ask-${i}`} entry={e} />,
             });
           } else {
             break;
@@ -865,12 +821,12 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         );
         const groupHasCurrentSearchMatch =
           currentMatch !== undefined && groupEntries.some((groupEntry) => groupEntry.idx === currentMatch);
-        const groupRowRevision = groupEntries
-          .map((groupEntry) => `${groupEntry.key}:${groupEntry.idx}:${ringClassFor(groupEntry.idx)}`)
+        const groupSearchRevision = groupEntries
+          .map((groupEntry) => `${groupEntry.idx}:${ringClassFor(groupEntry.idx)}`)
           .join("|");
         rendered.push(
           <WorkGroup
-            key={groupKey}
+            key={`wg-${currentSessionId}:${groupStart}`}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
             turnDurationMs={groupSummary?.turnDurationMs}
@@ -880,12 +836,12 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 : hasCleanFinalResponse
             )}
             progressLabel={groupIsActiveTurn ? progressLabel : undefined}
-            revision={[currentSessionId, processingDisplayLevel, groupRowRevision, ...groupRevisions].join("||")}
+            revision={[currentSessionId, processingDisplayLevel, groupSearchRevision, ...groupRevisions].join("||")}
             forceOpen={workGroupsForceOpen || groupHasPermissionReview || groupHasCurrentSearchMatch}
           >
             {groupEntries.map((ge) => (
               <div
-                key={ge.key}
+                key={ge.idx}
                 data-chat-entry-index={ge.idx}
                 className={ringClassFor(ge.idx) || undefined}
               >
@@ -895,8 +851,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           </WorkGroup>
         );
       }
-      pushTerminalCommands(activeEntries.slice(groupStart - start, i - start), `terminal:${groupKey}`);
-      pushBrowserPages(activeEntries.slice(groupStart - start, i - start), `pages:${groupKey}`);
+      pushTerminalCommands(activeEntries.slice(groupStart - start, i - start), `terminal-${groupStart}`);
+      pushBrowserPages(activeEntries.slice(groupStart - start, i - start), `pages-${groupStart}`);
       continue;
     }
 
@@ -908,7 +864,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // would leak intermediate narration in the modes meant to hide it.
         if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={entryKey(entry)} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={idx} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
@@ -940,7 +896,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={entryKey(entry)} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={idx} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!stars?.has(idx)}
@@ -971,7 +927,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     const refusedCommands = terminalObservation.commands.filter((command) =>
       command.route?.kind === "not-run" && !toolUseIdsWithRow.has(command.toolUseId));
     if (refusedCommands.length > 0 || terminalObservation.error) {
-      rendered.push(<TerminalObservationCommands key={`unattached-terminal:${currentSessionId}`} observation={terminalObservation} commands={refusedCommands} />);
+      rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }
   }
   if (last) pushScheduleRecordsThrough(Infinity);
@@ -1012,7 +968,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     sandboxModesByToolUseId,
   ]);
 
-  // Schedule placement is sequential, so pass the previous turn's cursor through cache hits too.
+  // The turn object covers the immutable entries, their absolute positions, classification and
+  // preceding answer. The render callback covers shared props. Compare the remaining per-turn
+  // inputs below, including the incoming schedule cursor, and replay the original flat siblings.
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
   const selected = searchOpen ? searchMatches?.[searchIdx] : undefined;
   let firstRecord = 0;
