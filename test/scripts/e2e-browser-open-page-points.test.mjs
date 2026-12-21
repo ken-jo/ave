@@ -22,6 +22,14 @@ test("a narrow pane can expose background above a bottom decision dock", () => {
   }
 });
 
+test("an unlisted host overlay leaves a candidate below its lower edge", () => {
+  const overlayBottom = 430;
+  const candidates = openPagePointCandidates(page, controls);
+  const hit = candidates.find(({ x, y }) =>
+    x > page.x && x < page.x + page.width && y > overlayBottom && y < page.y + page.height);
+  assert(hit, "Expected an exposed point below the unlisted host overlay");
+});
+
 test("a fully covered pane has no exposed candidates", () => {
   assert.deepEqual(openPagePointCandidates(page, [page]), []);
 });

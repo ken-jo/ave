@@ -1,5 +1,10 @@
 interface Bounds { x: number; y: number; width: number; height: number }
 
+function interiorSamples(start: number, end: number): number[] {
+  const span = end - start;
+  return [start + span / 2, start + span / 4, end - span / 4];
+}
+
 export function openPagePointCandidates(bounds: Bounds, blocked: readonly Bounds[]) {
   const margin = 16;
   const left = bounds.x + margin, right = bounds.x + bounds.width - margin;
@@ -16,12 +21,19 @@ export function openPagePointCandidates(bounds: Bounds, blocked: readonly Bounds
   const candidates = [];
   let start = top;
   for (const end of rows.slice(1)) {
-    const y = (start + end) / 2;
+    const ys = interiorSamples(start, end);
+    const [y] = ys;
     const active = obstacles.filter(rect => y > rect.top && y < rect.bottom).sort((a, b) => a.left - b.left);
     let cursor = left;
     for (const rect of [...active, { left: right, right }]) {
       if (rect.left > cursor) {
-        candidates.push({ x: (cursor + rect.left) / 2, y, area: (rect.left - cursor) * (end - start) });
+        const area = (rect.left - cursor) * (end - start);
+        const xs = interiorSamples(cursor, rect.left);
+        for (const sampleY of ys) {
+          for (const x of xs) {
+            candidates.push({ x, y: sampleY, area });
+          }
+        }
       }
       cursor = Math.max(cursor, rect.right);
     }
