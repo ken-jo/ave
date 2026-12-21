@@ -18,6 +18,7 @@ import {
   isSafeMainBundleManifestPath,
 } from "../../scripts/lib/main-bundle-budget.mjs";
 import { MAIN_BUNDLE_EXTERNALS } from "../../scripts/lib/main-bundle-externals.mjs";
+import { MAIN_ENTRY_POINTS } from "../../scripts/lib/main-entry-points.mjs";
 import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
 import { helperDaemonBundlePinDeclaration, windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
 import { windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
@@ -69,6 +70,19 @@ function staticallyLoadedOutputs(
     }
   }
   return { outputs, files, initial };
+}
+
+function expectDesktopIpcOrder(main: string): void {
+  const load = main.indexOf('await import("./ipc-bridge.js")');
+  const register = main.indexOf("registerIpcHandlers(");
+  for (const anchor of ["createWindow({", "await runExecTurn("]) {
+    const position = main.indexOf(anchor);
+    expect(position, anchor).toBeGreaterThanOrEqual(0);
+    expect(load).toBeGreaterThan(position);
+  }
+  expect(register).toBeGreaterThan(load);
+  expect(main.slice(load, register)).toContain("if (isAppQuitRequested()) return;");
+  expect(main.indexOf("await loadInitialMainInterface(")).toBeGreaterThan(register);
 }
 
 describe("main bundle budget", () => {
@@ -132,6 +146,37 @@ describe("main bundle budget", () => {
       .toThrow(/totalBytes 401 exceeds 400[\s\S]*entry=100[\s\S]*initial shared=50[\s\S]*lazy\/other=251/);
     expect(formatMainBundleSummary(measurement, budgets))
       .toContain("Total ceiling = entry budget (100) + initial budget (150) + lazy allowance (150)");
+  });
+
+  it("defers desktop IPC registration and the marketplace service until after window creation", async () => {
+    const result = await build({
+      absWorkingDir: REPO_ROOT, outdir: resolve(REPO_ROOT, "dist/ipc-boundary-probe"),
+      entryPoints: MAIN_ENTRY_POINTS,
+      bundle: true, splitting: true, format: "esm", platform: "node", target: "node22",
+      preserveSymlinks: true, minify: true, keepNames: true,
+      write: false, metafile: true, external: [...MAIN_BUNDLE_EXTERNALS],
+    });
+    const { outputs, initial } = staticallyLoadedOutputs(result, MAIN_ENTRY_POINTS.main);
+    const deferred = ["src/ipc/index.ts", "src/ipc/domains/git-marketplace.ts", "src/marketplace/app/service.ts"];
+    const emitted = new Set<string>();
+    const eager = new Set<string>();
+    for (const [path, output] of outputs) {
+      for (const [input, value] of Object.entries(output.inputs)) {
+        if (value.bytesInOutput === 0) continue;
+        const name = input.replaceAll("\\", "/");
+        emitted.add(name);
+        if (initial.has(path)) eager.add(name);
+      }
+    }
+    expect(deferred.filter(name => eager.has(name))).toEqual([]);
+    expect(deferred.filter(name => !emitted.has(name))).toEqual([]);
+    const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
+    expectDesktopIpcOrder(main);
+  });
+
+  it.each(["createWindow({", "await runExecTurn("])("rejects a missing startup anchor %s", (anchor) => {
+    const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
+    expect(() => expectDesktopIpcOrder(main.replaceAll(anchor, ""))).toThrow();
   });
 
   it("loads the round loop and its turn-only helpers on the first turn, not at startup", async () => {
