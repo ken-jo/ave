@@ -17,7 +17,11 @@ import { useWebSurfaceOccluder } from "./use-web-surface-occluder.js";
 import { planBrowserPipStack, type BrowserPipPresentation } from "./browser-pip-layout.js";
 
 const LAYOUT_POLL_MS = 250;
-const CARD_CLASS = "pointer-events-auto relative shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground shadow-(--elevation-floating)";
+// A floating surface has one edge, `--elevation-floating`'s inset hairline (docs/DESIGN.md, Depth rule 7). An inset shadow paints
+// under the element's children, so the full-bleed page picture covered it; the overlay draws the elevation above the content
+// instead, and CARD_BODY_CLASS clips the content to the card's corners.
+const CARD_CLASS = "pointer-events-auto relative shrink-0 rounded-lg bg-card text-card-foreground after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-(--elevation-floating)";
+const CARD_BODY_CLASS = "relative min-w-0 overflow-hidden rounded-[inherit]";
 const HEADER_CLASS = "flex h-10 w-full items-center gap-2 pl-2 pr-8 text-micro";
 type BrowserPipEvent = BrowserObservationEvent & { kind: "action" };
 interface PipMeasurements { width: number; previewHeight: number; chipHeight: number; gap: number; bounds: BrowserPipArea }
@@ -94,7 +98,7 @@ function AgentBrowserPipCard({ tabId, event, child, onOpen, onHide, mode, measur
     className={CARD_CLASS}
     style={{ width, maxWidth: "100%",
       ...(position ? { position: "fixed", left: position.x, top: position.y } : {}) }}>
-    <div className="min-w-0">
+    <div className={CARD_BODY_CLASS} data-testid="agent-browser-pip-card-body">
       <button type="button" aria-label={t("agentBrowser.openPreview", { title })}
         className="flex w-full min-w-0 touch-none select-none flex-col text-left focus-visible:outline focus-visible:outline-ring"
         onKeyDown={(e) => { if (e.key === "Delete") { e.preventDefault(); hide(); } }}

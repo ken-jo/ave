@@ -100,6 +100,26 @@ describe("window agent browser previews", () => {
     expect(screen.getByTestId("agent-browser-pip-layer").className).toContain("pb-12");
     expect(screen.getByTestId("agent-browser-pip-layer").style.top).toBe("100px");
   });
+  it("draws the card's one floating edge above the full-bleed picture, not under it", () => {
+    show(); activate();
+    act(() => emitFrame({ kind: "frame", targetId: `target-${TAB}`, sessionId: "fixture-session", tabId: `handle-${TAB}`,
+      frame: 1, mimeType: "image/jpeg", data: "page", width: 400, height: 300, ts: 1 }));
+    const card = cards()[0];
+    if (!card) throw new Error("Card missing");
+    const tokens = card.className.split(/\s+/);
+    // An inset shadow paints under the element's children, so the opaque picture covered the hairline on the card itself.
+    expect(tokens).not.toContain("shadow-(--elevation-floating)");
+    expect(tokens).not.toContain("border");
+    // The overlay's drop shadow falls outside the card, so the card itself must not clip.
+    expect(tokens).not.toContain("overflow-hidden");
+    expect(tokens).toEqual(expect.arrayContaining(["relative", "after:pointer-events-none", "after:absolute", "after:inset-0",
+      "after:rounded-[inherit]", "after:shadow-(--elevation-floating)"]));
+    const body = screen.getByTestId("agent-browser-pip-card-body");
+    expect(body.parentElement).toBe(card);
+    expect(body.className.split(/\s+/)).toEqual(expect.arrayContaining(["overflow-hidden", "rounded-[inherit]"]));
+    expect(body.contains(screen.getByTestId("agent-browser-pip-picture"))).toBe(true);
+    expect(body.contains(hideButton())).toBe(true);
+  });
   it.each(["approval", "question"])("reserves an ordinary %s outside the settle wrapper and stays below decision surfaces", (kind) => {
     const composer = document.createElement("div"); composer.dataset.testid = "composer";
     const decision = document.createElement("section"); decision.dataset.pipReservation = kind;
