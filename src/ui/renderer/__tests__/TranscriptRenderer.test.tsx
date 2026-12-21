@@ -2,8 +2,8 @@
 import { t as translate } from "../../../i18n/runtime.js";
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
-import { withTz, userEntry } from "../../../__tests__/test-helpers.js";
-import { fireEvent, render } from "@testing-library/react";
+import { deferred, withTz, userEntry } from "../../../__tests__/test-helpers.js";
+import { act, fireEvent, render, within } from "@testing-library/react";
 import type React from "react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { TranscriptRenderer, type TurnSummary } from "../components/TranscriptRenderer.js";
@@ -736,6 +736,28 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
     expect(card.closest("[data-chat-entry-index]")?.getAttribute("data-chat-entry-index")).toBe("2");
   });
 
+  it("updates an expanded earlier tool row when its review arrives in another turn", () => {
+    const entries = [userEntry("first"), toolGroup(), assistant("done"), userEntry("next")];
+    const show = (tail: ChatEntry[]) => (
+      <TooltipProvider>
+        <TranscriptRenderer entries={[...entries, ...tail]} streaming={false} currentSessionId="s1" />
+      </TooltipProvider>
+    );
+    const view = render(show([]));
+    const group = within(view.getByTestId("work-group"));
+    fireEvent.click(group.getByRole("button"));
+    expect(group.queryByTestId("permission-review-status-card")).toBeNull();
+
+    view.rerender(show([review("t1", { status: "reviewing" })]));
+    expect(group.getByTestId("permission-review-status-card")).toHaveAttribute("data-status", "reviewing");
+    view.rerender(show([review("t1")]));
+    const verdict = group.getByTestId("permission-review-status-card");
+    expect(verdict).toHaveAttribute("data-status", "auto_approved");
+    expect(verdict.closest("[data-chat-entry-index]")).toHaveAttribute("data-chat-entry-index", "1");
+    view.rerender(show([]));
+    expect(group.queryByTestId("permission-review-status-card")).toBeNull();
+  });
+
   it("keeps the standalone card while no tool row carries that tool call", () => {
     const entries = [userEntry("q"), review("pending", { status: "needs_approval" }), assistant("done")];
     const { getByTestId } = renderCore(
@@ -1009,6 +1031,36 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
     );
     expect(queryByTestId("user-message-origin-badge")).toBeNull();
   });
+});
+
+it("keeps a trailing schedule run pending across the next prompt and shows its eventual error", async () => {
+  const run = deferred<{ ok: boolean }>();
+  const onRunRoutine = vi.fn(() => run.promise);
+  const show = (entries: ChatEntry[]) => (
+    <TooltipProvider>
+      <TranscriptRenderer currentSessionId="s1" streaming={false} entries={entries}
+        scheduleRunRecords={[{
+          kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+          run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+        }]}
+        onOpenRoutine={vi.fn()} onRunRoutine={onRunRoutine} runnableRoutineIds={new Set(["digest"])} />
+    </TooltipProvider>
+  );
+  const entries: ChatEntry[] = [{ kind: "user", text: "First", createdAt: 100 }, assistant("Done", { createdAt: 150 })];
+  const view = render(show(entries));
+  const runNow = () => view.getByRole("button", { name: translate("schedulePanel.chipRunNow") });
+  fireEvent.click(runNow());
+  expect(runNow()).toBeDisabled();
+  view.rerender(show([...entries, { kind: "user", text: "Next", createdAt: 300 }]));
+  expect(runNow()).toBeDisabled();
+  fireEvent.click(runNow());
+  expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest", "s1");
+
+  await act(async () => run.resolve({ ok: false }));
+  expect(runNow()).toBeEnabled();
+  expect(view.getByRole("alert")).toHaveTextContent(translate("schedulePanel.errorActionFailed"));
+  view.rerender(show(entries));
+  expect(view.getByRole("alert")).toHaveTextContent(translate("schedulePanel.errorActionFailed"));
 });
 
 it.each([150, 250])("shows one host schedule record around the original assistant reply at %d", (replyAt) => {

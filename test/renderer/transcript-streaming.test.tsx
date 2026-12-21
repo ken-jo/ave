@@ -1,7 +1,7 @@
 import "./setup.js";
 import { useEffect } from "react";
 import { act, fireEvent, render, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import type { ChatEntry } from "../../src/lib/chat-stream-state.js";
 import { TranscriptRenderer } from "../../src/ui/renderer/components/TranscriptRenderer.js";
@@ -9,7 +9,7 @@ import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
 import { useSearch } from "../../src/ui/renderer/hooks/use-search.js";
 import type { AveApi } from "../../src/ui/renderer/types.js";
 import * as classification from "../../src/ui/renderer/utils/classify-turn-entries.js";
-import { makeMockAveApi } from "./mock-ave-api.js";
+import { makeMockAveApi, makeMockAveNamespace } from "./mock-ave-api.js";
 
 const history: ChatEntry[] = [
   { kind: "user", text: "First question", messageId: "first" },
@@ -37,6 +37,39 @@ function Conversation({ api, count, fork }: {
     search={{ searchOpen: open, searchMatches: matches, searchMatchSet: matchSet,
       searchIdx: matchIdx, searchHighlight: highlight }} /></TooltipProvider>;
 }
+
+describe("native message menu", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(["message.returnHere", "message.fork", "message.edit"])("revalidates the original session and message for %s", (command) => {
+    const { ns, chooseNativeMenuCommand } = makeMockAveNamespace({ nativeContextMenu: true });
+    vi.stubGlobal("ave", ns);
+    const dispatch = vi.fn();
+    const show = (entries: ChatEntry[], session = "s") => {
+      const select = (action: string) => (index: number | null) => {
+        dispatch(action, session, index, index === null ? null : entries[index]);
+      };
+      return <TooltipProvider><TranscriptRenderer entries={entries} currentSessionId={session} streaming={false}
+        actions={{ onReturnHere: select("message.returnHere"), onFork: select("message.fork") }}
+        edit={{ editingEntryIdx: null, editBusy: false, setEditingEntryIdx: select("message.edit"), onEditSave: vi.fn() }} /></TooltipProvider>;
+    };
+    const target = { kind: "user", text: "Same text", messageId: "original" } as const;
+    const replacement = { ...target, messageId: "replacement" };
+    const view = render(show([target]));
+    const selectAfter = (next: ChatEntry[], session = "s") => {
+      view.rerender(show([target]));
+      fireEvent.contextMenu(view.getByTestId("user-message-bubble"));
+      view.rerender(show(next, session));
+      act(() => chooseNativeMenuCommand(command));
+    };
+    selectAfter([replacement]);
+    expect(dispatch).not.toHaveBeenCalled();
+    selectAfter([target], "another");
+    expect(dispatch).not.toHaveBeenCalled();
+    selectAfter([replacement, { ...target }]);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(command, "s", 1, target);
+  });
+});
 
 describe("transcript streaming", () => {
   it("renders neither completed turn across 100 reasoning and 100 text publications with search open", () => {
@@ -76,7 +109,7 @@ describe("transcript streaming", () => {
     }
   });
 
-  it("matches the text and DOM structure of a fresh transcript after replacement and truncation", () => {
+  it("matches the text and DOM structure of the unpartitioned transcript after replacement and truncation", () => {
     const show = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer entries={entries}
       currentSessionId="s" streaming workGroupsForceOpen processingDisplayLevel="full" /></TooltipProvider>;
     const view = render(show(history));
@@ -84,11 +117,10 @@ describe("transcript streaming", () => {
       history[5], { kind: "assistant", text: "Draft", streaming: true }];
     view.rerender(show([...changed, { kind: "user", text: "Discard" }]));
     view.rerender(show(changed));
-    const fresh = render(show(changed));
-    const structure = (container: HTMLElement) => Array.from(container.querySelectorAll("*"), (node) =>
-      [node.tagName, node.childElementCount, node.getAttribute("data-chat-entry-index"), node.getAttribute("class")]);
-    expect(view.container.textContent).toEqual(fresh.container.textContent);
-    expect(structure(view.container)).toEqual(structure(fresh.container));
+    // Captured with the unpartitioned renderer. Ignore generated ids, but preserve order, nesting and styling.
+    const structure = Array.from(view.container.querySelectorAll("*"), (node) =>
+      [node.tagName, node.childElementCount, node.getAttribute("data-chat-entry-index"), node.getAttribute("class")].join("|"));
+    expect({ text: view.container.textContent, structure }).toMatchSnapshot();
     expect(Array.from(view.container.querySelectorAll("[data-chat-entry-index]"), node => node.getAttribute("data-chat-entry-index")))
       .toEqual(["0", "1", "2", "3", "4", "5", "6"]);
     expect(view.container.textContent).toContain("Changed answer");

@@ -32,10 +32,7 @@ import type { ViewModeState } from "./ViewModeBanner.js";
 import { WorkGroup } from "./WorkGroup.js";
 import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
 import { TurnActionBar } from "./TurnActionBar.js";
-import {
-  useNativeContextMenu,
-  type NativeContextMenuHandlers,
-} from "../hooks/use-native-context-menu.js";
+import { useNativeContextMenu } from "../hooks/use-native-context-menu.js";
 import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
   type ProcessingDisplayLevel,
@@ -196,7 +193,7 @@ interface TurnInputs {
 }
 
 interface RenderedTurn extends TurnInputs {
-  node: React.ReactElement;
+  node: React.ReactElement | React.ReactElement[];
   nextRecord: number;
 }
 
@@ -274,6 +271,22 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const handleEnterView = useTranscriptHandler(actions?.handleEnterView);
   const handleBranchFrom = useTranscriptHandler(actions?.handleBranchFrom);
 
+  // A native menu can outlive the row's position, its session, or the ability to mutate it.
+  const selectMessage = useTranscriptHandler((
+    sessionId: string, target: Extract<ChatEntry, { kind: "user" }>, command: "copy" | "edit" | "fork" | "returnHere",
+  ) => {
+    if (sessionId !== currentSessionId) return;
+    const index = target.messageId === undefined
+      ? entries.indexOf(target)
+      : entries.findIndex(row => row.kind === "user" && row.messageId === target.messageId);
+    if (index < 0) return;
+    if (command === "copy") return void navigator.clipboard?.writeText(target.text);
+    if (viewMode) return;
+    if (command === "edit") edit?.setEditingEntryIdx(index);
+    if (command === "fork") void actions?.onFork?.(index);
+    if (command === "returnHere" && !streaming) void actions?.onReturnHere?.(index);
+  });
+
   const toolEntries = useToolTimeline(entries);
   const tools = useMemo(() => {
     const permissionReviewsByToolUseId = new Map<string, PermissionReviewEntry>();
@@ -308,7 +321,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const rendersOnToolRow = (candidate: PermissionReviewEntry): boolean =>
     toolUseIdsWithRow.has(candidate.toolUseId);
 
-  const rendered: React.ReactNode[] = [];
+  // Keep schedule lines as siblings of turn fragments, even when a new prompt follows a trailing line.
+  const nodes: React.ReactElement[] = [];
+  let fragmentStart = start;
+  let rendered: React.ReactNode[] = [];
+  const turnFragment = () => <Fragment key={fragmentStart}>{rendered}</Fragment>;
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
     const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
@@ -361,6 +378,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     return false;
   };
+  let i = start;
   let nextRecord = firstRecord;
   const pushScheduleRecordsThrough = (before: number) => {
     if (!onOpenRoutine || !scheduleRunRecords) return;
@@ -371,10 +389,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+      if (rendered.length) {
+        nodes.push(turnFragment());
+        fragmentStart = i;
+        rendered = [];
+      }
+      nodes.push(<ScheduleRunRecordLine key={`schedule:${currentSessionId}:${record.id}`} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
-  let i = start;
   while (i < end) {
     const entry = activeEntries[i - start];
     if (!entry) { i++; continue; }
@@ -470,17 +492,17 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
             onContextMenu={(event) =>
               openNativeContextMenu(event, "message", {
-                "message.copy": () => void navigator.clipboard?.writeText(entry.text),
+                "message.copy": () => selectMessage?.(currentSessionId, entry, "copy"),
                 ...(!viewMode && setEditingEntryIdx
-                  ? { "message.edit": () => setEditingEntryIdx(idx) }
+                  ? { "message.edit": () => selectMessage?.(currentSessionId, entry, "edit") }
                   : {}),
                 ...(!viewMode && onFork
-                  ? { "message.fork": () => void onFork(idx) }
+                  ? { "message.fork": () => selectMessage?.(currentSessionId, entry, "fork") }
                   : {}),
                 ...(!viewMode && onReturnHere && !streaming
-                  ? { "message.returnHere": () => void onReturnHere(idx) }
+                  ? { "message.returnHere": () => selectMessage?.(currentSessionId, entry, "returnHere") }
                   : {}),
-              } as NativeContextMenuHandlers)
+              })
             }
           >
             <div
@@ -700,6 +722,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         } else if (e.kind === "tool_group") {
           if (cls === "intermediate") {
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            // A review may arrive in a different turn, outside this group's own entries.
+            for (const tool of e.tools) {
+              const review = permissionReviewsByToolUseId.get(tool.toolUseId);
+              if (review) groupRevisions.push(entryRenderRevision({ entry: review, idx: i, searchHighlight, starred: false }));
+            }
             // Commands are observed after their rows exist: a chip that arrives later must re-render the settled group.
             groupRevisions.push(`sandbox:${e.tools.map((tool) => sandboxModesByToolUseId.get(tool.toolUseId) ?? "").join(",")}`);
             groupEntries.push({
@@ -909,7 +936,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     pushScheduleRecordsThrough(Infinity);
   }
-  return { ...inputs, node: <Fragment key={start}>{rendered}</Fragment>, nextRecord };
+  if (!nodes.length) return { ...inputs, node: turnFragment(), nextRecord };
+  if (rendered.length) nodes.push(turnFragment());
+  return { ...inputs, node: nodes, nextRecord };
   }, [
     hasSteering,
     t,
@@ -933,6 +962,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     runnableRoutineIds,
     scheduleRunRecords,
     openNativeContextMenu,
+    selectMessage,
     renderAfterUserMessage,
     searchHighlight,
     setEditingEntryIdx,
@@ -975,7 +1005,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {rendered}
+        {firstRecord ? rendered.flat() : rendered}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );
