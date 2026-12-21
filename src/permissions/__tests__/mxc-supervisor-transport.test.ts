@@ -1,7 +1,6 @@
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
 import { drainMxcHolderLifetimes, registerMxcHolderLifetime } from "../mxc-holder-lifetime.js";
 import { ok } from "node:assert/strict";
-import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -21,12 +20,12 @@ import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequest
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { assertMxcSdkInventory, MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
+import { DependencySealMismatchError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-boundary.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
-import { holdMxcSealedDependencyImage, holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,7 +92,9 @@ function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));
   const spawn = vi.fn(async () => fixture.native as unknown as MxcProcess);
-  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
+  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828",
+    inspectDependency: () => { throw new Error("Unexpected dependency"); },
+    holdExecutable: vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
   const bootstrap = vi.fn(async () => runtime);
   let child!: ChildProcess;
   let liveness!: PassThrough;
@@ -647,64 +648,39 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
   });
 
-  it.runIf(process.platform === "win32")("denies writes and deletes to an unmapped writable sibling only while held", () => {
-    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "dependency-hold-")));
-    const root = join(home, "runtime", "plugin-deps", "sample", "tool", "a".repeat(64));
-    const image = join(root, "tool.exe");
-    const dll = join(root, "library.dll");
-    const files = ["tool.exe", "library.dll"].map(path => ({ path, executable: path === "tool.exe", data: Buffer.from(path) }));
-    const kernel = (createRequire(import.meta.url)("koffi") as typeof Ffi).load("kernel32.dll");
-    try {
-      mkdirSync(root, { recursive: true });
-      for (const file of files) writeFileSync(join(root, file.path), file.data);
-      const held = holdMxcSealedDependencyImage(kernel, `"${image}"`, home, () => ({ owner: "user", nullDacl: false, aces: [] }),
-        win32.parse(home).root, {
-          root, image, treeDigest: treeDigest(files), executables: ["tool.exe"], trustedWriters: new Set(["user"]),
-        });
-      try {
-        expect(readFileSync(dll)).toEqual(files[1].data);
-        expect(() => writeFileSync(dll, "unexpected")).toThrow();
-        expect(() => rmSync(dll)).toThrow();
-      } finally { held.release(); }
-      writeFileSync(dll, "released");
-      rmSync(dll);
-    } finally { rmSync(home, { recursive: true, force: true }); }
-  });
-
-  it("keeps the sealed dependency hold through worker exit and refuses a missing hold before probe", async () => {
+  it.each(["valid", "mismatch"])("checks a %s seal after authorization and before native spawn", async scenario => {
     const root = `C:\\home\\runtime\\plugin-deps\\sample\\tool\\${"a".repeat(64)}`;
     const image = win32.join(root, "tool.exe");
     const sealedDependency = { root, image, treeDigest: "b".repeat(64), executables: ["tool.exe"] };
     const base = createMxcHolderRequest(image);
     const request = { ...base, filesystem: { ...base.filesystem, readonlyPaths: [...base.filesystem?.readonlyPaths ?? [], root] } };
     const f = transportFixture(request);
-    const release = vi.fn();
-    f.runtime.holdExecutable = vi.fn((command, _managed, _digest, dependency) => ({
-      command, chain: IMAGE_CHAIN, release: dependency ? release : vi.fn(),
-    }));
-    const starting = f.launch(undefined, undefined, undefined, undefined, { sealedDependency });
-    f.fixture.stderr.write(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
-    const child = await starting;
-    try {
-      expect(f.runtime.holdExecutable).toHaveBeenLastCalledWith(image, undefined, undefined, sealedDependency);
-      expect(release).not.toHaveBeenCalled();
-    } finally {
-      f.fixture.stderr.end();
+    const authorize = vi.fn(() => {});
+    const verifyBeforeLaunch = vi.fn(() => {
+      if (scenario === "mismatch") throw new DependencySealMismatchError();
+    });
+    const chain = [{ ...IMAGE_CHAIN[0], path: root }, { ...IMAGE_CHAIN[1], path: image }];
+    f.runtime.inspectDependency = vi.fn(() => ({ chain, verifyBeforeLaunch }));
+    const starting = f.launch(undefined, event => {
+      if (event.type === "creating") expect(event.originalImageChain).toEqual(chain);
+    }, authorize, undefined, { sealedDependency });
+    if (scenario === "mismatch") {
+      await expect(starting).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+      await expect(f.service).rejects.toBeInstanceOf(DependencySealMismatchError);
+      expect(f.spawn).not.toHaveBeenCalled();
+    } else {
+      f.fixture.stderr.end(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
       f.fixture.stdout.end();
       f.fixture.resolve({ exitCode: 0, timedOut: false });
+      const child = await starting;
       await child.completion;
       await f.service;
+      expect(f.spawn).toHaveBeenCalledExactlyOnceWith(request);
+      expect(verifyBeforeLaunch).toHaveBeenCalledBefore(f.spawn);
     }
-    expect(release).toHaveBeenCalledOnce();
-    const failed = transportFixture(request);
-    failed.runtime.holdExecutable = (command, _managed, _digest, dependency) => {
-      if (dependency) throw new MxcImagePathUnverifiedError();
-      return { command, chain: IMAGE_CHAIN, release: vi.fn() };
-    };
-    await expect(failed.launch(undefined, undefined, undefined, undefined, { sealedDependency }))
-      .rejects.toMatchObject({ code: "image-path-unverified" });
-    expect(failed.probe).not.toHaveBeenCalled();
-    expect(failed.spawn).not.toHaveBeenCalled();
+    expect(f.runtime.inspectDependency).toHaveBeenCalledExactlyOnceWith(sealedDependency);
+    expect(verifyBeforeLaunch).toHaveBeenCalledOnce();
+    expect(authorize).toHaveBeenCalledBefore(verifyBeforeLaunch);
   });
 
   it("forwards interactive input and output while the bootstrap stderr pipe stays open", async () => {

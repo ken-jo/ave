@@ -5,7 +5,7 @@ import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { PluginDependencyError } from "../../plugins/dependencies/errors.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
 import { isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
-import { holdMxcSealedDependencyImage } from "../mxc-supervisor-image-hold.js";
+import { inspectMxcSealedDependency } from "../mxc-supervisor-dependency.js";
 import { resolveDependencyCommand, WindowsDependencyWorker } from "../sealed-dependency-worker.js";
 
 const ordinary = vi.hoisted(() => vi.fn((): object | undefined => ({})));
@@ -85,19 +85,20 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
 const listing = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async original => ({ ...await original<typeof import("node:fs")>(), readdirSync: listing }));
 
-describe("sealed image and sibling holds", () => {
-  it.each(["valid", "junction", "symlink", "busy", "untrusted", "swapped"])("checks every held file and unwinds on %s", scenario => {
+describe("sealed dependency verification at launch", () => {
+  it.each(["valid", "junction", "symlink", "untrusted", "changed image", "changed sibling", "missing image"])("checks the installed tree for %s", scenario => {
     const names = new Map<number, string>();
     const closed: number[] = [];
     const read = new Set<number>();
+    let authorized = false;
     const open = vi.fn((path: string, _access: number, share: number) => {
-      expect(share).toBe(1);
-      if (path === dll && scenario === "busy") return -1;
+      expect(share).toBe(7);
       const id = names.size + 1;
-      names.set(id, id === 1 ? "C:\\" : path);
+      names.set(id, path.endsWith("C:\\") ? "C:\\" : path);
       return id;
     });
     listing.mockImplementation((dir: string) => (dir === root ? ["bin"] : ["tool.exe", "codec.DLL"])
+      .filter(name => scenario !== "missing image" || name !== "tool.exe")
       .map(name => ({ name, isDirectory: () => name === "bin" })));
     const calls: Record<string, unknown> = {
       CreateFileW: open, GetDriveTypeW() { return 3; }, CloseHandle(id: number) { closed.push(id); },
@@ -115,24 +116,33 @@ describe("sealed image and sibling holds", () => {
         return bytes.write(volume + names.get(id)?.slice(3), 0, "utf16le") / 2;
       },
       ReadFile(id: number, bytes: Buffer, _size: number, count: Buffer) {
-        const data = names.get(id) === image ? "image" : scenario === "swapped" ? "other" : "codec";
+        expect(authorized).toBe(true);
+        const data = names.get(id) === image
+          ? scenario === "changed image" ? "other" : "image"
+          : scenario === "changed sibling" ? "other" : "codec";
         count.writeUInt32LE(read.has(id) ? 0 : bytes.write(data));
         read.add(id);
         return 1;
       },
     };
     const kernel = { func: (sig: string) => calls[sig.split("__stdcall ")[1].split("(")[0]] } as Ffi.LibraryHandle;
-    const hold = () => holdMxcSealedDependencyImage(kernel, image, "C:\\Ave", handle => ({
-      owner: scenario === "untrusted" && names.get(Number(handle)) === dll ? "other" : "user", nullDacl: false, aces: [],
-    }), "C:\\",
-    { root, image, treeDigest: digest, executables: ["bin/tool.exe"], trustedWriters: new Set(["user"]) });
+    const verify = () => {
+      const selection = inspectMxcSealedDependency(kernel, { root, image, treeDigest: digest, executables: ["bin/tool.exe"] },
+        handle => ({ owner: scenario === "untrusted" && names.get(Number(handle)) === dll ? "other" : "user", nullDacl: false, aces: [] }),
+        new Set(["user"]));
+      expect(selection.chain.at(-1)?.path).toBe(image);
+      expect(read.size).toBe(0);
+      authorized = true;
+      selection.verifyBeforeLaunch();
+    };
     if (scenario === "valid") {
-      const held = hold();
-      expect(held.chain.at(-1)?.path).toBe(image);
-      expect([...names.values()]).toContain(dll);
-      expect(closed).toEqual([]);
-      held.release();
-    } else expect(hold).toThrow();
-    expect(closed).toEqual([...names.keys()].reverse());
+      verify();
+      expect([...read].map(id => names.get(id))).toEqual([image, dll]);
+    } else if (scenario.startsWith("changed") || scenario === "missing image") {
+      expect(verify).toThrow(expect.objectContaining({ code: "dependency-seal-mismatch" }));
+    } else {
+      expect(verify).toThrow(expect.objectContaining({ code: scenario === "untrusted" ? "install-acl-weak" : "image-path-unverified" }));
+    }
+    expect(closed).toEqual([...names.keys()]);
   });
 });

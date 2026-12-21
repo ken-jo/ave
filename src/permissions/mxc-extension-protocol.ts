@@ -83,6 +83,7 @@ type FailureFrame = { type: "error"; message: string } & (
   | { code: "image-path-unverified" }
   | { code: "install-acl-weak" }
   | { code: "managed-python-unverified" }
+  | { code: "dependency-seal-mismatch" }
   | { code: MxcApprovedReadHoldRefusal; backendLoss?: never }
   | { code: "start-refused"; sdkCode?: string }
   | { code: "launch-rejected"; launch: MxcLaunchRejection }
@@ -201,7 +202,7 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
     case "error": {
       const code = frame.code;
       if (typeof code !== "string"
-        || (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified", "bootstrap-refused"].includes(code) && !isMxcApprovedReadHoldRefusal(code))
+        || (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak", "managed-python-unverified", "dependency-seal-mismatch", "bootstrap-refused"].includes(code) && !isMxcApprovedReadHoldRefusal(code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
       if (code === "launch-rejected") {
@@ -211,6 +212,7 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
         if (protocol !== "windows-extension" || !isMxcBootstrapWin32Status(frame.win32Status)) fail();
         fields.push("win32Status");
       } else if (code === "image-path-unverified" || code === "install-acl-weak" || code === "managed-python-unverified"
+        || code === "dependency-seal-mismatch"
         || isMxcApprovedReadHoldRefusal(code)) {
         if (protocol !== "windows-extension") fail();
       } else if (code === "start-refused") {
