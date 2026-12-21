@@ -16,7 +16,7 @@ vi.mock("../structured-compact.js", async (importOriginal) => {
 
 import { compactWithBoundary } from "../structured-compact.js";
 import { ConversationLoop } from "../conversation-loop.js";
-import type { LLMProvider, LLMVendor, StreamEvent, StreamTurnParams } from "../llm/types.js";
+import type { GenericMessage, LLMProvider, LLMVendor, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
 import { VercelUnifiedProvider } from "../llm/vercel/adapter.js";
 import { noRetirementEvidence } from "../llm/model-wire-gate.js";
@@ -244,7 +244,7 @@ describe("request history is append-only", () => {
     await cleanupTmpDir(dir);
   });
 
-  it("withholds replayed thinking when the system prompt rebuilt after an in-turn compaction differs from the one sent", async () => {
+  it("after an in-turn compaction rebuilds a changed system prompt, withholds closed rounds' thinking and keeps the open round's", async () => {
     let agents = "# Agents\nfirst rules";
     const provider = new RecordingProvider();
     const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, true, { host: { agentsMd: () => agents } });
@@ -255,17 +255,35 @@ describe("request history is append-only", () => {
     await loop.runTurn("watch the rules", undefined, undefined, { ...userKeyboardTurn() });
     const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
     process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(projected + 400);
+    // The summary keeps the last two tool rounds, so a closed round and the open one both survive it.
+    vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => {
+      const result = makeSyntheticCompactResult(messages);
+      if (!result.boundary) throw new Error("synthetic compaction has a boundary");
+      const [stub] = result.newHistory;
+      if (!stub) throw new Error("synthetic compaction has a boundary row");
+      return { ...result, newHistory: [stub, ...messages.slice(-4)], removedCount: messages.length - 4 - 1,
+        boundary: { ...result.boundary, structuredSummary: { templateVersion: 1, sections: {}, raw: "summary of earlier work" } } };
+    });
     // AGENTS.md changes while the turn's first tool runs; the large result then compacts before the next request.
     toolHooks.tick = () => { agents = "# Agents\nedited mid-turn"; };
     const decisions: TurnDecisionEvent[] = [];
-    provider.script.push(thinking(toolCall("toolu_tick", "tick"), "tick"), toolCall("toolu_probe", "probe"), toolCall("toolu_small", "small"), answer("done"));
+    const first = provider.requests.length;
+    provider.script.push(thinking(toolCall("toolu_tick", "tick"), "tick"), thinking(toolCall("toolu_probe", "probe"), "probe"),
+      toolCall("toolu_small", "small"), answer("done"));
     await loop.runTurn("check them again", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
 
-    expect(vi.mocked(compactWithBoundary)).toHaveBeenCalled();
+    expect(provider.compactionsBefore.slice(first)).toEqual([0, 0, 1, 1]);
     expect(decisions).toContainEqual(expect.objectContaining({ kind: "system_prompt.changed", branch: "compaction" }));
-    const last = provider.requests.at(-1);
-    expect(last?.systemPrompt).toContain("edited mid-turn");
-    expect(last?.messages.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0)).toBe(false);
+    const afterCompaction = provider.requests[first + 2];
+    expect(afterCompaction?.systemPrompt).toContain("edited mid-turn");
+    type AssistantRow = Extract<GenericMessage, { role: "assistant" }>;
+    const callRow = (callId: string) => afterCompaction?.messages
+      .find((row): row is AssistantRow => row.role === "assistant" && (row.toolCalls?.some((call) => call.id === callId) ?? false));
+    const thinkingOf = (callId: string) => callRow(callId)?.thinkingBlocks ?? [];
+    // The closed round's block is bound to the old prefix; the open round's must go back with its tool result.
+    expect(callRow("toolu_tick")).toBeDefined();
+    expect(thinkingOf("toolu_tick")).toEqual([]);
+    expect(thinkingOf("toolu_probe")).toEqual([{ thinking: "reasoning probe", signature: "sig-probe" }]);
   });
 
   it("writes the turn context again after a compaction inside the turn summarizes the row that carried it", async () => {

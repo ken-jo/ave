@@ -610,17 +610,27 @@ export async function queryLoop(
     const withholdThinkingOnSystemChange = (branch: "turn-start" | "compaction") => {
       if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === systemPromptSha256(systemPrompt)) return;
       const first = self.history.getMessages()[0];
-      const withheld = first ? self.history.withholdReplayedThinkingAfter(first) : 0;
+      // Inside a turn the open tool round's thinking must go back with its results, as compaction itself keeps it; only
+      // the closed rounds' blocks are withheld. At turn start no round of this turn is open yet.
+      const withheld = first
+        ? self.history.withholdReplayedThinkingAfter(first, branch === "compaction" ? { keepOpenToolRound: true } : {})
+        : 0;
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
     };
     withholdThinkingOnSystemChange("turn-start");
     // Record the round's system prompt by hash on the newest row, before that row is first sent, whenever it differs from
-    // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back.
+    // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back. A row
+    // this process already sent (a turn re-run on an existing user row) is left alone, since changing its metadata would
+    // cost compaction's cached prefix; the hash then lands on the next unsent row, and until it does a resume can at worst
+    // withhold replayed thinking once more than needed. A row read back from disk is not known as sent, so a re-run right
+    // after a resume may stamp it: metadata only, never on the wire, costing at most that one cached-prefix reuse.
     const stampSystemPrompt = () => {
       const rows = self.history.getMessages();
       const newest = rows[rows.length - 1];
       const sha = systemPromptSha256(systemPrompt);
-      if (newest && latestSystemPromptSha256(rows) !== sha) self.history.updateRowMeta(newest, { systemPromptSha256: sha });
+      if (newest && !self.history.wasSent(newest) && latestSystemPromptSha256(rows) !== sha) {
+        self.history.updateRowMeta(newest, { systemPromptSha256: sha });
+      }
     };
     const loopRoundBound = effectiveMaxRounds;
     try {
