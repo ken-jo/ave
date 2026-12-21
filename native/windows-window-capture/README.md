@@ -8,6 +8,7 @@ Windows.Graphics.Capture. The capture is the window's DWM composite, including E
 works for windows that are covered or inactive, and never activates the target. The PNG and the JSON report are in
 physical pixels:
 
+- `windowRect`: the outer `GetWindowRect` rectangle, including any invisible resize borders.
 - `frame`: the visible frame from `DWMWA_EXTENDED_FRAME_BOUNDS`. This is the image.
 - `client`: the client area.
 - `scale`: `GetDpiForWindow / 96`.

@@ -38,7 +38,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
     GWL_EXSTYLE, GetWindowLongW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WS_EX_NOACTIVATE,
 };
@@ -305,12 +305,14 @@ fn main() {
         Ok(None) => fail(5, "native-capture-no-frame"),
         Err(Failure { stage, error }) => fail(5, &format!("native-capture-failed:{stage}:{:#010x}", error.code().0)),
     };
+    let mut window_rect = RECT::default();
     let mut frame = RECT::default();
     let mut cloaked = 0u32;
     let mut client = RECT::default();
     let mut origin = POINT::default();
     unsafe {
-        if DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut c_void, size_of::<RECT>() as u32).is_err()
+        if GetWindowRect(hwnd, &mut window_rect).is_err()
+            || DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut c_void, size_of::<RECT>() as u32).is_err()
             || DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, size_of::<u32>() as u32).is_err()
             || GetClientRect(hwnd, &mut client).is_err()
             || !ClientToScreen(hwnd, &mut origin).as_bool()
@@ -329,8 +331,9 @@ fn main() {
     let frontmost_after = foreground_pid();
     println!(
         "{{\"windowId\":{window_id},\"ownerPid\":{owner_pid},\"width\":{},\"height\":{},\"requestedDip\":{{\"width\":{width},\"height\":{height}}},\
-\"dpi\":{dpi},\"scale\":{},\"frame\":{},\"client\":{},\"frontmostBefore\":{frontmost_before},\"frontmostAfter\":{frontmost_after},\
+\"dpi\":{dpi},\"scale\":{},\"windowRect\":{},\"frame\":{},\"client\":{},\"frontmostBefore\":{frontmost_before},\"frontmostAfter\":{frontmost_after},\
 \"targetActivatedDuringCapture\":{},\"onScreen\":{on_screen},\"borderless\":{}}}",
-        bitmap.width, bitmap.height, f64::from(dpi) / 96.0, rect_json(&frame), rect_json(&client), TARGET_ACTIVATED.load(Ordering::SeqCst), bitmap.borderless,
+        bitmap.width, bitmap.height, f64::from(dpi) / 96.0, rect_json(&window_rect), rect_json(&frame), rect_json(&client),
+        TARGET_ACTIVATED.load(Ordering::SeqCst), bitmap.borderless,
     );
 }

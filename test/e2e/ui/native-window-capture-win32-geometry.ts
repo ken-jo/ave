@@ -11,6 +11,8 @@ export interface Win32CaptureGeometry {
   /** Captured image size; equals `frame`, the window's visible (DWM extended) frame. */
   readonly width: number;
   readonly height: number;
+  /** Outer window including any invisible resize borders. */
+  readonly windowRect: PhysicalRect;
   readonly frame: PhysicalRect;
   /** The client area, where Electron's root view starts. */
   readonly client: PhysicalRect;
@@ -30,11 +32,20 @@ export function win32CapturePixel(geometry: Pick<Win32CaptureGeometry, "frame" |
 
 type DipSize = { readonly width: number; readonly height: number };
 
-/** The captured frame and client area must be Electron's window and content bounds at `pixelsPerDip`, within 1 px of rounding. */
-export function assertWin32CaptureMatchesBounds(geometry: Pick<Win32CaptureGeometry, "frame" | "client">, bounds: DipSize, content: DipSize, pixelsPerDip: number): void {
+function containsRect(outer: PhysicalRect, inner: PhysicalRect): boolean {
+  return inner.x >= outer.x && inner.y >= outer.y
+    && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+}
+
+/** The frameless host's logical bounds exclude external resize targets. Its client fills those bounds, while
+ * the visible frame can retain a painted edge between the client and the outer window rectangle. */
+export function assertWin32CaptureMatchesBounds(geometry: Win32CaptureGeometry, bounds: DipSize, content: DipSize, pixelsPerDip: number): void {
+  const { width, height, windowRect, frame, client, scale } = geometry;
+  const mismatch = (reason: string) => new Error(`${reason}: ${JSON.stringify({ width, height, windowRect, frame, client, bounds, content, scale, pixelsPerDip })}`);
+  if (width !== frame.width || height !== frame.height) throw mismatch("Captured image must match the visible frame exactly");
+  if (!containsRect(windowRect, frame)) throw mismatch("Visible frame must lie inside the window rectangle");
+  if (!containsRect(frame, client)) throw mismatch("Captured client area must lie inside the captured frame");
   const near = (physical: number, dips: number) => Math.abs(physical - Math.round(dips * pixelsPerDip)) <= 1;
-  if (!near(geometry.frame.width, bounds.width)) throw new Error("Captured frame width must match the window bounds at the window scale");
-  if (!near(geometry.frame.height, bounds.height)) throw new Error("Captured frame height must match the window bounds at the window scale");
-  if (!near(geometry.client.width, content.width)) throw new Error("Captured client width must match the content bounds at the window scale");
-  if (!near(geometry.client.height, content.height)) throw new Error("Captured client height must match the content bounds at the window scale");
+  if (!near(client.width, bounds.width) || !near(client.height, bounds.height)) throw mismatch("Captured client must match the frameless window bounds");
+  if (!near(client.width, content.width) || !near(client.height, content.height)) throw mismatch("Captured client must match the content bounds");
 }

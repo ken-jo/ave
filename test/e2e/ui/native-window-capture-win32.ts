@@ -108,12 +108,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
   assert.equal(result.windowId, Number(windowId));
   assert.equal(result.ownerPid, before.ownerPid);
   assert.equal(result.onScreen, true, "Native capture requires a visible, uncloaked, unminimized window");
-  // The image is the window's visible frame in physical pixels; its client area is Electron's content area at the window's scale.
-  assert.deepEqual({ width: result.width, height: result.height }, { width: result.frame.width, height: result.frame.height });
   assertWin32CaptureMatchesBounds(result, before.bounds, before.content, before.pixelsPerDip);
-  assert(result.client.x >= result.frame.x && result.client.y >= result.frame.y
-    && result.client.x + result.client.width <= result.frame.x + result.frame.width
-    && result.client.y + result.client.height <= result.frame.y + result.frame.height, "Captured client area must lie inside the captured frame");
   await testInfo.attach(name, { path, contentType: "image/png" });
   return { path, before, result, after };
 }

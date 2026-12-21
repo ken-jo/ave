@@ -49,13 +49,38 @@ describe("Windows native capture geometry", () => {
     expect(win32CapturePixel(geometry, 1.11, 1, { x: 600, y: 400 })).toEqual({ x: 667, y: 475 });
   });
 
-  it("holds the captured frame to Electron's bounds at the display scale, which includes the Windows text scale", () => {
-    // A 96 dpi display with 111% text size: Chromium paints 1.11 physical pixels per DIP while the window DPI says 1.
-    const captured = { frame: { x: 0, y: 0, width: 1512, height: 889 }, client: { x: 0, y: 0, width: 1512, height: 889 } };
+  const client = { x: -1700, y: 0, width: 1700, height: 1000 };
+  const captured = {
+    width: 1702, height: 1001, scale: 1.25, client,
+    frame: { x: -1701, y: 0, width: 1702, height: 1001 },
+    windowRect: { x: -1710, y: 0, width: 1720, height: 1010 },
+  };
+  const size = { width: 1360, height: 800 };
+
+  it("keeps visible edges in the image and external resize targets outside the frameless host's logical size", () => {
+    expect(() => assertWin32CaptureMatchesBounds(captured, size, size, 1.25)).not.toThrow();
+    expect(win32CapturePixel(captured, 1.25, 1, { x: 24, y: 24 })).toEqual({ x: 31, y: 30 });
+  });
+
+  it("requires the exact visible image and nested physical rectangles", () => {
+    expect(() => assertWin32CaptureMatchesBounds({ ...captured, width: 1701 }, size, size, 1.25)).toThrow("image");
+    expect(() => assertWin32CaptureMatchesBounds({ ...captured, windowRect: client }, size, size, 1.25)).toThrow("window rectangle");
+    expect(() => assertWin32CaptureMatchesBounds({ ...captured, client: { ...client, x: -1702 } }, size, size, 1.25)).toThrow("inside the captured frame");
+  });
+
+  it("reports both scales and the measured rectangles on logical size drift", () => {
+    const bounds = { ...size, width: 1362 };
+    expect(() => assertWin32CaptureMatchesBounds(captured, bounds, size, 1.25)).toThrow(/window bounds.*frame.*client.*bounds.*content.*scale.*pixelsPerDip/);
+    expect(() => assertWin32CaptureMatchesBounds(captured, size, { ...size, height: 802 }, 1.25)).toThrow("content bounds");
+  });
+
+  it("rounds within one physical pixel at the display scale including text scaling", () => {
+    const rect = { x: 0, y: 0, width: 1512, height: 889 };
+    const report = { width: rect.width, height: rect.height, frame: rect, client: rect, windowRect: rect, scale: 1 };
     const bounds = { width: 1362, height: 801 };
-    expect(() => assertWin32CaptureMatchesBounds(captured, bounds, bounds, 1.11)).not.toThrow();
-    expect(() => assertWin32CaptureMatchesBounds(captured, bounds, bounds, 1)).toThrow("Captured frame width must match the window bounds at the window scale");
-    expect(() => assertWin32CaptureMatchesBounds({ ...captured, frame: { ...captured.frame, width: 1514 } }, bounds, bounds, 1.11)).toThrow("frame width");
+    expect(() => assertWin32CaptureMatchesBounds(report, bounds, bounds, 1.11)).not.toThrow();
+    expect(() => assertWin32CaptureMatchesBounds(report, bounds, bounds, 1)).toThrow("window bounds");
+    expect(() => assertWin32CaptureMatchesBounds(report, { ...bounds, width: 1364 }, bounds, 1.11)).toThrow("window bounds");
   });
 });
 
