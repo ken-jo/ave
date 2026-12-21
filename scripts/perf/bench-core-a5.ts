@@ -30,7 +30,7 @@ const DOWNLOAD_AUDIT = {
     operations: {
       stamp: "Metadata only. Check the named entry without following links.",
       move: "Check source and target identities and rename exclusively with rollback checks.",
-      copy: "Bulk reads, writes and flush are async. Destination checks, rename, rollback and cleanup are synchronous.",
+      copy: "Bulk reads, writes and flush are async. Destination checks, rename, rollback and cleanup are synchronous. Overwriting an existing file calls writeRecord before and after publishing. Each call synchronously flushes the recovery record file and its directory.",
       remove: "Check identity, move aside, verify and unlink or restore. A mismatch can require a fingerprint.",
       listRecords: "Read and filter the whole directory. Cost scales with entry count.",
       sweep: "Enumerate the whole directory and verify each removal. Cost scales with entry count.",
