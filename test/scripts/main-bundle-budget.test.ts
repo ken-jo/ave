@@ -72,6 +72,26 @@ function staticallyLoadedOutputs(
 }
 
 describe("main bundle budget", () => {
+  it("defers the helper transport past both main and desktop boot", async () => {
+    const result = await build({
+      absWorkingDir: REPO_ROOT, outdir: resolve(REPO_ROOT, "dist/helper-boundary-probe"),
+      entryPoints: ["src/main.ts", "src/desktop-boot.ts"],
+      bundle: true, splitting: true, format: "esm", platform: "node", target: "node22",
+      preserveSymlinks: true, minify: true, keepNames: true,
+      write: false, metafile: true, external: [...MAIN_BUNDLE_EXTERNALS],
+    });
+    for (const entry of ["src/main.ts", "src/desktop-boot.ts"]) {
+      const { outputs, initial } = staticallyLoadedOutputs(result, entry);
+      const helper = [...outputs].find(([, output]) => output.entryPoint === "src/main/desktop-helper.ts");
+      expect(helper).toBeDefined();
+      for (const input of ["src/main/desktop-helper.ts", "src/main/helper-daemon.ts"]) {
+        const chunks = [...outputs].filter(([, output]) => output.inputs[input]?.bytesInOutput);
+        expect(chunks.length).toBeGreaterThan(0);
+        for (const [path] of chunks) expect(initial.has(path), input).toBe(false);
+      }
+    }
+  });
+
   it("derives the total ceiling from startup budgets and a fixed lazy allowance", () => {
     expect(MAIN_BUNDLE_BUDGETS).toEqual({
       entryBytes: 1_700_000,
