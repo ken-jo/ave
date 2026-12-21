@@ -1,4 +1,4 @@
-// Desktop-only dependencies loaded together after one-shot launches have returned.
+// Desktop-only dependencies. Importing these modules must not start any listeners.
 export { localMemoryEmbeddings } from "../ipc/domains/memory-retrieval-embeddings.js";
 export { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "../ipc/domains/settings.js";
 export { deleteConversations, isConversationHeldByTurn } from "../ipc/domains/chat.js";

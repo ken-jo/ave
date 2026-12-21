@@ -32,7 +32,7 @@ import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
-import { DesktopIpcLoadError, loadMainStartupDependencies } from "./main/startup-dependencies.js";
+import { DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
@@ -199,6 +199,11 @@ async function main() {
     );
   };
   registerShutdownHook("windows-desktop-path-facts", retireWindowsDesktopPathFacts);
+  const preloadDesktop = () => ({
+    connections: observeStartupImport(import("./main/desktop-connections.js")),
+    ipc: observeStartupImport(import("./ipc-bridge.js")),
+  });
+  let desktop: ReturnType<typeof preloadDesktop> | undefined;
   let initializedServices: AppServices | undefined;
   try {
     const operatorAttestationPath = execRequest?.operatorAttestationPath;
@@ -208,7 +213,12 @@ async function main() {
       : await startDesktop();
     if (!desktopBoot || isAppQuitRequested()) return;
     // Keep the resource barrier through service publication, independently of later host work.
-    const initialized = await desktopBoot.bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null);
+    // Load code during the native checks. Registration still needs the published services.
+    const initialized = await desktopBoot.bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null,
+      () => {
+        if (execRequest === null && pluginSmokeIds === null && !isAppQuitRequested()) desktop = preloadDesktop();
+      },
+    );
     if (!initialized) return;
     resourceStartupController.signal.throwIfAborted();
     initializedServices = initialized;
@@ -293,6 +303,7 @@ async function main() {
     return;
   }
 
+  if (!desktop) throw new Error("Desktop dependencies were not requested");
   const {
     localMemoryEmbeddings, applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot,
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
@@ -303,7 +314,7 @@ async function main() {
     createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
-  } = await import("./main/desktop-connections.js").catch((cause: unknown) => {
+  } = await desktop.connections().catch((cause: unknown) => {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
   });
   if (isAppQuitRequested()) return;
@@ -439,8 +450,7 @@ async function main() {
   }
   if (isAppQuitRequested()) return;
 
-  // Load the desktop registrars only when needed, before the renderer can send its first request.
-  const { registerIpcHandlers } = await import("./ipc-bridge.js").catch((cause: unknown) => {
+  const { registerIpcHandlers } = await desktop.ipc().catch((cause: unknown) => {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
   });
   if (isAppQuitRequested()) return;

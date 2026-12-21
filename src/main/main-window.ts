@@ -324,6 +324,23 @@ export function createWindow(
 }
 
 export async function showStartupSplash(win: MainWindow): Promise<void> {
+  // Start linking the host once the splash has committed. Its preload can
+  // then run concurrently, and native presentation still waits for load.
+  const contents = win.webContents;
+  let release!: () => void;
+  const committed = new Promise<void>((resolve) => { release = resolve; });
+  const handleNavigation = () => {
+    if (!contents.isDestroyed() && isBootstrapSplashUrl(contents, contents.getURL())) release();
+  };
+  contents.on("did-navigate", handleNavigation);
+  try {
+    await Promise.race([committed, navigateStartupSplash(win)]);
+  } finally {
+    contents.removeListener("did-navigate", handleNavigation);
+  }
+}
+
+async function navigateStartupSplash(win: MainWindow): Promise<void> {
   try {
     await loadBootstrapSplash(win, normalizeLocale(readCurrentAppearance().language));
   } catch (err) {

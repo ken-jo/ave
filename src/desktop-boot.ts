@@ -16,6 +16,7 @@ export async function bootstrap(
   launch: BootLaunch,
   startupSignal?: AbortSignal,
   leaseDesktopFacts = false,
+  onSandboxCheckStarted?: () => void,
 ) {
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
@@ -23,7 +24,7 @@ export async function bootstrap(
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
   const host = createDesktopBootHost(projectRoot);
-  const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal);
+  const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);
   if (process.platform !== "win32") return start();
   const lease = leaseDesktopFacts && launch === "interactive" && mainWindow !== null
     ? (result: Awaited<ReturnType<typeof start>>) => {

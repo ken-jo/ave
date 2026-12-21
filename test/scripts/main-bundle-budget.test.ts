@@ -73,8 +73,17 @@ function staticallyLoadedOutputs(
 }
 
 function expectDesktopIpcOrder(main: string): void {
-  const connect = main.indexOf('await import("./main/desktop-connections.js")');
-  const load = main.indexOf('await import("./ipc-bridge.js")');
+  const window = main.indexOf("createWindow({");
+  const preload = main.indexOf("if (execRequest === null && pluginSmokeIds === null && !isAppQuitRequested()) desktop = preloadDesktop();");
+  expect(window).toBeGreaterThanOrEqual(0);
+  for (const path of ["./main/desktop-connections.js", "./ipc-bridge.js"]) {
+    const start = main.indexOf(`observeStartupImport(import("${path}"))`);
+    expect(start).toBeGreaterThan(window);
+    expect(start).toBeLessThan(preload);
+  }
+  expect(preload).toBeLessThan(main.indexOf("setServices(initialized)"));
+  const connect = main.indexOf("await desktop.connections()");
+  const load = main.indexOf("await desktop.ipc()");
   const register = main.indexOf("registerIpcHandlers(");
   for (const anchor of ["createWindow({", "await runExecTurn("]) {
     const position = main.indexOf(anchor);

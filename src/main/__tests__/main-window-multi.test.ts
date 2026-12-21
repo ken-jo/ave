@@ -9,6 +9,7 @@ import { ko } from "../../i18n/messages/ko.js";
 import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -45,6 +46,9 @@ const electronMock = vi.hoisted(() => {
       setVisualZoomLevelLimits: vi.fn(async () => undefined),
       on: (name: string, fn: Listener) => this.pushContents(name, fn),
       once: (name: string, fn: Listener) => this.pushContents(name, fn),
+      removeListener: (name: string, fn: Listener) => {
+        this.contentsListeners.set(name, this.contentsListeners.get(name)?.filter(listener => listener !== fn) ?? []);
+      },
       send: vi.fn(),
     };
     get webContents() {
@@ -223,6 +227,44 @@ describe("main windows", () => {
     electronMock.savedAppearance = undefined;
     electronMock.themeListeners.clear();
     electronMock.app.quit.mockClear();
+  });
+
+  it("releases boot imports when the splash commits before its load finishes", async () => {
+    const win = open();
+    const listeners = [...win.contentsListeners.get("did-navigate") ?? []];
+    const navigation = deferred<undefined>();
+    win.loadURL.mockImplementationOnce(() => navigation.promise);
+    const startBoot = vi.fn();
+    const splash = showStartupSplash(win as never).then(startBoot);
+    try {
+      await afterQueuedCallbacks();
+      const url = win.loadURL.mock.calls[0]?.[0];
+      assert(url);
+      const ready = () => {
+        for (const listener of win.contentsListeners.get("did-navigate") ?? []) listener();
+      };
+      win.webContents.getURL.mockReturnValue("about:blank");
+      ready();
+      await afterQueuedCallbacks();
+      expect(startBoot).not.toHaveBeenCalled();
+      win.webContents.getURL.mockReturnValue(url);
+      ready();
+      await afterQueuedCallbacks();
+      expect(startBoot).toHaveBeenCalledOnce();
+      expect(win.contentsListeners.get("did-navigate")).toEqual(listeners);
+      expect(win.loadFile).not.toHaveBeenCalled();
+    } finally {
+      navigation.resolve(undefined);
+      await splash;
+    }
+  });
+
+  it("releases the splash listener if navigation fails before commit", async () => {
+    const win = open();
+    const listeners = [...win.contentsListeners.get("did-navigate") ?? []];
+    win.loadURL.mockRejectedValueOnce(new Error("Splash navigation failed"));
+    await showStartupSplash(win as never);
+    expect(win.contentsListeners.get("did-navigate")).toEqual(listeners);
   });
 
   it.each(["bootstrap-complete", "bootstrap-recovery"])("keeps a hidden launch out of the foreground through %s", async (reason) => {
