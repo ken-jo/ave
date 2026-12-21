@@ -281,7 +281,8 @@ export interface ConversationLoopDeps {
   supportsA2AParentDelivery?: boolean;
   memoryManager: MemoryManager;
   // Explicit memory writes require the host-owned review gate.
-  memoryCaptureService?: Pick<MemoryCaptureService, "captureExplicit">;
+  /** `enqueueHarvest` reads memory candidates out of rows a compaction is about to drop. */
+  memoryCaptureService?: Pick<MemoryCaptureService, "captureExplicit"> & Partial<Pick<MemoryCaptureService, "enqueueHarvest">>;
   // Recap generation shares the no-tool reviewer lane.
   memoryReviewer?: Pick<MemoryReviewerService, "review">;
   // Executor-side directory grants must notify permission views in every renderer window.

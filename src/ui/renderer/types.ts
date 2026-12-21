@@ -358,6 +358,10 @@ type MemoryDeleteResult =
 
 type MemoryUndoIpcResult = MemoryUndoResult | { ok: false; error: "invalid-input" | "write-failed" };
 
+type MemoryRestoreRetiredResult =
+  | { ok: true; title: string }
+  | { ok: false; error: "invalid-input" | "project-not-allowed" | "conflict" | "write-failed" | "unauthorized-frame" };
+
 type LongTermMemoryConsolidationScopeResult = {
   status: "updated" | "up-to-date" | "empty";
   sourceCount: number;
@@ -754,6 +758,8 @@ export type AvePreloadApi = {
 
   memoryDeleteEntry: (f: string, opts?: ProjectQueryOptions) => Promise<MemoryDeleteResult>;
   memoryUndo: (token: string) => Promise<MemoryUndoIpcResult>;
+  /** Restore a memory the memory manager retired, by the retired file the panel's summaries listed. */
+  memoryRestoreRetired: (retiredFile: string, opts?: ProjectQueryOptions) => Promise<MemoryRestoreRetiredResult>;
   onMemorySaveResult: (handler: (event: MemorySaveResultEvent) => void) => () => void;
   memorySearchEntries: (q: string, opts?: ProjectQueryOptions) => Promise<Array<MemoryEntry & { excerpt: string }>>;
   memoryGetIndex: (opts?: ProjectQueryOptions) => Promise<string>;

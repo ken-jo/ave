@@ -17,6 +17,7 @@ import {
 } from "./preference-refresh-service.js";
 import type { MemoryCaptureService } from "./memory-capture-service.js";
 import type { MemoryReviewerService } from "./memory-reviewer-service.js";
+import type { MemoryLifecycleService } from "./memory-lifecycle-service.js";
 import { MAX_MEMORY_SOURCE_CHARS } from "./memory-manager.js";
 
 const log = createLogger("memory-consolidation");
@@ -179,6 +180,8 @@ export interface MemoryMaintenanceCoordinatorOptions {
   memoryCaptureService?: Pick<MemoryCaptureService, "runOnIdle">;
   preferenceRefreshService: Pick<PreferenceRefreshService, "runOnIdle">;
   memoryConsolidationService: MemoryConsolidationService;
+  /** Retires expired, stale and superseded memories; runs after the overview so a pass never races it. */
+  memoryLifecycleService?: Pick<MemoryLifecycleService, "runOnIdle">;
   getCurrentProject?: () => ProjectScopedMemoryOptions | undefined;
 }
 
@@ -242,6 +245,14 @@ export class MemoryMaintenanceCoordinator {
       });
     } catch (error) {
       log.warn("idle memory consolidation failed: %s", (error as Error).message);
+    }
+
+    if (this.stopped) return;
+
+    try {
+      await this.deps.memoryLifecycleService?.runOnIdle(normalizeExactProject(this.deps.getCurrentProject?.()));
+    } catch (error) {
+      log.warn("idle memory lifecycle failed: %s", (error as Error).message);
     }
   }
 }

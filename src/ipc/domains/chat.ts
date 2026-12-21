@@ -16,6 +16,7 @@ import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
 import { readMemoryDetail, readMemorySummaries } from "../../memory/memory-detail.js";
+import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
@@ -2235,6 +2236,19 @@ export function registerChatHandlers(deps: IpcDeps): void {
       return await memorySaveNotices.undo(token);
     } catch {
       return { ok: false, error: "write-failed" };
+    }
+  });
+  ipcMain.handle(CHANNELS.memory.retiredRestore, async (e, retiredFile: unknown, opts?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.memory.retiredRestore)) return UNAUTHORIZED_FRAME;
+    if (typeof retiredFile !== "string") return { ok: false, error: "invalid-input" };
+    const project = parseMemoryProjectOptions(opts);
+    if (!project.ok) return PROJECT_NOT_ALLOWED;
+    try {
+      const { entry } = await memoryManager.restoreRetiredMemory(retiredFile, project.options, "user");
+      return { ok: true, title: entry.title };
+    } catch (error) {
+      // Do not disclose a path or another project's memory to the renderer; only a taken title is worth telling apart.
+      return { ok: false, error: error instanceof RetiredMemoryConflictError ? "conflict" : "write-failed" };
     }
   });
   ipcMain.handle(CHANNELS.memory.entriesSearch, (e, query: string, opts?: unknown) => {

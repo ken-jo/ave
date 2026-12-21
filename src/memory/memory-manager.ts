@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
+import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
   AveHomeInputSizeLimitError,
@@ -224,6 +225,65 @@ export interface MemoryDeleteResult {
   priorContent: string | null;
   /** The removed memory as it was listed; absent when there was no file. */
   entry?: NoteEntry;
+}
+
+/** Why a memory left the active set. Retirement moves the file to the retired area; the text is never destroyed. */
+export interface MemoryRetirementProvenance {
+  reason: string;
+  /** "memory-manager" for a model decision the host validated; "expired" for a passed `expiresAt`. */
+  decidedBy: "memory-manager" | "expired";
+  /** The active memory that replaces this one, when there is one. */
+  supersededBy?: string;
+}
+
+export interface MemoryRetireResult {
+  entry: NoteEntry;
+  /** The retired copy's file name inside the retired area; a restore names it. */
+  retiredFile: string;
+}
+
+export const RETIRED_MEMORY_DIR = "retired";
+const MAX_RETIREMENT_REASON_CHARS = 300;
+/** The lifecycle pass cadence per scope; not a note (no `.md`), so it is outside note provenance. */
+const LIFECYCLE_STATE_FILE = "lifecycle-state.json";
+const MAX_LIFECYCLE_RUN_SCOPES = 64;
+
+function lifecycleScopeKey(options: ProjectScopedMemoryOptions): string {
+  return options.projectRoot ? `project:${projectRootKey(options.projectRoot)}` : "global";
+}
+
+/** A retired copy is named `<14-digit stamp>-<first 8 id chars>-<original filename>`. */
+const RETIRED_FILE_PATTERN = /^\d{14}-[0-9a-f]{8}-(.+)$/;
+/** The memory panel lists at most this many retired memories, newest first. */
+const MAX_LISTED_RETIRED_MEMORIES = 50;
+
+/** A retired memory cannot come back because its file name or title is in use again; the user renames or removes that one first. */
+export class RetiredMemoryConflictError extends Error {
+  constructor() {
+    super("restoreRetiredMemory: title-conflict");
+    this.name = "RetiredMemoryConflictError";
+  }
+}
+
+/** One retired memory as the memory panel lists it: a masked title and why it left, never its text. */
+export interface RetiredMemorySummary {
+  /** The retired copy's file name inside the retired area; the restore request names it. */
+  retiredFile: string;
+  id: string;
+  title: string;
+  scope: "global" | "project";
+  retiredAt?: string;
+  reason?: string;
+  decidedBy?: "memory-manager" | "expired";
+}
+
+/**
+ * A managed rewrite chosen by the memory manager model. The host applies it only to the bytes the model was shown: a note that was
+ * edited, pinned or replaced since the decision is refused, so a rewrite never drops text the model did not see.
+ */
+export interface ManagedMemoryRewrite {
+  /** The visible note text (`# title` and body) exactly as it was when the decision was requested. */
+  expectedContent: string;
 }
 
 export interface MemoryReadOptions extends ProjectScopedMemoryOptions {
@@ -460,6 +520,8 @@ export interface PromptMemorySource {
   getPromptMemoryIndex(): string;
   getPromptLongTermMemoryOverview(options?: ProjectScopedMemoryOptions): string;
   selectRelevantMemories(query: string, options?: MemorySelectionOptions): MemorySelection;
+  /** Grows whenever memory text leaves the store or a user rewrites it; prompt snapshots taken before it are stale. */
+  getPromptMemoryRemovalGeneration?(): number;
 }
 
 export class MemoryManager implements PromptMemorySource {
@@ -474,6 +536,7 @@ export class MemoryManager implements PromptMemorySource {
   private persistentContextFileState = new Map<string, number>();
 
   private agentsMd: string = "";
+  private promptMemoryRemovalGeneration = 0;
   private memoryIndex: string = "";
   private userPreferences: string = "";
 
@@ -541,6 +604,10 @@ export class MemoryManager implements PromptMemorySource {
 
   getAgentsMd(): string {
     return this.agentsMd;
+  }
+
+  getPromptMemoryRemovalGeneration(): number {
+    return this.promptMemoryRemovalGeneration;
   }
 
   private projectAgentsMdCache: { root: string; sig: string; value: ProjectAgentsMd } | null = null;
@@ -884,6 +951,7 @@ export class MemoryManager implements PromptMemorySource {
     });
 
     this.memoryIndex = this.readMemoryIndex();
+    if (previousBody !== undefined && actor === "user") this.promptMemoryRemovalGeneration += 1;
     return {
       op: previousBody === undefined ? "created" : "updated",
       entry: this.entryFromMemoryMetadata(filename, input.title, visibleContent, metadata, new Date().toISOString()),
@@ -901,14 +969,28 @@ export class MemoryManager implements PromptMemorySource {
     id: string,
     title: string,
     content: string,
-    options: ProjectScopedMemoryOptions & { source: MemorySourceKind; kind?: MemoryKind; scope?: "global" },
+    options: ProjectScopedMemoryOptions & {
+      source: MemorySourceKind;
+      kind?: MemoryKind;
+      scope?: "global";
+      /** Required with source "capture": an automatic capture the memory manager folded into this memory. */
+      capture?: MemoryCaptureV1;
+      expiresAt?: string;
+      /** Set by the memory manager: the rewrite applies only to the note as the model saw it, and never to a pinned note. */
+      managed?: ManagedMemoryRewrite;
+    },
     actor: MemoryHistoryActor,
     requestedIn?: { sessionId?: string },
   ): Promise<MemorySaveResult> {
     const safeId = this.validateManagedMemoryId(id, "updateMemoryById");
     const input = this.assertManagedMemoryInput(title, content);
-    if (!MEMORY_SOURCES.has(options.source) || options.source === "capture") {
+    if (!MEMORY_SOURCES.has(options.source)) throw new Error("updateMemoryById: invalid memory source");
+    const capture = options.capture === undefined ? undefined : normalizeMemoryCapture(options.capture);
+    if (capture === null || !hasValidCaptureSourceCombination(options.source, capture)) {
       throw new Error("updateMemoryById: invalid memory source");
+    }
+    if (options.expiresAt !== undefined && !isValidMemoryTimestamp(options.expiresAt)) {
+      throw new Error("updateMemoryById: invalid expiresAt timestamp");
     }
     if (options.kind !== undefined && !MEMORY_KINDS.has(options.kind)) throw new Error("updateMemoryById: invalid memory kind");
     const visibleContent = `# ${input.title}\n\n${input.content}\n`;
@@ -926,6 +1008,13 @@ export class MemoryManager implements PromptMemorySource {
       if (!found || !scopeEntry || found.metadata.derivation || !this.memoryScopeVisibleForMutation(scopeEntry, options)) {
         throw new Error("updateMemoryById: memory not found");
       }
+      if (options.managed) {
+        // Checked under the lock, at write time: the decision was made on a snapshot taken before the model call.
+        if (found.metadata.pinned) throw new Error("updateMemoryById: pinned memory");
+        if (found.content !== options.managed.expectedContent) throw new Error("updateMemoryById: memory changed since the decision");
+      }
+      // A note the user wrote stays the user's when the memory manager folds a capture or a tool save into it.
+      const keepsUserSource = options.managed !== undefined && found.metadata.source === "user";
       const targetScope: MemoryScope = options.scope === "global" ? { type: "global" } : found.metadata.scope;
       // Same-title copies are never folded. An older copy that keeps its title and scope takes nothing from another file,
       // while the lookup below names only the newest copy, which need not be this one.
@@ -941,8 +1030,10 @@ export class MemoryManager implements PromptMemorySource {
       const metadata: MemoryMetadataV1 = {
         ...rest,
         scope: targetScope,
-        source: options.source,
+        source: keepsUserSource ? "user" : options.source,
         ...(options.kind ? { kind: options.kind } : {}),
+        ...(capture && !keepsUserSource ? { capture: { ...capture } } : {}),
+        ...(options.expiresAt ? { expiresAt: options.expiresAt } : {}),
       };
       const storedContent = [
         MEMORY_MARKER,
@@ -968,6 +1059,7 @@ export class MemoryManager implements PromptMemorySource {
       });
     });
     this.memoryIndex = this.readMemoryIndex();
+    if (actor === "user") this.promptMemoryRemovalGeneration += 1;
     return { op: "updated", entry: updated!, fileDigest, ...(priorContent !== undefined ? { priorContent } : {}) };
   }
 
@@ -987,6 +1079,236 @@ export class MemoryManager implements PromptMemorySource {
     }
     const { priorContent } = await this.deleteMemory(found.filename, options, actor);
     return { entry, priorContent };
+  }
+
+  /**
+   * Retire one managed memory: its file moves, byte for byte, to `memories/retired/` beside a provenance record, so it
+   * leaves selection, search and the index but its text is never destroyed (owner rule: user data is kept). Pinned and
+   * derived memories are refused, as is a memory outside the caller's exact scope. The history keeps its text.
+   */
+  async retireMemoryById(
+    id: string,
+    options: ProjectScopedMemoryOptions,
+    provenance: MemoryRetirementProvenance,
+    actor: MemoryHistoryActor,
+    /** Set by the memory manager: retire only while the note still holds the text the model saw. */
+    managed?: ManagedMemoryRewrite,
+  ): Promise<MemoryRetireResult> {
+    const safeId = this.validateManagedMemoryId(id, "retireMemoryById");
+    const reason = typeof provenance.reason === "string" ? provenance.reason.trim().slice(0, MAX_RETIREMENT_REASON_CHARS) : "";
+    if (!reason || (provenance.decidedBy !== "memory-manager" && provenance.decidedBy !== "expired")) {
+      throw new Error("retireMemoryById: invalid provenance");
+    }
+    const supersededBy = provenance.supersededBy === undefined
+      ? undefined : this.validateManagedMemoryId(provenance.supersededBy, "retireMemoryById");
+    const indexPath = join(this.memoryDir, "MEMORY.md");
+    let result: MemoryRetireResult | undefined;
+    await withAveHomeAuthorityLock(indexPath, async () => {
+      const found = this.findManagedMemoryById(safeId);
+      const entry = found ? this.entryFromMemoryMetadata(found.filename, found.title, found.content, found.metadata, "") : undefined;
+      if (!found || !entry || found.metadata.derivation || !this.memoryScopesEqual(found.metadata.scope, this.consolidationScopeFromOptions(options))) {
+        throw new Error("retireMemoryById: memory not found");
+      }
+      if (found.metadata.pinned) throw new Error("retireMemoryById: pinned memory");
+      if (managed && found.content !== managed.expectedContent) throw new Error("retireMemoryById: memory changed since the decision");
+      const source = join(this.memoryDir, found.filename);
+      const snapshot = readUtf8FileSnapshotIfPresent(source, MAX_MANAGED_MEMORY_FILE_BYTES);
+      if (!snapshot || snapshot.tooLarge) throw new Error("retireMemoryById: memory not found");
+      const retiredDir = join(this.memoryDir, RETIRED_MEMORY_DIR);
+      this.files.mkdir(retiredDir, { recursive: true });
+      const retiredAt = new Date().toISOString();
+      const stem = `${retiredAt.replace(/[^0-9]/g, "").slice(0, 14)}-${safeId.slice(0, 8)}-${found.filename}`;
+      // The copy and its record are written before the active file goes, so a crash leaves a duplicate, never a loss. The copy
+      // records its digest like any note, so a restore admits only the bytes Ave moved there.
+      this.writeNote(join(retiredDir, stem), snapshot.content);
+      this.files.write(join(retiredDir, `${stem}.json`), `${JSON.stringify({
+        v: 1, id: safeId, filename: found.filename, title: found.title, scope: found.metadata.scope.type,
+        retiredAt, reason, decidedBy: provenance.decidedBy, actor, ...(supersededBy ? { supersededBy } : {}),
+      }, null, 2)}\n`, "utf-8");
+      this.removeNote(source);
+      this.removeMemoryIndexEntryLocked(found.filename, indexPath);
+      await this.history.record({
+        memoryId: safeId,
+        op: "retired",
+        actor,
+        fields: { title: historyText(found.title), contentDigest: sha256Text(found.content), scope: found.metadata.scope.type },
+      });
+      result = { entry, retiredFile: stem };
+    });
+    this.memoryIndex = this.readMemoryIndex();
+    this.promptMemoryRemovalGeneration += 1;
+    if (!result) throw new Error("retireMemoryById: memory not found");
+    return result;
+  }
+
+  /** Mark one memory as time-bound: after `expiresAt` it leaves selection, and the lifecycle pass retires it. */
+  async setMemoryExpiresAt(id: string, expiresAt: string, options: ProjectScopedMemoryOptions): Promise<NoteEntry> {
+    const safeId = this.validateManagedMemoryId(id, "setMemoryExpiresAt");
+    if (!isValidMemoryTimestamp(expiresAt)) throw new Error("setMemoryExpiresAt: invalid expiresAt timestamp");
+    const indexPath = join(this.memoryDir, "MEMORY.md");
+    let updated: NoteEntry | undefined;
+    await withAveHomeAuthorityLock(indexPath, async () => {
+      const found = this.findManagedMemoryById(safeId);
+      if (!found || found.metadata.derivation || !this.memoryScopesEqual(found.metadata.scope, this.consolidationScopeFromOptions(options))) {
+        throw new Error("setMemoryExpiresAt: memory not found");
+      }
+      if (found.metadata.pinned) throw new Error("setMemoryExpiresAt: pinned memory");
+      const metadata: MemoryMetadataV1 = { ...found.metadata, expiresAt };
+      const visibleContent = found.content;
+      this.writeNote(join(this.memoryDir, found.filename), [
+        MEMORY_MARKER,
+        `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
+        visibleContent,
+      ].join("\n"));
+      updated = this.entryFromMemoryMetadata(found.filename, found.title, visibleContent, metadata, new Date().toISOString());
+    });
+    if (!updated) throw new Error("setMemoryExpiresAt: memory not found");
+    return updated;
+  }
+
+  /** Managed memories whose `expiresAt` has passed, in the given exact scope; selection already ignores them. */
+  listExpiredManagedMemories(options: ProjectScopedMemoryOptions): NoteEntry[] {
+    const scope = this.consolidationScopeFromOptions(options);
+    return this.readMarkdownEntries(this.memoryDir, { includeOtherProjects: true, includeExpired: true })
+      .filter((entry) => entry.id !== undefined && !entry.derivation && noteIsExpired(entry)
+        && this.entryMatchesConsolidationScope(entry, scope));
+  }
+
+  /** Active managed memories in exactly one scope (no globals mixed into a project), for the lifecycle pass. */
+  listManagedMemoriesInScope(options: ProjectScopedMemoryOptions): NoteEntry[] {
+    const scope = this.consolidationScopeFromOptions(options);
+    return this.readMarkdownEntries(this.memoryDir, { includeOtherProjects: true })
+      .filter((entry) => entry.id !== undefined && !entry.derivation && this.entryMatchesConsolidationScope(entry, scope));
+  }
+
+  /** When the lifecycle pass last ran for this exact scope (global, or one project), in ms since the epoch. */
+  readLifecycleLastRun(options: ProjectScopedMemoryOptions): number | undefined {
+    const at = this.readLifecycleRuns()[lifecycleScopeKey(options)];
+    const ms = at === undefined ? Number.NaN : Date.parse(at);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+
+  /** Record a lifecycle pass start, so the six-hour cadence holds across restarts. Throws when the mark cannot be written. */
+  async recordLifecycleRun(options: ProjectScopedMemoryOptions, atMs: number): Promise<void> {
+    const runs = { ...this.readLifecycleRuns(), [lifecycleScopeKey(options)]: new Date(atMs).toISOString() };
+    // Bounded: the oldest projects drop first.
+    const kept = Object.entries(runs).sort((left, right) => right[1].localeCompare(left[1])).slice(0, MAX_LIFECYCLE_RUN_SCOPES);
+    this.files.mkdir(this.memoryDir, { recursive: true });
+    // Through the bound home writer, like every other write under the Ave home.
+    await writeAuthorityFileAtomicAtPath(join(this.memoryDir, LIFECYCLE_STATE_FILE), `${JSON.stringify({ v: 1, runs: Object.fromEntries(kept) })}\n`);
+  }
+
+  private readLifecycleRuns(): Record<string, string> {
+    const snapshot = readUtf8FileSnapshotIfPresent(join(this.memoryDir, LIFECYCLE_STATE_FILE), 64 * 1024);
+    if (!snapshot || snapshot.tooLarge) return {};
+    let raw: unknown;
+    try {
+      raw = JSON.parse(snapshot.content);
+    } catch {
+      // A damaged mark only means the next idle cycle runs a pass; it is rewritten then.
+      return {};
+    }
+    if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.runs)) return {};
+    return Object.fromEntries(Object.entries(raw.runs).filter((entry): entry is [string, string] =>
+      typeof entry[1] === "string" && isValidMemoryTimestamp(entry[1])));
+  }
+
+  /**
+   * Retired memories the caller's scope can see (global, and the caller's project), newest first. A copy whose bytes do not match
+   * the digest Ave recorded when it retired it is not listed: it cannot be restored.
+   */
+  listRetiredMemories(options: ProjectScopedMemoryOptions): RetiredMemorySummary[] {
+    const retiredDir = join(this.memoryDir, RETIRED_MEMORY_DIR);
+    const listed: RetiredMemorySummary[] = [];
+    // Names start with the retirement stamp, so newest first is a name sort, and reading stops once the list is full.
+    for (const name of readdirIfPresent(retiredDir).sort((left, right) => right.localeCompare(left))) {
+      if (listed.length >= MAX_LISTED_RETIRED_MEMORIES) break;
+      const copy = this.readRetiredCopy(name);
+      if (!copy || !this.memoryScopeVisibleForMutation(copy.entry, options)) continue;
+      const record = this.readRetirementRecord(join(retiredDir, `${name}.json`));
+      listed.push({
+        retiredFile: name,
+        id: copy.metadata.id.toLowerCase(),
+        title: historyText(copy.title),
+        scope: copy.metadata.scope.type,
+        ...record,
+      });
+    }
+    return listed;
+  }
+
+  /**
+   * Put a retired memory back as it was: same id, text and metadata, under its original file name. Refused when the copy is not one
+   * Ave retired (its digest does not match), is outside the caller's scope, or its id, file name or title is active again.
+   */
+  async restoreRetiredMemory(retiredFile: string, options: ProjectScopedMemoryOptions, actor: MemoryHistoryActor): Promise<{ entry: NoteEntry }> {
+    const indexPath = join(this.memoryDir, "MEMORY.md");
+    let restored: NoteEntry | undefined;
+    await withAveHomeAuthorityLock(indexPath, async () => {
+      const copy = this.readRetiredCopy(retiredFile);
+      if (!copy || !this.memoryScopeVisibleForMutation(copy.entry, options)) throw new Error("restoreRetiredMemory: memory not found");
+      const id = copy.metadata.id.toLowerCase();
+      if (this.findManagedMemoryById(id, { includeHeldOut: true })) throw new Error("restoreRetiredMemory: memory is active");
+      const target = join(this.memoryDir, copy.originalFilename);
+      const sameTitle = this.findExistingManagedMemory(copy.title, copy.metadata.scope);
+      if (existsSync(target) || sameTitle) throw new RetiredMemoryConflictError();
+      this.writeNote(target, copy.raw);
+      this.removeNote(join(this.memoryDir, RETIRED_MEMORY_DIR, retiredFile));
+      unlinkIfPresent(join(this.memoryDir, RETIRED_MEMORY_DIR, `${retiredFile}.json`));
+      const body = copy.visible.replace(/^#\s+[^\r\n]+(?:\r?\n)*/, "").trim();
+      if (copy.metadata.scope.type === "global") this.updateMemoryIndexLocked(indexPath, copy.originalFilename, copy.title, body);
+      restored = { ...copy.entry, filename: copy.originalFilename };
+      await this.history.record({
+        memoryId: id,
+        op: "restored",
+        actor,
+        fields: { title: historyText(copy.title), contentDigest: sha256Text(body), scope: copy.metadata.scope.type },
+      });
+    });
+    this.memoryIndex = this.readMemoryIndex();
+    if (!restored) throw new Error("restoreRetiredMemory: memory not found");
+    return { entry: restored };
+  }
+
+  private readRetiredCopy(name: string): {
+    raw: string; visible: string; title: string; originalFilename: string; metadata: MemoryMetadataV1; entry: NoteEntry;
+  } | undefined {
+    const match = RETIRED_FILE_PATTERN.exec(name);
+    const originalFilename = match?.[1];
+    if (!originalFilename || basename(name) !== name || !isMemoryNoteFilename(name) || !isMemoryNoteFilename(originalFilename)) return undefined;
+    const path = join(this.memoryDir, RETIRED_MEMORY_DIR, name);
+    const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
+    if (!snapshot || snapshot.tooLarge || this.isHeldOutNote(path, snapshot.content)) return undefined;
+    const parsed = this.parseMemoryNote(snapshot.content);
+    if (!parsed.metadata || parsed.invalidMetadata || parsed.metadata.derivation) return undefined;
+    const title = parsed.content.match(/^#\s+([^\r\n]+)/)?.[1]?.trim();
+    if (!title) return undefined;
+    return {
+      raw: snapshot.content,
+      visible: parsed.content,
+      title,
+      originalFilename,
+      metadata: parsed.metadata,
+      entry: this.entryFromMemoryMetadata(name, title, parsed.content, parsed.metadata, ""),
+    };
+  }
+
+  /** The record written beside a retired copy: why it left. Display only; a missing or damaged record lists the memory without it. */
+  private readRetirementRecord(path: string): Pick<RetiredMemorySummary, "retiredAt" | "reason" | "decidedBy"> {
+    const snapshot = readUtf8FileSnapshotIfPresent(path, 16 * 1024);
+    if (!snapshot || snapshot.tooLarge) return {};
+    let raw: unknown;
+    try {
+      raw = JSON.parse(snapshot.content);
+    } catch {
+      return {};
+    }
+    if (!isRecord(raw)) return {};
+    return {
+      ...(typeof raw.retiredAt === "string" && isValidMemoryTimestamp(raw.retiredAt) ? { retiredAt: raw.retiredAt } : {}),
+      ...(typeof raw.reason === "string" ? { reason: historyText(raw.reason.slice(0, MAX_RETIREMENT_REASON_CHARS)) } : {}),
+      ...(raw.decidedBy === "memory-manager" || raw.decidedBy === "expired" ? { decidedBy: raw.decidedBy } : {}),
+    };
   }
 
   /** One memory's change history; the memory must exist in the caller's scope, like any id-based operation. */
@@ -1080,6 +1402,7 @@ export class MemoryManager implements PromptMemorySource {
       if (deletedId) await this.history.record({ memoryId: deletedId, op: "deleted", actor });
     });
     this.memoryIndex = this.readMemoryIndex();
+    this.promptMemoryRemovalGeneration += 1;
     return { priorContent, ...(deletedEntry ? { entry: deletedEntry } : {}) };
   }
 
@@ -1130,7 +1453,10 @@ export class MemoryManager implements PromptMemorySource {
       });
       outcome = "restored";
     });
-    if (outcome === "restored") this.memoryIndex = this.readMemoryIndex();
+    if (outcome === "restored") {
+      this.memoryIndex = this.readMemoryIndex();
+      this.promptMemoryRemovalGeneration += 1;
+    }
     return outcome;
   }
 
@@ -1156,7 +1482,10 @@ export class MemoryManager implements PromptMemorySource {
       await this.history.record({ memoryId: deletedId, op: "deleted", actor });
       outcome = "deleted";
     });
-    if (outcome === "deleted") this.memoryIndex = this.readMemoryIndex();
+    if (outcome === "deleted") {
+      this.memoryIndex = this.readMemoryIndex();
+      this.promptMemoryRemovalGeneration += 1;
+    }
     return outcome;
   }
 
@@ -1409,7 +1738,7 @@ export class MemoryManager implements PromptMemorySource {
 
   private readMarkdownEntries(
     dir: string,
-    options: MemoryReadOptions & { excludeMarkedMemory?: boolean; includeOtherProjects?: true } = {},
+    options: MemoryReadOptions & { excludeMarkedMemory?: boolean; includeOtherProjects?: true; includeExpired?: true } = {},
   ): NoteEntry[] {
     return readdirIfPresent(dir)
       .filter((filename) => isMemoryNoteFilename(filename))
@@ -1439,7 +1768,8 @@ export class MemoryManager implements PromptMemorySource {
               ...(parsed.legacyProject.projectRoot ? { projectRoot: parsed.legacyProject.projectRoot } : {}),
               ...(parsed.legacyProject.projectName ? { projectName: parsed.legacyProject.projectName } : {}),
             };
-        return (options.includeOtherProjects ? !noteIsExpired(entry) : this.matchesMemoryRead(entry, options)) ? [entry] : [];
+        if (options.includeOtherProjects) return options.includeExpired || !noteIsExpired(entry) ? [entry] : [];
+        return this.matchesMemoryRead(entry, options) ? [entry] : [];
       })
       .sort((left, right) =>
         new Date(right.updatedAt ?? 0).getTime() - new Date(left.updatedAt ?? 0).getTime()
@@ -2095,7 +2425,8 @@ export class MemoryManager implements PromptMemorySource {
     if (!parsed.metadata || parsed.invalidMetadata || parsed.metadata.derivation) return false;
     const id = parsed.metadata.id.toLowerCase();
     const row = newest.get(id);
-    if (!row || row.op === "deleted" || unsure(id)) return false;
+    // A retired note left the store; a copy put back in its place outside Ave is not re-admitted by its history.
+    if (!row || row.op === "deleted" || row.op === "retired" || unsure(id)) return false;
     const title = parsed.content.match(/^#\s+([^\r\n]+)/)?.[1]?.trim();
     if (!title) return false;
     // The body as the save and restore paths digest it: the visible text after the title heading.

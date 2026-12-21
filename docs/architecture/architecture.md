@@ -1108,8 +1108,8 @@ Important rules:
   through recap generation and checkpoint preparation. Session changes reject
   pending results. Cancellation after a boundary commits preserves that result
   and suppresses completion notifications.
-- System subagents perform internal summarization, permission review and decision
-  work as provider instances. They have no user-facing session, session-history
+- System subagents perform internal summarization, permission review, memory
+  management and decision work as provider instances. They have no user-facing session, session-history
   entry, subagent panel row or transcript agent card. Compaction commits its result
   through the originating conversation's existing transcript boundary.
 - A round that stops at `end_turn` with reasoning but no visible text and no
@@ -1804,7 +1804,7 @@ not global and do not feed the global long-term overview. Global memories apply
 in every project. Saving from the UI always names the target scope.
 
 Each managed memory has an append-only change history (created, updated,
-activated, discarded, deleted) that records who acted. Rows keep only a
+retired, deleted) that records who acted. Rows keep only a
 masked, bounded title and excerpt of the changed text. Deleting a memory
 removes that text from its history rows and keeps what happened, who did it,
 when, and a digest. If the text cannot be removed, the delete fails. The
@@ -1816,7 +1816,8 @@ its history row leaves no row and no mark.
 Memory note provenance (owner decision 2026-12-21). Each note in the user's
 `memories/` store (every `memories/*.md`, dot names and any letter case
 included, except the `MEMORY.md` index; the store and the manifest share this
-one name rule, so a file the store reads is never ungated) has an entry
+one name rule, so a file the store reads is never ungated; retired copies in
+`memories/retired/*.md` follow the same rule) has an entry
 in the home content trust manifest: the SHA-256 of the bytes Ave last wrote,
 recorded through the manifest's write intent like any covered input and dropped
 when Ave deletes the note, before the file goes, so a delete that cannot record
@@ -1872,6 +1873,86 @@ still saves, because the model chose it before reading that output; every
 later round of the turn is refused. Local builtins
 (`read_file`, `grep_files`, the sandboxed shell, including a `curl` it runs)
 do not; their output keeps the existing project-file rules.
+
+Memory upkeep is automatic (owner decision 2026-12-21): the system, not the
+user, deduplicates, merges and forgets. The judgement is delegated to the
+memory manager model, a system subagent chosen in Settings (LLM, "Memory
+management model", `llm.memoryManagerModelSelection`). It is stored and resolved
+like the compaction model, through the shared system subagent resolver: null
+follows the chat model and route; a saved destination is used only as itself,
+and when it is unavailable the call fails rather than falling back to chat. The
+capture, consolidation, write-decision, retirement and harvest reviewer tasks
+run on it; preference refresh, recap and skill lessons stay on chat.
+
+- Write decision. Every new memory (`memory_write` without an id, automatic
+  capture, `/remember`, the pre-compaction harvest) is decided after the caller's
+  existing checks (taint, approval, DLP, size and marker rules). The host sends
+  the candidate and at most five related memories from the candidate's exact
+  scope (a project candidate never sees global or another project's memories;
+  derived overviews are never offered), scrubbed, as JSON data. The model answers
+  ADD, UPDATE one id, MERGE ids (the first survives), DELETE ids (add the
+  candidate, retire those), or NOOP naming the id that already holds it, with a
+  reason and an optional `expiresAt` at least one day ahead. The host refuses
+  any id outside the set it sent, repeated ids, edits to pinned memories, unsafe
+  text and bad expiries. Each related memory is shown at most 600 characters
+  with secrets masked; one shown cut short or masked is marked partial, and
+  UPDATE or MERGE naming it is refused, because a rewrite replaces the whole
+  note. The rewrite then applies under the store lock only if the note still
+  holds exactly the text the model saw and is not pinned, so a note edited or
+  pinned while the model answered is left alone; a note the user wrote keeps
+  source `user` when a capture or tool save is folded into it. No related memory
+  means ADD without a model call; no model, a request failure, an invalid answer
+  or a refused rewrite all add the candidate as a new memory with a logged
+  reason, so a memory is never dropped. When the selected model cannot be
+  resolved, the save notice says so. The write decision does not queue behind
+  idle consolidation: it runs beside the reviewer's serial queue. An update by
+  id is the caller's own decision and goes to the store directly. Related memories come
+  from a lexical lookup behind `MemoryRelatedLookup`, which a retrieval index can
+  replace.
+- Retirement. MERGE, DELETE, the lifecycle pass and expiry retire softly: the
+  file moves byte for byte to `memories/retired/` beside a JSON record (id,
+  title, scope, time, reason, `memory-manager` or `expired`, superseding id).
+  The move goes through note provenance: the copy's digest is recorded under
+  `memories/retired/<name>.md` in the home manifest and the active note's entry
+  is dropped before its file goes. A retired memory leaves selection, search
+  and the index; its history gains a `retired` row and keeps its text, and the
+  one-shot re-admission treats that row like a deletion. Retirement stays
+  automatic but is visible and reversible: the save notice names what a save
+  retired and its undo restores them; the memory panel lists retired memories
+  of its scope (masked title, reason) with a restore action. A restore puts the
+  copy back under its original name with its id, admits it through
+  provenance, records a `restored` row, and is refused when the copy's bytes no
+  longer match its recorded digest or its title is in use again. Pinned memories
+  are never retired or given an expiry.
+- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+  once every six hours per scope (global and the current project; the last run
+  per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
+  cadence), expired
+  memories are retired without a model, then the newest thirty memories of the
+  scope go to the model with how many recent conversations each went unused
+  (from `usage.jsonl`, within the window the capped log still covers). It names
+  memories to retire (stale, contradicted, superseded) and time-bound ones to
+  expire, at most ten in total across both lists, each expiry at least one day
+  ahead. One invalid item refuses the whole answer, and a failed request
+  retires nothing.
+- Capture. A short reply (at most 24 characters and four words) is reviewed
+  together with the question that ends the assistant answer just before the
+  turn's row; the memory must be what the user affirmed, with evidence quoted
+  from either. The pair is reviewed only when automatic capture admitted the
+  question's own turn (keyboard input, complete, no taint of any kind), and a
+  question from a turn that called an external-content tool is never offered,
+  so a per-turn taint is not carried into the next turn. Before compaction rewrites history, the user rows it drops are
+  queued for one harvest. Rows carry no input origin, so the harvest reads only
+  turns automatic capture itself admitted (keyboard, complete, untainted,
+  DLP-clean), held in process memory, newest first up to 6,000 characters; it
+  never reads tool, file, web or host-injected text, and it runs in the capture
+  queue so it cannot fail or delay compaction. Each harvested memory passes the
+  same checks as a captured message and then the write decision.
+- Cache. The long-term overview in the system prompt is frozen per conversation:
+  a memory saved mid-session no longer drops it (the overview's source
+  fingerprint changes, which used to remove it and change the cached prompt
+  once). Removing memory text (delete, retire, a user's rewrite, an undo)
+  re-reads it at once.
 
 A memory learned in a conversation records where it came from: the session id
 and, when one exists, the id of the user message that opened the turn. It
