@@ -57,7 +57,6 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private searchIndexState: "current" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
-  private searchIndexCheckPending = false;
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
     super(options);
@@ -359,11 +358,10 @@ export class WindowsSessionRepository extends SessionRepository {
         this.rebuildSessionSearchRows();
       }
       if (policy === "enabled-with-recovery" && !this.searchIndexChecked) {
-        if (statPathIfPresent(this.searchIndex.getDbPath()) === null) this.rebuildSessionSearchRows();
-        else if (!this.verifyAdmittedIndex("recovery")) return false;
+        if (statPathIfPresent(this.searchIndex.getDbPath()) === null || !this.hasUsableIndex("recovery")) {
+          this.rebuildSessionSearchRows();
+        }
         this.searchIndexChecked = true;
-      } else if (this.searchIndexCheckPending) {
-        return this.verifyAdmittedIndex("boot");
       }
       return true;
     } catch (error) {
@@ -372,15 +370,11 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private verifyAdmittedIndex(check: "boot" | "recovery"): boolean {
-    const usable = this.withOpenIndex(index => {
+  private hasUsableIndex(check: "boot" | "recovery"): boolean {
+    return this.withOpenIndex(index => {
       const rows = index.rowCount({ onCorruption: "discard" });
       return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0);
-    });
-    this.searchIndexCheckPending = usable === undefined && this.searchIndex.lastOpenBusy;
-    if (this.searchIndexCheckPending) return false;
-    if (!usable) this.rebuildSessionSearchRows();
-    return true;
+    }) ?? false;
   }
 
   private rebuildSessionSearchRows(): void {
@@ -396,7 +390,6 @@ export class WindowsSessionRepository extends SessionRepository {
       this.pendingSearchWrites.clear();
       this.searchIndexState = "current";
       this.searchIndexChecked = true;
-      this.searchIndexCheckPending = false;
     } finally {
       this.searchIndex.close();
     }
@@ -419,7 +412,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   override verifyOrRebuildSearchIndex(): Promise<void> {
     return this.answerFromSearchIndex((admit) => {
-      if (this.canUseSearchIndex("read", admit)) this.verifyAdmittedIndex("boot");
+      if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
     });
   }
 
