@@ -1,6 +1,6 @@
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,16 +114,36 @@ it.runIf(process.platform === "win32")("loads a sealed sibling library inside a 
     });
     const late = join(dependency.pin.root, "bin", "late.dll");
     const moved = `${late}.moved`;
-    for (const dll of [join(dependency.pin.root, "bin", "probe.dll"), late]) {
-      expect(() => appendFileSync(dll, "unexpected")).toThrow();
-      expect(() => unlinkSync(dll)).toThrow();
+    const libraries = [join(dependency.pin.root, "bin", "probe.dll"), late];
+    const ffi = createRequire(import.meta.url)("koffi") as typeof import("koffi");
+    const kernel = ffi.load("kernel32.dll");
+    const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+    const lastError = kernel.func("uint32_t __stdcall GetLastError()");
+    const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+    const checkAccess = (expected: number) => {
+      for (const dll of libraries) {
+        for (const access of [0x0004, 0x10000]) { // FILE_APPEND_DATA, DELETE
+          const handle = open(dll, access, 7, null, 3, 0, null); // Share all, open existing without changing bytes.
+          const error = handle === -1 || handle === -1n ? lastError() : 0;
+          if (handle !== -1 && handle !== -1n) close(handle);
+          expect(error, `${dll} access ${access}`).toBe(expected);
+        }
+      }
+    };
+    try {
+      // The seal's read-only bit alone would block append access with ERROR_ACCESS_DENIED.
+      for (const dll of libraries) chmodSync(dll, 0o644);
+      checkAccess(32); // ERROR_SHARING_VIOLATION
+      expect(() => renameSync(late, moved)).toThrow();
+      worker.stop();
+      await waitForPluginWorkersStopped(PLUGIN_ID);
+      worker = undefined;
+      checkAccess(0);
+      renameSync(late, moved);
+      renameSync(moved, late);
+    } finally {
+      for (const dll of libraries) chmodSync(dll, 0o444);
     }
-    expect(() => renameSync(late, moved)).toThrow();
-    worker.stop();
-    await waitForPluginWorkersStopped(PLUGIN_ID);
-    worker = undefined;
-    renameSync(late, moved);
-    renameSync(moved, late);
   } finally {
     try {
       worker?.stop();
