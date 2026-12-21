@@ -202,7 +202,7 @@ export interface RunTurnOptions {
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */
-  userKeyboardIntent?: import("../../shared/chat-origin.js").VerifiedUserKeyboardIntent;
+  userKeyboardIntent?: import("../../shared/keyboard-intent.js").VerifiedUserKeyboardIntent;
   requestAnchorRawIntent?: string;
   rolePrompt?: ActiveRolePrompt;
   // Host-resolved plugin of the user-selected plugin prompt; honored only for plugin-prompt-emitted turns.
@@ -405,6 +405,8 @@ export interface ToolScope {
   includeMcp: boolean;
   // Eager mode exposes all eligible schemas; deferral loads active names and catalogs the remainder.
   deferral: boolean;
+  // Builtins whose window surface was absent at turn start; independent of `deferral`, fixed for the turn.
+  deferredBuiltinNames?: ReadonlySet<string>;
   // Plugins scoped by a user-selected plugin prompt for this turn only; excluded from carried scope.
   turnOnlyPluginIds?: Set<string>;
 }

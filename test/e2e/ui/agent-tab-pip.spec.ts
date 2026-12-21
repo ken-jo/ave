@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
+import sharp from "sharp";
 import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
 import { browserCall, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
@@ -123,6 +124,7 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
         expect(badge.x).toBeGreaterThanOrEqual(picture.x); expect(badge.y).toBeGreaterThanOrEqual(picture.y);
         expect(badge.x + badge.width).toBeLessThanOrEqual(picture.x + picture.width);
         expect(badge.y + badge.height).toBeLessThanOrEqual(picture.y + picture.height);
+        if (height === 800) await expectPaintedPreview(image);
       }
       else await expect(cards.getByTestId("browser-observation-preview")).toHaveCount(0);
       const assertControlsClear = async () => {
@@ -368,3 +370,33 @@ test("keeps the overflow chip above a native browser guest and opens its first h
     server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+async function expectPaintedPreview(image: Locator) {
+  // Let the opaque page reach the bottom corners. Give the inset edge and
+  // backdrop distinct colors without changing the clip or stacking order.
+  const style = await image.page().addStyleTag({ content: `
+    [data-testid="agent-browser-pip-picture"] + div { display: none; }
+    [data-testid="agent-browser-pip-layer"] { background: black; }
+    [data-testid="agent-browser-pip-card"] { background: black; --elevation-floating: inset 0 0 0 1px magenta; }
+  ` });
+  try {
+    const png = await image.screenshot({ scale: "css" });
+    const { data, info: { width, height } } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const pixel = (x: number, y: number) => {
+      const offset = (y * width + x) * 4;
+      return data.subarray(offset, offset + 3);
+    };
+    const middle = Math.floor(height / 2);
+    expect(Math.min(...pixel(6, middle))).toBeGreaterThan(200);
+    // A fractional device scale can split the hairline across two columns.
+    expect([0, 1].some((x) => {
+      const [r, g, b] = pixel(x, middle);
+      return Math.min(r, b) - g > 80;
+    })).toBe(true);
+    for (const x of [1, width - 2]) {
+      expect(Math.max(...pixel(x, height - 2))).toBeLessThan(80);
+    }
+  } finally {
+    await style.evaluate((element) => { element.parentNode?.removeChild(element); });
+  }
+}
