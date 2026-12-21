@@ -121,6 +121,11 @@ function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSession
     input.routineId ?? "", input.projectRoot ?? "", input.title ?? "");
 }
 
+function deleteSessionRows(db: BetterSqlite3.Database, sessionId: string): void {
+  db.prepare("DELETE FROM session_search_times WHERE sessionId = ?").run(sessionId);
+  db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+}
+
 // Keep each database instance bound to its owning manager's namespace.
 export class SessionSearchIndex {
   private readonly dbPath: string;
@@ -157,6 +162,10 @@ export class SessionSearchIndex {
           projectRoot UNINDEXED,
           title UNINDEXED,
           tokenize='trigram'
+        );
+        CREATE TABLE IF NOT EXISTS session_search_times (
+          sessionId TEXT PRIMARY KEY,
+          modifiedAt TEXT NOT NULL
         );`,
       );
       this.db = db;
@@ -275,7 +284,10 @@ export class SessionSearchIndex {
         }
       }
       const sql = `
-        SELECT sessionId, title, timestamp, sessionKind,
+        SELECT sessionId, title, COALESCE(
+                 (SELECT modifiedAt FROM session_search_times WHERE sessionId = sessions_fts.sessionId),
+                 timestamp
+               ) AS timestamp, sessionKind,
                ${matchedMessageExpr} as matchedMessage
         FROM sessions_fts
         WHERE ${clauses.join(" AND ")}
@@ -340,7 +352,7 @@ export class SessionSearchIndex {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
     db.transaction(() => {
-      db.exec("DELETE FROM sessions_fts");
+      db.exec("DELETE FROM sessions_fts; DELETE FROM session_search_times");
       const insert = db.prepare(INSERT_SESSION_ROW);
       let expectedRows = 0;
       for (const input of inputs) {
@@ -359,9 +371,26 @@ export class SessionSearchIndex {
     if (!db) return false;
     try {
       db.transaction(() => {
-        db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
+        // Replacing a row moves it to the end of both result scans, before LIMIT. Only the last
+        // row can stay in place. Even an UNINDEXED column update would retokenize the content.
+        const unchanged = db.prepare(`
+          SELECT 1 FROM sessions_fts
+          WHERE rowid = (SELECT rowid FROM sessions_fts ORDER BY rowid DESC LIMIT 1)
+            AND sessionId = ? AND sessionKind = ? AND routineId = ? AND projectRoot = ? AND title = ?
+            AND content = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM sessions_fts AS older
+              WHERE older.rowid < sessions_fts.rowid AND older.sessionId = sessions_fts.sessionId
+            )
+        `).get(input.sessionId, input.sessionKind, input.routineId ?? "", input.projectRoot ?? "", input.title ?? "", input.content);
+        if (unchanged) {
+          db.prepare("INSERT OR REPLACE INTO session_search_times (sessionId, modifiedAt) VALUES (?, ?)")
+            .run(input.sessionId, input.timestamp);
+          return;
+        }
+        deleteSessionRows(db, input.sessionId);
         insertSessionRow(db.prepare(INSERT_SESSION_ROW), input);
-      })();
+      }).immediate();
       return true;
     } catch (err) {
       log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
@@ -370,9 +399,10 @@ export class SessionSearchIndex {
   }
 
   deleteSessionAdmitted(sessionId: string): boolean {
-    if (!this.db) return false;
+    const db = this.db;
+    if (!db) return false;
     try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
+      db.transaction(() => deleteSessionRows(db, sessionId))();
       return true;
     } catch (err) {
       log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);

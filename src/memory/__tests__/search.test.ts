@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, statSync, utimesSync } from "node:fs";
+import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
@@ -392,11 +393,71 @@ describe("MemoryManager.searchSessions — FTS5 escape + injection safety", () =
 });
 
 describe("MemoryManager.searchSessions — timestamp sourcing", () => {
+  it("keeps the text index intact on summary saves and refreshes both search paths across reopen", async () => {
+    const id = "60000000-0000-4000-8000-000000000002";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const rows = [{ role: "user", content: "needle question" }, { role: "assistant", content: "needle answer" }];
+    await mm.sessions.saveSession(id, rows);
+    const past = new Date("2020-01-02T03:04:05.000Z");
+    utimesSync(path, past, past);
+    await mm.sessions.saveSession(id, rows);
+    const before = mm.sessions.searchSessions("needle");
+    expect(before[0].timestamp).toBe(past.toISOString());
+    const db = new Database(join(dir, "search", "index.db"), { readonly: true });
+    try {
+      const segments = db.prepare("SELECT id, block FROM sessions_fts_data ORDER BY id");
+      const original = segments.all();
+      await mm.sessions.saveSession(id, [rows[0], { ...rows[1], meta: { turnSummary: { tokensOut: 42 } } }]);
+      mm.sessions.closeSearchIndex();
+      const timestamp = new Date(statSync(path).mtimeMs).toISOString();
+      expect(timestamp).not.toBe(past.toISOString());
+      expect(mm.sessions.searchSessions("needle")).toEqual([{ ...before[0], timestamp }]);
+      expect(mm.sessions.searchSessions("ne")[0].timestamp).toBe(timestamp);
+      expect(segments.all()).toEqual(original);
+    } finally {
+      db.close();
+    }
+    await mm.sessions.saveSession(id, [{ role: "user", content: "replacement" }]);
+    expect(mm.sessions.searchSessions("needle")).toEqual([]);
+    expect(mm.sessions.searchSessions("replacement")[0].timestamp).toBe(new Date(statSync(path).mtimeMs).toISOString());
+  });
+
+  it("preserves replacement semantics when repairing duplicate rows and rebuilding timestamps", () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    try {
+      const row = { sessionId: "same", content: "needle", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+      index.writeRebuiltSessions(() => [row, row]);
+      const later = { ...row, timestamp: "2026-02-01T00:00:00.000Z" };
+      index.upsertSession(later);
+      expect(index.query("needle").map(hit => hit.timestamp)).toEqual([later.timestamp]);
+      index.upsertSession(row);
+      index.writeRebuiltSessions(() => [later]);
+      expect(index.query("needle")[0].timestamp).toBe(later.timestamp);
+    } finally {
+      index.close();
+    }
+  });
+
+  it("moves an older unchanged session to the same position as a full reinsertion before limiting hits", () => {
+    const index = new SessionSearchIndex(dir);
+    expect(index.open()).toBe(true);
+    try {
+      const row = { content: "needle", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+      for (const sessionId of ["first", "second", "first", "first"]) index.upsertSession({ ...row, sessionId });
+      for (const query of ["ne", "needle"]) {
+        expect(index.query(query).map(hit => hit.sessionId)).toEqual(["second", "first"]);
+        expect(index.query(query, { limit: 1 }).map(hit => hit.sessionId)).toEqual(["second"]);
+      }
+    } finally {
+      index.close();
+    }
+  });
+
   it("uses the session JSONL mtime, not the index-write time", async () => {
     const id = "60000000-0000-4000-8000-000000000001";
     await mm.sessions.saveSession(id, [{ role: "user", content: "timestamp keyword body" }]);
     const past = new Date("2020-01-02T03:04:05.000Z");
-    const { utimesSync } = await import("node:fs");
     utimesSync(join(dir, "sessions", `${id}.jsonl`), past, past);
     // Remove index rows to force boot rebuild; a healthy populated index does not rescan file mtimes.
     mm.sessions.closeSearchIndex();
