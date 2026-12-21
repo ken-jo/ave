@@ -129,6 +129,7 @@ function* holdExecutable(api, executable) {
     const image = handles.at(-1);
     return {
       path, bytes: yield* readImage(api, image), close,
+      matchesSource: () => handles.length > 0 && runSync(volumePath(api, executable)) === path,
       identity() {
         const id = Buffer.alloc(24);
         // FileIdInfo includes the volume serial and the entire file ID.
@@ -145,7 +146,10 @@ function* holdExecutable(api, executable) {
 /** Hold the resolved image and directory entries across the synchronous process creation call. */
 export function lockWindowsExecutable(executable) {
   if (process.platform !== "win32") throw new Error("Executable locking requires Windows");
-  const operations = holdExecutable(windowsFiles(), executable);
+  return runSync(holdExecutable(windowsFiles(), executable));
+}
+
+function runSync(operations) {
   let step = operations.next();
   while (!step.done) {
     const [call, ...args] = step.value;

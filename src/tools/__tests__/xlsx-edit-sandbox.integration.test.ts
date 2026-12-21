@@ -29,7 +29,7 @@ import { isWindowsPathAtOrUnder } from "../../permissions/mxc-windows.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { hostScriptRuntimePaths } from "../../main/host-script-runtime.js";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import { _releaseWindowsHelperPinsForTest, windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { WINDOWS_WORKBOOK_IDENTITY_ENV, XLSX_EDIT_LIMITS } from "../../shared/xlsx-edit.js";
@@ -476,7 +476,10 @@ describe("native governed XLSX command", () => {
       vi.unstubAllEnvs();
       if (linuxRuntime !== undefined) rmSync(linuxRuntime, { recursive: true, force: true });
       for (const supervisor of supervisors) supervisor.dispose();
-      if (windowsBuild) rmSync(windowsBuild, { recursive: true, force: true });
+      if (windowsBuild) {
+        _releaseWindowsHelperPinsForTest();
+        rmSync(windowsBuild, { recursive: true, force: true });
+      }
       rmSync(directory, { recursive: true, force: true });
     }
   }, (TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs) * 3);

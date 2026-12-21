@@ -81,7 +81,7 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?:
       return `${dev}:${ino}:${ctimeNs}`;
     });
   }
-  return withPinnedWindowsHelper(windowsPathKindHelperIn(resourcePath), __AVE_WINDOWS_PATH_KIND_SHA256__, launch);
+  return withPinnedWindowsHelper(windowsPathKindHelperIn(resourcePath), __AVE_WINDOWS_PATH_KIND_SHA256__, launch, true);
 }
 
 /**
@@ -120,18 +120,45 @@ export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T
   return withPinnedWindowsHelper(binary, __AVE_WINDOWS_OWNER_CLAIM_SHA256__, launch);
 }
 
-function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T): T {
+type HelperPin = Omit<ReturnType<typeof lockWindowsExecutable>, "bytes"> & { binary: string; digest: string | null };
+let pathKindPin: HelperPin | undefined;
+
+export function _releaseWindowsHelperPinsForTest(): void {
+  pathKindPin?.close();
+  pathKindPin = undefined;
+  systemDirectory = undefined;
+}
+
+function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T, retain = false): T {
+  // Keep the verified image and all its directory locks together. Resolve the original
+  // name again in case a drive mapping or a link above the resolved path changed.
+  const pin = pathKindPin;
+  if (retain && pin?.binary === binary && pin.digest === digest) {
+    let current: boolean;
+    try {
+      current = pin.matchesSource();
+    } catch (error) {
+      throw helperOpenFailure(error);
+    }
+    if (current) return launch(pin.path, pin.identity);
+  }
   let executable: ReturnType<typeof lockWindowsExecutable>;
   try {
     executable = lockWindowsExecutable(binary);
   } catch (error) {
     throw helperOpenFailure(error);
   }
+  let retained = false;
   try {
     assertBuiltHelper(executable.bytes, digest);
-    return launch(executable.path, () => executable.identity());
+    if (retain && !pathKindPin) {
+      const { path, matchesSource, close, identity } = executable;
+      pathKindPin = { binary, digest, path, matchesSource, close, identity };
+      retained = true;
+    }
+    return launch(executable.path, executable.identity);
   } finally {
-    executable.close();
+    if (!retained) executable.close();
   }
 }
 

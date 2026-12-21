@@ -8,6 +8,7 @@ import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-ima
 import { heldFileOperations } from "../browser/browser-download-files.js";
 import { configureHostResources } from "../host-resources.js";
 import {
+  _releaseWindowsHelperPinsForTest,
   queryWindowsSystemDirectory,
   queryWindowsSystemDirectorySync,
   windowsPathKindHelperIn,
@@ -38,6 +39,7 @@ it.runIf(process.platform === "win32")("retries a failed system directory probe 
     expect(spawnSync).toHaveBeenCalledTimes(2);
   } finally {
     vi.mocked(spawnSync).mockReset();
+    _releaseWindowsHelperPinsForTest();
     vi.unstubAllGlobals();
   }
 });
@@ -130,9 +132,11 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
     }
     expect(readFileSync(candidate)).toEqual(bytes);
     expect(existsSync(retired)).toBe(false);
+    _releaseWindowsHelperPinsForTest();
     renameSync(target, retired);
   } finally {
     vi.mocked(spawnSync).mockReset();
+    _releaseWindowsHelperPinsForTest();
     vi.mocked(execFile).mockReset();
     vi.unstubAllGlobals();
     configureHostResources({ resourcePath, isPackaged: true });
@@ -141,7 +145,7 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
 });
 
 it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath)))(
-  "every launch verifies the helper image hash against the pin",
+  "reuses a locked image and verifies bytes anew after releasing the pin",
   () => {
     const root = mkdtempSync(join(tmpdir(), "ave-helper-image-hash-"));
     const resources = join(root, "resources");
@@ -155,18 +159,20 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
       mkdirSync(dirname(candidate), { recursive: true });
       copyFileSync(windowsPathKindHelperIn(resourcePath), candidate);
       vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(bytes));
-      // The boundary: each launch hashes the image it holds. A cache keyed on file identity or times would weaken it.
       digests.count = 0;
       hold();
       hold();
-      expect(digests.count).toBe(2);
+      expect(digests.count).toBe(1);
+      expect(() => writeFileSync(candidate, altered)).toThrow();
+      _releaseWindowsHelperPinsForTest();
       // Same file ID and size, rewritten in place with the times put back: only the hash can tell.
       const { atime, mtime } = statSync(candidate);
       writeFileSync(candidate, altered);
       utimesSync(candidate, atime, mtime);
       expect(hold).toThrow(/does not match this build of Ave/u);
-      expect(digests.count).toBe(3);
+      expect(digests.count).toBe(2);
     } finally {
+      _releaseWindowsHelperPinsForTest();
       vi.unstubAllGlobals();
       configureHostResources({ resourcePath, isPackaged: true });
       rmSync(root, { recursive: true, force: true });
