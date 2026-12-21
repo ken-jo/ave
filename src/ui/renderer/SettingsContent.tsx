@@ -312,10 +312,10 @@ export function SettingsContent({
   // Retain narrow navigation depth across resize; a category selected while wide should remain the detail page when
   // narrowed.
   const [mobileDepth, setMobileDepth] = useState<"list" | "detail">("list");
-  // A deep link names a section, so it lands on that page rather than the category list.
+  // A deep link names a section or a plugin, so it lands on that page rather than the category list.
   useEffect(() => {
-    if (sectionTarget !== null) setMobileDepth("detail");
-  }, [sectionTarget]);
+    if (sectionTarget !== null || pluginTarget) setMobileDepth("detail");
+  }, [sectionTarget, pluginTarget]);
   const mobileBackRef = useRef<HTMLButtonElement>(null);
 
   // Focus hand-off across the narrow depth transition so keyboard focus never
