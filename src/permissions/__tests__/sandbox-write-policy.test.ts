@@ -1175,27 +1175,29 @@ describe("mandatory sandbox control-file writes", () => {
     expect(() => buildMandatorySandboxWritePolicy([root])).toThrow("valid UTF-8");
   });
 
-  it("matches the synchronous policy for deep pointers and refusals after yielding", async () => {
+  it("keeps macOS grants and protects pointer targets at and beyond the Linux depth limit after yielding", async () => {
     const project = join(root, "project");
-    const nested = join(project, "node_modules", "a", "build", "b", "c", "d");
-    const store = join(root, "outside-store");
-    mkdirSync(nested, { recursive: true });
-    mkdirSync(store);
+    const boundary = join(project, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `level-${i}`));
+    const below = join(boundary, "below");
+    const stores = [join(root, "boundary-store"), join(root, "deeper-store")];
+    mkdirSync(below, { recursive: true });
+    for (const store of stores) mkdirSync(store);
     for (let i = 0; i < 300; i++) writeFileSync(join(project, String(i)), "");
-    const marker = join(nested, ".git");
-    writeFileSync(marker, `gitdir: ${store}\n`);
-    const roots = [project, store];
+    writeFileSync(join(boundary, ".git"), `gitdir: ${stores[0]}\n`);
+    const marker = join(below, ".git");
+    writeFileSync(marker, `gitdir: ${stores[1]}\n`);
+    const roots = [project, ...stores];
     await withPlatform("darwin", async () => {
-      const args = [roots, undefined, [], [], "seatbelt"] as const;
-      const expected = buildMandatorySandboxWritePolicy(...args);
-      expect(expected.allowWrite).toEqual(roots);
-      expect(nativeDenyRows(expected.denyWrite)).toContain(join(store, "hooks"));
-      expect(await buildMandatorySandboxWritePolicyAsync(...args)).toStrictEqual(expected);
+      const policy = await buildSeatbeltSandboxWritePolicy(roots);
+      expect(policy.allowWrite).toEqual(roots);
+      expect(policy.narrowedWriteRoots).toEqual([]);
+      const protectedPaths = policy.literalRows.map(row => row.path);
+      for (const store of stores) {
+        expect(protectedPaths).toContain(join(store, "hooks").replaceAll(sep, "/"));
+      }
       unlinkSync(marker);
-      symlinkSync(store, marker, "dir");
-      const refusal = vi.fn(() => buildMandatorySandboxWritePolicy(...args));
-      expect(refusal).toThrow("markers are unsupported");
-      await expect(buildMandatorySandboxWritePolicyAsync(...args)).rejects.toEqual(refusal.mock.results[0]?.value);
+      symlinkSync(stores[1]!, marker, "dir");
+      await expect(buildSeatbeltSandboxWritePolicy(roots)).rejects.toThrow("Linked sandbox Git markers are unsupported");
     });
   });
 
