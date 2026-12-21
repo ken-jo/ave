@@ -1108,8 +1108,8 @@ Important rules:
   through recap generation and checkpoint preparation. Session changes reject
   pending results. Cancellation after a boundary commits preserves that result
   and suppresses completion notifications.
-- System subagents perform internal summarization, permission review and decision
-  work as provider instances. They have no user-facing session, session-history
+- System subagents perform internal summarization, permission review, memory
+  management and decision work as provider instances. They have no user-facing session, session-history
   entry, subagent panel row or transcript agent card. Compaction commits its result
   through the originating conversation's existing transcript boundary.
 - A round that stops at `end_turn` with reasoning but no visible text and no
@@ -1804,7 +1804,7 @@ not global and do not feed the global long-term overview. Global memories apply
 in every project. Saving from the UI always names the target scope.
 
 Each managed memory has an append-only change history (created, updated,
-activated, discarded, deleted) that records who acted. Rows keep only a
+retired, deleted) that records who acted. Rows keep only a
 masked, bounded title and excerpt of the changed text. Deleting a memory
 removes that text from its history rows and keeps what happened, who did it,
 when, and a digest. If the text cannot be removed, the delete fails. The
@@ -1812,6 +1812,147 @@ history file is size-capped, and a read reports where rotation cut it. A
 failed history write never fails the memory change, and later reads of that
 memory report its history as incomplete. A crash between the memory write and
 its history row leaves no row and no mark.
+
+Memory note provenance (owner decision 2026-12-21). Each note in the user's
+`memories/` store (every `memories/*.md`, dot names and any letter case
+included, except the `MEMORY.md` index; the store and the manifest share this
+one name rule, so a file the store reads is never ungated; retired copies in
+`memories/retired/*.md` follow the same rule) has an entry
+in the home content trust manifest: the SHA-256 of the bytes Ave last wrote,
+recorded through the manifest's write intent like any covered input and dropped
+when Ave deletes the note, before the file goes, so a delete that cannot record
+the drop fails with the note still in place. A note enters a turn's prompt, the long-term
+overview sources, `memory_search`, `memory_read`, the memory map and
+id-based updates only when the bytes read match that entry; the check hashes the
+bytes already read for parsing and opens nothing more (about 3 µs per note,
+measured by `scripts/perf/bench-memory-provenance.ts`). A note without a
+matching entry (dropped into the folder, edited outside Ave, written by an
+older build, or in a home whose manifest is refused) is held out: it is kept,
+listed by masked title in the memory panel, and grants nothing. A same-title
+save then creates a new note instead of inheriting the held-out note's
+metadata. Note entries are not review inputs: they never make home trust
+pending, never force confinement and never appear in the home review. The
+first attended turn of a boot whose home review is settled (not pending)
+re-admits, once, each held-out managed
+note whose newest change-history row is not a deletion, has no failed or
+unreadable row, and names the same body digest, masked title and scope; the
+manifest then records `memoryNotesReadmitted` and the history is never an
+admission source again. A history read that fails leaves the window open for
+the next attended turn. A fresh home and damaged manifest bytes start with the
+window closed. An absent manifest on a home with content (a home from before the
+manifest, or one whose manifest was deleted) starts with it open, but that home
+review is pending, so re-admission waits until the user has settled it. Id-less legacy notes, generated overviews and
+notes whose rows predate the change history (added 2026-11-04) or were rotated
+out of it have no such row and stay held out; there is no approve path for them. Known limit: `history.jsonl` is not itself a trust
+input, so before re-admission runs a writer who can add a note can also add a
+matching row; deleting the manifest to reopen the window first makes the home
+review pending. Side-chat and sub-agent stores live in
+their own namespaces and are not under the manifest, as their indexes are not.
+
+Memory writes after external content (owner decision 2026-12-21). A turn that
+called an MCP or plugin tool, a builtin that reaches a model-chosen URL (web
+search, web fetch, the browser tools), a builtin surfacing MCP server data, or
+a builtin that declares an external-content result (`terminal_run`,
+`terminal_read`, `skill_read`, `skill_load`, `agent_spawn`, `agent_send`,
+`agent_status`) carries the memory
+taint `external-tool-result` for the rest of the turn, as Codex
+`memories.disable_on_external_context` does. A tool the registry does not know
+counts as external. `read_tool_result_chunk` re-reads an earlier result and is
+as external as the tool that produced it; a result whose producer the session
+history does not name counts as external. `memory_write` and `memory_delete` refuse with that reason
+and tell the model the user can ask in a fresh turn, and automatic capture is
+skipped. `/remember` runs as a command turn that calls no tools, so it never
+carries this taint. The taint narrows memory only: the turn's permission trust
+origin and skill-memory evidence do not change. The taint is per turn, as the
+owner decision states, so external content an earlier turn left in the
+conversation does not block a later turn; a turn that resumes an interrupted
+turn continues it and inherits the taint when the interrupted part called such
+a tool. Any call taints, refused and failed ones included. The taint applies from the
+next model round: a `memory_write` issued in the same round as a `web_fetch`
+still saves, because the model chose it before reading that output; every
+later round of the turn is refused. Local builtins
+(`read_file`, `grep_files`, the sandboxed shell, including a `curl` it runs)
+do not; their output keeps the existing project-file rules.
+
+Memory upkeep is automatic (owner decision 2026-12-21): the system, not the
+user, deduplicates, merges and forgets. The judgement is delegated to the
+memory manager model, a system subagent chosen in Settings (LLM, "Memory
+management model", `llm.memoryManagerModelSelection`). It is stored and resolved
+like the compaction model, through the shared system subagent resolver: null
+follows the chat model and route; a saved destination is used only as itself,
+and when it is unavailable the call fails rather than falling back to chat. The
+capture, consolidation, write-decision, retirement and harvest reviewer tasks
+run on it; preference refresh, recap and skill lessons stay on chat.
+
+- Write decision. Every new memory (`memory_write` without an id, automatic
+  capture, `/remember`, the pre-compaction harvest) is decided after the caller's
+  existing checks (taint, approval, DLP, size and marker rules). The host sends
+  the candidate and at most five related memories from the candidate's exact
+  scope (a project candidate never sees global or another project's memories;
+  derived overviews are never offered), scrubbed, as JSON data. The model answers
+  ADD, UPDATE one id, MERGE ids (the first survives), DELETE ids (add the
+  candidate, retire those), or NOOP naming the id that already holds it, with a
+  reason and an optional `expiresAt` at least one day ahead. The host refuses
+  any id outside the set it sent, repeated ids, edits to pinned memories, unsafe
+  text and bad expiries. Each related memory is shown at most 600 characters
+  with secrets masked; one shown cut short or masked is marked partial, and
+  UPDATE or MERGE naming it is refused, because a rewrite replaces the whole
+  note. The rewrite then applies under the store lock only if the note still
+  holds exactly the text the model saw and is not pinned, so a note edited or
+  pinned while the model answered is left alone; a note the user wrote keeps
+  source `user` when a capture or tool save is folded into it. No related memory
+  means ADD without a model call; no model, a request failure, an invalid answer
+  or a refused rewrite all add the candidate as a new memory with a logged
+  reason, so a memory is never dropped. When the selected model cannot be
+  resolved, the save notice says so. The write decision does not queue behind
+  idle consolidation: it runs beside the reviewer's serial queue. An update by
+  id is the caller's own decision and goes to the store directly. Related memories come
+  from a lexical lookup behind `MemoryRelatedLookup`, which a retrieval index can
+  replace.
+- Retirement. MERGE, DELETE, the lifecycle pass and expiry retire softly: the
+  file moves byte for byte to `memories/retired/` beside a JSON record (id,
+  title, scope, time, reason, `memory-manager` or `expired`, superseding id).
+  The move goes through note provenance: the copy's digest is recorded under
+  `memories/retired/<name>.md` in the home manifest and the active note's entry
+  is dropped before its file goes. A retired memory leaves selection, search
+  and the index; its history gains a `retired` row and keeps its text, and the
+  one-shot re-admission treats that row like a deletion. Retirement stays
+  automatic but is visible and reversible: the save notice names what a save
+  retired and its undo restores them; the memory panel lists retired memories
+  of its scope (masked title, reason) with a restore action. A restore puts the
+  copy back under its original name with its id, admits it through
+  provenance, records a `restored` row, and is refused when the copy's bytes no
+  longer match its recorded digest or its title is in use again. Pinned memories
+  are never retired or given an expiry.
+- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+  once every six hours per scope (global and the current project; the last run
+  per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
+  cadence), expired
+  memories are retired without a model, then the newest thirty memories of the
+  scope go to the model with how many recent conversations each went unused
+  (from `usage.jsonl`, within the window the capped log still covers). It names
+  memories to retire (stale, contradicted, superseded) and time-bound ones to
+  expire, at most ten in total across both lists, each expiry at least one day
+  ahead. One invalid item refuses the whole answer, and a failed request
+  retires nothing.
+- Capture. A short reply (at most 24 characters and four words) is reviewed
+  together with the question that ends the assistant answer just before the
+  turn's row; the memory must be what the user affirmed, with evidence quoted
+  from either. The pair is reviewed only when automatic capture admitted the
+  question's own turn (keyboard input, complete, no taint of any kind), and a
+  question from a turn that called an external-content tool is never offered,
+  so a per-turn taint is not carried into the next turn. Before compaction rewrites history, the user rows it drops are
+  queued for one harvest. Rows carry no input origin, so the harvest reads only
+  turns automatic capture itself admitted (keyboard, complete, untainted,
+  DLP-clean), held in process memory, newest first up to 6,000 characters; it
+  never reads tool, file, web or host-injected text, and it runs in the capture
+  queue so it cannot fail or delay compaction. Each harvested memory passes the
+  same checks as a captured message and then the write decision.
+- Cache. The long-term overview in the system prompt is frozen per conversation:
+  a memory saved mid-session no longer drops it (the overview's source
+  fingerprint changes, which used to remove it and change the cached prompt
+  once). Removing memory text (delete, retire, a user's rewrite, an undo)
+  re-reads it at once.
 
 A memory learned in a conversation records where it came from: the session id
 and, when one exists, the id of the user message that opened the turn. It
@@ -2480,9 +2621,20 @@ those of the single action; no registry name resolves an action, so a model call
 naming one is an unknown tool. A sub-agent tool scope that names action names
 limits browser_execute's calls to those actions and refuses any other; a scope
 that names browser_execute alone reaches every action. A refused call or a page
-dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
+dialog stops the whole script. Every call that has not started its first page action is
+stopped, including one still waiting on a card or on a site card inside its handler, and that card is withdrawn; a
+call whose page action has started finishes it. A refusal stops the other calls when the host fixes it, before the
+refused call's own bookkeeping, post hooks and audit run, so a call approved in between does not act. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result, transcript and log disclose it.
+Each child runs one script. On macOS and Linux, a conversation's next script may start
+in a child launched while the previous script ran, with the same launch, flags and
+confinement. Before that child gets the script, the confinement decision is checked when
+the run takes it and again once its launch has finished; if either differs from the
+decision it was launched under, it is released and the run launches its own child. It is
+also released on any sandbox status change, when the session ends, at app quit or after
+30 idle seconds. A run that is stopping, or whose session has ended, starts no such child.
+Windows launches a child per script.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and
@@ -3783,6 +3935,8 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 **Windows container runtime root.** Sandbox start-up establishes the private root at `<local application data>\<app id>\mxc-runtime` before the first wrap. If start-up cannot prove the root is private, every container start is refused until the next sandbox start-up. The Windows shell policy's sole read and write exception inside the root is the invocation's own live `HOME`, a direct child of `<root>\homes`. It refuses a working directory inside the root. A container holder gets only its own `<root>\staging\<opaque-id>` staging tree. The former Ave-home child `mxc-staging` has no read re-allow and is denied like any unlisted child. The [runtime root contract](../design/windows-extension-policy-contract.md#runtime-root) specifies how Windows proves the root's ownership, privacy and identity.
 
 **Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed Python exception for the inner worker image.
+
+**Windows development holder.** A development build started by the development launcher runs its holders from a copy staged under `AVE_HOME\runtime\mxc-dev-holder` (`src/permissions/mxc-dev-holder.ts`). The build writes `dist/src/main/mxc-dev-holder-pins.json` with the SHA-256 of each staged file. Boot checks the ACL of the checkout's watched and staged roots, stages the files (the supervisor and container child code under `resources\app.asar.unpacked\app-<digest>` with a pinned `package.json`, and the packages they load by name under `resources\app.asar.unpacked\node_modules`), verifies each through a held handle that denies writes and deletes, removes unpinned entries (an earlier `app-*` supervisor folder still in use is left in place; nothing loads from it), and keeps the handles until exit. The runtime folder is held with write sharing so other runtimes can still install into it by rename. `mxcHolderExecutable()` then names the staged Electron image for the supervisor and for holder workloads that would run Ave's own image, and `mxcHolderAppEntry()` names the staged entry for each container child of Ave's own code (plugin child runtime, memory map inference child, browser code sandbox), whose read roots then lie inside the staged copy. Boot also creates the `runtime\uv` folder a plugin's runtime read grant names. The supervisor holds images from that copy in the development hold mode, only when its own image resolves to that copy under the Ave home main passes it (`src/permissions/mxc-dev-staged-image.ts`, its only caller). A release build compiles the route out, and `scripts/electron-before-pack.cjs` refuses a payload that carries it. The same-user known limit is in the [permission decision tree](permission-decision-tree.md).
 
 **Root deny.** Windows containers declare the full Ave home read boundary
 at the roots of their filesystem policy. Linux masks the root with tmpfs and
@@ -5210,7 +5364,8 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   `work-board/workflow-runs.json`, the marketplace sources, states and snapshots,
   `packages/ledger.json`, `packages/recovery-identities.json` on Windows,
   and `packages/mcp-installs.json`, `AGENTS.md`,
-  `user-preferences.md`, `memories/MEMORY.md`, and each
+  `user-preferences.md`, `memories/MEMORY.md` (each other `memories/*.md` note
+  carries a provenance entry that is not a review input; see Memory), and each
   first-level entry of `skills/`, `agents/` and `commands/` (a file hashed as
   `sha256("ave-file-v1\n" + sha256(bytes))`, or a tree hashed as
   `sha256("ave-tree-v1\n" + sorted "<path>\0<sha256>\n")`, so the two kinds never

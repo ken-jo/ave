@@ -347,6 +347,18 @@ export function isTurnStartMessage(message: GenericMessage): message is Extract<
     && message.meta?.withinTurn !== true && message.meta?.reasoningNudge !== true;
 }
 
+/**
+ * Every tool_result row with this id, oldest first. Ids can repeat (OpenAI-compatible backends reuse `call_0`), so the chunk reader
+ * and the memory taint both read this one lookup: the reader serves the first row, and the taint weighs every row.
+ */
+export function toolResultRowsWithId(
+  messages: readonly GenericMessage[],
+  toolUseId: string,
+): Array<Extract<GenericMessage, { role: "tool_result" }>> {
+  return messages.filter((message): message is Extract<GenericMessage, { role: "tool_result" }> =>
+    message.role === "tool_result" && message.toolUseId === toolUseId);
+}
+
 /** A turn start the user typed: not a row the host injected (an agent message, guidance, reports, hook feedback, the
  * reasoning re-prompt). Every "last user turn" lookup reads this one rule. */
 export function isUserTurnMessage(message: GenericMessage): message is Extract<GenericMessage, { role: "user" }> {

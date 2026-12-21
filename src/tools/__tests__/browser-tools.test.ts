@@ -59,7 +59,7 @@ import { captureBrowserPage } from "../../main/browser/browser-capture.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
-import { fenceBrowserContent } from "../browser-tools-execute.js";
+import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
 import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
@@ -2965,6 +2965,34 @@ describe("browser tools", () => {
     }
   });
 
+  it("lists every browser.* method signature in the browser_execute description, so a script needs no browser_search round", async () => {
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const first = harness().modelTools;
+        const execute = first.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        for (const method of Object.keys(BROWSER_CODE_METHODS)) {
+          expect(execute, `${locale} ${method}`).toMatch(new RegExp(`(^|\\n)${method}\\(\\{ `, "u"));
+        }
+        // The call shape the measured model got wrong, the result shape scripts read, and one working flow.
+        expect(execute).toContain("tabNew({ url: string })");
+        expect(execute).toContain("header.tabId");
+        expect(execute).toContain("JSON.parse(r.body)");
+        expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
+        // Static text: the description is part of the cached prompt prefix.
+        const again = harness().modelTools.map(tool => tool.description);
+        expect(again).toEqual(first.map(tool => tool.description));
+        const search = first.find(tool => tool.name === BROWSER_TOOL.search)?.description ?? "";
+        expect(search).not.toMatch(/before writing a script/u);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+  });
+
   it("requires the exact option value from the snapshot in both select descriptions", async () => {
     const prev = getLocale();
     try {
@@ -3415,13 +3443,20 @@ describe("browser tools", () => {
       const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
       let clickDenied!: () => void;
       const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
-      // The write's card is answered allow only after the hook refused the click and that refusal reached the run.
+      let releaseHistory!: () => void;
+      const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
+      // The write's card is answered allow after the hook refused the click, while the refused click is still writing its
+      // Recently denied entry: the run must stop on the refusal as the host decides it, not when the refused call returns.
       const h = harness({ mode: "strict", onCard: async (card) => {
         if (card.toolName !== BROWSER_TOOL.type) return;
         typeCardShown();
         await denied;
         await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releaseHistory, 100);
       } });
+      const history = h.manager.getRecentlyDenied()!;
+      const append = history.append.bind(history);
+      history.append = async (...entry) => { await historyHeld; return append(...entry); };
       const opener = await h.agentTab("https://app.example/form");
       const user = h.userTab("https://bank.example/");
       h.hooks.registerPreHook("deny-click-after-card", async ({ toolName }) => {
@@ -3442,6 +3477,93 @@ describe("browser tools", () => {
       expect(h.gate.pendingCount).toBe(0);
       expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
       expect(elapsed).toBeLessThan(5_000);
+    });
+
+    // A navigation on page A and a write on page B, run concurrently.
+    function navigateAndTypeScript(a: string, b: string): { code: string } {
+      return { code: `
+        await Promise.all([
+          browser.navigate({ tabId: ${JSON.stringify(a)}, url: "https://elsewhere.example/" }),
+          browser.type({ tabId: ${JSON.stringify(b)}, ref: "e2", text: "never-runs" }),
+        ]);
+        return "finished";
+      ` };
+    }
+
+    it("stops a concurrent write waiting on its card when another call's site card is denied, before the denied call's post hooks finish", async () => {
+      let siteCardShown!: () => void;
+      const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
+      let releasePostHooks!: () => void;
+      const postHooksHeld = new Promise<void>((resolve) => { releasePostHooks = resolve; });
+      // The navigation's site card is denied; the write's card is answered allow after that, while the navigation's post
+      // hooks still run: the run must stop on the denial as the host fixes it, not once the denied call returns.
+      const h = harness({ mode: "strict", denySite: true, onCard: async (card) => {
+        if (card.browserSite) { siteCardShown(); return; }
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        await siteCard;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releasePostHooks, 100);
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPostHook("hold-navigation", async ({ toolName }) => {
+        if (toolName === BROWSER_TOOL.navigate) await postHooksHeld;
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, navigateAndTypeScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "navigate")).toBe(false);
+      const typeCard = h.cards.find((card) => card.toolName === BROWSER_TOOL.type);
+      expect(h.cards.filter((card) => card.browserSite)).toHaveLength(1);
+      expect(typeCard).toBeDefined();
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(typeCard?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("stops a concurrent navigation still waiting on its site card when a hook refuses another call, and withdraws the card", async () => {
+      let siteCardShown!: () => void;
+      const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
+      // No card is answered: the navigation has not touched the page while its site card waits, so the refusal stops it.
+      const h = harness({ mode: "strict", leaveCardUnanswered: true, approvalWaitMs: 10_000, onCard: (card) => {
+        if (card.browserSite) siteCardShown();
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPreHook("deny-type-after-site-card", async ({ toolName }) => {
+        if (toolName !== BROWSER_TOOL.type) return { action: "allow" };
+        await siteCard;
+        return { action: "deny", reason: "hook blocked the write" };
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, navigateAndTypeScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      expect(result.output).toContain("hook blocked the write");
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "navigate")).toBe(false);
+      expect(h.cards.map((card) => card.browserSite)).toEqual(["https://elsewhere.example:443"]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("aborts a call that joins the run after a sibling's refusal stopped it, as in the gap before its start", () => {
+      const run = watchRunStop(1);
+      const refuser = run.begin();
+      // The sibling's refusal is fixed after a new call checked for a stop and before that call joined the run.
+      refuser.refused();
+      const late = run.begin();
+      expect(late.signal.aborted).toBe(true);
+      expect(refuser.signal.aborted).toBe(false);
+      late.end();
+      refuser.settled("refused");
+      refuser.end();
+      run.stop();
     });
 
     it("lets the dialog-opening click finish its press when a concurrent same-page write is stopped, and keeps the tab usable", async () => {

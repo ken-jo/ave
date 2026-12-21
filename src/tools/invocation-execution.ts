@@ -218,6 +218,7 @@ export interface ExecutionStageContext {
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
   onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
+  onBrowserActionRefused?: ExecuteOptions["onBrowserActionRefused"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
@@ -247,6 +248,7 @@ export interface ExecutionStageContext {
   memoryIncludeUnscoped: boolean | undefined;
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
+  memoryExternalToolResult: true | undefined;
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
@@ -320,6 +322,7 @@ export async function executeAuthorizedToolInvocation(
     memoryIncludeUnscoped,
     turnMessageId,
     memoryWriteTainted,
+    memoryExternalToolResult,
     a2aCausalContext,
     toolResultChunkReader,
     toolResultTokenCap: requestedToolResultTokenCap,
@@ -896,7 +899,9 @@ export async function executeAuthorizedToolInvocation(
           stepLifecycleSignal: AbortSignal | undefined,
           browserAction: Tool,
           onActing: (() => void) | undefined,
+          onRefused: (() => void) | undefined,
         ) => {
+          let refusalHeard = false;
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
             ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
@@ -912,11 +917,14 @@ export async function executeAuthorizedToolInvocation(
               ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
               browserAction,
               ...(onActing ? { onBrowserActionActing: onActing } : {}),
+              // Several stages may each see the same refusal; the run hears it once.
+              ...(onRefused ? { onBrowserActionRefused: () => { if (refusalHeard) return; refusalHeard = true; onRefused(); } } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
               toolResultTokenCap: resultTokenCap,
@@ -933,7 +941,7 @@ export async function executeAuthorizedToolInvocation(
           };
         };
         return {
-          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void) => {
+          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void, onRefused?: () => void) => {
             // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
             const action = browserActionToolOf(tool, name);
             if (!action) {
@@ -945,7 +953,7 @@ export async function executeAuthorizedToolInvocation(
               if (!method) throw new Error(`Browser action ${name} has no browser method`);
               return { content: t("be_browserTools.actionOutOfScope", { method }), isError: true, hostRefused: true as const };
             }
-            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing);
+            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing, onRefused);
           },
         };
       })() : {}),
@@ -1049,6 +1057,7 @@ export async function executeAuthorizedToolInvocation(
       ...(turnMessageId !== undefined ? { turnMessageId } : {}),
       // Fail closed: only an explicit false from the turn lets memory tools write.
       memoryWriteTainted: memoryWriteTainted !== false,
+      ...(memoryExternalToolResult === true ? { memoryExternalToolResult: true } : {}),
       supportsA2AParentDelivery: supportsA2AParentDelivery === true,
       ...(invocationPermissionContext.approvalSurface
         ? { approvalSurface: invocationPermissionContext.approvalSurface }
@@ -1485,11 +1494,15 @@ export async function executeAuthorizedToolInvocation(
                   // Every decision for this call, a late card at handler admission included, is final here; the next
                   // member of a parallel segment may now take its decision while this handler runs.
                   services.releaseOrderedDecision?.();
-                  // A browser_execute inner call stopped after its approval (a page dialog) never acts; once past this point
-                  // it is acting, and a dialog opening now lets it finish.
+                  // A browser_execute inner call stopped after its approval (a run refusal or a page dialog) never acts. It is
+                  // acting from its first page action, which the handler reports once any site card inside it resolved;
+                  // a run stop then lets it finish.
                   if (isBrowserActionTool(tool)) {
                     signal?.throwIfAborted();
-                    context.onBrowserActionActing?.();
+                    ctx.browserActionActing = () => {
+                      signal.throwIfAborted();
+                      context.onBrowserActionActing?.();
+                    };
                   }
                   return tool.execute(finalInput, ctx);
                 },
@@ -1945,6 +1958,14 @@ export async function executeAuthorizedToolInvocation(
     }
   }
 
+  // The outcome is fixed here, before post hooks and the final audit await: a refusal stops a browser_execute run's
+  // other calls now, and the result below reports it as the same refusal.
+  const auditedPermissionResult = authorizationRequired || effectNoApprover
+    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
+    : permissionResult;
+  const hostRefused = isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny");
+  if (hostRefused) context.onBrowserActionRefused?.();
+
   try {
   // ── Step 7: PostHook + Feedback Merge ───────────
   if (!resolvedPluginOperation && !handlerAdmissionBlocked) {
@@ -2032,9 +2053,6 @@ export async function executeAuthorizedToolInvocation(
     hookChainFromDispatch("post", scriptPost),
     latePermissionHookChain,
   );
-  const auditedPermissionResult = authorizationRequired || effectNoApprover
-    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
-    : permissionResult;
   await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, displayContent, isError, startTime, auditedPermissionResult, rateResult.remaining, invocationPermissionContext, invocationCategory, executionCwd, targetFilePath, terminationReason, successHookChain);
   if (rationaleResumeContext?.started) {
     rationaleResumeContext.terminalizationAttempted = true;
@@ -2079,8 +2097,7 @@ export async function executeAuthorizedToolInvocation(
     tool_use_id: toolUse.id,
     content,
     ...(isError && { is_error: true }),
-    ...(isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny")
-      && { hostRefused: true }),
+    ...(hostRefused && { hostRefused: true }),
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(image && { image }),

@@ -36,6 +36,8 @@ export const TOOL_TIMEOUT_POLICY = {
   browserCodeStartupMs: 10_000,
   // Allow MXC admission and bootstrap before the worker-ready clock starts.
   browserCodeMxcLaunchMs: 30_000,
+  // A conversation's standby browser code child, started ahead of its next script, ends after this long unused.
+  browserCodeStandbyIdleMs: 30_000,
   browserEvalMs: 10_000,
   browserFetchMs: 15_000,
   // A browser download file helper that says nothing for this long (holding its folders, between copy progress lines, or ending
@@ -47,6 +49,9 @@ export const TOOL_TIMEOUT_POLICY = {
   tailnetPortHintMs: 2_000,
   // The path-kind helper answers drive and Documents queries from the OS in milliseconds; this bound only ends a stalled start.
   windowsPathKindQueryMs: 15_000,
+  // Confirming a missing admin policy file is a few lstat calls; a healthy boot spends about 50 ms on the whole approval-gate step, helper
+  // round trip included. Past this bound the file counts as unreadable (fail closed), never as absent.
+  adminPolicyAbsenceProbeMs: 5_000,
   windowsCorpCaLookupMs: 20_000,
   windowsDriveLocalityMs: 5_000,
   // A held shell run reports within this long of its stop request; past it the hold is released, which stops its whole job.

@@ -110,6 +110,7 @@ function makeMinimalDeps(loop: ReturnType<typeof makeConversationLoop>) {
       listMemoryEntries: vi.fn(() => []),
       saveMemory: vi.fn(),
       deleteMemory: vi.fn(async () => ({ priorContent: null as string | null })),
+      restoreRetiredMemory: vi.fn(async () => ({ entry: { filename: "office.md", title: "Office", content: "# Office\n\n3rd floor" } })),
       searchMemoryEntries: vi.fn(() => []),
       getMemoryIndex: vi.fn(() => ""),
       updateMemoryIndexIfUnchanged: vi.fn(() => true),
@@ -408,6 +409,29 @@ describe("ave:memory entries", () => {
     deps.memorySaveNotices.undo.mockRejectedValueOnce(new Error("disk full"));
     expect(await invokeRegisteredHandlerWithEvent(handlers, "ave:memory:undo", hostFrameEvent(), UNDO_TOKEN))
       .toEqual({ ok: false, error: "write-failed" });
+  });
+});
+
+describe("ave:memory:retired:restore", () => {
+  const RETIRED = "20261221010101-aaaaaaaa-office.md";
+
+  it("restores for the host renderer only, refuses bad input and tells a taken title apart from other failures", async () => {
+    const deps = await setupHandlers(makeConversationLoop(SESSION_ID));
+    expect(await invokeRegisteredHandlerWithEvent(handlers, "ave:memory:retired:restore", hostFrameEvent(), RETIRED))
+      .toEqual({ ok: true, title: "Office" });
+    expect(deps.memoryManager.restoreRetiredMemory).toHaveBeenCalledWith(RETIRED, {}, "user");
+    expect(await invokeRegisteredHandlerWithEvent(handlers, "ave:memory:retired:restore", hostFrameEvent(), 7))
+      .toEqual({ ok: false, error: "invalid-input" });
+    expect(await invokeRegisteredHandlerWithEvent(handlers, "ave:memory:retired:restore", { senderFrame: { url: "https://evil.example/app" } }, RETIRED))
+      .toEqual({ ok: false, error: "unauthorized-frame" });
+    const { RetiredMemoryConflictError } = await import("../../../memory/memory-manager.js");
+    deps.memoryManager.restoreRetiredMemory.mockRejectedValueOnce(new RetiredMemoryConflictError());
+    expect(await invokeRegisteredHandlerWithEvent(handlers, "ave:memory:retired:restore", hostFrameEvent(), RETIRED))
+      .toEqual({ ok: false, error: "conflict" });
+    deps.memoryManager.restoreRetiredMemory.mockRejectedValueOnce(new Error("restoreRetiredMemory: memory not found"));
+    expect(await invokeRegisteredHandlerWithEvent(handlers, "ave:memory:retired:restore", hostFrameEvent(), RETIRED))
+      .toEqual({ ok: false, error: "write-failed" });
+    expect(deps.memoryManager.restoreRetiredMemory).toHaveBeenCalledTimes(3);
   });
 });
 

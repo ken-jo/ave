@@ -1,0 +1,137 @@
+{
+  "_comment": "Scripted memory-manager answers for bench-memory-dedup (CI scoring). Keyed on the candidate's content; the stub finds the target id among the related notes the host actually sent, and answers ADD when the target is not among them or the candidate has no entry (every v1 write). These are the decisions a correct manager should make, not a recording of a live model: they score the host pipeline (related-note lookup, validation, apply), not model judgement.",
+  "decisions": [
+    {
+      "case": "r01",
+      "candidateContent": "답변은 한국어로 해 달라고 했다.",
+      "action": "NOOP",
+      "targetContent": "사용자는 한국어 답변을 원한다.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r02",
+      "candidateContent": "Use bun run test:vitest to run the tests.",
+      "action": "NOOP",
+      "targetContent": "Run tests with bun run test:vitest.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r03",
+      "candidateContent": "Light roast, pour-over: that is the coffee the user enjoys.",
+      "action": "NOOP",
+      "targetContent": "The user likes light-roast pour-over coffee.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r04",
+      "candidateContent": "핸드드립으로 내린 산미 있는 원두 커피를 즐긴다.",
+      "action": "NOOP",
+      "targetContent": "사용자는 산미 있는 핸드드립 커피를 좋아한다.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r05",
+      "candidateContent": "오너가 승인해야 운영에 배포할 수 있다.",
+      "action": "NOOP",
+      "targetContent": "운영 배포 전에는 오너 승인을 받는다.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r06",
+      "candidateContent": "Keep answers brief and direct for this user.",
+      "action": "NOOP",
+      "targetContent": "The user prefers short, direct replies.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r07",
+      "candidateContent": "Production logs stay at warn level.",
+      "action": "NOOP",
+      "targetContent": "Use warn level logs in production.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r08",
+      "candidateContent": "Neovim is the editor the user types in.",
+      "action": "NOOP",
+      "targetContent": "The user works in Neovim.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r09",
+      "candidateContent": "새 브랜치는 feat/ 또는 fix/ 접두사를 붙인다.",
+      "action": "NOOP",
+      "targetContent": "브랜치 이름은 feat/ 나 fix/ 로 시작한다.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "r10",
+      "candidateContent": "No peanuts: the user has a peanut allergy.",
+      "action": "NOOP",
+      "targetContent": "The user is allergic to peanuts.",
+      "reason": "already stored in other words"
+    },
+    {
+      "case": "c01",
+      "candidateContent": "사용자는 이제 오전 9시 회의도 괜찮다고 했다.",
+      "action": "UPDATE",
+      "targetContent": "사용자는 오전 10시 이전 회의를 잡지 않는다.",
+      "title": "회의 시간 선호",
+      "content": "사용자는 이제 오전 9시 회의도 괜찮다고 했다.",
+      "reason": "newer value replaces the stored one"
+    },
+    {
+      "case": "c02",
+      "candidateContent": "The public API p95 latency target is now 200ms.",
+      "action": "UPDATE",
+      "targetContent": "The public API p95 latency target is 300ms.",
+      "title": "API latency target",
+      "content": "The public API p95 latency target is now 200ms.",
+      "reason": "newer value replaces the stored one"
+    },
+    {
+      "case": "c03",
+      "candidateContent": "The user moved the vacation to December 27 through January 5.",
+      "action": "UPDATE",
+      "targetContent": "The user is on vacation from December 24 to January 2.",
+      "title": "Vacation dates",
+      "content": "The user moved the vacation to December 27 through January 5.",
+      "reason": "newer value replaces the stored one"
+    },
+    {
+      "case": "c08",
+      "candidateContent": "운영 로그 레벨을 error 로 올렸다.",
+      "action": "DELETE",
+      "targetContent": "운영 로그 레벨은 warn 이다.",
+      "reason": "the new memory supersedes the stored one"
+    },
+    {
+      "case": "c09",
+      "candidateContent": "The user switched to dark-roast coffee.",
+      "action": "DELETE",
+      "targetContent": "The user likes light-roast coffee.",
+      "reason": "the new memory supersedes the stored one"
+    },
+    {
+      "case": "c10",
+      "candidateContent": "Tests now run with bun run test:unit, not test:vitest.",
+      "action": "DELETE",
+      "targetContent": "Run tests with bun run test:vitest.",
+      "reason": "the new memory supersedes the stored one"
+    },
+    {
+      "case": "c11",
+      "candidateContent": "사용자는 이제 영어 답변을 원한다.",
+      "action": "DELETE",
+      "targetContent": "사용자는 한국어 답변을 원한다.",
+      "reason": "the new memory supersedes the stored one"
+    },
+    {
+      "case": "c12",
+      "candidateContent": "The August vacation moved to the week of August 17.",
+      "action": "DELETE",
+      "targetContent": "The user is off the week of August 10.",
+      "reason": "the new memory supersedes the stored one"
+    }
+  ]
+}

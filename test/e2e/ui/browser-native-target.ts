@@ -67,3 +67,35 @@ export async function inspectBrowserTarget(app: ElectronApplication, windowId: n
     };
   }, { windowId, url });
 }
+
+/** Where the native page for `url` is drawn in its window, in the chrome's CSS pixels; null while it is missing or parked. */
+export async function presentedBrowserBounds(app: ElectronApplication, host: { windowId: number; chromeId: number }, url: string) {
+  return app.evaluate(({ BaseWindow, webContents }, target) => {
+    const owner = BaseWindow.fromId(target.windowId);
+    const chrome = webContents.fromId(target.chromeId);
+    if (!owner || !chrome || chrome.isDestroyed()) throw new Error("Native UI owner is unavailable");
+    const matches = webContents.getAllWebContents().filter(candidate => candidate.getURL() === target.url);
+    if (matches.length > 1) throw new Error(`Expected one native browser target, found ${matches.length}`);
+    const [contents] = matches;
+    if (!contents) return null;
+    type Bounds = { x: number; y: number; width: number; height: number };
+    type NativeView = { children: NativeView[]; webContents?: { id: number }; getBounds(): Bounds };
+    const find = (view: NativeView, origin: { x: number; y: number }, id: number): Bounds | null => {
+      const bounds = view.getBounds();
+      const at = { ...bounds, x: origin.x + bounds.x, y: origin.y + bounds.y };
+      if (view.webContents?.id === id) return at;
+      for (const child of view.children) {
+        const found = find(child, at, id);
+        if (found) return found;
+      }
+      return null;
+    };
+    const locate = (id: number) => owner.contentView.children.map(child => find(child as NativeView, { x: 0, y: 0 }, id)).find(Boolean) ?? null;
+    const page = locate(contents.id);
+    if (!page || page.width <= 0 || page.height <= 0) return null;
+    // Measured from the UI view's origin, in its CSS pixels, so it compares with the renderer's boxes.
+    const ui = locate(chrome.id) ?? { x: 0, y: 0 };
+    const zoom = chrome.getZoomFactor();
+    return { x: (page.x - ui.x) / zoom, y: (page.y - ui.y) / zoom, width: page.width / zoom, height: page.height / zoom };
+  }, { windowId: host.windowId, chromeId: host.chromeId, url });
+}

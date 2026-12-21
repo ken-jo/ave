@@ -446,6 +446,8 @@ export function buildInternalApiSurface() {
   memoryDeleteEntry: async (filename: string, opts?: MemoryProjectOptions) =>
     invokeMemoryDelete(CHANNELS.memory.entriesDelete, filename, opts),
   memoryUndo: async (token: string) => ipcRenderer.invoke(CHANNELS.memory.undo, token),
+  memoryRestoreRetired: async (retiredFile: string, opts?: MemoryProjectOptions) =>
+    invokeMemoryDelete(CHANNELS.memory.retiredRestore, retiredFile, opts),
   onMemorySaveResult: (handler: (event: MemorySaveResultEvent) => void) => {
     const listener = (_event: unknown, payload: unknown) => {
       if (isMemorySaveResultEvent(payload)) handler(payload);

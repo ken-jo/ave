@@ -292,6 +292,30 @@ it('streams verified bytes through the container holder and releases it', async 
   expect(spawnHost).not.toHaveBeenCalled();
 });
 
+// Host path semantics: the read root is the Windows folder of the staged image.
+it.runIf(process.platform === 'win32')('runs a development build\'s container child from the staged copy and grants nothing outside it', async () => {
+  const { _resetMxcDevHolderHostForTest, setMxcDevHolderHost } = await import('../../../permissions/mxc-holder-host.js');
+  setProcessPlatform('win32');
+  vi.stubEnv('SystemRoot', FIXTURE_SYSTEM_ROOT);
+  route.mockReturnValue('mxc');
+  const staged = win32.join('C:\\Users\\alice\\.ave', 'runtime', 'mxc-dev-holder', '0'.repeat(32));
+  const main = win32.join(staged, 'resources', 'app.asar.unpacked', 'app-0123456789abcdef', 'dist', 'src', 'main');
+  setMxcDevHolderHost({ executable: win32.join(staged, 'electron.exe'), resources: win32.join(staged, 'resources'),
+    home: 'C:\\Users\\alice\\.ave', supervisorEntry: win32.join(main, 'mxc-extension-supervisor.js'),
+    entries: { 'memory-map-child.js': win32.join(main, 'memory-map-child.js') } });
+  const { child } = serveReply();
+  spawnMxc.mockResolvedValue({ confinement: 'windows-mxc', process: Object.assign(child, { fenceInput: vi.fn() }), release: vi.fn(async () => {}) });
+  try {
+    await expect(runInferenceChild(folder, TASK, new AbortController().signal)).resolves.toBe('embedded');
+    const request = spawnMxc.mock.calls[0]?.[0] as { args: string[]; allowRead: string[]; ownedReadRoots: string[] };
+    expect(request.args).toEqual([win32.join(main, 'memory-map-child.js')]);
+    expect(request.allowRead).toEqual([staged]);
+    expect(request.ownedReadRoots).toEqual([staged]);
+  } finally {
+    _resetMxcDevHolderHostForTest();
+  }
+});
+
 it('keeps a container start refusal instead of starting a host child', async () => {
   setProcessPlatform('win32');
   vi.stubEnv('SystemRoot', FIXTURE_SYSTEM_ROOT);

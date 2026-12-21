@@ -744,9 +744,11 @@ export function createWindowsDriveOperation() {
   };
 }
 
+// Every drive query asks the helper afresh; after boot, a query outside an operation is an operation of its own.
 export function windowsDriveSessionEntry(): string | undefined {
-  if (!driveScope || driveScope.faults >= 2 || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveClosed || driveRetirement
-    || (!driveSession && driveScope.replaced)) return undefined;
+  if (!driveScope && bootPathFacts.getStore()?.active) return undefined;
+  if ((driveScope?.faults ?? 0) >= 2 || driveFaults >= WINDOWS_DRIVE_FAULT_LIMIT || driveClosed || driveRetirement
+    || (!driveSession && driveScope?.replaced === true)) return undefined;
   return getWindowsPathFactsWorkerEntry();
 }
 

@@ -68,6 +68,8 @@ function boundedResponse(payload: Record<string, unknown>) {
 export function createReadToolResultChunkTool(): Tool {
   return createDynamicTool({
     name: READ_TOOL_RESULT_CHUNK_TOOL,
+    // A window of an earlier result: for memory it is as external as the tool that produced it (owner decision 2026-12-21).
+    rereadsToolResult: true,
     description:
       "Reads bounded text from a previous oversized tool_result or captured shell output in the current chat session. " +
       "Pass its toolUseId and an absolute offset, or add a literal query to find the first match at or after that offset. " +

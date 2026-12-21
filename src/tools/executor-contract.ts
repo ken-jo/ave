@@ -172,6 +172,10 @@ export interface ExecuteOptions {
   browserAction?: import("./base.js").Tool;
   /** Called once, right before the bound browser action executes (after its approval), unless it was aborted first. */
   onBrowserActionActing?: () => void;
+  /** Called at most once per bound browser action, when the host fixes its refusal: before the refusal's bookkeeping,
+   * post hooks or audit await, so browser_execute stops its other calls before one approved meanwhile acts. The
+   * refused result still follows and carries the refusal's text. */
+  onBrowserActionRefused?: () => void;
   /** Final model-facing result, after invocation cleanup; awaited before ordered execution continues. */
   onToolResult?: (result: ToolResult) => void | Promise<void>;
   sessionId?: string;
@@ -184,6 +188,8 @@ export interface ExecuteOptions {
   turnMessageId?: string;
   /** True unless the host saw only the user's own keyboard text in this turn; memory_write and memory_delete refuse while true. */
   memoryWriteTainted?: boolean;
+  /** Set when the taint is external tool output taken in this turn, so memory tools name that reason (owner decision 2026-12-21). */
+  memoryExternalToolResult?: true;
   supportsA2AParentDelivery?: boolean;
   approvalReasonPrefix?: string;
   a2aCausalContext?: A2AAgentCausalContext;

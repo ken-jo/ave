@@ -462,8 +462,9 @@ describe("protected home configuration", () => {
     expect(readFileSync(join(dir, "config", ".ave-config-migrated"), "utf8")).toBe("ave-home-boundary-v1");
     expect(readFileSync(join(dir, "config", "settings.json"), "utf8")).toBe(DEFAULT_SETTINGS);
     expect(JSON.parse(readFileSync(join(dir, "config", "policy.json"), "utf8"))).toEqual(DEFAULT_POLICY);
-    // Placeholders are not legacy content, so the home starts fresh rather than pending review.
-    expect(JSON.parse(readFileSync(join(dir, "config", ".ave-trust-manifest.json"), "utf8"))).toEqual({ version: 1, state: "fresh", entries: {} });
+    // Placeholders are not legacy content, so the home starts fresh rather than pending review. A fresh home has no notes from before
+    // note provenance, so its one-shot re-admission window is closed from the start.
+    expect(JSON.parse(readFileSync(join(dir, "config", ".ave-trust-manifest.json"), "utf8"))).toEqual({ version: 1, state: "fresh", memoryNotesReadmitted: true, entries: {} });
     for (const name of names) expect(statSync(join(dir, name)).size).toBe(0);
     expect(readdirSync(dir).filter((name) => name.includes(".post-migration-"))).toEqual([]);
   });

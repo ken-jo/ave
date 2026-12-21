@@ -84,6 +84,36 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?:
   return withPinnedWindowsHelper(windowsPathKindHelperIn(resourcePath), __AVE_WINDOWS_PATH_KIND_SHA256__, launch);
 }
 
+/**
+ * Async form of `withWindowsPathKindHelper`: the pinned image is locked off the main thread, and the lock stays held until `launch` settles.
+ * `signal` abandons a lock that has not returned; a lock that completes later is closed at once.
+ */
+export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string) => Promise<T>, signal: AbortSignal,
+  resourcePath = getHostResources().resourcePath): Promise<T> {
+  signal.throwIfAborted();
+  if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
+  const locking = lockWindowsExecutableAsync(windowsPathKindHelperIn(resourcePath), () => signal.throwIfAborted());
+  const abandoned = new Promise<never>((_, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+  let executable: Awaited<typeof locking>;
+  try {
+    executable = await Promise.race([locking, abandoned]);
+  } catch (error) {
+    void locking.then(late => late.close(), () => {});
+    if (signal.aborted) throw signal.reason;
+    throw helperOpenFailure(error);
+  }
+  try {
+    assertBuiltHelper(executable.bytes);
+    return await launch(executable.path);
+  } finally {
+    executable.close();
+  }
+}
+
 export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T {
   const binary = join(getHostResources().resourcePath, "windows-path-kind", process.arch, "ave-owner-claim.exe");
   if (typeof __AVE_WINDOWS_OWNER_CLAIM_SHA256__ === "undefined") return launch(binary);

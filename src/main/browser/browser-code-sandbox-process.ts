@@ -8,6 +8,7 @@ import { getSystemErrorMap, stripVTControlCharacters, types } from "node:util";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
+import { mxcHolderAppEntry, mxcHolderWorkloadCommand } from "../../permissions/mxc-holder-host.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
@@ -20,6 +21,19 @@ import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { mainDir, projectRoot } from "../main-paths.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import { browserCodeHolderUnavailableReason, type BrowserCodeHolderUnavailableReason } from "./browser-code-holder-admission.js";
+import { onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
+import {
+  dropBrowserCodeStandby,
+  hasBrowserCodeStandby,
+  putBrowserCodeStandby,
+  releaseBrowserCodeStandbys,
+  takeBrowserCodeStandby,
+  type BrowserCodeStandbyEntry,
+  beginBrowserCodeStandbyRun,
+  browserCodeStandbyRunMayArm,
+  finishBrowserCodeStandbyRun,
+  type BrowserCodeStandbyRun,
+} from "./browser-code-standby.js";
 import {
   BROWSER_CODE_LIMITS,
   CODE_SANDBOX_CHILD_FILE,
@@ -69,7 +83,7 @@ const MXC_SDK_ERROR_CODES = new Set([
 
 /** `none`: no offline holder could be admitted, so the interpreter ran in a separate child process without OS confinement. */
 type BrowserCodeConfinement = "macos-seatbelt" | "linux-container" | "windows-mxc" | "none";
-type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "launch-timeout" | "ready-timeout" | "cancelled";
+type StartupStage = "entry-check" | "holder-admission" | "holder-launch" | "pipe-setup" | "worker-ready" | "launch-timeout" | "ready-timeout" | "cancelled" | "standby";
 type WindowsStartupProcess = Parameters<NonNullable<MxcBundledHolderInput["onWindowsProcessOwned"]>>[0];
 
 export class BrowserCodeHostRefusalError extends Error {
@@ -172,6 +186,12 @@ export interface RunBrowserCodeOptions {
   readonly signal?: AbortSignal;
   readonly startupTimeoutMs?: number;
   readonly executionBudgetMs?: number;
+  /**
+   * The conversation session this run belongs to. Its first run that reaches a ready child starts one standby child
+   * for the session, and its next run starts in that standby instead of launching one. A standby runs one script, like
+   * any child, and is never shared between sessions. Without a key the run starts and ends its own child only.
+   */
+  readonly standbyKey?: string;
   /** Called once the child is running, with how it is confined; `none` must be disclosed to the model and the user. */
   readonly onConfinement?: (confinement: BrowserCodeConfinement) => void;
   readonly dispatch: (
@@ -233,13 +253,15 @@ export function buildCodeSandboxNodeArgs(entryPath: string): string[] {
 }
 
 export function buildWindowsCodeSandboxHolderRequest(command: string, entryPath: string, appRoot: string): MxcBundledHolderInput {
+  // A development build's container runs the staged entry from the holder image's staged copy and reads nothing else.
+  const containerEntry = mxcHolderAppEntry(entryPath);
   // The Node read allowlist excludes System32. HostApi workers and plugin children also omit its MXC grant.
-  const physicalReadRoots = resolveWindowsPhysicalReadRoots(command, entryPath, appRoot);
+  const physicalReadRoots = resolveWindowsPhysicalReadRoots(mxcHolderWorkloadCommand(command), containerEntry, appRoot);
   return {
     label: HOLDER_LABEL,
     replacementScope: HOLDER_LABEL,
     command,
-    args: buildCodeSandboxNodeArgs(entryPath),
+    args: buildCodeSandboxNodeArgs(containerEntry),
     // The bundled holder uses its issued staging HOME as cwd.
     baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }),
     holderEnv: {},
@@ -345,6 +367,7 @@ async function spawnCodeSandboxChild(
   entryPath: string,
   signal: AbortSignal,
   windowsStartup: { launchPending(): void; onOwned(owned: WindowsStartupProcess): () => string },
+  unavailable: BrowserCodeHolderUnavailableReason | undefined = browserCodeHolderUnavailableReason(),
 ): Promise<SpawnedCodeSandboxChild> {
   let isFile: boolean;
   try {
@@ -357,7 +380,6 @@ async function spawnCodeSandboxChild(
   }
   const nodeArgs = buildCodeSandboxNodeArgs(entryPath);
   const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" });
-  const unavailable = browserCodeHolderUnavailableReason();
   if (unavailable !== undefined) return spawnUnconfinedCodeChild(entryPath, nodeArgs, baseEnv, unavailable);
 
   if (process.platform === "win32") {
@@ -453,6 +475,110 @@ function spawnUnconfinedCodeChild(
   };
 }
 
+/**
+ * Windows keeps one browser code holder at a time (its MXC replacement scope), so a held standby there would block every
+ * other session's run. Standbys start only where holders are independent.
+ */
+export function armsBrowserCodeStandby(platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== "win32";
+}
+
+interface BrowserCodeStandbyLaunch {
+  /**
+   * Passes the child to a run when it was admitted under the decision the run makes now and is alive once launched; a
+   * launch still in progress is awaited.
+   */
+  handOff(admission: () => BrowserCodeHolderUnavailableReason | undefined): Promise<SpawnedCodeSandboxChild | undefined>;
+}
+
+const standbyLaunches = new WeakMap<BrowserCodeStandbyEntry, BrowserCodeStandbyLaunch>();
+let standbyStatusWatched = false;
+const NO_WINDOWS_STARTUP = { launchPending: () => {}, onOwned: () => () => "" };
+
+/**
+ * Starts the session's standby child: the same launch, flags, confinement and disclosure as a run's own child, only
+ * earlier. It is released on the session's end, any sandbox status change, its idle bound, its own exit, or a hand-off
+ * check that fails.
+ */
+function armStandby(run: BrowserCodeStandbyRun, entryPath: string): void {
+  const key = run.key;
+  if (!armsBrowserCodeStandby() || !browserCodeStandbyRunMayArm(run) || hasBrowserCodeStandby(key)) return;
+  // A capability change can change which route a fresh child takes, so no standby outlives one.
+  if (!standbyStatusWatched) {
+    standbyStatusWatched = true;
+    onSandboxStatusChanged(() => releaseBrowserCodeStandbys(() => true));
+  }
+  const admission = browserCodeHolderUnavailableReason();
+  const abort = new AbortController();
+  let child: SpawnedCodeSandboxChild | undefined;
+  let exited = false;
+  let released = false;
+  let handedOff = false;
+  const entry: BrowserCodeStandbyEntry = {
+    release: () => {
+      if (released || handedOff) return;
+      released = true;
+      clearTimeout(idle);
+      abort.abort();
+      if (child) releaseAfterFailure(child);
+    },
+  };
+  const idle = setTimeout(() => {
+    dropBrowserCodeStandby(key, entry);
+    entry.release();
+  }, TOOL_TIMEOUT_POLICY.browserCodeStandbyIdleMs);
+  idle.unref?.();
+  const launched = spawnCodeSandboxChild(entryPath, abort.signal, NO_WINDOWS_STARTUP, admission).then((started) => {
+    if (released) {
+      releaseAfterFailure(started);
+      return;
+    }
+    child = started;
+    started.onClose(() => {
+      exited = true;
+      dropBrowserCodeStandby(key, entry);
+      entry.release();
+    });
+  }, (error: unknown) => {
+    dropBrowserCodeStandby(key, entry);
+    if (released) return;
+    entry.release();
+    warnStartupFailure("standby", error instanceof BrowserCodeSandboxProcessError
+      ? error
+      : new BrowserCodeSandboxProcessError("sandbox-unavailable", "code sandbox unavailable", { cause: error }));
+  });
+  standbyLaunches.set(entry, {
+    handOff: async (current) => {
+      if (released || current() !== admission) return undefined;
+      // Taken out of the pool: nothing else releases it while its launch finishes, so stop the idle clock now.
+      clearTimeout(idle);
+      await launched;
+      // The decision is checked again: a status change while the launch finished no longer reaches this standby.
+      if (released || exited || !child || current() !== admission) return undefined;
+      handedOff = true;
+      return child;
+    },
+  });
+  putBrowserCodeStandby(key, entry);
+}
+
+/**
+ * The session's standby, taken out of the pool, when one exists: the run then awaits whether it can serve. Without one
+ * the run launches its own child at once, exactly as with no standbys.
+ */
+function takeStandby(key: string | undefined): Promise<SpawnedCodeSandboxChild | undefined> | undefined {
+  if (key === undefined || !armsBrowserCodeStandby()) return undefined;
+  const entry = takeBrowserCodeStandby(key);
+  if (!entry) return undefined;
+  const launch = standbyLaunches.get(entry);
+  if (!launch) throw new Error("A browser code standby has no launch record");
+  // A standby that cannot serve is released, and the run launches its own child as it would with no standby.
+  return launch.handOff(() => browserCodeHolderUnavailableReason()).then((child) => {
+    if (!child) entry.release();
+    return child;
+  });
+}
+
 /** Execute browser automation code in a separate child process (OS-confined when a holder is admissible) bridged by a narrow {method, args} IPC channel. */
 export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Promise<RunBrowserCodeOutcome> {
   if (typeof options.code !== "string" || options.code.trim().length === 0 || options.code.length > BROWSER_CODE_LIMITS.maxCodeChars) {
@@ -477,6 +603,9 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   let startupInterruptionLogged = false;
   const windows = process.platform === "win32";
   const admissionStartedAt = performance.now();
+  // Where a successful run spent host time, for the debug log: start to ready, the script, and the verified release.
+  let readyAt: number | undefined;
+  let standbyUsed = false;
   let launchStartedAt: number | undefined;
   let launchedAt: number | undefined;
   let stdoutBytes = 0;
@@ -499,7 +628,8 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   // A host refusal that waits for the calls still in flight before it ends the run.
   let refusal: Error | undefined;
 
-  return new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
+  const standbyRun = options.standbyKey === undefined ? undefined : beginBrowserCodeStandbyRun(options.standbyKey);
+  const run = new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
     const detachAbort = (): void => options.signal?.removeEventListener("abort", onExternalAbort);
     const cleanupTimers = (): void => {
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
@@ -565,7 +695,16 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       settled = true;
       cleanupTimers();
       const deadline = new Error("Holder stop deadline exceeded");
-      void verifyRelease(completed, deadline).then(() => resolve(outcome), error => {
+      const doneAt = performance.now();
+      void verifyRelease(completed, deadline).then(() => {
+        log.debug({
+          stage: "run", confinement: outcome.confinement, standby: standbyUsed, calls: outcome.calls,
+          readyMs: Math.round((readyAt ?? doneAt) - admissionStartedAt),
+          scriptMs: Math.round(doneAt - (readyAt ?? doneAt)),
+          releaseMs: Math.round(performance.now() - doneAt),
+        });
+        resolve(outcome);
+      }, error => {
         warnCleanupFailure(error.cause === deadline ? "deadline" : "release-rejected");
         reject(error);
       }).finally(detachAbort);
@@ -633,7 +772,11 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
           return;
         }
         ready = true;
+        readyAt = performance.now();
         if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
+        // This session's next run can start in a child launched while this script runs.
+        // Not for a run already stopping, nor once its session ended or the app is quitting.
+        if (standbyRun !== undefined && !combinedSignal.aborted) armStandby(standbyRun, entryPath);
         runSent = true;
         resumeBudget();
         sendToChild({ type: "run", code: options.code });
@@ -716,14 +859,20 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
 
     // A late holder is released without connecting its command pipe or sending code.
     let startupStage: StartupStage = "holder-launch";
-    void spawnCodeSandboxChild(entryPath, combinedSignal, {
+    const launchOwnChild = () => spawnCodeSandboxChild(entryPath, combinedSignal, {
       launchPending: () => { launchStartedAt = performance.now(); },
       onOwned: (owned) => {
         startupProcess = owned;
         readStartupStderr = collectBoundedStderr(owned.stderr);
         return readStartupStderr;
       },
-    }).then(started => {
+    });
+    const standby = takeStandby(options.standbyKey);
+    const launch = standby === undefined ? launchOwnChild() : standby.then((child) => {
+      standbyUsed = child !== undefined;
+      return child ?? launchOwnChild();
+    });
+    void launch.then(started => {
       if (settled || combinedSignal.aborted) { releaseAfterFailure(started); return; }
       child = started;
       options.onConfinement?.(started.confinement);
@@ -768,4 +917,6 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       }
     });
   });
+  if (standbyRun === undefined) return run;
+  return run.finally(() => finishBrowserCodeStandbyRun(standbyRun));
 }
