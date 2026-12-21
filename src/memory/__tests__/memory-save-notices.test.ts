@@ -104,6 +104,53 @@ describe("MemorySaveNotices", () => {
     expect(readFileSync(join(dir, "memories", newest.entry.filename), "utf-8")).toContain("Answer in Japanese.");
   });
 
+  // The memory manager's MERGE: it rewrites the survivor by id, retires the absorbed memory, and passes what it retired to the
+  // notice, so one undo covers both.
+  async function mergeInto(survivor: { id: string; title: string }, absorbedId: string, content: string) {
+    const saved = await manager.updateMemoryById(survivor.id, survivor.title, content, { source: "assistant" }, "assistant");
+    const retired = await manager.retireMemoryById(absorbedId, {},
+      { reason: "same preference", decidedBy: "memory-manager", supersededBy: survivor.id }, "assistant");
+    const token = notices.saved({ sessionId: SESSION, anchorMessageId: TURN }, saved, { retired: [retired] });
+    return { saved, retired, token };
+  }
+
+  function present<T>(value: T | undefined): T {
+    if (value === undefined) throw new Error("expected a value");
+    return value;
+  }
+
+  it("refuses to undo a merge whose survivor the user edited since, keeping the edit and the absorbed memory retired", async () => {
+    const a = await save("Reply language", "Answer in Korean.");
+    const b = await save("Reply tone", "Answer briefly.");
+    const merge = await mergeInto({ id: present(a.entry.id), title: "Reply language" }, present(b.entry.id), "Answer in Korean, briefly.");
+    // The user then corrects the merged memory.
+    await manager.updateMemoryById(present(a.entry.id), "Reply language", "Answer in Korean, in full sentences.", { source: "user" }, "user");
+    const restoreRetired = vi.spyOn(manager, "restoreRetiredMemory");
+
+    await expect(notices.undo(present(merge.token))).resolves.toEqual({ ok: false, error: "changed" });
+    expect(readFileSync(join(dir, "memories", a.entry.filename), "utf-8")).toContain("Answer in Korean, in full sentences.");
+    expect(restoreRetired).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, "memories", b.entry.filename))).toBe(false);
+    expect(manager.listRetiredMemories({}).map((row) => row.retiredFile)).toEqual([merge.retired.retiredFile]);
+    expect(manager.listMemoryEntries().map((entry) => entry.id)).toEqual([a.entry.id]);
+    await expect(notices.undo(present(merge.token))).resolves.toEqual({ ok: false, error: "not-found" });
+  });
+
+  it("undoes an unedited merge by putting the survivor's earlier text back and restoring the absorbed memory", async () => {
+    const a = await save("Reply language", "Answer in Korean.");
+    const aBefore = readFileSync(join(dir, "memories", a.entry.filename), "utf-8");
+    const b = await save("Reply tone", "Answer briefly.");
+    const merge = await mergeInto({ id: present(a.entry.id), title: "Reply language" }, present(b.entry.id), "Answer in Korean, briefly.");
+    expect(existsSync(join(dir, "memories", b.entry.filename))).toBe(false);
+
+    await expect(notices.undo(present(merge.token))).resolves.toEqual({ ok: true, undone: "updated", title: "Reply language" });
+    expect(readFileSync(join(dir, "memories", a.entry.filename), "utf-8")).toBe(aBefore);
+    expect(readFileSync(join(dir, "memories", b.entry.filename), "utf-8")).toContain("Answer briefly.");
+    expect(manager.listRetiredMemories({})).toEqual([]);
+    expect(manager.listMemoryEntries().map((entry) => entry.id).sort()).toEqual([a.entry.id, b.entry.id].sort());
+    await expect(notices.undo(present(merge.token))).resolves.toEqual({ ok: false, error: "not-found" });
+  });
+
   it("drops a memory's earlier undo records when it is deleted, keeping only the delete's own", async () => {
     const created = await save("Reply language", "Answer in Korean.");
     const updated = await save("Reply language", "Answer in English.");
