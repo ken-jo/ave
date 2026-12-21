@@ -307,6 +307,29 @@ pub fn check(ok: i32) -> Result<(), u32> {
     if ok == 0 { Err(last_error()) } else { Ok(()) }
 }
 
+pub fn publish_bytes(bytes: &[u8]) -> Result<(), u32> {
+    write_all(unsafe { GetStdHandle(STDOUT) }, bytes)
+}
+
+pub fn read_command(bytes: &mut [u8]) -> Result<(), u32> {
+    read_exact(input(), bytes)
+}
+
+pub fn stop_requested() -> bool {
+    let mut available = 0;
+    unsafe {
+        PeekNamedPipe(
+            input(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        ) == 0
+            || available != 0
+    }
+}
+
 pub fn input() -> Raw {
     unsafe { GetStdHandle(STDIN) }
 }

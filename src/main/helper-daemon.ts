@@ -1,16 +1,20 @@
+import { holdPosixHelper } from "./posix-helper-process.js";
+import { helperRequests } from "./helper-requests.js";
 import { startHelperProcess } from "./helper-process.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { encodeFrame } from "../core-protocol/framing.js";
 import { lockWindowsExecutable } from "../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { attachWindowsHelper } from "../shared/windows-native-host.js";
 
 interface HelperSession {
+  requests?: ReturnType<typeof helperRequests>;
   closed: Promise<number>;
   shutdown(): Promise<void>;
 }
 
-// This private sidecar speaks only the two lifecycle methods. The tag belongs inside the payload.
+// Lifecycle receipts have fixed payloads and are compared in their entirety.
 function frame(key: Buffer, id: number, payload: object, method?: string): Buffer {
   const encode = (data: object) => method === undefined
     ? encodeFrame({ jsonrpc: "2.0", id, result: data }, "core")
@@ -19,7 +23,7 @@ function frame(key: Buffer, id: number, payload: object, method?: string): Buffe
   return Buffer.from(`${encode({ ...payload, auth })}\n`);
 }
 
-export async function launchHelperDaemon(image: string, digest: string, verifyLocation?: () => void): Promise<HelperSession & { pid: number }> {
+function holdWindowsHelper(image: string, digest: string, verifyLocation?: () => void) {
   let held: ReturnType<typeof lockWindowsExecutable> & { bytes: Buffer };
   try {
     held = lockWindowsExecutable(image);
@@ -29,8 +33,23 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
   try {
     if (windowsPeImageDigest(held.bytes) !== digest) throw new Error("Helper daemon digest mismatch");
     verifyLocation?.();
+    // Compare the full file ID and every component below the volume root.
+    const binding = { image: held.identity(), depth: held.path.split("\\").length - 6 };
+    return { close: held.close, start: () => ({ child: startHelperProcess(held.path), binding }) };
+  } catch (error) {
+    held.close();
+    throw error;
+  }
+}
+
+export async function launchHelperDaemon(
+  image: string, digest: string, { verifyLocation, packaged = false }: { verifyLocation?: () => void; packaged?: boolean } = {},
+): Promise<HelperSession & { pid: number }> {
+  const held = process.platform === "win32" ? holdWindowsHelper(image, digest, verifyLocation) : holdPosixHelper(image, digest, packaged);
+  try {
     const key = randomBytes(32);
-    const child = startHelperProcess(held.path);
+    const transport = held.start();
+    const child = "binding" in transport ? transport.child : transport;
     const { closed, abort } = child;
     const exchange = async (id: number, method: string, params: object, result: object) => {
       try {
@@ -48,11 +67,17 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
       }
     };
     const protocol = { protocolVersion: 1, capabilities: {} };
-    await exchange(1, "initialize", protocol, protocol);
+    await exchange(1, "initialize", protocol, "binding" in transport ? { ...protocol, ...transport.binding } : protocol);
+    const requests = "binding" in transport ? helperRequests(transport.child, key) : undefined;
     return {
-      closed, pid: child.pid,
+      closed, pid: child.pid, requests,
       async shutdown() {
-        await exchange(2, "core/shutdown", {}, { receipt: { drained: true } });
+        const id = requests ? requests.seal() : 2;
+        if (id === undefined) {
+          await closed;
+          return;
+        }
+        await exchange(id, "core/shutdown", {}, { receipt: { drained: true } });
         child.closeOwner();
         const timer = setTimeout(abort, TOOL_TIMEOUT_POLICY.helperDaemonHandshakeMs);
         try {
@@ -73,6 +98,7 @@ export async function superviseHelperDaemon(launch: () => Promise<HelperSession>
   let restarts: number[] = [];
   const monitor = async () => {
     while (current && !stopping) {
+      if (current.requests) attachWindowsHelper({ requests: current.requests, closed: current.closed });
       await current.closed;
       current = undefined;
       if (stopping) return;

@@ -1,6 +1,6 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
-import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
@@ -50,7 +50,7 @@ import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 import {
-  appendJsonlRecords,
+  appendJsonlRecords, appendObservers,
   orderToolResultRows,
   parseTurnInflightRecord,
   recoverInterruptedTurn,
@@ -445,7 +445,7 @@ const LEGACY_ROW_ID_MAX_DLP_ATTEMPTS = 8;
 const LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS = 64;
 
 // Derive ids for unlabelled disk rows deterministically; live in-memory rows use the separate random minter.
-function legacyRowId(sessionId: string, index: number, taken: ReadonlySet<string>): string {
+export function legacyRowId(sessionId: string, index: number, taken: Pick<ReadonlySet<string>, "has">): string {
   for (let collision = 0; collision < LEGACY_ROW_ID_MAX_COLLISION_ATTEMPTS; collision += 1) {
     const candidate = dlpSafeCandidate((dlpAttempt) => {
       // Keep the candidate counter flat so existing deterministic ids remain stable.
@@ -462,7 +462,7 @@ function legacyRowId(sessionId: string, index: number, taken: ReadonlySet<string
 }
 
 // Recovered rows need deterministic ids so independent readers agree before persistence.
-function derivedRowId(sessionId: string, seed: string): string {
+export function derivedRowId(sessionId: string, seed: string): string {
   const candidate = dlpSafeCandidate(
     (attempt) => `row-${sha256Hex(`${sessionId}:${seed}:${attempt}`).slice(0, 32)}`,
     LEGACY_ROW_ID_MAX_DLP_ATTEMPTS,
@@ -822,6 +822,22 @@ export function sessionMetadataInProject(parsed: Record<string, unknown>, projec
   return Boolean(storedRoot && projectRootEquals(storedRoot, projectRoot));
 }
 
+export function normalizeCapture(store: ToolOutputArtifactStore, sessionId: string, message: unknown): unknown {
+  if (!isToolResultRecord(message) || !isRecord(message.meta)) return message;
+  if (message.meta.outputArtifact === undefined && message.meta.outputArtifactUnavailable !== true) return message;
+  const outputArtifact = normalizeToolOutputArtifactInfo(message.meta.outputArtifact);
+  if (outputArtifact && store.validateReference(sessionId, message.toolUseId, outputArtifact)) {
+    const { outputArtifactUnavailable: _unavailable, serializedStub: _stub, truncated: _truncated, ...meta } = message.meta;
+    return { ...message, content: readBoundedTextWindow(message.content, 0, MAX_TOOL_OUTPUT_PREVIEW_CHARS).text, meta: { ...meta, outputArtifact } };
+  }
+  const { outputArtifact: _invalid, serializedStub: _stub, truncated: _truncated, ...meta } = message.meta;
+  return {
+    ...message,
+    content: readBoundedTextWindow(message.content, 0, MAX_TOOL_OUTPUT_PREVIEW_CHARS).text,
+    meta: { ...meta, outputArtifactUnavailable: true },
+  };
+}
+
 export class SessionRepository {
   protected readonly sessionsDir: string;
   private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
@@ -1055,6 +1071,8 @@ export class SessionRepository {
       });
       // Read history after acquiring the lock so a waiting writer cannot undo a newer saved snapshot.
       const messages = typeof readMessages === "function" ? readMessages() : readMessages;
+      const observe = process.env.AVE_TRANSCRIPT_INDEX === "1" ? appendObservers().get(targetPath) : undefined;
+      const started = observe ? performance.now() : 0;
       const ids = rowIdsOf(messages);
       const known = transcriptWriteStates.get(targetPath);
       const rows = ids && known ? sessionProgressRows(known.ids, ids, messages) : null;
@@ -1067,13 +1085,23 @@ export class SessionRepository {
         && rows !== null
       ) {
         if (rows.length === 0) return "unchanged";
-        await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
+        if (observe) {
+          this.validationMs ??= new Map();
+          this.validationMs.set(targetPath, performance.now() - started);
+        }
+        try {
+          await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
+        } finally {
+          if (observe) this.validationMs?.delete(targetPath);
+        }
         return "appended";
       }
       await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
     }, { createTarget: false });
   }
+
+  declare private validationMs?: Map<string, number>;
 
   protected async appendSessionProgressLocked(
     sessionId: string,
@@ -1084,7 +1112,9 @@ export class SessionRepository {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
-    const after = await appendJsonlRecords(targetPath, prepared.messages);
+    const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
+    const after = await appendJsonlRecords(targetPath, prepared.messages, observe
+      ? { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) } : undefined);
     transcriptWriteStates.set(targetPath, { ids, ...after });
     // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
     if (extend) {
@@ -1382,6 +1412,41 @@ export class SessionRepository {
     }, { createTarget: false });
   }
 
+  /** The calling repository owns admission, metadata validation and process-local journal liveness. */
+  transcriptSource(sessionId: string) {
+    if (process.env.AVE_TRANSCRIPT_INDEX !== "1") throw new Error("Transcript index disabled");
+    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
+    if (this.deletingSessions.has(sessionId) || this.isSessionDeletionPending?.(sessionId)
+      || realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session unavailable");
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
+    const journalPath = turnInflightPath(this.sessionsDir, sessionId);
+    for (const folder of [this.sessionsDir, join(this.sessionsDir, sessionId), this.checkpointsDir,
+      join(this.checkpointsDir, sessionId)]) {
+      const s = lstatSync(folder, { throwIfNoEntry: false });
+      if (s && !s.isDirectory()) throw new Error("Invalid transcript directory");
+    }
+    const meta = lstatSync(metaPath, { throwIfNoEntry: false });
+    const sidecar = lstatSync(journalPath, { throwIfNoEntry: false });
+    for (const s of [meta, sidecar]) {
+      if (s && (!s.isFile() || s.nlink !== 1 || s.size > 32 * 1024 * 1024)) throw new Error("Invalid transcript dependency");
+    }
+    const metadata = this.readSessionMetadataForSearch(sessionId);
+    if (meta && !metadata) throw new TypeError("Invalid session metadata");
+    const compactNum = metadata?.checkpoints?.reduce<number | undefined>((latest, { compactNum }) =>
+      compactNum !== undefined && (latest === undefined || compactNum > latest) ? compactNum : latest, undefined);
+    const live = this.isTurnJournalLive(sessionId);
+    const journal = !live && sidecar ? parseTurnInflightRecord(readFileSync(journalPath, "utf8")) : null;
+    if (!live && sidecar && !journal) throw new TypeError("Invalid session journal");
+    return {
+      root: this.aveDir, identity: this.sessionDirectoryIdentity, sessionId, path, metaPath, journalPath,
+      checkpoint: compactNum === undefined ? undefined : join(this.checkpointsDir, sessionId, compactNum + ".jsonl"),
+      compactNum, live, journal,
+      family: metadata?.sessionKind ?? "main", origin: metadata?.originSessionId ?? "",
+      variant: this.constructor.name, locale: getLocale(), recoveryText: t("be_conversationLoop.hostExitToolResultUnknown"),
+    };
+  }
+
   loadSession(sessionId: string): unknown[] | null {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
@@ -1492,20 +1557,8 @@ export class SessionRepository {
     };
   }
 
-  private normalizeStoredOutputCapture(sessionId: string, message: unknown): unknown {
-    if (!isToolResultRecord(message) || !isRecord(message.meta)) return message;
-    if (message.meta.outputArtifact === undefined && message.meta.outputArtifactUnavailable !== true) return message;
-    const outputArtifact = normalizeToolOutputArtifactInfo(message.meta.outputArtifact);
-    if (outputArtifact && this.toolOutputArtifacts.validateReference(sessionId, message.toolUseId, outputArtifact)) {
-      const { outputArtifactUnavailable: _unavailable, serializedStub: _stub, truncated: _truncated, ...meta } = message.meta;
-      return { ...message, content: readBoundedTextWindow(message.content, 0, MAX_TOOL_OUTPUT_PREVIEW_CHARS).text, meta: { ...meta, outputArtifact } };
-    }
-    const { outputArtifact: _invalid, serializedStub: _stub, truncated: _truncated, ...meta } = message.meta;
-    return {
-      ...message,
-      content: readBoundedTextWindow(message.content, 0, MAX_TOOL_OUTPUT_PREVIEW_CHARS).text,
-      meta: { ...meta, outputArtifactUnavailable: true },
-    };
+  normalizeStoredOutputCapture(sessionId: string, message: unknown): unknown {
+    return normalizeCapture(this.toolOutputArtifacts, sessionId, message);
   }
 
   loadToolOutputArtifact(sessionId: string, toolUseId: string, info: ToolOutputArtifactInfo): string | null {

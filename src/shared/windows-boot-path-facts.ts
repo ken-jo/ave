@@ -6,6 +6,7 @@ import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "
 import { toUSVString } from "node:util";
 import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { raceWithAbort } from "./abortable-deadline.js";
+import { windowsHelper } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import {
   startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles, type WindowsBootPathFactsProcess,
@@ -259,6 +260,9 @@ class WindowsBootPathFactsSession {
         }
         this.identity = identity;
         this.executable = executable;
+        // Keep the session's owner, image and deadline checks around a daemon read.
+        // A live connection continues to own its observations until retirement.
+        if (!this.connection && windowsHelper?.available) return recover();
       }
       let connection: WindowsBootPathFactsConnection | undefined;
       try {
@@ -611,6 +615,16 @@ export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindow
     return check();
   } finally {
     runtimePathFactsScoped = previous;
+  }
+}
+
+// A source test can own several successive installations without shutting down the host.
+export async function _retireWindowsRuntimePathFactsForTest(signal: AbortSignal): Promise<void> {
+  const session = runtimePathFacts;
+  try {
+    await session?.close(signal);
+  } finally {
+    if (runtimePathFacts === session) runtimePathFacts = undefined;
   }
 }
 

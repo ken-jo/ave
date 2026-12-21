@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
-import { continuedTurnTookExternalContent, initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -263,8 +263,8 @@ async function runTurnInSpan(
     void runWithLocalOwner(() => settlePendingExtensionStarts(personPresent || noApprover ? { sessionId: effectiveSessionId, attended: personPresent } : undefined));
     const runLifecycle = <T>(operation: () => Promise<T>): Promise<T> => {
       const inherited = turnExtensionPolicyContext.getStore();
-      const otherPrincipal = lifecycleProvenance.toolTrustOrigin === "file-content" || lifecycleProvenance.toolTrustOrigin === "agent-message" ||
-        lifecycleProvenance.approvalReasonPrefix !== undefined || memoryCaptureTaint.has("staged-guidance");
+      const otherPrincipal = otherPrincipalOf(lifecycleProvenance.toolTrustOrigin, lifecycleProvenance.approvalReasonPrefix) ||
+        memoryCaptureTaint.has("staged-guidance");
       return runWithLocalOwner(() => turnExtensionPolicyContext.run(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,

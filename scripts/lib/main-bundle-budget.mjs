@@ -19,6 +19,7 @@ export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   "plugin-child-main.js",
   "preview-document-child-main.js",
   "memory-map-child.js",
+  "transcript-index-worker.js",
   "memory-map-worker.js",
   "windows-boot-path-facts-worker.js",
   // Per-capture tile composition child (browser-capture-stitch-process.ts).

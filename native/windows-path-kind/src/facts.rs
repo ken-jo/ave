@@ -330,7 +330,7 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
     Some(row)
 }
 
-fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
+fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String, u8> {
     let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
@@ -355,7 +355,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         if !parent || content || !operands.is_empty() {
             return Err(2);
         }
-        parsed = parse_frame(&mut std::io::stdin().lock()).ok_or(2_u8)?;
+        parsed = parse_frame(input).ok_or(2_u8)?;
         &parsed[..]
     } else {
         if operands.is_empty() {
@@ -448,9 +448,13 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
 }
 
 pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
+    request(args, dacl, &mut std::io::stdin().lock())
+}
+
+pub fn request(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> u8 {
     let result = match args.split_first() {
         Some((flag, paths)) if dacl && eq(flag, "--file-access") => file_access(paths),
-        _ => batch(args, dacl),
+        _ => batch(args, dacl, input),
     };
     match result {
         Ok(output) => {
@@ -499,12 +503,12 @@ pub fn serve_boot() -> u8 {
             .collect();
         let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
         let result = match args.split_first() {
-            Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false),
+            Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false, &mut std::io::empty()),
             Some((verb, rest))
                 if eq(verb, "--dacl")
                     && rest.iter().all(|arg| eq(arg, "--access") || !arg.starts_with(&[45, 45])) =>
             {
-                batch(rest, true)
+                batch(rest, true, &mut std::io::empty())
             }
             _ => Err(2),
         };

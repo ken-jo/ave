@@ -53,6 +53,7 @@ const LAUNCH_FILES = [
   "main/managed-child-processes.ts",
   // Starts the app's own runtime on a fixed absolute entry for unconfined local inference; no program is looked up.
   "main/memory-map/inference-child-win32.ts",
+  "main/posix-helper-process.ts", // Pinned image by absolute path or held descriptor, empty environment.
   "main/process-group-reaper.ts",
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
@@ -100,7 +101,7 @@ const LAUNCH_FILES = [
   "tools/shell-tools.ts",
 ];
 
-const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess)\(/u;
+const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess|posix_spawn)\(/u;
 
 // Sites whose program is a variable that may be a bare name; each must pass it through the resolver.
 const RESOLVED_SITES = [

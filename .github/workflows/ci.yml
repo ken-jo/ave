@@ -73,7 +73,7 @@ jobs:
       vitest_tier_job: ${{ steps.tiers.outputs.vitest_tier_job || 'false' }}
       # A selected Windows tier runs even when the platform matrix is skipped.
       windows_tiers: ${{ steps.tiers.outputs.windows_tiers }}
-      helper_daemon_shard: ${{ steps.windows-plan.outputs.helper_daemon_shard }}
+      helper_daemon_shards: ${{ steps.windows-plan.outputs.helper_daemon_shards }}
       windows_tier_tests: ${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}
     env: &ci-build-env
       # Parallel runners may share a home; each workspace owns its Bun cache.
@@ -201,8 +201,10 @@ jobs:
           AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
         run: |
           bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
-          shard=$(jq -r '.shards[] | select(.files | index("src/main/__tests__/helper-daemon.test.ts")) | .id' "$RUNNER_TEMP/windows-ci/windows-plan.json")
-          echo "helper_daemon_shard=$shard" >> "$GITHUB_OUTPUT"
+          shards=$(jq -c '[.shards[] | select(any(.files[];
+            . == "src/main/__tests__/helper-daemon.test.ts" or
+            . == "src/main/__tests__/windows-helper-admission.test.ts")) | .id]' "$RUNNER_TEMP/windows-ci/windows-plan.json")
+          echo "helper_daemon_shards=$shards" >> "$GITHUB_OUTPUT"
       - name: Upload the Windows regression plan
         if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -356,6 +358,10 @@ jobs:
       # Postinstall leaves native modules on Electron's ABI. The shared Vitest
       # runner uses ELECTRON_RUN_AS_NODE, so tests and the desktop runtime consume
       # that same binary without an in-place Node-ABI rebuild.
+      - name: Install the pinned helper toolchain
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update
       - run: bun run build
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1358,9 +1364,9 @@ jobs:
         run: node .github/scripts/restore-windows-ci-inputs.mjs
       # Fetch the container runtime on each runner.
       - *windows-container-runtime
-      # The transport suite builds its own daemon alongside the downloaded helpers.
+      # Both suites build their own daemon and can land on different shards.
       - name: Install the pinned toolchain for the helper daemon
-        if: steps.docs-impact.outputs.docs_only != 'true' && matrix.shard == needs.build.outputs.helper_daemon_shard
+        if: steps.docs-impact.outputs.docs_only != 'true' && contains(fromJSON(needs.build.outputs.helper_daemon_shards || '[]'), matrix.shard)
         working-directory: ave
         run: node .github/scripts/install-windows-path-kind-rust.mjs x64
       - name: Resolve the native interpreter archive key

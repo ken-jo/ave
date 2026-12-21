@@ -1,10 +1,12 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
+import { raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import { stagedOriginForInput } from "../../shared/staged-origins.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
-import type { ToolResult, ToolUseBlock } from "../../tools/executor.js";
+import type { ExecuteOptions, ToolPermissionContext, ToolResult, ToolUseBlock } from "../../tools/executor-contract.js";
 import type { Tool } from "../../tools/base.js";
 import { isTurnStartMessage, toolResultRowsWithId, type GenericMessage } from "../llm/types.js";
 
@@ -74,20 +76,116 @@ export function summarizePermissionUserIntent(
   return cleaned.length > 500 ? `${cleaned.slice(0, 499)}…` : cleaned;
 }
 
+export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?: string): boolean {
+  return origin === "file-content" || origin === "agent-message" || approvalReasonPrefix !== undefined;
+}
+
+const hostRunResults = new WeakMap<ToolResult, { use: ToolUseBlock; origin: ToolTrustOrigin }>();
+
+/** Only host decoration preserves evidence, bound to the same invocation even if ids repeat. */
+export function decorateToolResult(result: ToolResult, changes: Pick<ToolResult, "content" | "is_error">): ToolResult {
+  if (!("trustOriginAfter" in result)) return { ...result, ...changes };
+  const evidence = hostRunResults.get(result);
+  const { trustOriginAfter: _untrusted, ...rest } = result;
+  if (!evidence) return { ...rest, ...changes };
+  const decorated = { ...rest, ...changes, trustOriginAfter: evidence.origin };
+  hostRunResults.set(decorated, evidence);
+  return decorated;
+}
+
 export function nextToolTrustOrigin(
   current: ToolTrustOrigin,
   toolUses: readonly ToolUseBlock[],
   toolResults: readonly ToolResult[],
 ): ToolTrustOrigin {
-  if (current === "file-content" || current === "agent-message") return current;
-  const successful = new Set(
-    toolResults
-      .filter((result) => !result.is_error)
-      .map((result) => result.tool_use_id),
-  );
-  return toolUses.some((toolUse) => successful.has(toolUse.id) && FILE_CONTENT_RESULT_TOOLS.has(toolUse.name))
+  if (current === "agent-message") return current;
+  const successful = new Set<string>();
+  let next = current;
+  for (const result of toolResults) {
+    if (!result.is_error) successful.add(result.tool_use_id);
+    // A failed script can still contain completed reads. Only their host evidence survives the error.
+    const evidence = hostRunResults.get(result);
+    if (!evidence || evidence.use.id !== result.tool_use_id || !toolUses.includes(evidence.use)) continue;
+    // Agent messages never qualify for the file-only project read exemption.
+    if (evidence.origin === "agent-message") return "agent-message";
+    if (evidence.origin === "file-content") next = "file-content";
+  }
+  return toolUses.some(use => successful.has(use.id) && FILE_CONTENT_RESULT_TOOLS.has(use.name))
     ? "file-content"
-    : current;
+    : next;
+}
+
+type ReplayOptions = ExecuteOptions & { permissionContext: ToolPermissionContext };
+
+/** One per script. Each call sees only the results already delivered when it starts. */
+export class RunTrustCell {
+  #current: ToolTrustOrigin;
+  readonly #pending = new Set<{ name: string; result: Promise<ToolResult> }>();
+
+  constructor(origin: ToolTrustOrigin) {
+    this.#current = origin;
+  }
+
+  get current(): ToolTrustOrigin {
+    return this.#current;
+  }
+
+  async replay(
+    use: ToolUseBlock,
+    options: ReplayOptions,
+    executeReplay: (use: ToolUseBlock, options: ReplayOptions) => Promise<ToolResult>,
+  ): Promise<ToolResult> {
+    const base = options.permissionContext;
+    const trustOrigin = this.#current;
+    const pending = executeReplay(use, {
+      ...options,
+      permissionContext: {
+        ...base,
+        trustOrigin,
+        // The caller already decided the initial principal. Derive new evidence only after an inner advance.
+        otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||
+          (trustOrigin !== base.trustOrigin && otherPrincipalOf(trustOrigin)),
+        ...(base.rationaleProvenance && {
+          rationaleProvenance: rationaleProvenanceFor(base.rationaleProvenance.startedFromUserKeyboard, trustOrigin),
+        }),
+      },
+    });
+    const call = { name: use.name, result: pending };
+    this.#pending.add(call);
+    try {
+      const result = await pending;
+      // A sibling may have advanced while this call was in flight. Merge before the child can see the result.
+      this.#current = nextToolTrustOrigin(this.#current, [use], [result]);
+      return result;
+    } finally {
+      this.#pending.delete(call);
+    }
+  }
+
+  /** Wait only for evidence when interruption wins. A returned handler already spent its stop budget. */
+  async finish({ handlerPending }: { handlerPending: boolean }): Promise<void> {
+    if (this.#pending.size === 0) return;
+    if (handlerPending) {
+      const deadline = new Error("Run evidence drain expired");
+      try {
+        const results = Array.from(this.#pending, call => call.result);
+        await raceWithTimeout(Promise.allSettled(results), containerHolderStopMs(), () => deadline);
+        return;
+      } catch (error) {
+        if (error !== deadline) throw error;
+      }
+    }
+    // Only a file source still pending at the deadline may have read local content without reporting it.
+    if (this.#current !== "agent-message" && [...this.#pending].some(call => FILE_CONTENT_RESULT_TOOLS.has(call.name))) {
+      this.#current = "file-content";
+    }
+  }
+
+  markResult(result: ToolResult, use: ToolUseBlock): ToolResult {
+    const marked = { ...result, trustOriginAfter: this.#current };
+    hostRunResults.set(marked, { use, origin: this.#current });
+    return marked;
+  }
 }
 
 /**

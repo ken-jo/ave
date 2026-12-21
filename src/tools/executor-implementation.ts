@@ -1,3 +1,4 @@
+import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import { admitToolInvocationWhileOpen, claimAtToolInvocationSeal, toolInvocationsSealed } from "./invocation-ledger.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t } from "../i18n/index.js";
@@ -794,7 +795,7 @@ export class ToolExecutor {
     if ("tool_use_id" in result && admission.terminal.denyKind === "cancelled") {
       const cancelled = t("be_executor.toolExecutionCancelled");
       const content = result.content && result.content !== cancelled ? `${cancelled}\n${result.content}` : cancelled;
-      return { result: { ...result, content, is_error: true } };
+      return { result: decorateToolResult(result, { content, is_error: true }) };
     }
     const reapproval = continuation.reapproval;
     if (reapproval === undefined || !("tool_use_id" in result) || !result.is_error) return { result };

@@ -186,6 +186,11 @@ Outputs are written under `release/`.
 | Linux | `Ave-<version>-linux-<arch>.AppImage`, `.deb`, `.rpm` |
 | Windows | `Ave-<version>-windows-<arch>-setup.exe`, `Ave-<version>-windows-<arch>.zip` |
 
+The Linux AppImage requires the host's 64-bit `libcrypto.so.3` for helper startup.
+Install `libssl3t64` or `libssl3` on DEB systems, or the package providing
+`libcrypto.so.3()(64bit)` (usually `openssl-libs`) on RPM systems before launching.
+The DEB and RPM installers request this dependency automatically.
+
 The current tag-driven public release profile is deliberately **unsigned** while developer registration and signing identities are unavailable. Tag builds are pinned to the GitHub event SHA, receive no demo-activation or signing secrets, and always pass `--skip-code-sign`; their GitHub Release stays a draft until the operator verifies assets and completes its unsigned disclosure record.
 
 Before a public tag is pushed, an active `v*` tag ruleset must prohibit updates and deletions; the publisher re-checks the annotated tag’s peeled commit against the event SHA before it creates the draft Release.

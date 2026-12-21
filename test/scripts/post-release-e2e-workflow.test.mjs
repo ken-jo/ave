@@ -96,6 +96,14 @@ test("skips prerelease and draft publication events while replay keeps the stabl
   assert.match(source("scripts/verify-published-release.mjs"), /"Release is a prerelease"/u);
 });
 
+test("selects the prior macOS package contract only after checking the embedded version", () => {
+  const updater = source("scripts/published-release-updater.mjs");
+  assert.match(updater, /observeUnix\(target, file, identity\.prior,/u);
+  const checked = updater.indexOf('await verifyRehearsalAppVersion(join(app, "Contents", "Resources", "app.asar"), version)');
+  const verified = updater.indexOf('["scripts/verify-macos-package-arch.mjs", app, "--skip-code-sign", "--package-contract", version]');
+  assert.ok(checked >= 0 && verified > checked);
+});
+
 test("observes the prior client through a feed-only tunnel without any trust store change", () => {
   for (const path of VERIFIER_FILES) {
     assert.doesNotMatch(source(path), /certutil|add-trusted-cert|addstore|\bsecurity |openssl|libnss3-tools/u, path);

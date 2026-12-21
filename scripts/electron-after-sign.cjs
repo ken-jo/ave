@@ -5,10 +5,15 @@ module.exports = async function afterSign(context) {
     const { assertPackagedMxcMacLibrary } = await import("./lib/mxc-sdk-packaging.mjs");
     assertPackagedMxcMacLibrary(join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources"));
     const app = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-    const { assertSignedMacosDirOps } = await import("./lib/macos-dir-ops-package.mjs");
+    const { assertPosixDaemon } = await import("./lib/posix-daemon-package.mjs");
+    const { daemonSigningPolicy } = await import("./lib/daemon-signature.mjs");
     // The packager also emits afterSign for its explicit unsigned profile.
     const verifyAppSeal = process.env.CSC_IDENTITY_AUTO_DISCOVERY !== "false" &&
       context.packager.platformSpecificBuildOptions?.identity !== null;
+    const disabled = !verifyAppSeal && process.env.AVE_MAC_DAEMON_PROFILE === "disabled";
+    const policy = daemonSigningPolicy(disabled ? "disabled" : "release", process.env.APPLE_TEAM_ID);
+    assertPosixDaemon(join(app, "Contents", "Resources"), "arm64", undefined, app, policy);
+    const { assertSignedMacosDirOps } = await import("./lib/macos-dir-ops-package.mjs");
     assertSignedMacosDirOps(context.appOutDir, join(app, "Contents", "Resources"), app, { verifyAppSeal });
     const { assertSignedMacosHolderSweep } = await import("./lib/macos-holder-sweep-package.mjs");
     assertSignedMacosHolderSweep(context.appOutDir, join(app, "Contents", "Resources"), app, "arm64");

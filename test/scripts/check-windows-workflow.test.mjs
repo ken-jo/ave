@@ -14,6 +14,8 @@ import { platformChecksRequired } from "../../scripts/run-ci-suite.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
+import { installerArguments } from "./probes/installer-workflow.mjs";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 // GitHub expression text as it appears in workflow YAML.
 const ghExpr = (expression) => `\${{ ${expression} }}`;
@@ -42,7 +44,7 @@ function runAggregate(step, env) {
   const defaultBackground = env.DOCS_ONLY === "true" ? "false" : "true";
   const defaultPlatform = env.PLATFORM_CHECKS === "true" ? "true" : "false";
   const defaultPrep = env.PLATFORM_CHECKS === "true" || env.WINDOWS_TIER_TESTS === "true" ? "true" : "false";
-  return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
+  return spawnWorkflow("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
     COMPILE_RESULT: "success",
     PACKAGED_SMOKE_LINUX: "false",
@@ -421,7 +423,7 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     [{ PLATFORM_CHECKS: "unknown" }, /native platform selection was not resolved/u],
     [{ VITEST_SHARD_COUNT: "2" }, /expected 4 Vitest shard\(s\)/u],
   ]) {
-    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
+    const result = spawnWorkflow(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
       cwd: dir,
       encoding: "utf8",
       env: {
@@ -495,13 +497,11 @@ it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
     ["push", "", true],
     ["pull_request", action.inputs["skip-code-sign"].default, true],
   ]) {
-    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input, INSTALLER_ARCH: action.inputs.arch.default },
+    const args = installerArguments(build.run, {
+      GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input,
+      INSTALLER_TARGET: "linux", INSTALLER_ARCH: action.inputs.arch.default,
     });
-    assert.ifError(run.error);
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+    assert.deepEqual(args, [
       "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
       ...(skipSigning ? ["--skip-code-sign"] : []),
     ], `${event} with skip-code-sign=${input}`);
