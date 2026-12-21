@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type TestInfo } from "@playwright/test";
 import type { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
+import { openPagePointCandidates } from "./browser-open-page-points.js";
 import { capturedColorDistance, capturedColorTolerance, windowDisplayScale } from "./electron-display-scale.js";
 import { captureNativeWindow, sampleNativeWindow } from "./native-window-capture.js";
 import { SEEDED_SESSION_ID } from "./seeded-electron.js";
@@ -52,27 +53,19 @@ export async function openPagePoint(fixture: UiLayerFixture, excluded: readonly 
   const bodyBounds = { x: box.x, y: box.y, width: box.width * viewport.clientWidth / viewport.width,
     height: box.height * viewport.clientHeight / viewport.height };
   // The page's own controls, in host coordinates: a background sample stays off them.
-  const pageScale = box.width / viewport.width;
-  const pageElements = viewport.elements.map(rect => ({ x: box.x + rect.x * pageScale, y: box.y + rect.y * pageScale,
-    width: rect.width * pageScale, height: rect.height * pageScale }));
-  const point = await fixture.page.evaluate(({ bounds, excluded, pageElements }) => {
-    const painted = [...document.querySelectorAll('[data-testid="agent-browser-pip-card"]')].flatMap(element => {
+  const scaleX = box.width / viewport.width, scaleY = box.height / viewport.height;
+  const pageElements = viewport.elements.map(rect => ({ x: box.x + rect.x * scaleX, y: box.y + rect.y * scaleY,
+    width: rect.width * scaleX, height: rect.height * scaleY }));
+  const painted = await fixture.page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="agent-browser-pip-card"]')].flatMap(element => {
       const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
-      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden" ? [rect] : [];
-    });
-    // Margins keep the sample clear of edges, shadows and the resampling around them.
-    const margin = 16;
-    const near = (rect: { x: number; y: number; width: number; height: number }, x: number, y: number) =>
-      x >= rect.x - margin && x < rect.x + rect.width + margin && y >= rect.y - margin && y < rect.y + rect.height + margin;
-    for (const y of [bounds.y + bounds.height - 30, bounds.y + bounds.height / 2]) {
-      for (const x of [bounds.x + bounds.width / 2, bounds.x + 24, bounds.x + bounds.width - 24]) {
-        if ([...excluded, ...painted, ...pageElements].some(rect => near(rect, x, y))) continue;
-        if (document.elementFromPoint(x, y)?.closest("[data-ave-native-page]")) return { x, y };
-      }
-    }
-    return null;
-  }, { bounds: bodyBounds, excluded, pageElements });
-  assert(point, "Partial overlay must leave an interactive page hole");
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden"
+        ? [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] : [];
+    }));
+  const candidates = openPagePointCandidates(bodyBounds, [...excluded, ...painted, ...pageElements]);
+  const point = await hole.evaluate((element, points) => points.find(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest("[data-ave-native-page]") === element), candidates);
+  assert(point, `Partial overlay must leave an interactive page hole (page ${JSON.stringify(bodyBounds)}, exclusions ${JSON.stringify(excluded)}, candidates ${candidates.length})`);
   return { ...point, bodyBounds, nativeViewport: viewport };
 }
 
