@@ -51,11 +51,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
     spawnMock(cmd, args, opts),
 }));
 
-// managed-child tracker is a no-op stub here
-vi.mock("../../main/managed-child-processes.js", () => ({
-  assertManagedChildProcessAdmissionOpen: () => {},
-  trackManagedChildProcess: () => () => {},
-}));
+import { __resetManagedChildProcessesForTest, forceKillManagedChildProcesses } from "../../main/managed-child-processes.js";
 
 // Module imports AFTER the mocks.
 import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
@@ -137,6 +133,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __resetManagedChildProcessesForTest();
   __resetActiveWrappedWorkersForTest();
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -219,6 +216,22 @@ describe("spawnWorker — gate OFF (default)", () => {
       }
     });
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["linux", "darwin"] as const)("targets the ordinary worker and its subprocess together at emergency shutdown on %s", async platform => {
+    setProcessPlatform(platform);
+    const child = new StubWorkerChild();
+    spawnMock.mockReturnValueOnce(child);
+    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      await spawnWorker(workerOptions());
+      expect(spawnMock.mock.calls[0]?.[2]).toMatchObject({ detached: true, shell: false });
+      expect(forceKillManagedChildProcesses("emergency")).toBe(1);
+      expect(signal).toHaveBeenCalledWith(-child.pid, "SIGKILL");
+      expect(child.killCalls).toEqual([]);
+    } finally {
+      signal.mockRestore();
+    }
   });
 
   it("launches the ordinary worker and reports no confinement", async () => {
