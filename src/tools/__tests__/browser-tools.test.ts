@@ -1909,6 +1909,35 @@ describe("browser tools", () => {
     expect(sendTabOp).not.toHaveBeenCalled();
   });
 
+  // A takeover ends the control lifetime the pending site card waits on; the call reports the pause, not a bare cancellation.
+  // Stop ends the invocation itself and keeps the generic cancellation. Only the text changes: the card's record does not.
+  it.each([
+    ["takeover", "direct"], ["takeover", "scripted"], ["stop", "direct"], ["stop", "scripted"],
+  ] as const)("names why a pending site card ended on %s (%s)", async (ending, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    let end: (() => void) | undefined;
+    const h = harness({ onCard: (card) => { if (card.browserSite) end?.(); } });
+    const agent = await h.agentTab("https://a.example/");
+    end = ending === "takeover" ? () => h.tabs.userInput(agent.guest.id) : () => stop.abort();
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(capture.events.filter((event) => event.event === "approval_cancelled")).toHaveLength(1);
+    const cardRows = capture.events.filter((event) => event.event === "permission_decision" && event.decision === "deny");
+    const paused = "browser control is paused; ask the user to resume this tab";
+    if (ending === "takeover") {
+      expect(cardRows).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", trustOrigin: "unknown" })]);
+      expect(h.tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+      expect(result).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining(paused) });
+    } else {
+      expect(result).toMatchObject({ isError: true, output: expect.stringContaining(t("be_executor.toolExecutionCancelled")) });
+      expect(result.output).not.toContain(paused);
+    }
+  });
+
   // Stop ends the call at its open card: the call's one row is the cancellation, never the admission's bare allow.
   it.each([
     ["site", "direct"], ["site", "scripted"], ["destination", "direct"], ["destination", "scripted"],

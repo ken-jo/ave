@@ -12,6 +12,8 @@ const terminateTree = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFile: terminateTree }));
 vi.mock("playwright", () => ({ _electron: { launch: launcher } }));
 vi.mock("../e2e/ui/background-electron.js", () => ({ resolveE2eExecutable: () => undefined }));
+// execFile here is the tree-kill double; the seeded home owner hand-off has its own suite.
+vi.mock("../e2e/ui/seeded-home-owner.js", () => ({ ownSeededWindowsHome: async () => {} }));
 
 /**
  * A stand-in for a Playwright page: its frame, locator and frame-locator kinds are classes of their own, so a test can see
