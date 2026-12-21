@@ -1,5 +1,5 @@
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { rename } from "node:fs/promises";
+import fsPromises from "node:fs/promises";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -22,7 +22,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    rename: vi.fn(actual.rename),
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       if (appendFault.datasync && args[1] === "a+") {
@@ -48,7 +47,7 @@ describe("SessionRepository", () => {
   });
 
   afterEach(async () => {
-    vi.mocked(rename).mockReset();
+    vi.restoreAllMocks();
     vi.mocked(sleep).mockReset();
     appendFault.datasync = false;
     vi.mocked(syncExistingFile).mockReset();
@@ -65,10 +64,10 @@ describe("SessionRepository", () => {
     const previous = [{ role: "user", content: "previous" }];
     const next = [{ role: "user", content: "next" }];
     await repository.saveSession(id, previous);
-    vi.mocked(rename).mockClear();
+    const rename = vi.spyOn(fsPromises, "rename");
     vi.mocked(sleep).mockClear().mockResolvedValue(undefined);
     const locked = Object.assign(new Error("busy"), { code: "EBUSY" });
-    for (let i = 0; i < failures; i++) vi.mocked(rename).mockRejectedValueOnce(locked);
+    for (let i = 0; i < failures; i++) rename.mockRejectedValueOnce(locked);
     const publication = repository.saveSession(id, next);
     if (failures === 7) await expect(publication).rejects.toBe(locked);
     else await publication;

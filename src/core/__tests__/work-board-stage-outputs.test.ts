@@ -2,7 +2,7 @@ import { PluginMarketplaceService } from "../../plugins/marketplace.js";
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
 import fs, { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import fsPromises, { rename } from "node:fs/promises";
+import fsPromises from "node:fs/promises";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
@@ -48,11 +48,6 @@ import { stageOf } from "../../work-board/workflow/__tests__/stage-fixtures.js";
 import { stageRunHarness } from "../../work-board/workflow/__tests__/stage-run-harness.js";
 import { createHostGit } from "../../work-board/workflow/host-git.js";
 import { createRequestedOutputHooks, requestedOutputHash, type RequestedOutputHooks } from "../../work-board/workflow/requested-outputs.js";
-
-vi.mock("node:fs/promises", async (original) => {
-  const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, rename: vi.fn(actual.rename) };
-});
 
 const DECLARATION = { kind: "send-message", owner: "server", ownerId: "reports", toolName: "send_report" } as const;
 const ENVELOPE: StageEnvelope = {
@@ -775,9 +770,10 @@ it("a failed delete invalidates an open retry and permits a fresh approval on th
   await h.until(itemId, row => row.runStatus === "completed");
   const [outcome] = (await h.stageRun(itemId, binding.stageId)).outputExecutions ?? [];
   const open = await openRetryCard(fixture, itemId, binding, outcome.id);
-  const renames = vi.mocked(rename).mockImplementation(async (from, to) => {
+  const rename = fsPromises.rename.bind(fsPromises);
+  const renames = vi.spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
     if (to === h.boardPath) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
-    return fsPromises.rename(from, to);
+    return rename(from, to);
   });
   try {
     await expect(h.board.remove(itemId)).rejects.toThrow("no space left on device");

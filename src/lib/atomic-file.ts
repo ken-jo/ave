@@ -13,7 +13,7 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import * as fsp from "node:fs/promises";
+import fsp from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pid, platform } from "node:process";
 import { observeDirectoryMutation } from "./directory-mutation-observer.js";
@@ -477,13 +477,14 @@ export async function writeFileAtomic(
   filePath: string,
   content: string | Uint8Array,
   prepare: (path: string) => Promise<unknown>,
+  stageName: (name: string) => string,
   select?: (staged: string) => void,
   mode = PRIVATE_FILE_MODE,
   attempts?: number,
 ): Promise<void> {
   return guardAtomicWrite(filePath, content, async () => {
     await prepare(filePath);
-    const staged = join(dirname(filePath), `.${basename(filePath)}.${pid}.${randomUUID()}.tmp`);
+    const staged = join(dirname(filePath), stageName(basename(filePath)));
     const handle = await guardAtomicWritePhase(filePath, () => fsp.open(staged, "wx", mode));
     return commitStagedFile(filePath, content, staged, handle, select, attempts);
   });
@@ -491,5 +492,6 @@ export async function writeFileAtomic(
 
 export function writeUtf8FileAtomic(filePath: string, content: string, mode = PRIVATE_FILE_MODE, attempts?: number): Promise<void> {
   return writeFileAtomic(filePath, content, (path) => guardAtomicWritePhase(path, () =>
-    fsp.mkdir(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE })), undefined, mode, attempts);
+    fsp.mkdir(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE })),
+    (name) => `.${name}.${pid}.${randomUUID()}.tmp`, undefined, mode, attempts);
 }

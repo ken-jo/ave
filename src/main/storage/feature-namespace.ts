@@ -142,13 +142,17 @@ export function quarantineAuthorityJson(filePath: string): Promise<boolean> {
   return quarantineCorruptJson(filePath, true);
 }
 
+function stagedName(name: string): string {
+  return `${name}.${randomBytes(16).toString("hex")}.tmp`;
+}
+
 /** Random exclusive staging prevents planted symlinks and shared-writer splices; fsync bytes before rename and the parent afterward.
  * Clean up failures and retry transient Windows locks; Windows privacy comes from the owning directory's DACL. */
 export async function writeFileAtomicAtPath(
   filePath: string,
   body: string | Uint8Array,
 ): Promise<void> {
-  return writeFileAtomic(filePath, body, preparePrivateFileDirectory);
+  return writeFileAtomic(filePath, body, preparePrivateFileDirectory, stagedName);
 }
 
 /** @authorityBoundary */
@@ -159,7 +163,7 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
 }): Promise<void> {
   const admit = bindAveHomeAuthority(filePath);
   return withBoundAtomicWrite(filePath, admit, () => selection
-    ? writeFileAtomic(filePath, body, preparePrivateFileDirectory, (staged) => {
+    ? writeFileAtomic(filePath, body, preparePrivateFileDirectory, stagedName, (staged) => {
       replaceStagedFile(staged, filePath, {
         platform,
         ...(process.platform === "win32" && selection.writeThrough && { rename: renameWindowsFileThrough }),
@@ -276,7 +280,7 @@ export async function replaceNamespaceFile(namespace: FeatureNamespaceHandle, na
 }
 
 async function replaceNamespaceFileInternal(namespace: FeatureNamespaceHandle, name: string, body: string | Uint8Array): Promise<void> {
-  const staged = `${name}.${randomBytes(16).toString("hex")}.tmp`;
+  const staged = stagedName(name);
   const handle = await namespace.createFile(staged);
   const dir = namespace.dir;
   return commitStagedFile(join(dir, name), body, join(dir, staged), handle);

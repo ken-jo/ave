@@ -17,7 +17,7 @@ import type { ResolvedMcpServer } from "../../marketplace/resolve/mcp.js";
 import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
 import * as namespace from "../../main/storage/feature-namespace.js";
 import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir, symlink } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, promises as fileSystem } from "node:fs";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
 const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false, legacyMcp: false }));
@@ -38,7 +38,6 @@ vi.mock("node:fs/promises", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   return {
     ...actual,
-    get open() { return actual.open; },
     rename: vi.fn(actual.rename),
   };
 });
@@ -1522,7 +1521,7 @@ describe("McpManager encrypted user credentials", () => {
     const content = JSON.stringify({ servers: [{ ...server, apiKey: "throwaway-legacy-key" }] });
     await writeFile(testConfigPath, content);
     const host = process.platform;
-    const renameSpy = vi.mocked(rename).mockRejectedValue(Object.assign(new Error("File write refused"), { code: "EACCES" }));
+    const renameSpy = vi.spyOn(fileSystem, "rename").mockRejectedValue(Object.assign(new Error("File write refused"), { code: "EACCES" }));
     try {
       persistence.platform = platform === "win32" ? "win32" : host;
       setProcessPlatform(persistence.platform);
@@ -1535,7 +1534,7 @@ describe("McpManager encrypted user credentials", () => {
       expect(mockConnect).not.toHaveBeenCalled();
       expect(renameSpy).toHaveBeenCalledTimes(persistence.platform === "win32" ? BACKGROUND_ATTEMPTS : 1);
     } finally {
-      renameSpy.mockReset();
+      renameSpy.mockRestore();
       setProcessPlatform(host);
       persistence.platform = host;
       persistence.immediateBackoff = false;
