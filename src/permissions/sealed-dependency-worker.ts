@@ -40,7 +40,7 @@ async function resolveSealedImage(pluginId: string, declaration: PluginRuntimeDe
   const { record } = resolved;
   if (resolved.root !== root || resolved.path !== image || record.dependencyId !== dependency || record.sealKey !== sealKey
     || record.platform !== platform || record.archiveSha256 !== artifact.sha256) throw new Error("Worker dependency seal mismatch");
-  return { root, image, binding: undefined };
+  return { root, image, binding: undefined, assertExecutable: resolved.assertExecutable };
 }
 
 /** Host-only selection from the active manifest. A plugin-supplied command string never creates this binding. */

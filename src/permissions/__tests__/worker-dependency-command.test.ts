@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
-import { pluginDependencyStore, setPluginDependencyStoreForTest } from "../../plugins/dependencies/host.js";
+import { pluginDependencyStore } from "../../plugins/dependencies/host.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 import { withWorkerCommand } from "../worker-spawn.js";
@@ -36,8 +36,7 @@ it("reviews the exact sealed executable and refuses a missing, foreign or change
   const writer = bindAveHomeFilesSync(image);
   writer.chmod(image, 0o700);
   writer.write(image, "changed");
-  // A fresh store must recompute the tree even on platforms with a per-boot verification cache.
-  setPluginDependencyStoreForTest(undefined);
+  writer.chmod(image, 0o555);
   await expect(resolve("sample")).rejects.toThrow(/could not be verified/);
   expect(review).toHaveBeenCalledOnce();
 });

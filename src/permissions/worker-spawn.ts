@@ -241,16 +241,16 @@ export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn |
   }, start);
 }
 
-const posixDependency = new AsyncLocalStorage<{ pluginId: string; image: string; root: string }>();
+const posixDependency = new AsyncLocalStorage<{ pluginId: string; image: string; root: string; assertExecutable(file: string): void }>();
 
 export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<PluginManifestFields, "runtimeDependencies" | "requires">, spec: PluginWorkerSpec,
   start: (resolved: PluginWorkerSpec & { command: string }) => Promise<T>): Promise<T> {
   const command = spec.command;
   if (typeof command === "string") return start({ ...spec, command });
   const { resolveDependencyCommand } = await import("./sealed-dependency-worker.js");
-  const { image, root, binding } = await resolveDependencyCommand(safeSegment(pluginId, "pluginId"), manifest, command);
+  const { image, root, binding, assertExecutable } = await resolveDependencyCommand(safeSegment(pluginId, "pluginId"), manifest, command);
   const launch = () => start({ ...spec, command: image });
-  if (!binding) return posixDependency.run({ pluginId, image, root }, launch);
+  if (!binding) return posixDependency.run({ pluginId, image, root, assertExecutable }, launch);
   const parent = windowsWorkerParent.getStore();
   return runWithWindowsMxcWorkerParent(parent?.holder, launch, parent?.managedPython, parent?.directoryReadGrants, binding);
 }
@@ -410,6 +410,7 @@ async function spawnContainedWorker(
     holder = await spawnMxcBundledHolder({
       ...(managedPython !== undefined ? { managedPython } : {}),
       ...(dependency === undefined ? {} : { dependency }),
+      ...(sealed ? { assertStillValid: () => sealed.assertExecutable(spec.command) } : {}),
       label,
       command: spec.command,
       args,

@@ -1,9 +1,10 @@
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../marketplace-artifact-limits.js";
 import type { PluginRuntimeDependencyDeclaration } from "../../public-contract.js";
 import { selectDependencyArtifact, type SelectedDependencyArtifact } from "../declaration.js";
@@ -62,6 +63,25 @@ describe("PluginDependencyStore", () => {
     };
     await unlock(home);
     await rm(home, { recursive: true, force: true });
+  });
+
+  it("binds the verified executable through admission and later resolutions in the same store", async () => {
+    const pin = selected(bytes);
+    await store.commit("demo", [await store.seal("demo", pin, async () => bytes)]);
+    const platform = process.platform;
+    try {
+      setProcessPlatform("linux");
+      const resolved = await store.resolveExecutable("demo", "tool", pin.sealKey, "tool");
+      resolved.assertExecutable(resolved.path);
+      await rename(resolved.path, join(runtime, "original"));
+      await writeFile(resolved.path, "replacement");
+      await chmod(resolved.path, 0o555);
+      expect(() => resolved.assertExecutable(resolved.path)).toThrow(/changed/);
+      await expect(store.resolveExecutable("demo", "tool", pin.sealKey, "tool"))
+        .rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+    } finally {
+      setProcessPlatform(platform);
+    }
   });
 
   it("refuses a size mismatch and a digest mismatch, publishing nothing", async () => {
