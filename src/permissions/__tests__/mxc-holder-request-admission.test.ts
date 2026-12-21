@@ -170,6 +170,7 @@ import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import type { MxcConfinedChildSpawn, MxcConfinedChildSpec } from "../confined-child.js";
 import { admitMxcExtensionFilesystem, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getDefaultSensitiveWriteDenyPaths, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { MXC_FIXTURE_IMAGE_IDENTITY } from "../../__tests__/support/mxc-supervisor.js";
+import { createSealedWorkerParentIntent } from "../../__tests__/support/sealed-worker-parent.js";
 import { MxcImagePathUnverifiedError } from "../mxc-extension-errors.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "../mxc-extension-request.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
@@ -424,6 +425,14 @@ describe("Windows extension holder request admission", () => {
     const launch = await prepareMxcPluginChildLaunch(intent);
     await expect(spawnMxcPluginChild(launch, intent)).rejects.toBe(STOP_AT_REQUEST);
     expectAdmitted();
+  });
+
+  it("admits the sealed worker parent with only its generation and runtime read roots", async () => {
+    const intent = createSealedWorkerParentIntent("sample", IMAGE, PLUGIN, BASE_ENV);
+    const launch = await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: PLUGIN_DATA });
+    await expect(spawnMxcPluginChild(launch, intent)).rejects.toBe(STOP_AT_REQUEST);
+    expectAdmitted();
+    expect(captured[0]?.allowRead).toEqual([PLUGIN, INSTALL]);
   });
 
   it.each(["bundled", "managed Python", "System32"] as const)("checks admission for the %s HostApi worker", async variant => {

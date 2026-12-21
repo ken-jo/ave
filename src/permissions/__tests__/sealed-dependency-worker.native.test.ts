@@ -9,6 +9,7 @@ import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
+import { createSealedWorkerParentIntent } from "../../__tests__/support/sealed-worker-parent.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
@@ -93,10 +94,9 @@ it.runIf(process.platform === "win32")("loads a sealed sibling library inside a 
     const cwd = join(root, "generation");
     mkdirSync(cwd);
     const system = windowsSystemRoot();
-    const intent = {
-      pluginId: PLUGIN_ID, command: fixture.executable, args: ["-e", "process.stdin.resume()"], cwd,
-      baseEnv: { SYSTEMROOT: system, PATH: join(system, "System32") }, floorPierces: [], envelope: { read: [cwd], write: [] },
-    };
+    const intent = createSealedWorkerParentIntent(PLUGIN_ID, fixture.executable, cwd, {
+      SYSTEMROOT: system, PATH: join(system, "System32"),
+    });
     child = await spawnMxcPluginChild(await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "data") }), intent);
     const parent = liveMxcPluginChildHolder(PLUGIN_ID);
     if (parent?.confinement !== "windows-mxc") throw new Error("Missing confined parent");
