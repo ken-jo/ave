@@ -138,7 +138,8 @@ function visitOrdered(source: SessionSource, emit: (message: unknown, origin?: R
     }
     // No result can move until at least two follow the same assistant.
     if (toolBatch && group.length > 2) group = orderToolResultRows(group);
-    if (!spans || group === pending) {
+    // Ordering and journal recovery can copy the array without moving any row.
+    if (!spans || group === pending || (group.length === pending.length && group.every((row, i) => row === pending[i]))) {
       for (let i = 0; i < group.length; i++) ordered(group[i], spans?.[i]);
     } else {
       const origins = new Map<unknown, PhysicalSpan>();

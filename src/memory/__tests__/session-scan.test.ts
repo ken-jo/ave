@@ -190,6 +190,29 @@ describe("sequential session scan", () => {
     expect(compare().messageCount).toBe(3);
   });
 
+  it.each([
+    { order: ["a", "b"], lines: [0, 1, 3], mapped: false },
+    { order: ["b", "a"], lines: [0, 3, 1], mapped: true },
+  ])("maps physical spans by row identity only when results move ($order)", ({ order, lines, mapped }) => {
+    write([calls, result(order[0]), schedule, result(order[1])]);
+    const origins: number[] = [];
+    let mappedRows = 0;
+    vi.stubGlobal("Map", class extends Map {
+      override set(key: unknown, value: unknown) {
+        if (key && typeof key === "object" && "role" in key) mappedRows++;
+        return super.set(key, value);
+      }
+    });
+    try {
+      scanSessionRows({
+        path, sessionId: ID, journal: null, deriveId: String, legacyId: String, normalizeCapture: row => row,
+        hooks: { onRow: (_row, _index, origin) => origins.push(origin.line) },
+      }, { onMessage() {} });
+    } finally { vi.unstubAllGlobals(); }
+    expect(origins).toEqual(lines);
+    expect(mappedRows > 0).toBe(mapped);
+  });
+
   it("preserves calls missing a name or input and orders their results like the full loader", () => {
     const toolCalls = [{ id: "a" }, { id: "b", name: "read_file" }, { id: "c", input: {} }];
     write([{ ...calls, toolCalls }, result("c"), result("b"), result("a")]);
