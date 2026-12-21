@@ -10,7 +10,7 @@ import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.j
 import { isMxcBootstrapWin32Status, MxcLaunchRejectedError, MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
 import { mxcHolderAppEntry, mxcHolderWorkloadCommand } from "../../permissions/mxc-holder-host.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder } from "../../sandbox/wrap-bundled-command.js";
-import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
+import { isCodeSandboxApi, isCodeSandboxMethod, type CodeSandboxApi, type CodeSandboxMethod } from "./code-sandbox-api.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
 import { createCompactLogger } from "../../lib/logger.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
@@ -35,7 +35,7 @@ import {
   type BrowserCodeStandbyRun,
 } from "./browser-code-standby.js";
 import {
-  BROWSER_CODE_LIMITS,
+  CODE_SANDBOX_LIMITS,
   CODE_SANDBOX_CHILD_FILE,
   decodeCodeSandboxFrames,
   encodeCodeSandboxFrame,
@@ -181,7 +181,7 @@ function resolveWindowsPhysicalReadRoots(command: string, entryPath: string, app
   throw new BrowserCodeSandboxProcessError("sandbox-entry-boundary-invalid", "Code sandbox entry has no physical grant boundary");
 }
 
-export interface RunBrowserCodeOptions {
+export interface RunCodeOptions extends CodeSandboxApi {
   readonly code: string;
   readonly signal?: AbortSignal;
   readonly startupTimeoutMs?: number;
@@ -195,13 +195,13 @@ export interface RunBrowserCodeOptions {
   /** Called once the child is running, with how it is confined; `none` must be disclosed to the model and the user. */
   readonly onConfinement?: (confinement: BrowserCodeConfinement) => void;
   readonly dispatch: (
-    method: BrowserCodeMethod,
+    method: CodeSandboxMethod,
     args: Record<string, unknown>,
     signal: AbortSignal,
   ) => Promise<{ readonly ok: true; readonly result: BrowserCodeCallPayload } | { readonly ok: false; readonly error: string; readonly hostRefused?: true }>;
 }
 
-export interface RunBrowserCodeOutcome {
+export interface RunCodeOutcome {
   readonly value: unknown;
   readonly logs: string[];
   readonly calls: number;
@@ -245,7 +245,7 @@ export function resolveCodeSandboxPosixReadRoots(
 export function buildCodeSandboxNodeArgs(entryPath: string): string[] {
   return [
     "--disallow-code-generation-from-strings",
-    `--max-old-space-size=${BROWSER_CODE_LIMITS.maxOldSpaceMb}`,
+    `--max-old-space-size=${CODE_SANDBOX_LIMITS.maxOldSpaceMb}`,
     "--permission",
     ...resolveCodeSandboxReadRoots(entryPath).map((root) => `--allow-fs-read=${root}`),
     entryPath,
@@ -579,11 +579,16 @@ function takeStandby(key: string | undefined): Promise<SpawnedCodeSandboxChild |
   });
 }
 
-/** Execute browser automation code in a separate child process (OS-confined when a holder is admissible) bridged by a narrow {method, args} IPC channel. */
-export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Promise<RunBrowserCodeOutcome> {
-  if (typeof options.code !== "string" || options.code.trim().length === 0 || options.code.length > BROWSER_CODE_LIMITS.maxCodeChars) {
-    throw new BrowserCodeSandboxProcessError("sandbox-invalid-code", `Code must be a non-empty string of at most ${BROWSER_CODE_LIMITS.maxCodeChars} characters`);
+/** Execute code in a separate child process (OS-confined when a holder is admissible) bridged by a narrow {method, args} IPC channel. */
+export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOutcome> {
+  if (typeof options.code !== "string" || options.code.trim().length === 0 || options.code.length > CODE_SANDBOX_LIMITS.maxCodeChars) {
+    throw new BrowserCodeSandboxProcessError("sandbox-invalid-code", `Code must be a non-empty string of at most ${CODE_SANDBOX_LIMITS.maxCodeChars} characters`);
   }
+  if (!isCodeSandboxApi(options)) {
+    throw new BrowserCodeSandboxProcessError("sandbox-protocol", "Invalid code sandbox API");
+  }
+  const { namespace } = options;
+  const methods = [...options.methods];
   const startupTimeoutMs = options.startupTimeoutMs ?? TOOL_TIMEOUT_POLICY.browserCodeStartupMs;
   const executionBudgetMs = options.executionBudgetMs ?? TOOL_TIMEOUT_POLICY.browserCodeMaxMs;
   const entryPath = join(mainDir, CODE_SANDBOX_CHILD_FILE);
@@ -629,7 +634,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
   let refusal: Error | undefined;
 
   const standbyRun = options.standbyKey === undefined ? undefined : beginBrowserCodeStandbyRun(options.standbyKey);
-  const run = new Promise<RunBrowserCodeOutcome>((resolve, reject) => {
+  const run = new Promise<RunCodeOutcome>((resolve, reject) => {
     const detachAbort = (): void => options.signal?.removeEventListener("abort", onExternalAbort);
     const cleanupTimers = (): void => {
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
@@ -690,7 +695,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       if (ready) fail(error);
       else failStartup("worker-ready", error);
     };
-    const succeed = (completed: SpawnedCodeSandboxChild, outcome: RunBrowserCodeOutcome): void => {
+    const succeed = (completed: SpawnedCodeSandboxChild, outcome: RunCodeOutcome): void => {
       if (settled) return;
       settled = true;
       cleanupTimers();
@@ -779,7 +784,7 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
         if (standbyRun !== undefined && !combinedSignal.aborted) armStandby(standbyRun, entryPath);
         runSent = true;
         resumeBudget();
-        sendToChild({ type: "run", code: options.code });
+        sendToChild({ type: "run", namespace, methods, code: options.code });
         return;
       }
       if (!ready || !runSent) {
@@ -812,16 +817,16 @@ export async function runBrowserCodeInChild(options: RunBrowserCodeOptions): Pro
       }
       if (raw.type === "call") {
         if (!hasOnlyKeys(raw, ["type", "id", "method", "args"]) || typeof raw.id !== "number" || !Number.isSafeInteger(raw.id)
-          || typeof raw.method !== "string" || !Object.hasOwn(BROWSER_CODE_METHODS, raw.method) || !isRecord(raw.args)) {
+          || !isCodeSandboxMethod(methods, raw.method) || !isRecord(raw.args)) {
           fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Invalid browser call request from sandbox"));
           return;
         }
-        if (++calls > BROWSER_CODE_LIMITS.maxBrowserCalls) {
-          fail(new BrowserCodeSandboxProcessError("sandbox-limit", `Exceeded ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls per execution`));
+        if (++calls > CODE_SANDBOX_LIMITS.maxBrowserCalls) {
+          fail(new BrowserCodeSandboxProcessError("sandbox-limit", `Exceeded ${CODE_SANDBOX_LIMITS.maxBrowserCalls} browser calls per execution`));
           return;
         }
         const callId = raw.id;
-        const method = raw.method as BrowserCodeMethod;
+        const method = raw.method;
         const args = raw.args;
         if (inFlightCalls === 0) pauseBudget();
         inFlightCalls++;

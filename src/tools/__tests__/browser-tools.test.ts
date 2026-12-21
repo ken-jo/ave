@@ -73,7 +73,7 @@ import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/b
 import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
 import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
-import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
+import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
@@ -3166,6 +3166,8 @@ describe("browser tools", () => {
         // The call shape the measured model got wrong, the result shape scripts read, and one working flow.
         expect(execute).toContain("tabNew({ url: string })");
         expect(execute).toContain("header.tabId");
+        expect(execute).toContain("browser.tabs() returns header.tabs");
+        expect(execute).toContain("snapshot headers include tabId, url and title");
         expect(execute).toContain("JSON.parse(r.body)");
         expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
         // Actions that load a page already wait for it, so nothing the model reads may teach a fixed sleep after one.

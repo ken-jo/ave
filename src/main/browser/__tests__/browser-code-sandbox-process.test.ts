@@ -167,8 +167,8 @@ import {
   buildWindowsCodeSandboxHolderRequest,
   resolveCodeSandboxPosixReadRoots,
   resolveCodeSandboxReadRoots,
-  runBrowserCodeInChild,
 } from "../browser-code-sandbox-process.js";
+import { runBrowserCodeInChild } from "../../../__tests__/support/browser-code-runner.js";
 import { encodeCodeSandboxFrame } from "../browser-code-sandbox-protocol.js";
 import { getManagedChildProcessCount } from "../../managed-child-processes.js";
 import { releaseBrowserCodeStandbys } from "../browser-code-standby.js";
@@ -1005,7 +1005,7 @@ describe("browser-code-sandbox child process confinement", () => {
     // A failed scoped cleanup stays owned for the app lifetime. Isolate the registry per case.
     vi.resetModules();
     const { registerMxcHolderLifetime } = await import("../../../permissions/mxc-holder-lifetime.js");
-    const { runBrowserCodeInChild: run } = await import("../browser-code-sandbox-process.js");
+    const { runBrowserCodeInChild: run } = await import("../../../__tests__/support/browser-code-runner.js");
     runtime.windowsPlan = { selectedBackend: "mxc", readiness: "ready" };
     runtime.windowsRuntimeActive = true;
     runtime.homePrivacyVerified = true;
