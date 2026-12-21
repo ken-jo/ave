@@ -1032,6 +1032,8 @@ function forceKillProcessTreeSync(
   const pid = child.pid;
 
   if (processGroupId !== undefined) {
+    // A reaped leader can leave a reused group ID before its JS exit callback runs.
+    // This window is narrower than when shutdown also signalled discovered PIDs.
     if (leaderExited(entry)) return;
     process.kill(-processGroupId, "SIGKILL");
     return;
