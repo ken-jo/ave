@@ -54,18 +54,26 @@ function sealedImage(bytes: Buffer, digest: string) {
   const fcntl = libc.func("int fcntl(int, int, ...)");
   const MFD_CLOEXEC = 1;
   const MFD_ALLOW_SEALING = 2;
+  const MFD_EXEC = 0x10;
+  const EINVAL = 22;
   const F_ADD_SEALS = 1033;
   const F_GET_SEALS = 1034;
   const seals = 1 | 2 | 4 | 8; // seal, shrink, grow, write
-  const fd: number = create("ave-core", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  const flags = MFD_CLOEXEC | MFD_ALLOW_SEALING;
+  const ffi = nativeBinding();
+  let fd: number = create("ave-core", flags | MFD_EXEC);
+  // Only older kernels that do not recognize MFD_EXEC need the legacy flags.
+  if (fd < 0 && ffi.errno() === EINVAL) fd = create("ave-core", flags);
   if (fd < 0) throw new Error("Cannot create helper image");
   const path = `/proc/self/fd/${fd}`;
   try {
     if (fd <= 3) throw new Error("Invalid helper image descriptor");
     writeFileSync(fd, bytes);
-    if (fcntl(fd, F_ADD_SEALS, "int", seals) !== 0 || fcntl(fd, F_GET_SEALS, "int", 0) !== seals) {
-      throw new Error("Cannot seal helper image");
-    }
+    if (fcntl(fd, F_ADD_SEALS, "int", seals) !== 0) throw new Error("Cannot seal helper image");
+    const actual: number = fcntl(fd, F_GET_SEALS, "int", 0);
+    if (actual < 0 || (actual & seals) !== seals) throw new Error("Cannot seal helper image");
+    // F_SEAL_EXEC locks the current execute bits, which may all be clear.
+    accessSync(path, constants.X_OK);
     if (createHash("sha256").update(readFileSync(path)).digest("hex") !== digest) {
       throw new Error("Sealed helper digest mismatch");
     }
