@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { constants, crc32, inflate } from "node:zlib";
 import { BROWSER_CAPTURE_LIMITS } from "../../shared/browser-capture.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { mainDir } from "../main-paths.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
@@ -200,6 +201,17 @@ export function startCaptureStitcher(
   return {
     decode: (png, tile) => request(png, tile).then(() => undefined),
     encode: () => request(),
-    stop,
+    stop() {
+      // An idle decoder exits on EOF. Avoid starting a tree walk for every completed capture.
+      if (process.platform !== "win32" || jobs.size || !input?.writable || !child) return stop();
+      if (stopped || exited) return;
+      stopped = true;
+      const decoder = child;
+      const timer = setTimeout(() => {
+        termination = forceKillManagedChildProcess(decoder, "browser-capture-stitch");
+      }, TOOL_TIMEOUT_POLICY.browserCaptureDrainMs);
+      decoder.once("close", () => clearTimeout(timer));
+      input.end();
+    },
   };
 }
