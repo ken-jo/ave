@@ -832,7 +832,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         let pinsRetired = false;
         const checkHolder = () => withLocalityDecision(assertHolder);
         try {
-          const portLease = await openMxcEgressLease(egress.token, () => pinsRetired ? checkHolder() : leasePins.run(checkHolder),
+          const portLease = await openMxcEgressLease(egress.token,
+            () => pinsRetired ? withWindowsRuntimePathFacts(checkHolder) : leasePins.run(checkHolder),
             darwin ? { holdPortAfterRelease: true } : { beforePublish: async () => {
               await leasePins.close();
               pinsRetired = true;
@@ -947,11 +948,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
           }
           if (spec.beforeCreate) {
-            withLocalityDecision(() => {
+            withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
               recheck("before native creation");
               assertPreparation();
               assertMxcExtensionAdmission(admission, currentIdentity());
-            });
+            }));
             startSignal.throwIfAborted();
             await spec.beforeCreate();
           }

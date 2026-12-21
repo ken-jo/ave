@@ -285,10 +285,11 @@ export function buildWindowsPathKind({
     }
     if (receipt.sourceSha256 !== source) throw new Error("Windows path helper sources changed during build");
     assertWindowsPathKindInputDigests(identity.inputs);
+    receipt.imageSha256 = windowsPeImageDigest(binary);
     const receiptText = `${JSON.stringify(receipt)}\n`;
     const evidence = {
       binarySha256: receipt.binarySha256,
-      imageSha256: windowsPeImageDigest(binary),
+      imageSha256: receipt.imageSha256,
       ownerClaimImageSha256: windowsPeImageDigest(claimBinary),
       ownerClaimBinarySha256: claimReceipt.binarySha256,
       receiptSha256: createHash("sha256").update(receiptText).digest("hex"),
