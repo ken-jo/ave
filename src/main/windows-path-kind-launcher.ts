@@ -123,14 +123,16 @@ export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T
 type HelperPin = Pick<ReturnType<typeof lockWindowsExecutable>, "path" | "identity" | "close"> & {
   binary: string;
   digest: string | null;
+  systemDirectory?: string;
 };
 let pathKindPin: HelperPin | undefined;
 
-export function _releaseWindowsHelperPinsForTest(): void {
+function retirePathKindPin(): void {
   pathKindPin?.close();
   pathKindPin = undefined;
-  systemDirectory = undefined;
 }
+
+export const _releaseWindowsHelperPinsForTest = retirePathKindPin;
 
 function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T, retain = false): T {
   const pin = retain ? pathKindPin : undefined;
@@ -141,16 +143,15 @@ function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launc
     executable = previous ? lockWindowsExecutable(binary, previous) : lockWindowsExecutable(binary);
   } catch (error) {
     throw helperOpenFailure(error);
-  }
-  if (pin) {
-    pin.close();
-    pathKindPin = undefined;
+  } finally {
+    if (pin) retirePathKindPin();
   }
   try {
     const { path, identity, close, bytes } = executable;
     if (bytes !== undefined || !previous) assertBuiltHelper(bytes, digest);
     if (retain) {
-      pathKindPin = { binary, digest, path, identity, close };
+      pathKindPin = { binary, digest, path, identity, close,
+        systemDirectory: bytes === undefined ? previous?.systemDirectory : undefined };
     }
     return launch(path, identity);
   } finally {
@@ -513,13 +514,12 @@ export async function queryWindowsSystemDirectory(timeout: number = TOOL_TIMEOUT
   return launch(helper, remaining());
 }
 
-let systemDirectory: { helper: string; path: string } | undefined;
-
 export function queryWindowsSystemDirectorySync(): string {
   if (process.platform !== "win32") throw new Error("Windows system directory query requires Windows");
   return withWindowsPathKindHelper(helper => {
     // Only the OS directory is boot-stable. The caller still proves the command image at each use.
-    if (pinned() && systemDirectory?.helper === helper) return systemDirectory.path;
+    const pin = pinned() && pathKindPin?.path === helper ? pathKindPin : undefined;
+    if (pin?.systemDirectory) return pin.systemDirectory;
     const options = windowsSystemDirectorySpawnOptions(helper);
     const result = spawnSync(helper, ["--system-directory"], options);
     if (isWindowsPathKindHelperTimeout(result.error)) throw helperTimeout("The Windows system directory query", options.timeout);
@@ -527,7 +527,7 @@ export function queryWindowsSystemDirectorySync(): string {
       throw new Error(`Windows system directory query failed. ${REPAIR}`, { cause: result.error });
     }
     const path = parseWindowsSystemDirectory(result.stdout);
-    if (pinned()) systemDirectory = { helper, path };
+    if (pin) pin.systemDirectory = path;
     return path;
   });
 }

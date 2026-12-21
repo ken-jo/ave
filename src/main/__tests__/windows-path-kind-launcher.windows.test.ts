@@ -1,10 +1,11 @@
 import { execFile, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
+import { cleanupTmpDir, removeLinkOnly } from "../../__tests__/support/tmp-dir-teardown.js";
 import { heldFileOperations } from "../browser/browser-download-files.js";
 import { configureHostResources } from "../host-resources.js";
 import {
@@ -43,6 +44,49 @@ it.runIf(process.platform === "win32")("retries a failed system directory probe 
     vi.unstubAllGlobals();
   }
 });
+
+it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(resourcePath))).each(["retargeted", "missing"])(
+  "retires the classifier and its directory answer when the resource alias is %s",
+  async (change) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-helper-binding-"));
+    const alias = join(root, "resources");
+    const first = join(root, "first");
+    const second = join(root, "second");
+    const source = windowsPathKindHelperIn(resourcePath);
+    try {
+      for (const target of [first, second]) {
+        const binary = windowsPathKindHelperIn(target);
+        mkdirSync(dirname(binary), { recursive: true });
+        copyFileSync(source, binary);
+      }
+      symlinkSync(first, alias, "junction");
+      configureHostResources({ resourcePath: alias, isPackaged: true });
+      vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(readFileSync(source)));
+      vi.mocked(spawnSync).mockClear();
+      digests.count = 0;
+      const expected = queryWindowsSystemDirectorySync();
+      removeLinkOnly(alias);
+      if (change === "missing") {
+        expect(queryWindowsSystemDirectorySync).toThrow("classifier is missing");
+        copyFileSync(source, windowsPathKindHelperIn(first));
+        symlinkSync(first, alias, "junction");
+      } else {
+        symlinkSync(second, alias, "junction");
+      }
+      expect(queryWindowsSystemDirectorySync()).toBe(expected);
+      expect(queryWindowsSystemDirectorySync()).toBe(expected);
+      expect.soft(spawnSync).toHaveBeenCalledTimes(2);
+      expect.soft(digests.count).toBe(2);
+      if (change === "retargeted") copyFileSync(source, windowsPathKindHelperIn(first));
+    } finally {
+      _releaseWindowsHelperPinsForTest();
+      vi.unstubAllGlobals();
+      configureHostResources({ resourcePath, isPackaged: true });
+      removeLinkOnly(alias);
+      await cleanupTmpDir(root);
+    }
+  },
+);
 
 const parentKeys = [
   "HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "PATH", "SYSTEMDRIVE", "SYSTEMROOT",
