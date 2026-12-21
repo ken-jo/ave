@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import lockfile from "proper-lockfile";
 import { expect, it, vi } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
-import { locate, readTurns, release } from "../transcript-index.js";
+import { ensureIndex, locate, readTurns, release } from "../transcript-index.js";
+import { digest, randomId, readAt, readRoot, segmentName } from "../transcript-index-format.js";
 
 const fixture = transcriptFixture();
 
@@ -113,6 +115,55 @@ it.each(["rebuild", "append"])("cleans abandoned root stages under maintenance o
   expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
   expect(readdirSync(folder)).not.toContain(stage);
   expect(readFileSync(join(folder, unrelated), "utf8")).toBe("unrelated");
+});
+
+async function publishedIndex(layout: string) {
+  const { dir, write, scope, build } = fixture();
+  write([question("first")]);
+  // Change only policy on the next build so the published source stays readable.
+  release(await ensureIndex({ ...scope, epochs: () => ["initial"] }));
+  const store = join(dir, "transcript-index");
+  const folder = join(store, readdirSync(store)[0]);
+  const disk = readRoot(folder);
+  if (!disk?.root) throw new Error("Missing published root");
+  const { generation, manifest } = disk.root;
+  const tagged = segmentName(generation, manifest.segment);
+  const name = layout === "untagged" ? `s-${manifest.segment}` : tagged;
+  if (name !== tagged) renameSync(join(folder, tagged), join(folder, name));
+  const lease = join(folder, layout === "untagged" ? `p-${randomId()}` : `p-${generation}-${randomId()}`);
+  function checkManifest() {
+    expect(digest(readAt(join(folder, name), manifest.offset, manifest.length))).toBe(manifest.digest);
+  }
+  checkManifest();
+  return { build, folder, disk, name, lease, checkManifest, write };
+}
+
+it.each(["tagged", "untagged"])("keeps the published %s index readable after cancellation", async layout => {
+  const { build, folder, disk, name, checkManifest } = await publishedIndex(layout);
+  const controller = new AbortController();
+  await expect(build(controller.signal, () => controller.abort())).rejects.toMatchObject({ name: "AbortError" });
+  expect(readRoot(folder)).toEqual(disk);
+  checkManifest();
+  expect((await readTurns(await build(), { kind: "latest" })).messages).toEqual([question("first")]);
+  expect(readdirSync(folder)).not.toContain(name);
+});
+
+it.each(["tagged", "untagged"])("retains %s segments pinned during a rebuild until release", async layout => {
+  const { build, folder, disk, name, lease, checkManifest, write } = await publishedIndex(layout);
+  let unlock: (() => void) | undefined;
+  try {
+    const next = await build(undefined, () => {
+      if (unlock) return;
+      expect(readRoot(folder)).toEqual(disk);
+      unlock = lockfile.lockSync(lease, { realpath: false });
+    });
+    expect(unlock).toBeDefined();
+    expect(next.generation).not.toBe(disk.root?.generation);
+    checkManifest();
+  } finally { unlock?.(); }
+  write([question("next")]);
+  expect((await readTurns(await build(), { kind: "latest" })).messages).toEqual([question("next")]);
+  expect(readdirSync(folder)).not.toContain(name);
 });
 
 it("pins immutable segments until readers release their snapshots", async () => {

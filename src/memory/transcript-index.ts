@@ -135,7 +135,7 @@ function remember(entry: Resident) {
 
 // Untagged files share one group until the last untagged lease expires.
 const READER_LEASE = /^p-(?:([a-f0-9]{32})-)?[a-f0-9]{32}\.lock$/;
-const SEGMENT_FILE = /^s-(?:([a-f0-9]{32})-)?[a-f0-9]{32}$/;
+const SEGMENT_FILE = /^s-(?:([a-f0-9]{32})-)?([a-f0-9]{32})$/;
 function* readerGenerations(dir: string, entries: string[]) {
   for (const name of entries) {
     const lease = READER_LEASE.exec(name);
@@ -148,11 +148,20 @@ function hasReaders(dir: string) {
 
 const ROOT_STAGE = /^root\.[a-f0-9]{32}\.tmp$/;
 
-// Under the store lock, each live lease protects every commit of its generation.
-// Reclaim replaced generations before opening a possibly damaged current tree.
+// Under the store lock, the published root and live leases independently retain
+// segments. A reader can still pin the published root after the lease scan.
 function reclaim(dir: string, root?: IndexRoot, options: { appending?: boolean; stats?: BuildStats } = {}) {
   const entries = readdirSync(dir);
   const pinned = new Set(readerGenerations(dir, entries));
+  const published = new Set<string | undefined>();
+  if (root) {
+    published.add(root.generation);
+    // The manifest ID identifies its whole group even on disk without generation tags.
+    for (const name of entries) {
+      const segment = SEGMENT_FILE.exec(name);
+      if (segment?.[2] === root.manifest.segment) published.add(segment[1]);
+    }
+  }
   const current: string[] = [];
   for (const name of entries) {
     if (ROOT_STAGE.test(name)) {
@@ -161,8 +170,8 @@ function reclaim(dir: string, root?: IndexRoot, options: { appending?: boolean; 
     }
     const segment = SEGMENT_FILE.exec(name);
     if (!segment || pinned.has(segment[1])) continue;
-    if (root && segment[1] === root.generation) current.push(name);
-    else unlinkSync(join(dir, name));
+    if (!published.has(segment[1])) unlinkSync(join(dir, name));
+    else if (segment[1] === root?.generation) current.push(name);
   }
   // Appends retire individual segments through reference deltas.
   if (!root || options.appending || !current.length) return;
