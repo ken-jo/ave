@@ -150,7 +150,7 @@ import {
   connectToAnnouncedChild,
   encodeChildEnv,
 } from "../child-loopback-link.js";
-import { pacePluginChildInput } from "../plugin-child-credit.js";
+import { pacePluginChildInput, PluginChildInputWriteDecoder, pluginChildInputCredit } from "../plugin-child-credit.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
 import { openPluginProtocolSession } from "../plugin-protocol-session.js";
 import { buildMethodMap } from "../../runtime/plugin-loader.js";
@@ -1863,6 +1863,48 @@ describe("the factory's launch reaches the spawn as decided", () => {
       roots.remove();
     }
   });
+});
+
+it.runIf(process.platform === "win32")("closes the private entry pipe after the last write while still waiting for child exit", async () => {
+  const roots = spawnableRoots();
+  const input = new PassThrough({ autoDestroy: false });
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4242, exitCode: null, signalCode: null, stdio: [null, stdout, null, input], stdout, kill: vi.fn(),
+  });
+  spawnConfinedChild.mockResolvedValueOnce({ child, confinement: "unconfined" });
+  try {
+    const { pluginRoot, pluginSocketDir } = roots.context;
+    if (!pluginRoot || !pluginSocketDir) throw new Error("Missing plugin paths");
+    const plugin = await spawnConfinedPluginChild({
+      pluginId: "example",
+      socketDir: pluginSocketDir,
+      launch: { kind: "entry", childEntryPath: join(pluginRoot, "plugin.mjs") },
+      envelope: { read: [], write: [] },
+    });
+    if (!plugin.waitForExit) throw new Error("Missing child exit observer");
+    const exited = vi.fn();
+    const exit = plugin.waitForExit().then(exited);
+    const finished = new Promise<void>((resolve) => plugin.link.output.end("last", resolve));
+    expect(input.destroyed).toBe(false);
+    new PluginChildInputWriteDecoder().push(input.read(), (payload, id, consumed) => {
+      expect(payload.toString()).toBe("last");
+      stdout.write(pluginChildInputCredit(id, consumed));
+    });
+    await finished;
+    expect(input.destroyed).toBe(true);
+    expect(stdout.destroyed).toBe(false);
+    expect(exited).not.toHaveBeenCalled();
+    child.emit("exit", 0, null);
+    await exit;
+    expect(exited).toHaveBeenCalledOnce();
+  } finally {
+    child.emit("close");
+    stdout.destroy();
+    input.destroy();
+    spawnConfinedChild.mockReset();
+    roots.remove();
+  }
 });
 
 it.each(["explicit stop", "clean EOF", "PGID reuse"])("stops a confined POSIX group after leader exit (%s)", async (mode) => {

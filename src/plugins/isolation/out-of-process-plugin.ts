@@ -568,7 +568,12 @@ export async function spawnConfinedPluginChild(
     }
     let input: Readable = child.stdout;
     let output: Writable = pipe;
-    if (spec.launch.kind === "entry") ({ input, output } = pacePluginChildInput(input, output));
+    if (spec.launch.kind === "entry") {
+      // The private pipe is duplex on Windows but only carries input. Close both halves
+      // once all writes are acknowledged so the child sees EOF without waiting for a read.
+      if (process.platform === "win32") pipe.once("finish", () => pipe.destroy());
+      ({ input, output } = pacePluginChildInput(input, output));
+    }
     return {
       pid: hasProcess() ? child.pid : undefined,
       confinement,
