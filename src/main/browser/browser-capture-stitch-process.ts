@@ -2,9 +2,11 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
-import { crc32, inflateSync } from "node:zlib";
+import { promisify } from "node:util";
+import { constants, crc32, inflate } from "node:zlib";
 import { BROWSER_CAPTURE_LIMITS } from "../../shared/browser-capture.js";
 import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { mainDir } from "../main-paths.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
@@ -17,11 +19,11 @@ import {
 export interface CaptureStitcher {
   decode(png: Buffer, tile: CaptureTilePlacement): Promise<void>;
   encode(): Promise<Buffer>;
-  /** Terminates the child. A job it still owes settles when its exit is confirmed, never earlier. */
+  /** Terminates the child. Outstanding jobs wait for both child exit and any local inflation. */
   stop(): void;
 }
 
-interface StitchJob { expectsPayload: boolean; resolve(payload: Buffer): void; reject(error: Error): void }
+interface StitchJob { expectsPayload: boolean; validation?: Promise<boolean>; resolve(payload: Buffer): void; reject(error: Error): void }
 
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const PNG_CHUNK_OVERHEAD = 12;
@@ -30,26 +32,30 @@ const PNG_HEADER_BYTES = PNG_SIGNATURE.length + PNG_CHUNK_OVERHEAD + PNG_IHDR_DA
 const PNG_IHDR_FORMAT = Buffer.from([8, 6, 0, 0, 0]); // 8-bit RGBA, standard compression and filtering, no interlace.
 const PNG_DEFAULT_DENSITY = Buffer.from("000003e8000003e801", "hex"); // 1000 pixels per metre on each axis.
 const PNG_MAX_DEFLATE_WINDOW = 32 * 1024;
+const inflateRaster = promisify(inflate);
 
-function hasValidPngScanlines(compressed: Buffer, width: number, height: number): boolean {
+function hasValidPngScanlines(compressed: Buffer, width: number, height: number): false | Promise<boolean> {
   const stride = 1 + width * 4;
   const expectedLength = height * stride;
   // The encoder only shrinks the window when the whole raster fits. Inflate may accept distances past the declared window.
   const windowSize = 1 << (8 + (compressed[0] >>> 4));
   if (windowSize < Math.min(expectedLength, PNG_MAX_DEFLATE_WINDOW)) return false;
 
-  // Default finish mode requires a complete stream. The declarations omit the engine returned with info.
-  const { buffer: scanlines, engine } = inflateSync(compressed, {
-    maxOutputLength: expectedLength, info: true,
-  }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
-  if (scanlines.length !== expectedLength || engine.bytesWritten !== compressed.length) return false;
-  for (let offset = 0; offset < scanlines.length; offset += stride) {
-    if (scanlines[offset] > 4) return false;
-  }
-  return true;
+  // One bounded output buffer avoids joining the entire raster on the main thread. Leave room to detect overflow.
+  return inflateRaster(compressed, {
+    chunkSize: Math.max(constants.Z_MIN_CHUNK, expectedLength + 1), maxOutputLength: expectedLength, info: true,
+  }).then((result) => {
+    // The declarations omit the engine returned with info.
+    const { buffer: scanlines, engine } = result as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+    if (scanlines.length !== expectedLength || engine.bytesWritten !== compressed.length) return false;
+    for (let offset = 0; offset < scanlines.length; offset += stride) {
+      if (scanlines[offset] > 4) return false;
+    }
+    return true;
+  });
 }
 
-function isValidEncodedPng(png: Buffer, width: number, height: number): boolean {
+function isValidEncodedPng(png: Buffer, width: number, height: number): false | Promise<boolean> {
   const firstChunk = PNG_SIGNATURE.length;
   if (png.length > BROWSER_CAPTURE_LIMITS.bytes || png.length < PNG_HEADER_BYTES
     || !png.subarray(0, firstChunk).equals(PNG_SIGNATURE)
@@ -83,7 +89,7 @@ function isValidEncodedPng(png: Buffer, width: number, height: number): boolean 
 
 /**
  * Composes one capture in a child process, so a decode that never returns is reclaimed
- * with its memory by ending that process. A job settles on its reply or on the confirmed exit.
+ * with its memory by ending that process. Local validation may outlive the child.
  */
 export function startCaptureStitcher(
   width: number, height: number, onProtocolFault?: (error: Error, closed: Promise<void>) => void,
@@ -103,12 +109,19 @@ export function startCaptureStitcher(
     stopped = true;
     termination = forceKillManagedChildProcess(child, "browser-capture-stitch");
   };
-  const settleExit = (): void => {
+  const settleExit = async (): Promise<void> => {
     if (exited) return;
     exited = true;
+    // Keep the tab draining while the inflater still owns its raster, even on a protocol fault.
+    await Promise.allSettled(Array.from(jobs.values(), (job) => job.validation));
     for (const job of jobs.values()) job.reject(failure());
     jobs.clear();
     resolveClosed();
+  };
+  const protocolFault = (): void => {
+    if (stopped || exited) return;
+    stop();
+    onProtocolFault?.(failure(), closed);
   };
   try {
     // Resolve from the runtime asset root: this module may live in a split chunk.
@@ -125,11 +138,11 @@ export function startCaptureStitcher(
     spawned.once("close", async () => {
       // Settle only once a pending tree kill has finished with the child.
       if (termination) await termination;
-      settleExit();
+      await settleExit();
     });
     spawned.once("error", () => {
       if (spawned.pid) stop();
-      else settleExit();
+      else void settleExit();
     });
     const { stdin, stdout } = spawned;
     if (!stdin || !stdout) throw new Error("the capture decoder has no pipes");
@@ -140,11 +153,20 @@ export function startCaptureStitcher(
       }
       const { id, error } = message;
       const job = jobs.get(id);
-      if (!job) throw new Error("unexpected capture decoder reply");
-      const expectsPayload = job.expectsPayload && error === undefined;
-      if (expectsPayload ? !isValidEncodedPng(payload, width, height) : payload.length !== 0) {
-        throw new Error("invalid capture decoder reply payload");
+      if (!job || job.validation) throw new Error("unexpected capture decoder reply");
+      if (job.expectsPayload && error === undefined) {
+        const validation = isValidEncodedPng(payload, width, height);
+        if (!validation) throw new Error("invalid capture decoder reply payload");
+        job.validation = validation;
+        void validation.then((valid) => {
+          if (stopped || exited) return;
+          if (!valid) return protocolFault();
+          job.resolve(payload);
+          jobs.delete(id);
+        }, protocolFault);
+        return;
       }
+      if (payload.length !== 0) throw new Error("invalid capture decoder reply payload");
       let replyError: Error | undefined;
       if (error !== undefined) {
         if (!isRecord(error) || !hasOnlyKeys(error, ["message", "code"]) || typeof error.message !== "string"
@@ -160,15 +182,12 @@ export function startCaptureStitcher(
     });
     stdout.on("data", (chunk: Buffer) => {
       if (stopped || exited) return;
-      try { readFrames(chunk); } catch {
-        stop();
-        onProtocolFault?.(failure(), closed);
-      }
+      try { readFrames(chunk); } catch { protocolFault(); }
     });
     stdin.on("error", stop);
   } catch {
     if (child) stop();
-    else settleExit();
+    else void settleExit();
   }
   const request = (png?: Buffer, tile?: CaptureTilePlacement): Promise<Buffer> => new Promise((resolve, reject) => {
     if (exited || stopped || !input) {
@@ -182,6 +201,17 @@ export function startCaptureStitcher(
   return {
     decode: (png, tile) => request(png, tile).then(() => undefined),
     encode: () => request(),
-    stop,
+    stop() {
+      // An idle decoder exits on EOF. Avoid starting a tree walk for every completed capture.
+      if (process.platform !== "win32" || jobs.size || !input?.writable || !child) return stop();
+      if (stopped || exited) return;
+      stopped = true;
+      const decoder = child;
+      const timer = setTimeout(() => {
+        termination = forceKillManagedChildProcess(decoder, "browser-capture-stitch");
+      }, TOOL_TIMEOUT_POLICY.browserCaptureDrainMs);
+      decoder.once("close", () => clearTimeout(timer));
+      input.end();
+    },
   };
 }

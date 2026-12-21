@@ -20,6 +20,12 @@ import {
 import { foreignFrameEvent, useTempDirs } from "../../__tests__/test-helpers.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+
+const signing = vi.hoisted(() => vi.fn<(file: string, args: string[], options: import("node:child_process").ExecFileOptions,
+  done: (error: Error | null, stdout: string, stderr: string) => void) => void>());
+vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>(), execFile: signing }));
+vi.mock("electron", async (original) => ({ ...await original<typeof import("electron")>(), app: { getPath: () => process.execPath } }));
 
 function fakeWindow() {
   const sent: Array<{ channel: string; payload: unknown }> = [];
@@ -474,6 +480,103 @@ describe("auto-updater", () => {
     releasePluginInstall();
     await pluginInstall;
     expect(hasPluginInstallInFlight()).toBe(false);
+  });
+
+  it("bounds and caches the signing probe and refuses partial output on timeout", async () => {
+    const updater = fakeUpdater();
+    signing.mockClear();
+    const openExternal = vi.fn();
+    const svc = createTestAutoUpdater(fakeWindow().win, updater, {
+      client: { platform: "darwin", arch: "arm64" }, canSelfInstall: undefined, openExternal,
+    });
+    await svc.triggerCheck();
+    updater.emit("update-downloaded", { version: "3.0.0" });
+    const pending = svc._testOnly.installNow();
+    expect(signing).toHaveBeenCalledWith("/usr/bin/codesign", ["-dv", "--verbose=2", process.execPath],
+      expect.objectContaining({ timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs }), expect.any(Function));
+    expect(openExternal).not.toHaveBeenCalled();
+    await expect(svc._testOnly.installNow()).resolves.toEqual({ ok: false, reason: "install-in-progress" });
+    signing.mock.calls[0][3](new Error("timed out"), "", "Authority=Developer ID Application");
+    await expect(pending).resolves.toEqual({ ok: false, reason: "manual-install-required" });
+    await expect(svc._testOnly.installNow()).resolves.toEqual({ ok: false, reason: "manual-install-required" });
+    expect(signing).toHaveBeenCalledOnce();
+    expect(openExternal).toHaveBeenCalledTimes(2);
+    expect(updater.installs).toBe(0);
+  });
+
+  it("hands off once when the downloaded version stays eligible during signing", async () => {
+    const updater = fakeUpdater();
+    // The production probe caches its result for the lifetime of the module.
+    vi.resetModules();
+    signing.mockClear();
+    const { createAutoUpdater: createFreshUpdater } = await import("../auto-updater.js");
+    const svc = createFreshUpdater({
+      getWindows: () => [], getDialogParent: () => null, isEnabled: () => true, updaterFactory: () => updater,
+      client: { platform: "darwin", arch: "arm64" },
+    });
+    await svc.triggerCheck();
+    updater.emit("update-downloaded", { version: "3.0.0" });
+    const pending = svc._testOnly.installNow();
+    expect(updater.installs).toBe(0);
+    expect(signing).toHaveBeenCalledOnce();
+    signing.mock.calls[0][3](null, "", "Executable=/app\nAuthority=Developer ID Application: Example\n");
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(updater.installs).toBe(1);
+  });
+
+  it.each([
+    { changes: ["relaunch"], reason: "relaunch-in-progress" },
+    { changes: ["replacement"], reason: "update-check-failed" },
+    { changes: ["same-version replacement"], reason: "update-check-failed" },
+    { changes: ["skip"], reason: "not-downloaded (state=idle)" },
+    { changes: ["plugin"], reason: "plugin-install-in-progress" },
+    { changes: ["stop"], reason: "update-check-failed" },
+    { changes: ["error"], reason: "update-check-failed" },
+    { changes: ["persisted skip"], reason: "update-skipped" },
+    { changes: ["stop", "relaunch"], reason: "update-check-failed" },
+    { changes: ["relaunch", "skip"], reason: "relaunch-in-progress" },
+    { changes: ["skip", "plugin"], reason: "not-downloaded (state=idle)" },
+    { changes: ["running version", "plugin"], reason: "update-check-failed" },
+    { changes: ["plugin", "persisted skip"], reason: "plugin-install-in-progress" },
+    { changes: ["replacement", "plugin"], reason: "plugin-install-in-progress" },
+  ])("rechecks $changes before using a pending signature", async ({ changes, reason }) => {
+    const updater = fakeUpdater();
+    const signature = deferred<boolean>();
+    const openExternal = vi.fn();
+    let skipped: string | undefined;
+    let running = "2.0.0";
+    const svc = createTestAutoUpdater(fakeWindow().win, updater, {
+      canSelfInstall: () => signature.promise, openExternal,
+      getSkippedVersion: () => skipped, getRunningVersion: () => running,
+    });
+    await svc.triggerCheck();
+    updater.emit("update-downloaded", { version: "3.0.0" });
+    const pending = svc._testOnly.installNow();
+    const finish = deferred<void>();
+    let plugin: Promise<unknown> | undefined;
+    try {
+      if (changes.includes("persisted skip")) skipped = "3.0.0";
+      if (changes.includes("running version")) running = "3.0.0";
+      if (changes.includes("relaunch")) setAppRelaunchRequested(true);
+      if (changes.includes("replacement")) updater.emit("update-downloaded", { version: "3.1.0" });
+      if (changes.includes("same-version replacement")) updater.emit("update-downloaded", { version: "3.0.0" });
+      if (changes.includes("skip")) await svc._testOnly.skipVersion();
+      if (changes.includes("stop")) svc.stop();
+      if (changes.includes("error")) updater.emit("error", new Error("update failed"));
+      if (changes.includes("plugin")) {
+        expect(isAppUpdateInstallRequested()).toBe(false);
+        plugin = withPluginInstallLock("signing-test", () => finish.promise);
+        await vi.waitFor(() => expect(hasPluginInstallInFlight()).toBe(true));
+      }
+      signature.resolve(true);
+      await expect(pending).resolves.toEqual({ ok: false, reason });
+      expect(updater.installs).toBe(0);
+      expect(isAppUpdateInstallRequested()).toBe(false);
+      expect(openExternal).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await plugin;
+    }
   });
 
   it("installNow opens the update guide + returns manual-install-required when quitAndInstall throws", async () => {
