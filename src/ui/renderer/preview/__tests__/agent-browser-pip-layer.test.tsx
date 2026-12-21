@@ -116,10 +116,13 @@ describe("window agent browser previews", () => {
     expect(tokens).toEqual(expect.arrayContaining(["relative", "after:pointer-events-none", "after:absolute", "after:inset-0",
       "after:rounded-[inherit]", "after:shadow-(--elevation-floating)"]));
     const body = screen.getByTestId("agent-browser-pip-card-body");
-    expect(body.parentElement).toBe(card);
     expect(body.className.split(/\s+/)).toEqual(expect.arrayContaining(["overflow-hidden", "rounded-[inherit]"]));
     expect(body.contains(screen.getByTestId("agent-browser-pip-picture"))).toBe(true);
-    expect(body.contains(hideButton())).toBe(true);
+    // Both keyboard outlines extend beyond the rounded content clip.
+    expect(openButton().parentElement).toBe(card);
+    expect(hideButton().parentElement).toBe(card);
+    expect(body.parentElement).toBe(openButton());
+    expect(openButton().classList).toContain("rounded-[inherit]");
   });
   it.each(["approval", "question"])("reserves an ordinary %s outside the settle wrapper and stays below decision surfaces", (kind) => {
     const composer = document.createElement("div"); composer.dataset.testid = "composer";

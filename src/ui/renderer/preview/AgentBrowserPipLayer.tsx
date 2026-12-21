@@ -19,9 +19,9 @@ import { planBrowserPipStack, type BrowserPipPresentation } from "./browser-pip-
 const LAYOUT_POLL_MS = 250;
 // A floating surface has one edge, `--elevation-floating`'s inset hairline (docs/DESIGN.md, Depth rule 7); the border slot stays
 // transparent so the box, and the stack packed from it, keeps its size. An inset shadow paints under the element's children, so the
-// full-bleed page picture covered it; the overlay draws the elevation above the content, and CARD_BODY_CLASS clips the content.
+// full-bleed page picture covered it; the overlay draws the elevation above the content, and only the content inside the open button clips so both focus outlines stay visible.
 const CARD_CLASS = "pointer-events-auto relative shrink-0 rounded-lg border border-transparent bg-card text-card-foreground after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-(--elevation-floating)";
-const CARD_BODY_CLASS = "relative min-w-0 overflow-hidden rounded-[inherit]";
+const CARD_BODY_CLASS = "relative flex w-full min-w-0 flex-col overflow-hidden rounded-[inherit]";
 const HEADER_CLASS = "flex h-10 w-full items-center gap-2 pl-2 pr-8 text-micro";
 type BrowserPipEvent = BrowserObservationEvent & { kind: "action" };
 interface PipMeasurements { width: number; previewHeight: number; chipHeight: number; gap: number; bounds: BrowserPipArea }
@@ -98,9 +98,8 @@ function AgentBrowserPipCard({ tabId, event, child, onOpen, onHide, mode, measur
     className={CARD_CLASS}
     style={{ width, maxWidth: "100%",
       ...(position ? { position: "fixed", left: position.x, top: position.y } : {}) }}>
-    <div className={CARD_BODY_CLASS} data-testid="agent-browser-pip-card-body">
       <button type="button" aria-label={t("agentBrowser.openPreview", { title })}
-        className="flex w-full min-w-0 touch-none select-none flex-col text-left focus-visible:outline focus-visible:outline-ring"
+        className="block w-full min-w-0 touch-none select-none rounded-[inherit] text-left focus-visible:outline focus-visible:outline-ring"
         onKeyDown={(e) => { if (e.key === "Delete") { e.preventDefault(); hide(); } }}
         onClick={(e) => { if (e.detail === 0 || !suppressClick.current) onOpen(tabId); suppressClick.current = false; }}
         onPointerDown={(e) => {
@@ -125,21 +124,22 @@ function AgentBrowserPipCard({ tabId, event, child, onOpen, onHide, mode, measur
         onLostPointerCapture={finishDrag}
         onPointerUp={(e) => { finishDrag(); if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); }}
         onPointerCancel={(e) => { suppressClick.current = false; finishDrag(); if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); }}>
-        <span className={HEADER_CLASS}>
-          {favicon ? <img src={favicon} alt="" draggable={false} className="size-4 shrink-0" /> : <Globe className="size-4 shrink-0" />}
-          <span className="min-w-0 truncate">{child?.title ? `${child.title} · ${title}` : title}</span>
-        </span>
-        {!compact ? <><div className="relative w-full shrink-0 overflow-hidden" style={{ aspectRatio: "16 / 9" }} data-testid="agent-browser-pip-picture"><div className="absolute inset-0">
-          <BrowserObservationPreview tabId={tabId} sessionId={event.sessionId} observeHidden thumbnail>
-            <span className="flex h-full items-center justify-center text-micro text-muted-foreground">{t("agentBrowser.observationPreviewUpdating")}</span>
-          </BrowserObservationPreview>
-        </div></div><div className="w-full overflow-hidden"><BrowserObservationLiveStrip tabId={tabId} sessionId={event.sessionId} /></div></> : null}
+        <div className={CARD_BODY_CLASS} data-testid="agent-browser-pip-card-body">
+          <span className={HEADER_CLASS}>
+            {favicon ? <img src={favicon} alt="" draggable={false} className="size-4 shrink-0" /> : <Globe className="size-4 shrink-0" />}
+            <span className="min-w-0 truncate">{child?.title ? `${child.title} · ${title}` : title}</span>
+          </span>
+          {!compact ? <><div className="relative w-full shrink-0 overflow-hidden" style={{ aspectRatio: "16 / 9" }} data-testid="agent-browser-pip-picture"><div className="absolute inset-0">
+            <BrowserObservationPreview tabId={tabId} sessionId={event.sessionId} observeHidden thumbnail>
+              <span className="flex h-full items-center justify-center text-micro text-muted-foreground">{t("agentBrowser.observationPreviewUpdating")}</span>
+            </BrowserObservationPreview>
+          </div></div><div className="w-full overflow-hidden"><BrowserObservationLiveStrip tabId={tabId} sessionId={event.sessionId} /></div></> : null}
+        </div>
       </button>
       <button type="button" aria-label={t("agentBrowser.hidePreview", { title })} onClick={hide}
-        className="absolute right-0 top-0 flex size-7 items-center justify-center rounded hover:bg-accent focus-visible:outline focus-visible:outline-ring">
+        className="absolute right-0 top-0 flex size-7 items-center justify-center rounded rounded-tr-[inherit] hover:bg-accent focus-visible:outline focus-visible:outline-ring">
         <X className="size-3.5" />
       </button>
-    </div>
     </div>
   </div>;
 }
