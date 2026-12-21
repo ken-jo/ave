@@ -492,15 +492,28 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted(PLUGIN_MATCH);
     assertMxcExtensionRequest(outcome);
     expect(captured[0]?.dependency).toBe(dependency);
-    expect(outcome.filesystem.readonlyPaths).toContain(root);
-    expect(outcome.filesystem.readonlyPaths).not.toContain(win32.dirname(root));
-    expect(outcome.filesystem.readwritePaths).not.toContain(root);
+    const dependencies = win32.join(home, "runtime", "plugin-deps");
+    const underDependencies = (path: string) => isWindowsPathAtOrUnder(path, dependencies);
+    expect(outcome.filesystem.readonlyPaths.filter(underDependencies)).toEqual([root]);
+    expect(outcome.filesystem.readwritePaths.filter(underDependencies)).toEqual([]);
+    expect(captured[0]?.allowRead?.filter(underDependencies)).toEqual([root]);
     const start = { version: 1, generation: "a".repeat(64), sequence: 0, type: "start", request: outcome, sealedDependency: dependency.pin } as const;
     expect(encodeMxcFrame(start, Buffer.alloc(32), "host", "windows-extension")).toBeInstanceOf(Buffer);
     expect(() => encodeMxcFrame({ ...start, sealedDependency: { ...dependency.pin, root: win32.dirname(root) } },
       Buffer.alloc(32), "host", "windows-extension")).toThrow();
     expect(() => encodeMxcFrame({ ...start, managedPythonImage: path, managedPythonImageSha256: "a".repeat(64) },
       Buffer.alloc(32), "host", "windows-extension")).toThrow();
+
+    const other = win32.join(dependencies, "other", "media", sealKey);
+    const sibling = win32.join(win32.dirname(root), "e".repeat(64));
+    for (const dir of [other, sibling]) mkdirSync(dir, { recursive: true });
+    const candidates = [dependencies, win32.dirname(win32.dirname(root)), win32.dirname(root), other, sibling, root, win32.dirname(path)];
+    const admittedReads = (binding?: WindowsDependencyWorker) => withLocalityDecision(() => {
+      const { model } = admitMxcExtensionFilesystem({ allowRead: candidates, allowWrite: [] }, undefined, undefined, binding);
+      return rankMxcFilesystem(model).readonly.filter(underDependencies);
+    });
+    expect(admittedReads()).toEqual([]);
+    expect(admittedReads(dependency)).toEqual([root]);
   });
 
   it.each([undefined, WORKSPACE, SYSTEM32])("checks stdio server admission with fixture root %s", async root => {

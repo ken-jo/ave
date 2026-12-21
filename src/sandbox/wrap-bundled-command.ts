@@ -754,7 +754,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const runtimeReads = input.dependency ? [input.dependency.pin.root] : input.managedPython === undefined ? [] : hostRuntimeReads(executable);
-  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
+  // The verified generation already covers the image and its libraries. Only that exact root can reopen the home boundary.
+  const executableReads = input.dependency ? [] : posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)];
+  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...executableReads])];
   const cwd = requestedCwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
