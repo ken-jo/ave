@@ -1239,10 +1239,12 @@ export class ConversationLoop {
     return runPreflightGuard(this, projectionContext, abortSignal, callbacks, options);
   }
 
-  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
+  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId, approvalReasonPrefix?: string): ToolScope {
     return resolveToolScope(input, this.deps, {
       lastTurnScope: this.lastTurnScope,
       lastTurnToolNames: this.lastTurnToolNames,
+      sessionToolSearches: this.sessionToolSearches,
+      approvalReasonPrefix,
       sessionActivatedPluginIds: this.sessionActivatedPluginIds,
     }, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
   }

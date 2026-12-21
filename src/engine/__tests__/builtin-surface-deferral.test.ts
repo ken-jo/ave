@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
+import { MAX_TOOL_SEARCH_PER_SESSION, MAX_TOOL_SEARCH_PER_TURN } from "../turn/query-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import { ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -50,7 +51,11 @@ function readTool(name: string, extra: Partial<Parameters<typeof createDynamicTo
   });
 }
 
-function makeLoop(provider: LLMProvider, surface: Surface, opts: { headless?: boolean; withSearch?: boolean } = {}): ConversationLoop {
+function makeLoop(provider: LLMProvider, surface: Surface, opts: {
+  headless?: boolean;
+  withSearch?: boolean;
+  approvalSurface?: "interactive" | "unavailable";
+} = {}): ConversationLoop {
   const toolRegistry = new ToolRegistry();
   // The surface-gated tool registers first, so a test can see it is sent last.
   toolRegistry.register(readTool("surface_act", {
@@ -76,6 +81,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: { headless?: bo
     permissionManager: new PermissionManager(),
     memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
     headless: opts.headless,
+    approvalSurface: opts.approvalSurface,
   } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
   (loop as unknown as { provider: LLMProvider | null }).provider = provider;
   return loop;
@@ -134,6 +140,73 @@ describe("surface-gated builtin deferral", () => {
     await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
 
     expect(provider.request(0).names).toEqual(["plain_read", "surface_act"]);
+  });
+
+  it("offers the first browser action without discovery when the session search budget is spent", async () => {
+    const provider = new RecordingProvider(endTurnScript("ok"));
+    const loop = makeLoop(provider, { open: false, executed: 0 });
+    loop.deps.toolRegistry.register(readTool("browser_execute", { deferredInSession: () => true }));
+    loop.sessionToolSearches = MAX_TOOL_SEARCH_PER_SESSION;
+    await loop.runTurn("open a page", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(0).names).toContain("browser_execute");
+    expect(loop.deps.toolRegistry.getToolCatalogForScope(loop.resolveToolScope("again"))).toEqual([]);
+  });
+
+  it.each(["session", "turn"])("offers remaining builtins after the last %s search", async (limit) => {
+    const count = limit === "turn" ? MAX_TOOL_SEARCH_PER_TURN : 1;
+    const names = ["alpha", "bravo", "charlie", "delta"].slice(0, count);
+    const provider = new RecordingProvider([
+      ...names.map((query) => toolRound(query, TOOL_SEARCH_TOOL_NAME, { query })),
+      ...endTurnScript("ok"),
+    ]);
+    const loop = makeLoop(provider, { open: false, executed: 0 });
+    for (const name of names) loop.deps.toolRegistry.register(readTool(name, { deferredInSession: () => true }));
+    if (limit === "session") loop.sessionToolSearches = MAX_TOOL_SEARCH_PER_SESSION - 1;
+    await loop.runTurn("load tools", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(count - 1).names).not.toContain("surface_act");
+    expect(provider.request(count).names).toEqual([...provider.request(0).names, ...names, "surface_act"]);
+    expect(loop.sessionToolSearches).toBe(limit === "session" ? MAX_TOOL_SEARCH_PER_SESSION : count);
+  });
+
+  it.each(["interactive", "unavailable"] as const)("needs no discovery approval on a cross-agent turn with an %s surface", async (approvalSurface) => {
+    const provider = new RecordingProvider(endTurnScript("ok"));
+    const loop = makeLoop(provider, { open: false, executed: 0 }, { approvalSurface });
+    await loop.runTurn("continue", undefined, undefined, {
+      inputOrigin: "agent-message",
+      approvalReasonPrefix: "[Sub-Agent: sender]",
+    });
+    expect(provider.request(0).names).toContain("surface_act");
+  });
+
+  it("offers remaining builtins when guidance introduces the cross-agent approval gate", async () => {
+    const provider = new RecordingProvider([toolRound("read", "plain_read"), ...endTurnScript("ok")], (index) => {
+      if (index === 0) loop.queueGuidanceWithDisposition("continue", { approvalReasonPrefix: "[Sub-Agent: sender]" });
+    });
+    const loop = makeLoop(provider, { open: false, executed: 0 });
+    await loop.runTurn("read", undefined, undefined, userKeyboardTurn());
+    expect(provider.request(0).names).not.toContain("surface_act");
+    expect(provider.request(1).names).toContain("surface_act");
+  });
+
+  it("appends sequential builtin promotions in discovery order and retains that order next turn", async () => {
+    const provider = new RecordingProvider([
+      toolRound("first", TOOL_SEARCH_TOOL_NAME, { query: "pages" }),
+      toolRound("second", TOOL_SEARCH_TOOL_NAME, { query: "browser_search" }),
+      ...endTurnScript("loaded"),
+      ...endTurnScript("next"),
+    ]);
+    const loop = makeLoop(provider, { open: false, executed: 0 });
+    loop.deps.toolRegistry.register(readTool("browser_search", { deferredInSession: () => true }));
+    loop.deps.toolRegistry.register(readTool("browser_execute", { description: "Open pages", deferredInSession: () => true }));
+    await loop.runTurn("browse", undefined, undefined, userKeyboardTurn());
+    await loop.runTurn("continue", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(1).names).toEqual([...provider.request(0).names, "browser_execute"]);
+    expect(provider.request(2).names).toEqual([...provider.request(1).names, "browser_search"]);
+    expect(provider.request(2).bytes.startsWith(provider.request(1).bytes.slice(0, -1))).toBe(true);
+    expect(provider.request(3).bytes).toBe(provider.request(2).bytes);
   });
 
   it("loads on demand through tool_search, appends its schema and executes it", async () => {

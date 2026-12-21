@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { SystemPromptBuilder } from "../system-prompt-builder.js";
+import { loadLocaleMessages, translate } from "../../i18n/index.js";
 import { ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { resolveToolScope } from "../../engine/turn/tool-scope.js";
@@ -28,8 +29,16 @@ describe("system prompt with a surface-gated builtin", () => {
   const builder = new SystemPromptBuilder({ memoryManager: makePromptMemorySource(), toolRegistry: registry });
   builder.setActiveSessionId("s-1");
   const turnScope = () => resolveToolScope("hello", { toolRegistry: registry } as Parameters<typeof resolveToolScope>[1], {
-    lastTurnScope: null, lastTurnToolNames: null, sessionActivatedPluginIds: new Set(),
+    lastTurnScope: null, lastTurnToolNames: null, sessionActivatedPluginIds: new Set(), sessionToolSearches: 0,
   }, new Set(), undefined, "s-1");
+
+  it.each(["en", "ko"] as const)("points tool_search at the turn context in %s", async (locale) => {
+    await loadLocaleMessages(locale);
+    const description = translate(locale, "be_tools.toolSearchDescription");
+    expect(description).toContain("<tool-catalog>");
+    expect(description).toContain("<turn-context>");
+    expect(description).not.toMatch(/system prompt/i);
+  });
 
   it("keeps the deferred tool out of the cached system prompt and names it in the turn's catalogue", () => {
     surface.open = false;

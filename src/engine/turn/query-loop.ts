@@ -44,6 +44,7 @@ import type {
   ToolUseBlock,
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
+import { canDeferBuiltins, MAX_TOOL_SEARCH_PER_SESSION, MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
@@ -252,10 +253,22 @@ export async function queryLoop(
     // Scope rebuilds must retain activations, excluded rejected tools, and resolved tool-capability denials.
     const toolsWithheld = runtimeContextBudget.toolCall?.supported === false ? runtimeContextBudget.toolCall : undefined;
     // self.rebuildToolSchemas already withholds image-only tools from a route that cannot take image input.
-    const rebuildTurnToolSchemas = (): ToolSchema[] => toolsWithheld
-      ? []
-      : withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
+    let toolSearches = 0;
+    const rebuildTurnToolSchemas = (): ToolSchema[] => {
+      if (toolsWithheld) return [];
+      // A successful search can spend the last slot, and guidance can introduce a separate approval for discovery.
+      if (scope.deferredBuiltinNames && !canDeferBuiltins(toolSearches, self.sessionToolSearches, activeApprovalReasonPrefix)) {
+        for (const name of scope.deferredBuiltinNames) scope.activeToolNames.add(name);
+      }
+      return withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
+    };
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
+    const pluginActivationMessage = (content: string): string => {
+      const loadedCount = toolSchemas.filter((tool) => self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
+      if (!scope.deferral) return t("be_conversationLoop.pluginToolsEager", { content, loadedCount });
+      const catalogCount = self.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin").length;
+      return t("be_conversationLoop.pluginToolsDeferred", { content, catalogCount, loadedCount });
+    };
     // Where the primary route's model list was read, and what it reported. Each request's
     // recorded address decides whether these apply to it.
     const primaryPricingRoute = subscriptionRuntime
@@ -413,7 +426,6 @@ export async function queryLoop(
         (self.cumulativeUsage.cacheWriteTokens ?? 0) + cacheWrite;
     };
     let pluginExpansions = 0;
-    let toolSearches = 0;
     const promotedToolNamesForTurn: string[] = [];
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
@@ -720,6 +732,9 @@ export async function queryLoop(
           }
         }
         if (previousProvenance.stagedOrigin !== stagedOrigin || previousProvenance.toolTrustOrigin !== toolTrustOrigin || previousProvenance.activeApprovalReasonPrefix !== activeApprovalReasonPrefix) refreshExtensionPolicy();
+        if (!previousProvenance.activeApprovalReasonPrefix && activeApprovalReasonPrefix && scope.deferredBuiltinNames) {
+          toolSchemas = rebuildTurnToolSchemas();
+        }
 
         if (dropped.length > 0) {
           await self.reportGuidanceDrops(dropped, "joined-limit", callbacks);
@@ -1709,15 +1724,10 @@ export async function queryLoop(
         scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
         toolSchemas = rebuildTurnToolSchemas();
       }
-      const catalogCountAfterPlugin = self.deps.toolRegistry.getToolCatalogForScope(scope).length;
       for (const rr of pluginOutcome.results) {
         if (rr.hostRefused) refusedToolCalls += 1;
         // Eager activation exposes the full suite immediately; only deferred mode needs search guidance.
-        const finalContent = !rr.is_error && rebuiltAfterPlugin
-          ? scope.deferral
-            ? t("be_conversationLoop.pluginToolsDeferred", { content: rr.content, catalogCount: catalogCountAfterPlugin, loadedCount: toolSchemas.length })
-            : t("be_conversationLoop.pluginToolsEager", { content: rr.content, loadedCount: toolSchemas.length })
-          : rr.content;
+        const finalContent = !rr.is_error && rebuiltAfterPlugin ? pluginActivationMessage(rr.content) : rr.content;
         self.history.append({
           role: "tool_result",
           toolUseId: rr.tool_use_id,
@@ -2010,20 +2020,7 @@ export async function queryLoop(
                 }
                 const result = outcome.results[0];
                 if (!result) return null;
-                const catalogCount =
-                  self.deps.toolRegistry.getToolCatalogForScope(scope).length;
-                const content = !result.is_error && rebuilt
-                  ? scope.deferral
-                    ? t("be_conversationLoop.pluginToolsDeferred", {
-                        content: result.content,
-                        catalogCount,
-                        loadedCount: toolSchemas.length,
-                      })
-                    : t("be_conversationLoop.pluginToolsEager", {
-                        content: result.content,
-                        loadedCount: toolSchemas.length,
-                      })
-                  : result.content;
+                const content = !result.is_error && rebuilt ? pluginActivationMessage(result.content) : result.content;
                 return {
                   tool_use_id: toolUse.id,
                   content,
@@ -2631,9 +2628,7 @@ function handleRequestPlugin(
 
 export const TOOL_SEARCH_TOOL = TOOL_SEARCH_TOOL_NAME;
 
-export const MAX_TOOL_SEARCH_PER_TURN = 4;
-
-export const MAX_TOOL_SEARCH_PER_SESSION = 20;
+export { MAX_TOOL_SEARCH_PER_TURN, MAX_TOOL_SEARCH_PER_SESSION };
 
 export const MAX_TOOL_SEARCH_PROMOTIONS_PER_SEARCH = 5;
 

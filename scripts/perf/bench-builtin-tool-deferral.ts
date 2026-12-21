@@ -119,7 +119,7 @@ const rows: Row[] = [];
 for (const { name, state } of STATES) {
   Object.assign(surfaces, state);
   const scope = resolveToolScope("hello", { toolRegistry: registry } as Parameters<typeof resolveToolScope>[1], {
-    lastTurnScope: null, lastTurnToolNames: null, sessionActivatedPluginIds: new Set(),
+    lastTurnScope: null, lastTurnToolNames: null, sessionActivatedPluginIds: new Set(), sessionToolSearches: 0,
   }, new Set(), undefined, SESSION);
   const tools = rebuildToolSchemas(registry, scope);
   const wire = JSON.stringify({ tools: tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })) });

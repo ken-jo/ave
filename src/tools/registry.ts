@@ -475,6 +475,9 @@ export class ToolRegistry {
 
     // Below the exposure ceiling, load all in-scope schemas; otherwise defer unpromoted tools to the catalogue.
     const deferral = scope.deferral !== false;
+    // Surface tools follow the ordinary tools in first-load order, even across successive searches.
+    const loaded = [...activeNames];
+    const surfaceOrder = (tool: Tool) => tool.deferredInSession ? loaded.indexOf(tool.name) + 1 : -1;
 
     return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
@@ -505,8 +508,7 @@ export class ToolRegistry {
         // Unknown source kinds fail closed out of scope.
         return false;
       })
-      // Surface-gated builtins go last, so loading one appends to the cached tools block instead of inserting into it.
-      .sort((a, b) => Number(a.deferredInSession !== undefined) - Number(b.deferredInSession !== undefined))
+      .sort((a, b) => surfaceOrder(a) - surfaceOrder(b))
       .map((tool) => {
         // Warn and drop malformed schemas without failing the whole turn's tool scope.
         try {
