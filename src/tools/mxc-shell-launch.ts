@@ -7,6 +7,7 @@ import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
 import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { win32 as winPath } from "node:path";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
 import { admitWindowsReparse, holdWindowsDirectory, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
@@ -131,6 +132,8 @@ export interface PrepareMxcShellLaunchInput {
   /** Host-side policy evidence for the contained payload. Parser children do not request this scan. */
   readonly protectedReadScan?: MxcProtectedReadScan;
   readonly preparedReadPolicy?: ReturnType<typeof observeMxcShellFilesystem>;
+  /** Keep one warm path-facts session across the seal's synchronous build, the dispatch checks and the release verifies. Every pin still runs. Parser launches set it together with rowScope. */
+  readonly holdPathFactsSession?: boolean;
 }
 
 /**
@@ -329,6 +332,8 @@ const MXC_TIMEOUT_MARGIN_MS = 30_000;
  */
 export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle): Promise<MxcShellLaunch> {
   const markTiming = input.markParserTiming ?? input.markTiming;
+  // Synchronous only: the session scope must not span an await.
+  const pathFacts = <T>(check: () => T): T => input.holdPathFactsSession === true ? withWindowsRuntimePathFacts(check) : check();
   const issuedHome = issuedContainerHome(input.sandboxHome);
   const capability = detectMxcShellCapability();
   if (capability === undefined) throw new Error("Container shell route is unavailable");
@@ -365,7 +370,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
     preparedReadPolicy.seal.verify();
   }
-  const baseline = preparedReadPolicy ?? observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome);
+  const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined
     || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
@@ -426,13 +431,13 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
   }
   const { observation: { grants }, seal, assertGitPathsCurrent } = selected;
-  const assertDispatch = (sealed: boolean): void => withLocalityDecision(() => {
+  const assertDispatch = (sealed: boolean): void => pathFacts(() => withLocalityDecision(() => {
     assertAdmission();
     if (sealed) seal.verify();
     if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
     input.assertCommand?.();
     if (getHostWxcExecIdentity() !== launcherIdentity) throw new Error("Contained shell launcher changed before spawn");
-  });
+  }));
   assertDispatch(false);
   input.markParserTiming?.("dispatch-verified");
   const transport = await openMxcRequestTransport(request, wxcExec, {
@@ -444,7 +449,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       if (egress.active) input.assertDelivery?.();
     }),
     assertBeforeRelease: () => withLocalityDecision(() => {
-      if (input.protectedReadScan === undefined) seal.verify();
+      if (input.protectedReadScan === undefined) pathFacts(() => seal.verify());
       else assertDispatch(true);
     }),
   });
@@ -478,10 +483,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     proxyPort: listener.port,
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
-      const assertStillValid = (): void => {
+      const assertStillValid = (): void => pathFacts(() => {
         assertDispatch(true);
         assertSpawnDirectory?.();
-      };
+      });
       if (claim === undefined) withLocalityDecision(assertStillValid);
       else withLocalityDecision(() => {
         assertGitPathsCurrent();
