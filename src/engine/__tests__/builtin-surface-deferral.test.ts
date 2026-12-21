@@ -1,0 +1,229 @@
+import { describe, expect, it } from "vitest";
+
+import { ConversationLoop } from "../conversation-loop.js";
+import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
+import { ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
+import { createDynamicTool } from "../../tools/base.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { endTurnScript } from "./conversation-loop-test-helpers.js";
+
+/** Records every request's tools exactly as the provider receives them: names and serialized bytes. */
+class RecordingProvider implements LLMProvider {
+  readonly vendor = "openai" as const;
+  private index = 0;
+  readonly requests: Array<{ names: string[]; bytes: string }> = [];
+
+  constructor(private readonly turns: StreamEvent[][], private readonly beforeRequest?: (index: number) => void) {}
+
+  request(index: number): { names: string[]; bytes: string } {
+    const request = this.requests[index];
+    if (!request) throw new Error(`no request ${index}`);
+    return request;
+  }
+
+  async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+    const tools = input.tools ?? [];
+    this.requests.push({
+      names: tools.map((tool) => tool.name),
+      bytes: JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))),
+    });
+    this.beforeRequest?.(this.index);
+    yield* this.turns[this.index++] ?? [];
+  }
+}
+
+interface Surface { open: boolean; executed: number }
+
+function readTool(name: string, extra: Partial<Parameters<typeof createDynamicTool>[0]> = {}) {
+  return createDynamicTool({
+    name,
+    description: `${name} does one thing.`,
+    source: "builtin",
+    category: "read",
+    isReadOnly: () => true,
+    jsonSchema: { type: "object", properties: {} },
+    execute: async () => ({ output: `${name} ok`, isError: false }),
+    ...extra,
+  });
+}
+
+function makeLoop(provider: LLMProvider, surface: Surface, opts: { headless?: boolean; withSearch?: boolean } = {}): ConversationLoop {
+  const toolRegistry = new ToolRegistry();
+  // The surface-gated tool registers first, so a test can see it is sent last.
+  toolRegistry.register(readTool("surface_act", {
+    deferredInSession: () => !surface.open,
+    execute: async () => {
+      surface.executed += 1;
+      return { output: "acted on the surface", isError: false };
+    },
+  }));
+  toolRegistry.register(readTool("plain_read"));
+  if (opts.withSearch !== false) {
+    toolRegistry.register(readTool(TOOL_SEARCH_TOOL_NAME, {
+      jsonSchema: { type: "object", required: ["query"], properties: { query: { type: "string" } } },
+    }));
+  }
+  const loop = new ConversationLoop({
+    settingsService: {
+      get: (key: string) => (key === "experimental" ? {} : fakeLlmSettings()),
+      getSecret: () => "test-key",
+    },
+    systemPromptBuilder: { build: () => "system", setToolScope: () => {} },
+    toolRegistry,
+    permissionManager: new PermissionManager(),
+    memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
+    headless: opts.headless,
+  } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
+  (loop as unknown as { provider: LLMProvider | null }).provider = provider;
+  return loop;
+}
+
+const toolRound = (id: string, name: string, input: Record<string, unknown> = {}): StreamEvent[] => [
+  { type: "tool_call", id, name, input },
+  { type: "message_complete", stopReason: "tool_use" },
+];
+
+describe("surface-gated builtin deferral", () => {
+  it("withholds the schema and names it in the catalogue while the surface is absent", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider(endTurnScript("ok"));
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(0).names).toEqual(["plain_read", TOOL_SEARCH_TOOL_NAME]);
+    const scope = loop.resolveToolScope("hello");
+    expect([...scope.deferredBuiltinNames ?? []]).toEqual(["surface_act"]);
+    expect(loop.deps.toolRegistry.getToolCatalogForScope(scope).map((entry) => [entry.name, entry.source]))
+      .toEqual([["surface_act", "builtin"]]);
+  });
+
+  it("loads it eagerly, last in the tools array, when the surface is present", async () => {
+    const surface = { open: true, executed: 0 };
+    const provider = new RecordingProvider(endTurnScript("ok"));
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(0).names).toEqual(["plain_read", TOOL_SEARCH_TOOL_NAME, "surface_act"]);
+    expect(loop.resolveToolScope("hello").deferredBuiltinNames).toBeUndefined();
+  });
+
+  it("keeps a headless run eager, since an unattended stage refuses tools it was not shown", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider(endTurnScript("ok"));
+    const loop = makeLoop(provider, surface, { headless: true });
+    await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(0).names).toContain("surface_act");
+  });
+
+  it("keeps it eager where tool_search is not offered, so it is never unreachable", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider(endTurnScript("ok"));
+    const loop = makeLoop(provider, surface, { withSearch: false });
+    await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(0).names).toEqual(["plain_read", "surface_act"]);
+  });
+
+  it("loads on demand through tool_search, appends its schema and executes it", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider([
+      toolRound("tu-1", TOOL_SEARCH_TOOL_NAME, { query: "surface_act" }),
+      toolRound("tu-2", "surface_act"),
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = makeLoop(provider, surface);
+    const result = await loop.runTurn("act on the surface", undefined, undefined, userKeyboardTurn());
+
+    expect(result.text).toBe("done");
+    expect(surface.executed).toBe(1);
+    const before = provider.request(0);
+    const after = provider.request(1);
+    expect(before.names).not.toContain("surface_act");
+    expect(after.names).toEqual([...before.names, "surface_act"]);
+    // The earlier tools are a byte-identical prefix of the promoted list.
+    expect(after.bytes.startsWith(before.bytes.slice(0, -1))).toBe(true);
+    const toolResult = loop.getHistory().getMessages()
+      .find((message) => message.role === "tool_result" && message.toolName === "surface_act");
+    expect(toolResult?.content).toContain("acted on the surface");
+  });
+
+  it("decides a direct call to a deferred tool as before: schema visibility is not a permission input", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider([
+      toolRound("tu-1", "surface_act"),
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("act", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(0).names).not.toContain("surface_act");
+    expect(surface.executed).toBe(1);
+  });
+
+  it("keeps the tools bytes stable within a turn when the surface opens between rounds", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider([
+      toolRound("tu-1", "plain_read"),
+      toolRound("tu-2", "plain_read"),
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ], (index) => {
+      if (index === 0) surface.open = true;
+    });
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("read twice", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.requests).toHaveLength(3);
+    expect(new Set(provider.requests.map((request) => request.bytes)).size).toBe(1);
+    expect(provider.request(0).names).not.toContain("surface_act");
+
+    // The next turn starts with the surface present and loads it once.
+    await loop.runTurn("again", undefined, undefined, userKeyboardTurn());
+    expect(provider.request(3).names.at(-1)).toBe("surface_act");
+  });
+
+  it("stays loaded for the conversation after the surface closes", async () => {
+    const surface = { open: true, executed: 0 };
+    const provider = new RecordingProvider([...endTurnScript("one"), ...endTurnScript("two")]);
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("first", undefined, undefined, userKeyboardTurn());
+    surface.open = false;
+    await loop.runTurn("second", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.request(1).bytes).toBe(provider.request(0).bytes);
+  });
+
+  it("stays loaded on the next turn after a tool_search promotion", async () => {
+    const surface = { open: false, executed: 0 };
+    const provider = new RecordingProvider([
+      toolRound("tu-1", TOOL_SEARCH_TOOL_NAME, { query: "surface_act" }),
+      [{ type: "text_delta", text: "loaded" }, { type: "message_complete", stopReason: "end_turn" }],
+      ...endTurnScript("next"),
+    ]);
+    const loop = makeLoop(provider, surface);
+    await loop.runTurn("load it", undefined, undefined, userKeyboardTurn());
+    await loop.runTurn("next", undefined, undefined, userKeyboardTurn());
+
+    expect(provider.request(2).bytes).toBe(provider.request(1).bytes);
+    expect(provider.request(2).names).toContain("surface_act");
+  });
+});
+
+describe("deferredInSession contract", () => {
+  it("is refused on a plugin tool", () => {
+    const registry = new ToolRegistry();
+    expect(() => registry.register(createDynamicTool({
+      name: "plugin_surface",
+      description: "x",
+      source: "plugin",
+      pluginId: "com.example.p",
+      category: "read",
+      jsonSchema: { type: "object", properties: {} },
+      deferredInSession: () => true,
+      execute: async () => ({ output: "", isError: false }),
+    }))).toThrow("External tool 'plugin_surface' cannot declare deferredInSession");
+  });
+});

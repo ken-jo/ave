@@ -1,6 +1,6 @@
 import type { ToolSchema } from "../llm/types.js";
 import type { RoutineScope } from "../../shared/routines-types.js";
-import type { ToolRegistry } from "../../tools/registry.js";
+import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../../tools/registry.js";
 import {
   EAGER_TOOL_EXPOSURE_CEILING,
   EAGER_TOOL_EXPOSURE_TOKEN_BUDGET,
@@ -137,9 +137,27 @@ export function resolveToolScope(
       // Unattended input is untrusted and cannot access arbitrary-egress builtins.
       includeEgress: deps.headless !== true,
       deferral,
+      ...withDeferredBuiltins(deps, state.lastTurnToolNames, workspace, sessionId),
       ...(turnOnlyPluginIds.size > 0 ? { turnOnlyPluginIds } : {}),
     };
   }
+
+// A surface-gated builtin starts the turn deferred while its window surface is absent. Only where tool_search can load it,
+// never headless (an unattended stage refuses calls it was not shown), and never again once loaded in this conversation, so
+// the cached tools block only grows.
+function withDeferredBuiltins(deps: ConversationLoopDeps, loadedBefore: ReadonlySet<string> | null, workspace?: string, sessionId?: string,
+): { deferredBuiltinNames?: Set<string> } {
+  if (deps.headless === true || sessionId === undefined) return {};
+  const visible = deps.toolRegistry.getModelVisibleTools(workspace);
+  if (!visible.some((tool) => tool.name === TOOL_SEARCH_TOOL_NAME)) return {};
+  const names = new Set<string>();
+  for (const tool of visible) {
+    if (tool.source !== "builtin" || !tool.deferredInSession || loadedBefore?.has(tool.name)) continue;
+    if (tool.offeredInSession?.(sessionId) === false) continue;
+    if (tool.deferredInSession(sessionId)) names.add(tool.name);
+  }
+  return names.size > 0 ? { deferredBuiltinNames: names } : {};
+}
 
 // Plugin scope the next turn inherits: everything active except this turn's prompt-only scope.
 export function carriedPluginIds(scope: ToolScope): Set<string> {
@@ -205,6 +223,11 @@ export function nextCarryForwardToolNames(
     }
     for (const call of toolCalls) {
       if (inScopeToolNames.has(call.name)) next.add(call.name);
+    }
+    // Surface-gated builtins this turn loaded stay loaded: closing the surface never shrinks the tools block.
+    for (const tool of deps.toolRegistry.getModelVisibleTools()) {
+      if (tool.source === "builtin" && tool.deferredInSession
+        && (!scope.deferredBuiltinNames?.has(tool.name) || scope.activeToolNames.has(tool.name))) next.add(tool.name);
     }
 
     return next;

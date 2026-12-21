@@ -24,7 +24,7 @@ export interface ToolSchemaEntry {
 export interface ToolCatalogEntry {
   name: string;
   description: string;
-  source: Extract<Tool["source"], "plugin" | "mcp">;
+  source: Tool["source"];
   pluginId?: string;
   workerId?: string;
   mcpServerId?: string;
@@ -68,8 +68,7 @@ function schemaEntryForTool(tool: Tool, inputSchema: unknown, forSystemPrompt: b
   };
 }
 
-function catalogEntryForTool(tool: Tool): ToolCatalogEntry | null {
-  if (tool.source !== "plugin" && tool.source !== "mcp") return null;
+function catalogEntryForTool(tool: Tool): ToolCatalogEntry {
   return {
     name: tool.name,
     description: trimCatalogDescription(tool.description),
@@ -110,6 +109,10 @@ function assertToolGovernanceShape(tool: Tool): void {
   }
   if (external && hasDynamicCategory) {
     throw new Error(`External tool '${tool.name}' cannot declare categoryForInput`);
+  }
+  // Plugin and external tools defer through the catalogue ceiling; a surface gate is a builtin contract.
+  if (external && tool.deferredInSession !== undefined) {
+    throw new Error(`External tool '${tool.name}' cannot declare deferredInSession`);
   }
   if (tool.category === "meta") {
     if (hasDynamicCategory) {
@@ -460,6 +463,8 @@ export class ToolRegistry {
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
+    /** Builtins whose surface was absent at turn start (see {@link Tool.deferredInSession}); loaded once in activeToolNames. */
+    deferredBuiltinNames?: ReadonlySet<string>;
   }, forSystemPrompt = false): ToolSchemaEntry[] {
     const active = scope.activePluginIds instanceof Set
       ? scope.activePluginIds
@@ -477,6 +482,7 @@ export class ToolRegistry {
         if (tool.source === "builtin") {
           // Builtins are eager and do not count toward the exposure ceiling.
           if (!scope.includeBuiltins) return false;
+          if (scope.deferredBuiltinNames?.has(tool.name) && !activeNames.has(tool.name)) return false;
           // Server-data builtins must honor includeMcp so builtin identity cannot bypass headless restrictions.
           if (tool.requiresMcpScope && !scope.includeMcp) return false;
           // Withhold egress schemas at registry scope to resist tool requests from injected content.
@@ -499,6 +505,8 @@ export class ToolRegistry {
         // Unknown source kinds fail closed out of scope.
         return false;
       })
+      // Surface-gated builtins go last, so loading one appends to the cached tools block instead of inserting into it.
+      .sort((a, b) => Number(a.deferredInSession !== undefined) - Number(b.deferredInSession !== undefined))
       .map((tool) => {
         // Warn and drop malformed schemas without failing the whole turn's tool scope.
         try {
@@ -511,18 +519,16 @@ export class ToolRegistry {
       .filter((entry): entry is ToolSchemaEntry => entry !== null);
   }
 
-  // Catalogue only in-scope, unloaded plugin/external tools after deny and model-visibility filtering.
-  // Loaded tools and builtins must never appear as deferred promotion candidates.
+  // Catalogue only in-scope, unloaded plugin/external tools after deny and model-visibility filtering, plus the builtins
+  // the turn deferred for an absent surface. Loaded tools must never appear as deferred promotion candidates.
   getToolCatalogForScope(scope: {
     workspace?: string;
     activePluginIds: Set<string> | string[];
     activeToolNames?: Set<string> | string[];
     includeMcp: boolean;
     deferral?: boolean;
+    deferredBuiltinNames?: ReadonlySet<string>;
   }): ToolCatalogEntry[] {
-    // Eager exposure leaves no deferred catalogue entries.
-    if (scope.deferral === false) return [];
-
     const active = scope.activePluginIds instanceof Set
       ? scope.activePluginIds
       : new Set(scope.activePluginIds);
@@ -533,6 +539,9 @@ export class ToolRegistry {
     return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
         if (activeNames.has(tool.name)) return false;
+        if (tool.source === "builtin") return scope.deferredBuiltinNames?.has(tool.name) === true;
+        // Eager plugin/external exposure leaves none of them in the catalogue.
+        if (scope.deferral === false) return false;
         if (tool.source === "mcp") return scope.includeMcp;
         if (tool.source === "plugin") {
           if (!tool.pluginId) return false;
@@ -540,8 +549,7 @@ export class ToolRegistry {
         }
         return false;
       })
-      .map((tool) => catalogEntryForTool(tool))
-      .filter((entry): entry is ToolCatalogEntry => entry !== null);
+      .map((tool) => catalogEntryForTool(tool));
   }
 
   setDenyRules(rules: DenyRule[]): void {
