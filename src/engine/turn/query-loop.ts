@@ -614,6 +614,14 @@ export async function queryLoop(
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
     };
     withholdThinkingOnSystemChange("turn-start");
+    // Record the round's system prompt by hash on the newest row, before that row is first sent, whenever it differs from
+    // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back.
+    const stampSystemPrompt = () => {
+      const rows = self.history.getMessages();
+      const newest = rows[rows.length - 1];
+      const sha = systemPromptSha256(systemPrompt);
+      if (newest && latestSystemPromptSha256(rows) !== sha) self.history.updateRowMeta(newest, { systemPromptSha256: sha });
+    };
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -841,6 +849,7 @@ export async function queryLoop(
         }
         const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
         if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+        stampSystemPrompt();
       }
       // Assembly is pure over history so compaction can rebuild without consuming state.
       const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
@@ -931,6 +940,7 @@ export async function queryLoop(
                 }
                 const patch = hostPartsPatch(lastRow, texts, emitted);
                 if (patch) self.history.updateRowMeta(lastRow, patch);
+                stampSystemPrompt();
               }
             }
             requestForRound = assembleRoundRequest();
@@ -1055,13 +1065,7 @@ export async function queryLoop(
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
             self.history.noteRequestSent(requestRows);
-            // Record the system prompt by hash on the newest row whenever it differs from the latest one history holds, so
-            // a resumed session (or one whose stamped rows compaction removed) still knows what was sent.
-            const sentSha = systemPromptSha256(request.systemPrompt);
-            const rows = self.history.getMessages();
-            const newest = rows[rows.length - 1];
-            if (newest && latestSystemPromptSha256(rows) !== sentSha) self.history.updateRowMeta(newest, { systemPromptSha256: sentSha });
-            self.lastSentSystemPromptSha256 = sentSha;
+            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
             roundFellBack = false;
             self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
             // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.

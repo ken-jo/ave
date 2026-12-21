@@ -157,7 +157,8 @@ describe("system prompt frozen per conversation", () => {
     const next = renderTurnContext(builder.turnContextItems(view(), "", null), firstContext.emitted);
     expect(next.text).toContain("This chat is bound to browser tab tab-7.");
     expect(next.text).toContain("b.md: saved this turn");
-    expect(next.text).toContain("two notes");
+    // The overview keeps the copy the conversation started with until a note is removed (#1088), so it is not written again.
+    expect(next.text).not.toContain("two notes");
     expect(next.text).toContain("slot: 3 checks failing");
     expect(next.text).toContain('<ave-active-role-prompt name="Reviewer">');
     expect(next.text).not.toContain("release-notes");
