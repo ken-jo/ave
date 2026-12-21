@@ -17,7 +17,7 @@ import { Cursors, RangeReader, type CursorRequest, type LocateTarget, type Trans
 import { emptyStats, type BuildJob, type BuildStats } from "./transcript-index-builder.js";
 import {
   check, digest, Directory, encodeRoot, type IndexCode, type IndexRoot, randomId, readRoot,
-  readAt, same, SESSION_LIMIT, sourceVersion, TranscriptIndexError, version,
+  readAt, ROOT_BYTES, same, SESSION_LIMIT, sourceVersion, TranscriptIndexError, version,
 } from "./transcript-index-format.js";
 
 export interface TranscriptScope {
@@ -138,10 +138,14 @@ function hasReaders(dir: string, entries = readdirSync(dir)) {
     && lockfile.checkSync(join(dir, name.slice(0, -5)), { realpath: false }));
 }
 
+const ROOT_STAGE = /^root\.[a-f0-9]{32}\.tmp$/;
+
 // The store maintenance lock excludes competing builders. Reader leases keep an older
 // manifest reachable throughout each snapshot lifetime, including across processes.
 function reclaim(dir: string, root?: IndexRoot, stats?: BuildStats) {
   const entries = readdirSync(dir);
+  // A stage has never been published, even when an older root is pinned.
+  for (const name of entries) if (ROOT_STAGE.test(name)) unlinkSync(join(dir, name));
   const pinned = hasReaders(dir, entries);
   const keep = new Set<string>();
   if (root && !pinned) {
@@ -159,6 +163,7 @@ function reclaim(dir: string, root?: IndexRoot, stats?: BuildStats) {
 
 function sizes(store: string, dir: string) {
   let session = 0, total = 0;
+  let hasRoot = false;
   const closed: { folder: string; modified: number; bytes: number }[] = [];
   for (const key of readdirSync(store)) {
     if (!/^[a-f0-9]{64}$/.test(key)) continue;
@@ -166,7 +171,8 @@ function sizes(store: string, dir: string) {
     check(lstatSync(folder).isDirectory(), "unavailable");
     let bytes = 0;
     for (const name of readdirSync(folder)) {
-      if (!/^s-[a-f0-9]{32}$/.test(name)) continue;
+      if (name !== "root" && !ROOT_STAGE.test(name) && !/^s-[a-f0-9]{32}$/.test(name)) continue;
+      if (folder === dir && name === "root") hasRoot = true;
       const n = lstatSync(join(folder, name)).size;
       bytes += n;
     }
@@ -176,11 +182,11 @@ function sizes(store: string, dir: string) {
       closed.push({ folder, bytes, modified: lstatSync(join(folder, "root"), { throwIfNoEntry: false })?.mtimeMs ?? 0 });
     }
   }
-  return { total, session, closed };
+  return { total, session, hasRoot, closed };
 }
 
 function reserve(size: ReturnType<typeof sizes>, dir: string, written: number, replacing: boolean) {
-  const session = written + (replacing && !hasReaders(dir) ? 0 : size.session);
+  const session = replacing && !hasReaders(dir) ? written + ROOT_BYTES : written + size.session + (size.hasRoot ? 0 : ROOT_BYTES);
   check(session <= SESSION_LIMIT, "resource");
   let total = size.total - size.session + session;
   for (const item of size.closed.sort((a, b) => a.modified - b.modified)) {
@@ -291,7 +297,7 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
       }
     }
     const size = sizes(store.dir, dir);
-    const budget = SESSION_LIMIT * 2 - size.session;
+    const budget = SESSION_LIMIT * 2 - size.session - ROOT_BYTES;
     try {
       const result = await generate({ dir, source, root, previous, receipts: resident?.receipts.slice() ?? [] },
         ns, signal, progress, staged, scratch, budget);

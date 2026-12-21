@@ -92,6 +92,23 @@ it("cancels waiters independently and stops a final waiter during construction",
   expect((await build()).rows).toBe(1);
 });
 
+it("cleans abandoned root stages under maintenance while preserving pinned files", async () => {
+  const { dir, write, build } = fixture();
+  write([question("first")]);
+  await build();
+  const store = join(dir, "transcript-index");
+  const folder = join(store, readdirSync(store)[0]);
+  const stage = `root.${"b".repeat(32)}.tmp`;
+  const unrelated = "root.other.tmp";
+  writeFileSync(join(folder, stage), readFileSync(join(folder, "root")));
+  writeFileSync(join(folder, unrelated), "unrelated");
+  write([question("next")]);
+  const next = await build();
+  expect((await readTurns(next, { kind: "latest" })).messages).toEqual([question("next")]);
+  expect(readdirSync(folder)).not.toContain(stage);
+  expect(readFileSync(join(folder, unrelated), "utf8")).toBe("unrelated");
+});
+
 it("pins immutable segments until readers release their snapshots", async () => {
   const { dir, write, build } = fixture();
   write([question("old")]);
