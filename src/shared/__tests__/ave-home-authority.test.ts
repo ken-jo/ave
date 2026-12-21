@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,25 +10,33 @@ import { replaceAveHomeAuthorityFileIf, retryAveHomeRename, writeAveHomeAuthorit
 import * as windowsPathFacts from "../windows-path-facts.js";
 import { carryPluginStateDirs } from "../../plugins/plugin-storage-layout.js";
 
+vi.mock("node:fs", async original => ({ ...await original<typeof fs>() }));
+
 registerConfigurationOwner();
 
-it.runIf(process.platform === "win32")("shares one stable root proof within each write and rechecks a changed root before publication", async () => {
+it.runIf(process.platform === "win32")("refuses publication when the root DACL widens with unchanged observed ChangeTime", async () => {
   const parent = mkdtempSync(join(tmpdir(), "authority-write-"));
   const fixture = bootWindowsHomeDriftFixture(parent);
   const path = join(fixture.home, "config", "authority-write.json");
-  const reads = vi.spyOn(windowsPathFacts, "readWindowsDacls");
+  const fstat = fs.fstatSync;
+  const observed = vi.spyOn(fs, "fstatSync");
   try {
     writeAveHomeAuthorityFile(path, "one");
-    expect(reads).toHaveBeenCalledTimes(1);
-    writeAveHomeAuthorityFile(path, "two");
-    expect(reads).toHaveBeenCalledTimes(2);
-    expect(() => replaceAveHomeAuthorityFileIf(path, "three", () => {
+    const root = fs.statSync(fixture.home, { bigint: true });
+    observed.mockImplementation(((...args: Parameters<typeof fstat>) => {
+      const stat = Reflect.apply(fstat, undefined, args);
+      if ("ctimeNs" in stat && stat.dev === root.dev && stat.ino === root.ino) {
+        Object.assign(stat, { ctimeNs: root.ctimeNs });
+      }
+      return stat;
+    }) as typeof fstat);
+    expect(() => replaceAveHomeAuthorityFileIf(path, "two", () => {
       fixture.restamp();
       return true;
-    })).toThrow();
-    expect(readFileSync(path, "utf8")).toBe("two");
+    })).toThrow(expect.objectContaining({ reason: "permissions" }));
+    expect(readFileSync(path, "utf8")).toBe("one");
   } finally {
-    reads.mockRestore();
+    observed.mockRestore();
     fixture.close();
     await cleanupTmpDir(parent);
   }
