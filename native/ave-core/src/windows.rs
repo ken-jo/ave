@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::BorrowedHandle;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 
 type Handle = *mut c_void;
 
@@ -20,6 +20,7 @@ struct StartupInfo {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetFileInformationByHandleEx(file: Handle, class: i32, info: Handle, len: u32) -> i32;
     fn GetStartupInfoW(info: *mut StartupInfo);
     fn GetFileType(file: Handle) -> u32;
     fn SetHandleInformation(file: Handle, mask: u32, flags: u32) -> i32;
@@ -30,7 +31,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetTokenInformation(
         token: Handle,
-        class: u32,
+        class: i32,
         buffer: Handle,
         len: u32,
         used: *mut u32,
@@ -47,7 +48,7 @@ unsafe extern "system" {
     ) -> i32;
     fn BCryptHash(
         alg: Handle,
-        key: *const u8,
+        key: Handle,
         key_len: u32,
         data: *const u8,
         len: u32,
@@ -68,7 +69,7 @@ pub fn authenticate(key: &[u8; 32], data: &[u8]) -> io::Result<[u8; 32]> {
         }
         let status = BCryptHash(
             alg,
-            key.as_ptr(),
+            key.as_ptr().cast_mut().cast(),
             32,
             data.as_ptr(),
             data.len() as u32,
@@ -161,6 +162,21 @@ pub fn owner_pipe() -> io::Result<File> {
 
 fn monitor_file(descriptor: BorrowedHandle<'_>) -> io::Result<File> {
     descriptor.try_clone_to_owned().map(File::from)
+}
+
+pub fn image_identity(chain: &[File]) -> io::Result<String> {
+    let image = chain
+        .last()
+        .ok_or_else(|| io::Error::other("Empty image chain"))?;
+    let mut id = [0u8; 24];
+    // FileIdInfo includes both the volume serial and the full file identifier.
+    if unsafe {
+        GetFileInformationByHandleEx(image.as_raw_handle(), 18, id.as_mut_ptr().cast(), 24)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn hold_image() -> io::Result<Vec<File>> {

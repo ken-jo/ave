@@ -152,8 +152,7 @@ export function startHelperProcess(image: string, _inspectForTest?: (process: bi
   }
 }
 
-// The server ends are nonblocking. Each direction carries at most two small
-// frames, well below the pipe quota. Reject short writes and oversized replies.
+// Server handles are nonblocking. Only one request may own the pipe pair at a time.
 function control(child: { process: bigint; pid: number }, retained: Set<Handle>,
   { job, input, output, owner }: { job: Handle; input: Handle; output: Handle; owner: Handle }) {
   const api = helperProcessApi();
@@ -195,22 +194,39 @@ function control(child: { process: bigint; pid: number }, retained: Set<Handle>,
       throw new Error("Helper daemon write failed");
     }
   };
+  let pending = Buffer.alloc(0);
+  const scratch = Buffer.alloc(64 * 1024);
+  const poll = () => {
+    if (!pending.includes(10)) {
+      if (!retained.has(output)) throw new Error("Helper daemon closed");
+      if (!api.read(output, scratch, scratch.length, count, null)) {
+        if (api.lastError() === 232) return undefined;
+        throw new Error("Helper daemon reply unavailable");
+      }
+      pending = Buffer.concat([pending, scratch.subarray(0, count.readUInt32LE())]);
+    }
+    const end = pending.indexOf(10);
+    if ((end < 0 ? pending.length : end) > 66_000) throw new Error("Oversized helper daemon reply");
+    if (end < 0) return undefined;
+    const line = pending.subarray(0, end + 1);
+    pending = pending.subarray(end + 1);
+    return line;
+  };
   return {
-    pid: child.pid, closed, closeOwner, abort,
+    pid: child.pid, closed, closeOwner, abort, poll,
+    push(bytes: Buffer) {
+      if (!retained.has(input) || !api.write(input, bytes, Math.min(bytes.length, 4096), count, null)) {
+        throw new Error("Helper daemon write failed");
+      }
+      return count.readUInt32LE();
+    },
     writeKey: (key: Buffer) => write(owner, key),
     send: (frame: Buffer) => write(input, frame),
     async reply() {
       const deadline = performance.now() + TOOL_TIMEOUT_POLICY.helperDaemonHandshakeMs;
-      const bytes = Buffer.alloc(1024);
-      let size = 0;
-      while (retained.has(output) && performance.now() < deadline) {
-        if (api.read(output, bytes.subarray(size), bytes.length - size, count, null)) {
-          size += count.readUInt32LE();
-          if (bytes.includes(10)) return bytes.subarray(0, size);
-          if (size === bytes.length) throw new Error("Oversized helper daemon reply");
-        } else if (api.lastError() !== 232) { // ERROR_NO_DATA
-          break;
-        }
+      while (performance.now() < deadline) {
+        const line = poll();
+        if (line) return line;
         await delay(2);
       }
       throw new Error("Helper daemon reply unavailable");

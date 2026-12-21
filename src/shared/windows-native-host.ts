@@ -1,4 +1,15 @@
 import { getBuiltinModule } from "node:process";
+import type { helperRequests } from "../main/helper-requests.js";
+
+// Installed only by the interactive desktop after authenticated readiness.
+export let windowsHelper: ReturnType<typeof helperRequests> | undefined;
+
+export function attachWindowsHelper(session: { requests: ReturnType<typeof helperRequests>; closed: Promise<number> }): void {
+  windowsHelper = session.requests;
+  void session.closed.then(() => {
+    if (windowsHelper === session.requests) windowsHelper = undefined;
+  });
+}
 
 const NATIVE_HOST_TYPE = getBuiltinModule("node:os").type();
 const nativeReplyDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
