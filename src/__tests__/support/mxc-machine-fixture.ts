@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { onTestFinished, vi } from "vitest";
+import { type MockInstance, onTestFinished, vi } from "vitest";
 import { MAIN_ENTRY_POINTS } from "../../../scripts/lib/main-entry-points.mjs";
 import { verifyWindowsPathKindReceipt, windowsPathKindReceiptPath } from "../../../scripts/lib/windows-path-kind-build.mjs";
 import * as runtimePaths from "../../main/runtime-paths.js";
@@ -135,27 +135,30 @@ export async function openMxcMachineFixture(
   if (!source) throw new Error("Missing path facts worker entry point");
   const cache = childBundleDir("mxc-path-facts");
   mkdirSync(cache, { recursive: true });
-  const mainDir = mkdtempSync(join(cache, "main-"));
-  const paths = runtimePaths.getRuntimePaths();
-  const lookup = vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
   const pin = "__AVE_WINDOWS_PATH_KIND_SHA256__";
   const previous = Object.getOwnPropertyDescriptor(globalThis, pin);
-  Object.defineProperty(globalThis, pin, { value: imageSha256, configurable: true });
+  let mainDir: string | undefined;
+  let lookup: MockInstance<typeof runtimePaths.getRuntimePaths> | undefined;
   let install: MxcMachineFixture | undefined;
   const retire = async () => {
     try {
       await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
     } finally {
       if (retirementOwner === "caller") callerOwnedPrefix = undefined;
-      lookup.mockRestore();
+      lookup?.mockRestore();
       if (previous) Object.defineProperty(globalThis, pin, previous);
       else Reflect.deleteProperty(globalThis, pin);
       _releaseWindowsHelperPinsForTest();
-      try { rmSync(mainDir, { recursive: true, force: true }); } finally { install?.dispose(); }
+      try { if (mainDir) rmSync(mainDir, { recursive: true, force: true }); } finally { install?.dispose(); }
     }
   };
   try {
     if (retirementOwner === "caller") callerOwnedPrefix = prefix;
+    mainDir = mkdtempSync(join(cache, "main-"));
+    const paths = runtimePaths.getRuntimePaths();
+    lookup = vi.spyOn(runtimePaths, "getRuntimePaths");
+    lookup.mockReturnValue({ ...paths, mainDir });
+    Object.defineProperty(globalThis, pin, { value: imageSha256, configurable: true });
     verifyWindowsPathKindHelper(join(root, "resources"));
     await buildMainBoundaryBundle({ entryPoints: { [name]: source }, outdir: mainDir, splitting: false });
     const entry = join(mainDir, `${name}.js`);
