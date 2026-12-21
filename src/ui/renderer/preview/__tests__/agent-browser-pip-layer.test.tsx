@@ -109,7 +109,8 @@ describe("window agent browser previews", () => {
     const tokens = card.className.split(/\s+/);
     // An inset shadow paints under the element's children, so the opaque picture covered the hairline on the card itself.
     expect(tokens).not.toContain("shadow-(--elevation-floating)");
-    expect(tokens).not.toContain("border");
+    // One edge: the border slot keeps the box size but draws nothing.
+    expect(tokens).toEqual(expect.arrayContaining(["border", "border-transparent"]));
     // The overlay's drop shadow falls outside the card, so the card itself must not clip.
     expect(tokens).not.toContain("overflow-hidden");
     expect(tokens).toEqual(expect.arrayContaining(["relative", "after:pointer-events-none", "after:absolute", "after:inset-0",
