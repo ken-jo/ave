@@ -73,14 +73,26 @@ function staticallyLoadedOutputs(
 }
 
 function expectDesktopIpcOrder(main: string): void {
-  const load = main.indexOf('await import("./ipc-bridge.js")');
+  const window = main.indexOf("createWindow({");
+  const preload = main.indexOf("if (execRequest === null && pluginSmokeIds === null && !isAppQuitRequested()) desktop = preloadDesktop();");
+  expect(window).toBeGreaterThanOrEqual(0);
+  for (const path of ["./main/desktop-connections.js", "./ipc-bridge.js"]) {
+    const start = main.indexOf(`observeStartupImport(import("${path}"))`);
+    expect(start).toBeGreaterThan(window);
+    expect(start).toBeLessThan(preload);
+  }
+  expect(preload).toBeLessThan(main.indexOf("setServices(initialized)"));
+  const connect = main.indexOf("await desktop.connections()");
+  const load = main.indexOf("await desktop.ipc()");
   const register = main.indexOf("registerIpcHandlers(");
   for (const anchor of ["createWindow({", "await runExecTurn("]) {
     const position = main.indexOf(anchor);
     expect(position, anchor).toBeGreaterThanOrEqual(0);
-    expect(load).toBeGreaterThan(position);
+    expect(connect).toBeGreaterThan(position);
   }
+  expect(load).toBeGreaterThan(connect);
   expect(register).toBeGreaterThan(load);
+  expect(main.indexOf("setRendererReloadReady(true)")).toBeGreaterThan(register);
   expect(main.slice(load, register)).toContain("if (isAppQuitRequested()) return;");
   expect(main.indexOf("await loadInitialMainInterface(")).toBeGreaterThan(register);
 }
@@ -157,7 +169,17 @@ describe("main bundle budget", () => {
       write: false, metafile: true, external: [...MAIN_BUNDLE_EXTERNALS],
     });
     const { outputs, initial } = staticallyLoadedOutputs(result, MAIN_ENTRY_POINTS.main);
-    const deferred = ["src/ipc/index.ts", "src/ipc/domains/git-marketplace.ts", "src/marketplace/app/service.ts"];
+    const deferred = [
+      "src/ipc/index.ts", "src/ipc/domains/git-marketplace.ts", "src/marketplace/app/service.ts",
+      "src/ipc/domains/chat.ts", "src/ipc/domains/settings.ts", "src/ipc/domains/plugins.ts",
+      "src/ipc/domains/workspace.ts", "src/ipc/domains/memory-retrieval-embeddings.ts",
+      "src/main/local-api-server.ts", "src/main/tailnet-surface-server.ts",
+      "src/main/telegram-bridge-server.ts", "src/main/a2a-remote-receiver-server.ts",
+      "src/memory/skill-memory-service.ts",
+      "src/tools/shell-tools.ts", "src/tools/invocation-ledger.ts", "src/engine/turn/turn-journal.ts",
+      "src/observation/document-engine-host.ts", "src/main/subscription-runtime-service.ts",
+      "src/data/settings-store.ts",
+    ];
     const emitted = new Set<string>();
     const eager = new Set<string>();
     for (const [path, output] of outputs) {
@@ -170,6 +192,8 @@ describe("main bundle budget", () => {
     }
     expect(deferred.filter(name => eager.has(name))).toEqual([]);
     expect(deferred.filter(name => !emitted.has(name))).toEqual([]);
+    expect(eager).toContain("src/data/settings-file-path.ts");
+    expect(eager).toContain("src/i18n/messages/en.ts");
     const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
     expectDesktopIpcOrder(main);
   });
