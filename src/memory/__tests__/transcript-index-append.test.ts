@@ -107,17 +107,16 @@ it("reclaims a released generation after resident eviction while its replacement
   const replacement = await build();
   expect(replacement.generation).not.toBe(old.generation);
   const [current] = segments().filter(name => name !== original);
-  for (let i = 0; i < 64; i++) {
-    const sessionId = randomUUID();
-    await sessions.saveSession(sessionId, [question("other")]);
-    release(await ensureIndex({ repository: sessions, sessionId }));
-  }
+  const sessionId = randomUUID();
+  await sessions.saveSession(sessionId, [question("other")]);
+  release(await ensureIndex({ repository: sessions, sessionId, _residentLimitForTest: 1 }));
   expect(segments()).toContain(original);
   release(old);
   truncateSync(join(folder, original), SESSION_LIMIT);
   rows.push(question("next"));
   expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
   const next = await build();
+  expect(next.generation).not.toBe(replacement.generation);
   expect(segments()).not.toContain(original);
   expect(segments()).toContain(current);
   expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);

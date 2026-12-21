@@ -29,6 +29,8 @@ export interface TranscriptScope {
   lineage?: string;
   /** Host admission and display policy revisions are sampled again at publication and reads. */
   epochs?: () => readonly string[];
+  /** Applies only when this scope publishes a new resident. */
+  _residentLimitForTest?: number;
 }
 export interface Snapshot {
   readonly generation: string; readonly commit: number; readonly turns: number; readonly rows: number;
@@ -111,7 +113,8 @@ function remember(entry: Resident) {
   const { source, root } = entry;
   trusted.delete(root.key);
   trusted.set(root.key, entry);
-  if (trusted.size > 64) {
+  const limit = entry.scope._residentLimitForTest ?? 64;
+  while (trusted.size > limit) {
     const oldest = trusted.values().next().value;
     check(oldest);
     trusted.delete(oldest.root.key);
