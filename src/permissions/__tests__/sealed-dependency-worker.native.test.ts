@@ -37,7 +37,7 @@ const PROBE = [
   'if (typeof addon.exports.config !== "function") throw Error("Library initialization failed");',
   'console.log("loaded");',
   'process.stdin.resume();',
-].join("\n");
+].join(" "); // The container requires a single-line argument for -e.
 
 async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
   const native = createRequire(import.meta.url);
