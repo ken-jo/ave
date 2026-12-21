@@ -1,3 +1,4 @@
+import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -2981,6 +2982,12 @@ describe("browser tools", () => {
         expect(execute).toContain("header.tabId");
         expect(execute).toContain("JSON.parse(r.body)");
         expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
+        // Actions that load a page already wait for it, so nothing the model reads may teach a fixed sleep after one.
+        expect(execute).toContain(BROWSER_CODE_PAGE_LOAD_GUARANTEE);
+        expect(execute).not.toMatch(/timeMs:\s*\d/u);
+        expect(browserWorkflowGuidance()).toContain("browser.wait({ text }) instead of polling loops or fixed sleeps");
+        expect(searchBrowserCodeCatalog({ method: "wait" }).text).toContain("timeMs alone is a fixed sleep");
+        expect(searchBrowserCodeCatalog({ method: "click" }).text).toContain("Returns after a page load it starts has committed and shows content");
         // Static text: the description is part of the cached prompt prefix.
         const again = harness().modelTools.map(tool => tool.description);
         expect(again).toEqual(first.map(tool => tool.description));

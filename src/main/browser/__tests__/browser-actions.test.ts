@@ -2044,6 +2044,76 @@ it.each(["allow", "deny", "takeover", "destroy"])("holds the original action lea
   } finally { vi.useRealTimers(); }
 });
 
+describe("settle after an action that loads a new document", () => {
+  const clicked = async () => {
+    const f = adapterFixture({ agent: true, independent: true });
+    Object.assign(f.guest, { focus: vi.fn(), isFocused: () => false });
+    const live = await f.approve("browser_click");
+    const ref = /\[ref=(e\d+)\]/.exec((await f.actions.snapshot(live, {})).text)?.[1];
+    if (!ref) throw new Error("Missing input ref");
+    await f.actions.click(live, ref);
+    return { ...f, live };
+  };
+  // The click's link commits the next document, which has not parsed any content yet.
+  const commitEmptyDocument = (f: Awaited<ReturnType<typeof clicked>>) => {
+    f.cdp.events.emit("message", "Page.frameRequestedNavigation", { frameId: "main", disposition: "currentTab" });
+    f.cdp.nodes = [];
+    f.navigate("https://a.example/article/103");
+    f.guest.emit("did-navigate", {}, "https://a.example/article/103", 200, "OK");
+  };
+  const settleOf = (f: Awaited<ReturnType<typeof clicked>>) => {
+    let done = false;
+    const settled = f.actions.settle({ tab: f.tab, signal: new AbortController().signal } as typeof f.live).finally(() => { done = true; });
+    return { settled, done: () => done };
+  };
+
+  it("returns once the new page has content, so a read right after the click sees it without a fixed wait", async () => {
+    const f = await clicked();
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const pending = settleOf(f);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(pending.done()).toBe(false);
+      f.cdp.nodes = page([ax("code", "StaticText", "Inspection code: KX-7742")]);
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending.settled).resolves.toEqual({ url: "https://a.example/article/103" });
+    } finally { vi.useRealTimers(); }
+    const read = await f.actions.readText(await f.approve("browser_click"));
+    expect(read.text).toContain("KX-7742");
+  });
+
+  it("proceeds at the existing content bound when the new page never shows named content", async () => {
+    const f = await clicked();
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const pending = settleOf(f);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserContentSettleMs - 200);
+      expect(pending.done()).toBe(false);
+      await vi.advanceTimersByTimeAsync(800);
+      await expect(pending.settled).resolves.toEqual({ url: "https://a.example/article/103" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reads nothing more after a click that loaded no document", async () => {
+    const f = await clicked();
+    const before = f.cdp.calls.length;
+    await expect(f.actions.settle(f.live)).resolves.toEqual({ url: "https://a.example/form" });
+    expect(f.cdp.calls.slice(before).filter(call => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+
+  it("does not wait for content after a same-document navigation", async () => {
+    const f = await clicked();
+    f.cdp.events.emit("message", "Page.frameRequestedNavigation", { frameId: "main", disposition: "currentTab" });
+    f.cdp.nodes = [];
+    f.guest.emit("did-navigate-in-page", {}, "https://a.example/form#details", true);
+    const before = f.cdp.calls.length;
+    await expect(f.actions.settle(f.live)).resolves.toEqual({ url: "https://a.example/form" });
+    expect(f.cdp.calls.slice(before).filter(call => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+});
+
 it.each(["null", "https://a.example"])("never sends ref-less keys into a child with security origin %s", async origin => {
   const { actions, approve, cdp, guest } = adapterFixture({ agent: true });
   const live = await approve("browser_press_key");

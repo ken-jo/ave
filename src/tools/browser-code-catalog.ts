@@ -23,7 +23,7 @@ export function browserWorkflowGuidance(): string {
     "Read by cost: browser.snapshot({ interactive: true, delta: true }) for refs, browser.readText() for prose, exact-origin",
     "browser.eval()/browser.fetch() for structured data, and browser.screenshot() only for visual checks.",
     "Do several dependent steps in one script (fill a form, then submit; open a page, then read it), and prefer browser.select() for",
-    "<select> elements, browser.pressKey() for shortcuts, and browser.wait() instead of polling loops.",
+    "<select> elements, browser.pressKey() for shortcuts, and browser.wait({ text }) instead of polling loops or fixed sleeps.",
     `Return a short summary or the specific values you need, not whole pages: a script result is cut at about ${resultTokens} tokens.`,
     `A script can make at most ${calls} browser calls and run for ${seconds} seconds. A refused call or a page dialog stops the whole script;`,
     "read the page again before continuing.",
@@ -41,6 +41,7 @@ export function browserCodeMethodReference(): string {
     "header has tabId, url and title. body is text: snapshot lines carry refs like [ref=e12]; eval and fetch bodies are text to parse, as in JSON.parse(r.body) after checking r.ok.",
     "A failed call resolves with ok false and the reason in body; a refused call stops the script.",
     "The script has no DOM, window, timers or fetch of its own: run page JavaScript with browser.eval.",
+    BROWSER_CODE_PAGE_LOAD_GUARANTEE,
     "Methods:",
     ...CATALOG.map((item) => BROWSER_CODE_SIGNATURES[item.method].signature.replace(/^browser\./u, "")),
     "Example:",
@@ -53,6 +54,14 @@ export function browserCodeMethodReference(): string {
     "return page.body.slice(0, 500);",
   ].join("\n");
 }
+
+/**
+ * What a script may rely on after an action that loads a page. Written once and quoted wherever the model reads about waiting, so the
+ * description never suggests a fixed sleep after a click.
+ */
+export const BROWSER_CODE_PAGE_LOAD_GUARANTEE =
+  "Page loads: navigate and tabNew, and a click, type, pressKey or select that loads a new page, return once that page has committed and shows content, "
+  + "so read it in the next call with no browser.wait. Use browser.wait({ text }) only for content that appears later on the same page, and timeMs alone only for a real time delay.";
 
 interface BrowserCodeMethodSpec {
   readonly method: BrowserCodeMethod;
@@ -122,14 +131,14 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     tool: BROWSER_CODE_METHODS.wait,
     category: "read",
     summary: "Wait for text to appear, a time interval (1..30000 ms), or an active page download.",
-    notes: "At least one of text, timeMs, or download is required. Uses MutationObserver when waiting for text.",
+    notes: "At least one of text, timeMs, or download is required. Uses MutationObserver when waiting for text. timeMs alone is a fixed sleep: an action that loads a new page already waits for it, so do not add one after click, type, pressKey or navigate.",
   },
   {
     method: "click",
     tool: BROWSER_CODE_METHODS.click,
     category: "write",
     summary: "Click a ref (including same-origin child frame f1e* refs) or guarded viewport CSS coordinates.",
-    notes: "Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. With clickCount 2 the first press uses the same checks as a single click. Both presses go to the same point, so a page that changes between the two presses may receive the second press on a different element.",
+    notes: "Returns after a page load it starts has committed and shows content, so read the new page next with no browser.wait. Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. With clickCount 2 the first press uses the same checks as a single click. Both presses go to the same point, so a page that changes between the two presses may receive the second press on a different element.",
   },
   {
     method: "type",

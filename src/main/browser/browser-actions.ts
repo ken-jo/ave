@@ -254,6 +254,20 @@ export async function settlePageContent(cdp: CdpSession, signal: AbortSignal, as
   if (!outcome.ok && outcome.reason !== "ceiling") throw outcome.error;
 }
 
+/**
+ * Bring a newly committed document to the point a read can use it: named content within `browserContentSettleMs`, then a bounded DOM
+ * settle. Both bounds proceed when reached; a cancelled wait, a closed tab or a refused site still stop the caller.
+ */
+async function settleNewDocument(cdp: CdpSession, signal: AbortSignal, assertAllowed: () => void): Promise<void> {
+  await settlePageContent(cdp, signal, assertAllowed);
+  await tryDomSettle(cdp, undefined, 500).catch((err: unknown) => {
+    throwIfAborted(signal);
+    assertAllowed();
+    if (err instanceof BrowserActionError && err.code === "debugger-unavailable") throw err;
+    return false;
+  });
+}
+
 async function readSelectOptionsForNodes(
   cdp: CdpSession,
   nodes: readonly AXNode[],
@@ -1900,13 +1914,15 @@ export interface NavigationGuest extends LoadingGuest, BrowserLifecycleGuest {
 export interface ActionNavigation {
   // Whether the main frame was asked to navigate in this tab after the watch began.
   readonly requested: boolean;
+  // Whether that navigation committed a new document (not a same-document change), so its content may still be loading.
+  readonly newDocument: boolean;
   // Resolve once a requested navigation commits or ends without a new document; refuse a failed one, a closed tab, or one still pending at `maxMs`.
   // Resolves at once when nothing was requested.
   outcome(signal: AbortSignal, maxMs: number, gate?: BrowserSiteNavigationGate): Promise<void>;
   stop(): void;
 }
 
-type NavigationEnd = { kind: "committed" | "stopped" | "download" } | { kind: "failed"; error: BrowserActionError };
+type NavigationEnd = { kind: "committed"; newDocument: boolean } | { kind: "stopped" | "download" } | { kind: "failed"; error: BrowserActionError };
 
 // Types a tab shows as a page; a response of any other type, or one marked as an attachment, is saved instead. A response with no content
 // (204, 205) leaves the page as it is and saves nothing.
@@ -1989,9 +2005,9 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
   });
   const listeners: Array<[string, (...args: unknown[]) => void]> = [
     ["did-start-navigation", ((details: { isMainFrame?: boolean }) => { if (details.isMainFrame) requested = true; }) as never],
-    ["did-navigate", (() => { requested = true; end({ kind: "committed" }); }) as never],
+    ["did-navigate", (() => { requested = true; end({ kind: "committed", newDocument: true }); }) as never],
     ["did-navigate-in-page", ((_event: unknown, _url: string, isMainFrame: boolean) => {
-      if (isMainFrame) { requested = true; end({ kind: "committed" }); }
+      if (isMainFrame) { requested = true; end({ kind: "committed", newDocument: false }); }
     }) as never],
     ["did-fail-load", ((_event: unknown, _errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean) => {
       if (!isMainFrame) return;
@@ -2018,6 +2034,7 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
   };
   return {
     get requested() { return requested; },
+    get newDocument() { return ended?.kind === "committed" && ended.newDocument; },
     stop,
     outcome: async (signal, maxMs, gate) => {
       throwIfAborted(signal);
@@ -2770,6 +2787,7 @@ export function createBrowserPageActions(
     }
     actionNavigations.set(guest, {
       get requested() { return navigation.requested; },
+      get newDocument() { return navigation.newDocument; },
       outcome: (_signal, maxMs) => navigation.outcome(lifecycle.signal, maxMs, siteGates.get(guest)),
       stop: () => { navigation.stop(); lifecycle.cancel(); },
     });
@@ -2931,13 +2949,7 @@ export function createBrowserPageActions(
         await installSiteGate(live, guest, session, lifecycle.signal);
         session.assertCurrent();
         const loaded = await navigate(guest as unknown as NavigableGuest, url, approvedOrigin, lifecycle.signal, originOf, live.authorizeSite !== undefined, siteGates.get(guest));
-        await settlePageContent(session, lifecycle.signal, () => siteGates.get(guest)?.assertAllowed());
-        await tryDomSettle(session, undefined, 500).catch((err: unknown) => {
-          throwIfAborted(lifecycle.signal);
-          siteGates.get(guest)?.assertAllowed();
-          if (err instanceof BrowserActionError && err.code === "debugger-unavailable") throw err;
-          return false;
-        });
+        await settleNewDocument(session, lifecycle.signal, () => siteGates.get(guest)?.assertAllowed());
         const documentId = live.tab.documentId;
         const challenge = await observeChallenge(live, guest, session, lifecycle.signal);
         const gate = siteGates.get(guest);
@@ -2965,7 +2977,20 @@ export function createBrowserPageActions(
       const gate = siteGates.get(guest);
       const pausedBefore = gate?.pausedMs() ?? 0;
       try { await navigation?.outcome(live.signal, SETTLE_MAX_MS); } finally { navigation?.stop(); }
-      return settle(guest, live.signal, Math.max(0, SETTLE_MAX_MS - (Date.now() - started - ((gate?.pausedMs() ?? 0) - pausedBefore))));
+      const ready = await settle(guest, live.signal, Math.max(0, SETTLE_MAX_MS - (Date.now() - started - ((gate?.pausedMs() ?? 0) - pausedBefore))));
+      // The action loaded a new document: wait for its content as browser.navigate() does, so a read right after the action sees the new
+      // page rather than an empty one. Only the readiness of the page is probed; the action already succeeded, so a failed probe is not
+      // its failure, but a cancelled wait, a closed tab or a refused site still is.
+      if (!navigation?.newDocument) return ready;
+      try {
+        const session = await cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id));
+        await settleNewDocument(session, live.signal, () => siteGates.get(guest)?.assertAllowed());
+      } catch (err) {
+        throwIfAborted(live.signal);
+        siteGates.get(guest)?.assertAllowed();
+        if (err instanceof BrowserActionError && (err.code === "debugger-unavailable" || err.code === "tab-gone")) throw err;
+      }
+      return ready;
     },
   };
 }
