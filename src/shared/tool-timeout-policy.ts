@@ -67,6 +67,8 @@ export const TOOL_TIMEOUT_POLICY = {
   verifiedReadInspectionMs: 5_000,
   // Bound policy delivery even when the container launcher never connects.
   mxcRequestTransportMs: 15_000,
+  // Process start identity for shell ownership markers.
+  mxcProcessStartMs: 5_000,
   // The canary uses a short native request deadline before the shell watchdog.
   mxcMacShellProbeMs: 5_000,
   // The canary's raw-IP measurement: three seconds per target inside this whole-probe budget, added to the canary's deadline.
@@ -188,9 +190,8 @@ export const TOOL_TIMEOUT_POLICY = {
   // On shutdown-cleanup expiry, kill tracked children and exit; AVE_SHUTDOWN_CLEANUP_TIMEOUT_MS may override.
   // Shutdown must outlast background broker cleanup; an exhausted reserve leaves cleanup unproven and external workload release authoritative.
   shutdownCleanupMs: 60_000,
-  // Bounded POSIX child-list lookup during process tree termination.
+  // Bounded wait for POSIX process group exit.
   processTreeKillMs: 1_000,
-  orphanProcessCleanupMs: 10_000,
   processGroupExitPollMs: 25,
   // Allow loaded Windows hosts enough time to enumerate and terminate process trees.
   windowsProcessTreeKillMs: 10_000,
