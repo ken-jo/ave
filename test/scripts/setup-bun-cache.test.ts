@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const script = resolve(".github/actions/setup-bun/bun-archive.sh");
 const asset = "bun-windows-x64";
@@ -50,9 +51,9 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 const runBash = (args: string[], expectsFetch = false) => {
   const fetches = join(root, "fetches");
   const previousFetches = existsSync(fetches) ? readFileSync(fetches, "utf8").length : 0;
-  const result = spawnSync("bash", ["-c", `
+  const result = spawnWorkflow("bash", ["-c", `
 fixture_bin="$(cd "$FIXTURE_ROOT/bin" && pwd -P)" || exit 1
-export PATH="$fixture_bin:$PATH"
+export PATH="$WORKFLOW_BIN:$fixture_bin:$PATH"
 if [ "$(command -v curl)" != "$fixture_bin/curl" ]; then
   echo 'fixture curl is not first on PATH' >&2
   exit 1

@@ -10,6 +10,7 @@ import { parse } from "yaml";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 import { recordDraftRequests, requireRehearsalSource, verifyRehearsalAssets } from "../../scripts/release-rehearsal-ci.mjs";
 import { installerArguments } from "./probes/installer-workflow.mjs";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const workflow = parse(read(".github/workflows/build-installers.yml"));
@@ -120,7 +121,7 @@ function graph(event, ref, { scope, protectedRef = true, version = VERSION, sign
         const match = /^\$\{\{ needs\.([\w-]+)\.(result|outputs\.build) \}\}$/u.exec(expression);
         if (match) env[key] = match[2] === "result" ? needs[match[1]].result : needs[match[1]].outputs.build ?? "";
       }
-      const check = spawnSync("bash", ["-c", step.run], { env: { ...process.env, ...env }, encoding: "utf8" });
+      const check = spawnWorkflow("bash", ["-c", step.run], { env: { ...process.env, ...env }, encoding: "utf8" });
       assert.ifError(check.error);
       result = check.status === 0 ? "success" : "failure";
     }
@@ -448,12 +449,12 @@ test("macOS rehearsal launches both checks directly with the tag arguments", (t)
   const tagSteps = jobs.installers.steps;
   const env = { PATH: `${fixture}:/usr/bin:/bin`, BASH_ENV: "/dev/null", HOME: fixture, WRAPPER_TRACE: wrapperTrace };
   for (const [phase, stepName] of [["smoke", "Smoke launch packaged app"], ["escape", "Packaged escape gate"]]) {
-    const tag = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", tagSteps.find(({ name }) => name === stepName).run], {
+    const tag = spawnWorkflow("/bin/bash", ["--noprofile", "--norc", "-c", tagSteps.find(({ name }) => name === stepName).run], {
       cwd: fixture,
       encoding: "utf8",
       env: { ...env, INSTALLER_TARGET: "mac" },
     });
-    const rehearsal = spawnSync("/bin/bash", [launcher, phase, "mac"], {
+    const rehearsal = spawnWorkflow("/bin/bash", [launcher, phase, "mac"], {
       cwd: fixture,
       encoding: "utf8",
       env: { ...env, RUNNER_ENVIRONMENT: "github-hosted" },

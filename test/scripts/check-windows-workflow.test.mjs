@@ -13,6 +13,7 @@ import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
 import { installerArguments } from "./probes/installer-workflow.mjs";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 // GitHub expression text as it appears in workflow YAML.
 const ghExpr = (expression) => `\${{ ${expression} }}`;
@@ -41,7 +42,7 @@ function runAggregate(step, env) {
   const defaultBackground = env.DOCS_ONLY === "true" ? "false" : "true";
   const defaultPlatform = env.PLATFORM_CHECKS === "true" ? "true" : "false";
   const defaultPrep = env.PLATFORM_CHECKS === "true" || env.WINDOWS_TIER_TESTS === "true" ? "true" : "false";
-  return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
+  return spawnWorkflow("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
     COMPILE_RESULT: "success",
     PACKAGED_SMOKE_LINUX: "false",
@@ -420,7 +421,7 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     [{ PLATFORM_CHECKS: "unknown" }, /native platform selection was not resolved/u],
     [{ VITEST_SHARD_COUNT: "2" }, /expected 4 Vitest shard\(s\)/u],
   ]) {
-    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
+    const result = spawnWorkflow(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
       cwd: dir,
       encoding: "utf8",
       env: {

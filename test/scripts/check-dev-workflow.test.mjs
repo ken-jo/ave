@@ -77,6 +77,15 @@ test("dev Linux uses the native shared action and packages the prerelease unsign
   }
 });
 
+test("command rustup in the installer step reaches the fixture executable", () => {
+  const action = parse(readFileSync(".github/actions/package-linux/action.yml", "utf8"));
+  const build = action.runs.steps.find(({ name }) => name === "Build Linux installers");
+  const script = build.run.replace(/^(?:command )?rustup /mu, "command rustup ");
+  assert.match(script, /^command rustup /mu);
+  const args = installerArguments(script, { INSTALLER_TARGET: "linux", INSTALLER_ARCH: "x64" });
+  assert.equal(args[0], "scripts/build-installers.mjs");
+});
+
 test("the tag installer job matches main's Linux packaging baseline", () => {
   const { if: condition, ...installers } = structuredClone(WORKFLOW.jobs.installers);
   assert.deepEqual(installers.needs, ["release-profile", "dev-plan"]);
