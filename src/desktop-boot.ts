@@ -23,7 +23,15 @@ export async function bootstrap(
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
   const host = createDesktopBootHost(projectRoot);
-  const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal);
+  const start = async () => {
+    const services = await bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal);
+    if (services && process.platform === "win32" && launch === "interactive" && process.env.AVE_HELPER_DAEMON === "1") {
+      const { startDesktopHelper } = await import("./main/desktop-helper.js");
+      startupSignal?.throwIfAborted();
+      if (!isAppQuitRequested()) await startDesktopHelper(host);
+    }
+    return services;
+  };
   if (process.platform !== "win32") return start();
   const lease = leaseDesktopFacts && launch === "interactive" && mainWindow !== null
     ? (result: Awaited<ReturnType<typeof start>>) => {

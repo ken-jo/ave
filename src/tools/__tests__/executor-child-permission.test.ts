@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,7 +86,7 @@ async function childInvocation(options: {
   const resolutions: Array<ApprovalDecision | null> = [];
   const events: PermissionReviewEvent[] = [];
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   wc.send.mockImplementation((channel: string, card: ApprovalRequest) => {
     if (channel !== IPC_APPROVAL_REQUEST) return;
     cards.push(card);
@@ -95,10 +96,10 @@ async function childInvocation(options: {
         requestId: card.id, choice: options.innerEffect && cards.length > 1 ? "deny-once" : options.choice ?? "deny-once", nonce: card.nonce, hmac: card.hmac,
       };
       if (options.tamper) {
-        resolutions.push(gate.resolveFromDesktopRenderer(card.id, { ...answer, [options.tamper]: "forged" }, wc as never));
-        resolutions.push(gate.resolveFromDesktopRenderer(card.id, { ...answer, choice: "deny-once" }, wc as never));
+        resolutions.push(gate.resolveFromDesktopRenderer(card.id, { ...answer, [options.tamper]: "forged" }, testSurface(wc)));
+        resolutions.push(gate.resolveFromDesktopRenderer(card.id, { ...answer, choice: "deny-once" }, testSurface(wc)));
       } else {
-        resolutions.push(gate.resolveFromDesktopRenderer(card.id, answer, wc as never));
+        resolutions.push(gate.resolveFromDesktopRenderer(card.id, answer, testSurface(wc)));
       }
     });
   });
@@ -174,7 +175,7 @@ describe("child invocation permission authority", () => {
     const card = current.cards[0];
     expect(current.gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
-    }, current.wc as never)).toBeNull();
+    }, testSurface(current.wc))).toBeNull();
     expect(current.execute).toHaveBeenCalledOnce();
   });
 

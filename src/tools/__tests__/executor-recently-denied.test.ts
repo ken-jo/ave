@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -53,7 +54,7 @@ async function subject() {
   } };
   const surfaces = new ApprovalSurfaceRegistry();
   surfaces.register(SESSION_ID, null);
-  surfaces.registerUnattributed(sender as never);
+  surfaces.registerUnattributed(testSurface(sender));
   const gate = new ApprovalGate((sessionId) => surfaces.resolve(sessionId));
   const execute = vi.fn(async () => ({ output: "completed", isError: false }));
   const registry = new ToolRegistry();
@@ -69,7 +70,7 @@ async function subject() {
   });
   const approve = (card: ApprovalRequest) => gate.resolveFromDesktopRenderer(card.id, {
     requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac,
-  }, sender as never);
+  }, testSurface(sender));
   return { root, storageRoot, historyFile, history, manager, classify, hooks, preHook, cards, execute, input, originalAbort, denyHeadless, approve, executor, registry, gate, surfaces, sender };
 }
 
@@ -84,7 +85,7 @@ describe("executor denial history and manual rerun", () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
     const current = await subject();
-    current.surfaces.register(SESSION_ID, current.sender as never);
+    current.surfaces.register(SESSION_ID, testSurface(current.sender));
     const pluginId = "nested-effect-provider";
     const toolName = "nested_write_probe";
     const target = join(current.root, "nested.txt");
@@ -119,7 +120,7 @@ describe("executor denial history and manual rerun", () => {
     const card = current.cards[0];
     expect(current.gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, nonce: card.nonce, hmac: card.hmac, choice: "allow-session",
-    }, current.sender as never)?.choice).toBe("allow-session");
+    }, testSurface(current.sender))?.choice).toBe("allow-session");
     // The identical retry in the same invocation must still need a card.
     await vi.waitFor(() => expect(current.cards).toHaveLength(2), CARD_WAIT);
     const retry = current.cards[1];
@@ -127,7 +128,7 @@ describe("executor denial history and manual rerun", () => {
     const retryDecision = current.gate.resolveFromDesktopRenderer(retry.id, {
       requestId: retry.id, nonce: retry.nonce, hmac: personDenied ? retry.hmac : "invalid",
       choice: personDenied ? "deny-once" : "allow-once",
-    }, current.sender as never);
+    }, testSurface(current.sender));
     expect(retryDecision?.choice).toBe("deny-once");
     if (personDenied) {
       expect(retryDecision && isAnsweredApprovalDenial(retryDecision)).toBe(true);
@@ -172,7 +173,7 @@ describe("executor denial history and manual rerun", () => {
     await current.manager.addAlwaysAllowedPersist(toolName);
     const checks = vi.spyOn(current.manager, "checkDetailed");
     if (lane === "owner-away-skip") {
-      current.surfaces.register(SESSION_ID, current.sender as never);
+      current.surfaces.register(SESSION_ID, testSurface(current.sender));
       current.gate.setOwnerAwayAutoSkipMinutes(1);
       vi.useFakeTimers();
     }
@@ -235,7 +236,7 @@ describe("executor denial history and manual rerun", () => {
     });
     current.originalAbort.abort(new Error("original turn ended"));
     current.manager.setMode("auto");
-    current.surfaces.register(SESSION_ID, current.sender as never);
+    current.surfaces.register(SESSION_ID, testSurface(current.sender));
     const pending = current.history.rerun(entry.id);
     await vi.waitFor(() => expect(current.cards).toHaveLength(1));
     expect(current.preHook).toHaveBeenCalledTimes(2);
@@ -264,7 +265,7 @@ describe("executor denial history and manual rerun", () => {
     expect(entry.invocationRef).toBeDefined();
     expect(entry.rerunAvailable).toBe(true);
     current.originalAbort.abort(new Error("old process ended"));
-    current.surfaces.register(SESSION_ID, current.sender as never);
+    current.surfaces.register(SESSION_ID, testSurface(current.sender));
     const pending = restarted.rerun(entry.id);
     await vi.waitFor(() => expect(current.cards).toHaveLength(1));
     expect(current.cards[0].sessionId).toBe(SESSION_ID);
@@ -289,7 +290,7 @@ describe("executor denial history and manual rerun", () => {
       toolRegistry: current.registry, executeAll: current.executor.executeAll.bind(current.executor),
     }));
     const [entry] = await history.list();
-    current.surfaces.register(SESSION_ID, current.sender as never);
+    current.surfaces.register(SESSION_ID, testSurface(current.sender));
     const pending = history.rerun(entry.id);
     await vi.waitFor(() => expect(current.cards).toHaveLength(1));
     renameSync(current.root, join(current.storageRoot, "original-project"));
@@ -312,7 +313,7 @@ describe("executor denial history and manual rerun", () => {
       toolRegistry: current.registry, executeAll: current.executor.executeAll.bind(current.executor),
     }));
     current.manager.setMode("allow");
-    current.surfaces.register(SESSION_ID, current.sender as never);
+    current.surfaces.register(SESSION_ID, testSurface(current.sender));
     const [entry] = await history.list();
     const pending = history.rerun(entry.id);
     await vi.waitFor(() => expect(current.cards).toHaveLength(1));
@@ -339,7 +340,7 @@ describe("executor denial history and manual rerun", () => {
         toolRegistry: current.registry, executeAll: current.executor.executeAll.bind(current.executor),
       }));
       current.manager.setMode("allow");
-      current.surfaces.register(SESSION_ID, current.sender as never);
+      current.surfaces.register(SESSION_ID, testSurface(current.sender));
       const checks = vi.spyOn(current.manager, "checkDetailed");
       const [entry] = await history.list();
       expect(entry.invocationRef?.replayOrigin).toMatchObject({ overlayTriggerOrigin, otherPrincipal: true });

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,7 +37,7 @@ function card(id: string, sessionId: string, overrides: Partial<ApprovalRequestI
 
 function fixture() {
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const sent = () => sentApprovalCards<ApprovalRequest>(wc);
   return { wc, gate, sent };
 }
@@ -74,7 +75,7 @@ describe("per-stage approval lanes (one lane per stage session, nothing batched)
         if (!displayed) throw new Error("Expected the stage shell card");
         expect(displayed).toMatchObject({ args, executionCwd: cwd, runStage: { stageId: "plan", stageName: "Plan" } });
         expect(mint(undefined)).toBeUndefined();
-        gate.resolveFromDesktopRenderer(choice, { requestId: choice, choice, nonce: displayed.nonce ?? "", hmac: displayed.hmac ?? "" }, wc as never);
+        gate.resolveFromDesktopRenderer(choice, { requestId: choice, choice, nonce: displayed.nonce ?? "", hmac: displayed.hmac ?? "" }, testSurface(wc));
         const decision = await pending;
         expect(decision.choice).toBe(choice);
         const permit = mint(choice === "allow-once" ? toolUseAnswer(choice, decision) : undefined);
@@ -99,12 +100,12 @@ describe("per-stage approval lanes (one lane per stage session, nothing batched)
     expect(buildCard?.runStage).toEqual({ stageId: "build", stageName: "Build", runAllowOffered: true });
     expect(gate.pendingCount).toBe(2);
 
-    gate.resolveFromDesktopRenderer("build-card", { requestId: "build-card", choice: "allow-once", nonce: buildCard?.nonce ?? "", hmac: buildCard?.hmac ?? "" }, wc as never);
+    gate.resolveFromDesktopRenderer("build-card", { requestId: "build-card", choice: "allow-once", nonce: buildCard?.nonce ?? "", hmac: buildCard?.hmac ?? "" }, testSurface(wc));
     await expect(build).resolves.toMatchObject({ requestId: "build-card", choice: "allow-once" });
     // The other stage's card was neither answered nor withdrawn, and a reloaded window still gets it with its stage.
     expect(gate.pendingCount).toBe(1);
-    expect(gate.listPendingRendererRequests(wc as never).map(request => [request.id, request.runStage?.stageId])).toEqual([["plan-card", "plan"]]);
-    gate.resolveFromDesktopRenderer("plan-card", { requestId: "plan-card", choice: "deny-once", nonce: planCard?.nonce ?? "", hmac: planCard?.hmac ?? "" }, wc as never);
+    expect(gate.listPendingRendererRequests(testSurface(wc)).map(request => [request.id, request.runStage?.stageId])).toEqual([["plan-card", "plan"]]);
+    gate.resolveFromDesktopRenderer("plan-card", { requestId: "plan-card", choice: "deny-once", nonce: planCard?.nonce ?? "", hmac: planCard?.hmac ?? "" }, testSurface(wc));
     await expect(plan).resolves.toMatchObject({ requestId: "plan-card", choice: "deny-once" });
   });
 

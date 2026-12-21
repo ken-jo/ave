@@ -1,4 +1,6 @@
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import fsPromises from "node:fs/promises";
+import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,12 +8,16 @@ import { join } from "node:path";
 import type { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { syncExistingFileSync, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 withSourceHostResources();
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
+vi.mock("../../shared/abortable-deadline.js", async (original) => {
+  const actual = await original<typeof import("../../shared/abortable-deadline.js")>();
+  return { ...actual, sleep: vi.fn(actual.sleep) };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -28,7 +34,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/atomic-file.js")>();
-  return { ...actual, syncExistingFileSync: vi.fn(actual.syncExistingFileSync), writeUtf8FileAtomicSync: vi.fn(actual.writeUtf8FileAtomicSync) };
+  return { ...actual, syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
 });
 
 describe("SessionRepository", () => {
@@ -41,14 +47,33 @@ describe("SessionRepository", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.mocked(sleep).mockReset();
     appendFault.datasync = false;
-    vi.mocked(syncExistingFileSync).mockReset();
-    vi.mocked(writeUtf8FileAtomicSync).mockReset();
+    vi.mocked(syncExistingFile).mockReset();
+    vi.mocked(writeUtf8FileAtomic).mockReset();
     const actual = await vi.importActual<typeof import("../../lib/atomic-file.js")>("../../lib/atomic-file.js");
-    vi.mocked(syncExistingFileSync).mockImplementation(actual.syncExistingFileSync);
-    vi.mocked(writeUtf8FileAtomicSync).mockImplementation(actual.writeUtf8FileAtomicSync);
+    vi.mocked(syncExistingFile).mockImplementation(actual.syncExistingFile);
+    vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it.runIf(process.platform === "win32").each([6, 7])("bounds transcript publication after %i transient rename failures", async (failures) => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const previous = [{ role: "user", content: "previous" }];
+    const next = [{ role: "user", content: "next" }];
+    await repository.saveSession(id, previous);
+    const rename = vi.spyOn(fsPromises, "rename");
+    vi.mocked(sleep).mockClear().mockResolvedValue(undefined);
+    const locked = Object.assign(new Error("busy"), { code: "EBUSY" });
+    for (let i = 0; i < failures; i++) rename.mockRejectedValueOnce(locked);
+    const publication = repository.saveSession(id, next);
+    if (failures === 7) await expect(publication).rejects.toBe(locked);
+    else await publication;
+    expect(rename).toHaveBeenCalledTimes(7);
+    expect(vi.mocked(sleep).mock.calls.map(([delay]) => delay)).toEqual([50, 100, 150, 200, 250, 250]);
+    expect(repository.loadSession(id)).toMatchObject(failures === 7 ? previous : next);
   });
 
   it("pauses session indexing, keeps transcripts, and rebuilds the projection on re-enable", async () => {
@@ -128,10 +153,10 @@ describe("SessionRepository", () => {
     await expect(repository.appendSessionProgress(sessionId, [first, second])).rejects.toThrow("append sync failed");
     expect(readFileSync(path, "utf8")).toBe(`${[first, second].map((row) => JSON.stringify(row)).join("\n")}\n`);
     expect(existsSync(sidecar)).toBe(true);
-    vi.mocked(syncExistingFileSync).mockClear();
+    vi.mocked(syncExistingFile).mockClear();
     if (outcome !== "success") {
       const actual = await vi.importActual<typeof import("../../lib/atomic-file.js")>("../../lib/atomic-file.js");
-      vi.mocked(syncExistingFileSync).mockImplementationOnce((filePath) => actual.syncExistingFileSync(filePath, {
+      vi.mocked(syncExistingFile).mockImplementationOnce(async (filePath) => actual.syncExistingFileSync(filePath, {
         platform: "linux",
         openFile: (filePath) => openSync(filePath, "r+"),
         open: () => -1,
@@ -144,9 +169,9 @@ describe("SessionRepository", () => {
     }
 
     const content = readFileSync(path, "utf8");
-    vi.mocked(writeUtf8FileAtomicSync).mockClear();
+    vi.mocked(writeUtf8FileAtomic).mockClear();
     if (writeFails) {
-      vi.mocked(writeUtf8FileAtomicSync).mockImplementationOnce(() => { throw new Error("atomic write failed"); });
+      vi.mocked(writeUtf8FileAtomic).mockRejectedValueOnce(new Error("atomic write failed"));
     }
     const save = repository.saveSession(sessionId, [first, second]);
     if (writeFails) {
@@ -156,9 +181,9 @@ describe("SessionRepository", () => {
       await expect(save).resolves.toBeUndefined();
       expect(existsSync(sidecar)).toBe(false);
     }
-    expect(syncExistingFileSync).toHaveBeenCalledExactlyOnceWith(path);
-    if (outcome === "success") expect(writeUtf8FileAtomicSync).not.toHaveBeenCalled();
-    else expect(writeUtf8FileAtomicSync).toHaveBeenCalledExactlyOnceWith(path, content);
+    expect(syncExistingFile).toHaveBeenCalledExactlyOnceWith(path);
+    if (outcome === "success") expect(writeUtf8FileAtomic).not.toHaveBeenCalled();
+    else expect(writeUtf8FileAtomic).toHaveBeenCalledExactlyOnceWith(path, content, undefined, 7);
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 
@@ -180,7 +205,7 @@ describe("SessionRepository", () => {
     const before = statSync(path, { bigint: true });
     const directorySync = vi.fn();
     const actual = await vi.importActual<typeof import("../../lib/atomic-file.js")>("../../lib/atomic-file.js");
-    vi.mocked(syncExistingFileSync).mockImplementationOnce((filePath) => actual.syncExistingFileSync(filePath, {
+    vi.mocked(syncExistingFile).mockImplementationOnce(async (filePath) => actual.syncExistingFileSync(filePath, {
       platform: "linux", openFile: (filePath) => openSync(filePath, "r+"),
       open: () => -1,
       fsync: (fd) => { if (fd === -1) directorySync(); else fsyncSync(fd); },

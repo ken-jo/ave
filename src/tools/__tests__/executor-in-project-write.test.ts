@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
@@ -100,7 +101,7 @@ describe("checkpointed project file writes", () => {
       const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, getOSProcessId: () => 42, send });
       const window = { id: 1, isDestroyed: () => false, webContents: contents } as never;
       registerMainWindow(window, "primary");
-      const gate = new ApprovalGate(contents as never, undefined, 100);
+      const gate = new ApprovalGate(testSurface(contents), undefined, 100);
       onTestFinished(() => { gate.disposeAll(); unregisterMainWindow(window); });
       executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
       contents.emit("unresponsive");

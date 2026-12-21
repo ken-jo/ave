@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // The egress ask on the approval dock: the `egress-host` request shape the gate accepts, the answers it honours (desktop window, allow-once, a scope the card offered) and how the requester maps them back (egress-approval.ts).
 import { registerRunSession, __resetRunGrantsForTest } from "../run-grants.js";
@@ -31,7 +32,7 @@ function makeWebContents() {
 function makeGate() {
   const wc = makeWebContents();
 
-  const gate = new ApprovalGate(wc as never, undefined, 5_000);
+  const gate = new ApprovalGate(testSurface(wc), undefined, 5_000);
   return { wc, gate };
 }
 
@@ -75,15 +76,15 @@ describe("egress-host approval requests", () => {
       permissionContext: { remoteControllerAuthority: authority },
     }));
     const card = await cardSent(wc);
-    expect(gate.hasConversationInputHold(wc as never, id => id === "session-1")).toBe(true);
+    expect(gate.hasConversationInputHold(testSurface(wc), id => id === "session-1")).toBe(true);
     expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining({
       remoteControllerOrigin: "tailnet-controller", remoteControllerAuthority: authority,
     }));
     expect(card).not.toHaveProperty("remoteControllerAuthority");
     ownerObserved = false;
-    await gate.resolveFromDesktopRendererWithFreshIdentity(card.id, {
+    await gate.resolveWithFreshIdentity(card.id, {
       requestId: card.id, choice: "allow-once", egressScope: "always", nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, { surface: testSurface(wc), frame: "main" });
     expect(refreshCurrent).toHaveBeenCalledOnce();
     await expect(answer).resolves.toEqual({ allow: false, outcome: "controller-revoked" });
   });
@@ -103,7 +104,7 @@ describe("egress-host approval requests", () => {
     });
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", egressScope: "project", nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     await expect(answer).resolves.toEqual({ allow: true, scope: "project" });
   });
 
@@ -123,7 +124,7 @@ describe("egress-host approval requests", () => {
     const { wc, gate } = makeGate();
     const answer = createApprovalGateEgressRequester(gate)(egressRequest());
     const card = await cardSent(wc);
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
     await expect(answer).resolves.toEqual({ allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.denied, humanDenied: true });
   });
 
@@ -143,7 +144,7 @@ describe("egress-host approval requests", () => {
     expect(capture.events).toContainEqual(expect.objectContaining({ event: "approval_native_desktop_required", requestId: card.id }));
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", egressScope: "once", nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     await expect(answer).resolves.toEqual({ allow: true, scope: "once" });
   });
 
@@ -161,7 +162,7 @@ describe("egress-host approval requests", () => {
     expect(capture.events).toContainEqual(expect.objectContaining({ event: "approval_native_desktop_required", requestId: card.id }));
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-once", egressScope: "session", nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     await expect(answer).resolves.toEqual({ allow: true, scope: "session" });
   });
 
@@ -179,7 +180,7 @@ describe("egress-host approval requests", () => {
         nonce: card.nonce,
         hmac: card.hmac,
       };
-      gate.resolveFromDesktopRenderer(card.id, decision, wc as never);
+      gate.resolveFromDesktopRenderer(card.id, decision, testSurface(wc));
       await expect(answer).resolves.toEqual({ allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.rejected, settledRefusal: true });
       expect(capture.events).toContainEqual(expect.objectContaining({ event: "approval_egress_scope_rejected", requestId: card.id }));
     }
@@ -191,7 +192,7 @@ describe("egress-host approval requests", () => {
     const card = await cardSent(wc);
     gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "allow-session", egressScope: "session", nonce: card.nonce, hmac: card.hmac,
-    }, wc as never);
+    }, testSurface(wc));
     await expect(answer).resolves.toMatchObject({ allow: false });
   });
 
@@ -334,7 +335,7 @@ describe("shell egress human fallback termination", () => {
 
   it("reports a card that times out after the policy changed as timed out", async () => {
     const wc = makeWebContents();
-    const gate = new ApprovalGate(wc as never, undefined, 50);
+    const gate = new ApprovalGate(testSurface(wc), undefined, 50);
     const answer = createRequester(gate, permissionManager)(egressRequest());
     await cardSent(wc);
     permissionManager.setMode("strict");

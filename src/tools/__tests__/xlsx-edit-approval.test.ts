@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -86,7 +87,7 @@ describe("agent workbook editing authority", () => {
         if (channel === IPC_APPROVAL_REQUEST) sent(request);
       },
     };
-    gate = new ApprovalGate(desktop as never);
+    gate = new ApprovalGate(testSurface(desktop));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
     const pending = executor.executeAll([{ id: "workbook-agent-save", name: toolName, input: { command } }], {
       sessionId: "workbook-agent-session", executionCwd: directory,
@@ -102,7 +103,7 @@ describe("agent workbook editing authority", () => {
     expect(readFileSync(workbookPath)).toEqual(original);
     expect(gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-    }, desktop as never)?.choice).toBe("deny-once");
+    }, testSurface(desktop))?.choice).toBe("deny-once");
     const [result] = await pending;
     expect(result.is_error).toBe(true);
     expect(execute).not.toHaveBeenCalled();

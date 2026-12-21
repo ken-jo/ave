@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
 import { captureApprovalWorkingDirectory } from "../../../permissions/user-approval-store.js";
@@ -601,7 +602,7 @@ describe("RationaleHostCoordinator", () => {
         send: vi.fn(),
         isDestroyed: vi.fn(() => false),
       };
-      const gate = new ApprovalGate(nativeWebContents as never, undefined, 25);
+      const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, 25);
       const state = setup({ approvalGate: gate, executionCwd: process.cwd() });
       const materialized = materialize(state);
       await state.coordinator.handleRationaleRoundResult({
@@ -618,11 +619,11 @@ describe("RationaleHostCoordinator", () => {
         { now: NOW + 2 },
       );
       await vi.advanceTimersByTimeAsync(0);
-      expect(gate.listPendingRendererRequests(nativeWebContents as never)).toEqual([expect.objectContaining({
+      expect(gate.listPendingRendererRequests(testSurface(nativeWebContents))).toEqual([expect.objectContaining({
         id: materialized.control.ticketId,
         kind: "tool",
       })]);
-      expect(gate.listPendingRendererRequests(nativeWebContents as never)[0]?.persistentApprovalCwd).toBe(captureApprovalWorkingDirectory(state.evaluationContext.executionCwd).path);
+      expect(gate.listPendingRendererRequests(testSurface(nativeWebContents))[0]?.persistentApprovalCwd).toBe(captureApprovalWorkingDirectory(state.evaluationContext.executionCwd).path);
       expect(gate.getRequestSnapshot(materialized.control.ticketId)).toMatchObject({ toolName: state.candidate.toolName, approvalCacheKey: state.candidate.approvalCacheKey });
       await vi.advanceTimersByTimeAsync(26);
       await expect(pending).resolves.toMatchObject({
@@ -1147,7 +1148,7 @@ it("preserves the no-retry message when an owner-away rationale card auto-skips"
   vi.useFakeTimers();
   try {
     const nativeWebContents = { send: vi.fn(), isDestroyed: vi.fn(() => false) };
-    const gate = new ApprovalGate(nativeWebContents as never, undefined, 25);
+    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, 25);
     gate.setOwnerAwayAutoSkipMinutes(1);
     const recordTerminalDenial = vi.fn(async (_reason: string) => {});
     const state = setup({ recordTerminalDenial, approvalGate: gate, executionCwd: process.cwd(), ownerUnattended: true });
@@ -1156,11 +1157,11 @@ it("preserves the no-retry message when an owner-away rationale card auto-skips"
       result: { kind: "provider-failure", outcome: "generation-timeout" }, now: NOW });
     const pending = state.coordinator.promptForApproval(control.ticketId, { now: NOW });
     await vi.advanceTimersByTimeAsync(0);
-    expect(gate.listPendingRendererRequests(nativeWebContents as never)).toHaveLength(1);
+    expect(gate.listPendingRendererRequests(testSurface(nativeWebContents))).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(60_001);
     await expect(pending).resolves.toMatchObject({ outcome: "timed-out",
       reason: "Nobody can approve this request; do not retry.", ticket: { terminalReason: "modal-timeout" } });
-    expect(gate.listPendingRendererRequests(nativeWebContents as never)).toHaveLength(0);
+    expect(gate.listPendingRendererRequests(testSurface(nativeWebContents))).toHaveLength(0);
     expect(recordTerminalDenial).toHaveBeenCalledExactlyOnceWith("Nobody can approve this request; do not retry.");
     expect(await state.coordinator.createSealedResume({ ticketId: control.ticketId, currentEligibilityContext: eligibilityContext, now: NOW })).toBeNull();
   } finally { vi.useRealTimers(); }
@@ -1439,7 +1440,7 @@ it("keeps an ask_user native owner-away card waiting with the default auto-skip 
   vi.setSystemTime(NOW);
   try {
     const nativeWebContents = { send: vi.fn(), isDestroyed: vi.fn(() => false) };
-    const gate = new ApprovalGate(nativeWebContents as never, undefined, 25);
+    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, 25);
     const state = setup({ approvalGate: gate, executionCwd: process.cwd(), ownerUnattended: true, now: () => Date.now() });
     const { control } = materialize(state);
     const { rationale: _rationale, userQuote: _quote, ...binding } = responseFor(control);
@@ -1449,14 +1450,14 @@ it("keeps an ask_user native owner-away card waiting with the default auto-skip 
     const pending = state.coordinator.promptForApproval(control.ticketId);
     void pending.then(() => { settled = true; });
     await vi.advanceTimersByTimeAsync(0);
-    expect(gate.listPendingRendererRequests(nativeWebContents as never)).toHaveLength(1);
+    expect(gate.listPendingRendererRequests(testSurface(nativeWebContents))).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(Math.max(control.anchor.expiresAt - NOW, TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs,
       TOOL_TIMEOUT_POLICY.globalCeilingMs) + 1);
     expect(settled).toBe(false);
-    const [card] = gate.listPendingRendererRequests(nativeWebContents as never);
+    const [card] = gate.listPendingRendererRequests(testSurface(nativeWebContents));
     expect(card).toBeDefined();
     expect(verifyRationaleRequiredControl(control)).toBe(false);
-    expect(gate.resolveFromDesktopRenderer(card!.id, { requestId: card!.id, choice: "allow-once", nonce: card!.nonce, hmac: card!.hmac }, nativeWebContents as never)).toMatchObject({ choice: "allow-once" });
+    expect(gate.resolveFromDesktopRenderer(card!.id, { requestId: card!.id, choice: "allow-once", nonce: card!.nonce, hmac: card!.hmac }, testSurface(nativeWebContents))).toMatchObject({ choice: "allow-once" });
     await expect(pending).resolves.toMatchObject({ outcome: "allowed-once" });
     expect(await state.coordinator.createSealedResume({ ticketId: control.ticketId, currentEligibilityContext: eligibilityContext })).not.toBeNull();
     state.coordinator.closeSession(control.anchor.sessionId);

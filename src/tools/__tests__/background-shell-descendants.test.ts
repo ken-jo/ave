@@ -30,7 +30,7 @@ describe.skipIf(process.platform === "win32")("background shell descendant owner
     // The bounded child self-exits even if a regressed cleanup path leaks it.
     // Separate PID probes establish liveness even when pipes are redirected.
     const outputRedirect = inheritOutput ? "" : ">/dev/null 2>&1";
-    const command = `sleep 8 ${outputRedirect} & printf '%s' "$!" > ${prefix}child.pid; ` +
+    const command = `sleep ${parentExits ? 2 : 8} ${outputRedirect} & printf '%s' "$!" > ${prefix}child.pid; ` +
       `printf '%s' "$$" > ${prefix}parent.pid; ` + (parentExits ? "exit 0" : "wait");
     const result = await new BashTool().execute(
       { command, run_in_background: true },
@@ -79,21 +79,25 @@ describe.skipIf(process.platform === "win32")("background shell descendant owner
     await vi.waitFor(() => expect(getManagedChildProcessCount()).toBe(trackedBefore), { timeout: 2_000 });
   });
 
-  it("cleans descendants retaining output pipes when the parent exits", async () => {
+  it("lets an inherited output pipe drain after leader exit", async () => {
     const owned = await start(true, dir, "", true);
     await vi.waitFor(() => {
       expectGone(owned.parentPid);
+      expect(process.kill(owned.childPid, 0)).toBe(true);
+    });
+    await vi.waitFor(() => {
       expectGone(owned.childPid);
       expect(manager.read(dir, owned.shellId)?.status).toBe("exited");
-    });
+    }, { timeout: 4_000 });
     await vi.waitFor(() => expect(getManagedChildProcessCount()).toBe(trackedBefore), { timeout: 2_000 });
   });
 
-  it.each(["kill", "dispose"] as const)("cleans descendants when the parent exits before %s", async (action) => {
+  it.each(["kill", "dispose"] as const)("observes descendant exit without signalling after the parent exits before %s", async (action) => {
     const owned = await start(true);
     await vi.waitFor(() => expect(manager.read(dir, owned.shellId)?.status).toBe("exited"));
     expectGone(owned.parentPid);
-    await vi.waitFor(() => expectGone(owned.childPid));
+    expect(process.kill(owned.childPid, 0)).toBe(true);
+    await vi.waitFor(() => expectGone(owned.childPid), { timeout: 4_000 });
     await vi.waitFor(() => expect(getManagedChildProcessCount()).toBe(trackedBefore), { timeout: 2_000 });
 
     const signal = vi.spyOn(process, "kill");

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -117,12 +118,12 @@ describe("external tool per-tool approval execution", () => {
               });
             }
           } finally {
-            gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, surface as never);
+            gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(surface));
           }
         })());
       },
     };
-    gate = new ApprovalGate(surface as never);
+    gate = new ApprovalGate(testSurface(surface));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const run = async (name: string, value: string, context: Partial<ToolPermissionContext> = {}) => {
       const [result] = await executor.executeAll([{ id: randomUUID(), name, input: { value } }], {

@@ -4,14 +4,18 @@ import type { ChildProcess } from "node:child_process";
 
 // Capture the child so a test can close the host's end of its stdin — the handle deliberately exposes no stdin, since no host path writes to it. Admission stays open: the sweep this pipe stands in for is the one that never runs when the host dies.
 let trackedChild: ChildProcess | undefined;
-vi.mock("../../main/managed-child-processes.js", () => ({
-  assertManagedChildProcessAdmissionOpen: () => {},
-  trackManagedChildProcess: (child: ChildProcess) => {
-    trackedChild = child;
-    return () => {};
-  },
-}));
+vi.mock("../../main/managed-child-processes.js", async original => {
+  const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  return {
+    ...actual,
+    spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) => {
+      trackedChild = actual.spawnManaged(...args);
+      return trackedChild;
+    },
+  };
+});
 
+import { forceKillManagedChildProcesses } from "../../main/managed-child-processes.js";
 import { spawnWorker, type OutputOnlyWorker, type SpawnedWorker } from "../worker-spawn.js";
 
 // RunAsNode makes `process.execPath` the Electron binary under this repo's test runner; `ELECTRON_RUN_AS_NODE` makes that binary behave as Node, and is harmless when a plain Node path is supplied instead.
@@ -38,6 +42,27 @@ afterEach(() => {
 });
 
 describe("spawnWorker — stdin is the host's liveness pipe (real child)", () => {
+  it.skipIf(process.platform === "win32")("emergency shutdown ends a live worker and its same-group subprocess", async () => {
+    worker = await spawnWorker({
+      pluginId: "liveness-probe", workerId: "process-tree", control: "output-only-v1",
+      command: NODE_COMMAND, env: NODE_ENV,
+      args: ["-e", `
+        const child = require("node:child_process").spawn("/bin/sleep", ["15"], { stdio: "ignore" });
+        child.once("spawn", () => process.stdout.write(String(child.pid) + "\\n"));
+      `],
+    });
+    const exited = exitOf(worker);
+    let output = "";
+    worker.onStdout(chunk => { output += chunk; });
+    await vi.waitFor(() => expect(output).toMatch(/^\d+\n$/), { timeout: EXIT_WAIT_MS });
+    const descendant = Number(output);
+    expect(descendant).toBeGreaterThan(1);
+    expect(process.kill(descendant, 0)).toBe(true);
+    expect(forceKillManagedChildProcesses("emergency")).toBe(1);
+    await expect(exited).resolves.toMatchObject({ signal: "SIGKILL" });
+    await vi.waitFor(() => expect(() => process.kill(descendant, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })), { timeout: EXIT_WAIT_MS });
+  }, 20_000);
+
   it("a worker reading stdin exits the moment the host's end closes", async () => {
     worker = await spawnWorker({
       pluginId: "liveness-probe",

@@ -11,7 +11,7 @@ import type { DocumentEngineVerificationTiming, VerifiedDocumentEngineInstallati
 import { createPrivateTempDirectory, assertCodexLocations } from "../main/codex-executable-location.js";
 import {
   abandonManagedLaunch, createManagedResources, forceKillManagedChildProcess, ManagedExitUnconfirmedError, observeManagedProcessGroup,
-  recordManagedPaths, releaseManagedResources, spawnManaged, stopOrphanedManagedProcesses, type ConfirmedExit, type ManagedResources,
+  recordManagedPaths, releaseManagedResources, spawnManaged, confirmOrphanedManagedProcessesExited, type ConfirmedExit, type ManagedResources,
 } from "../main/managed-child-processes.js";
 import { buildSandboxedChildEnv } from "../tools/safe-env.js";
 import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";
@@ -201,9 +201,8 @@ async function processesUsingRuntime(directory: string, uid: number): Promise<nu
 
 /**
  * Boot hygiene: an Ave crash or kill leaves its confined resident running and its private input copies and profile
- * behind. For a runtime directory whose recorded Ave owner process no longer exists, end this user's processes that
- * run with that directory's unique profile, then remove the directory and the single-instance pipe named for that
- * profile. A directory is touched only when it is a
+ * behind. For a runtime directory whose recorded Ave owner process no longer exists, leave its directory and pipe alone
+ * while any process is still using the unique profile. A directory is touched only when it is a
  * real 0700 directory of this user under the runtime prefix with a valid owner record; live owners, this process,
  * links and unmarked directories are left alone.
  */
@@ -222,8 +221,10 @@ export async function sweepStaleDocumentEngineRuntimes(root = runtimeTempRoot())
     if (pid === undefined || pid === process.pid || processAlive(pid)) continue;
     const pids = (await processesUsingRuntime(directory, uid)).filter((pid) => pid !== process.pid);
     const resources = createManagedResources();
+    const receipt = confirmOrphanedManagedProcessesExited(pids, resources);
+    if (!receipt || (await readdir(directory)).some(entry => entry.startsWith(".offline-scan-"))) continue;
     recordManagedPaths(resources, { path: directory, recursive: true });
-    // The killed resident's pipe stays in the shared temp; only the one named for this directory's profile, if it is
+    // A departed resident's pipe stays in the shared temp; only the one named for this directory's profile, if it is
     // this user's socket, goes with it.
     const pipe = libreOfficeInstancePipePath(join(directory, "output", "profile"));
     const pipeInfo = pipe === undefined ? undefined : await lstat(pipe).catch((error: NodeJS.ErrnoException) => {
@@ -231,9 +232,6 @@ export async function sweepStaleDocumentEngineRuntimes(root = runtimeTempRoot())
       throw error;
     });
     if (pipe !== undefined && pipeInfo?.isSocket() === true && pipeInfo.uid === uid) recordManagedPaths(resources, { path: pipe });
-    const receipt = await stopOrphanedManagedProcesses(pids, resources);
-    if (!receipt) throw new Error("An orphaned document engine process did not exit.");
-    if ((await readdir(directory)).some(entry => entry.startsWith(".offline-scan-"))) continue;
     await releaseManagedResources(resources, receipt);
     removed.push(directory);
   }

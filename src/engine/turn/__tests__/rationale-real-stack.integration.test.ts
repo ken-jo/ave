@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { NO_APPROVER_MESSAGE } from "../../../permissions/decision-pipeline.js";
 import { HookRunner } from "../../../hooks/hook-runner.js";
 import { captureRationalePolicySnapshot } from "../../../tools/pipeline/rationale-policy-epoch.js";
@@ -220,12 +221,12 @@ describe("foreground rationale real-stack integration", () => {
             choice: scope === "once" ? "allow-once" : scope === "session" ? "allow-session" : "allow-always",
             nonce: request.nonce,
             hmac: request.hmac,
-          }, webContents as never);
+          }, testSurface(webContents));
         });
       },
     };
     approvalGate = new ApprovalGate(
-      webContents as never,
+      testSurface(webContents),
       undefined,
       5_000,
     );
@@ -449,7 +450,7 @@ describe("foreground rationale real-stack integration", () => {
     };
 
     approvalGate = new ApprovalGate(
-      webContents as never,
+      testSurface(webContents),
       undefined,
       5_000,
     );
@@ -579,7 +580,7 @@ describe("foreground rationale real-stack integration", () => {
           const card = modalRequests[0]!;
           expect(card).toMatchObject({ sessionId: loop.sessionId, toolName: "write_fixture" });
           expect(checks.mock.calls.some(([, , , , context]) => context?.manualRerun === true && context.trustOrigin === "llm-tool-arg" && context.sessionId === loop.sessionId)).toBe(true);
-          approvalGate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, webContents as never);
+          approvalGate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(webContents));
           expect(await replay).toEqual({ ok: true });
           expect(write).toHaveBeenCalledOnce();
           expect(await history.list()).toHaveLength(1);
@@ -662,7 +663,7 @@ describe("foreground rationale real-stack integration", () => {
       },
     };
     approvalGate = new ApprovalGate(
-      webContents as never,
+      testSurface(webContents),
       undefined,
       5_000,
     );

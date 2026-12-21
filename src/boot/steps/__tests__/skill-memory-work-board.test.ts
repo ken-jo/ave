@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { WebContents } from "electron";
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
 import { stageRunHarness } from "../../../work-board/workflow/__tests__/stage-run-harness.js";
@@ -22,7 +22,7 @@ it("uses the child recorded in the committed local workflow and ignores descenda
   await h.runThenEnd(async () => {
     const version = await h.confirm([autoStageOf("check")]);
     const id = await h.addItem(version, h.dir);
-    const approvalSurface = { isDestroyed: () => false } as WebContents;
+    const approvalSurface = testSurface({ isDestroyed: () => false });
     const starting = h.engine.runItem(id, { templateSource: h.local(version, h.dir), approvalSurface });
     const [child] = await h.untilLive(1, id);
     expect(memory.linkWorkBoardSession).toHaveBeenCalledExactlyOnceWith(id, child.sessionId, h.dir);

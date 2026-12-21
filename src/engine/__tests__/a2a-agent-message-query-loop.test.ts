@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { describe, expect, it, vi } from "vitest";
 import { A2ATaskState } from "../../shared/a2a.js";
@@ -109,7 +110,7 @@ describe("A2A question control and causal propagation", () => {
           queueMicrotask(() => gate.cancelPendingRequest(card.id, sessionId, "project-scope-changed"));
         }
       } };
-      const gate = new ApprovalGate(surface as never, undefined, 10);
+      const gate = new ApprovalGate(testSurface(surface), undefined, 10);
       if (outcome === "denied" || outcome === "replayed") {
         vi.spyOn(gate, "requestAndWait").mockImplementation(answeringRequestAndWait(() => outcome === "denied"
           ? { choice: "deny-once" } : { choice: "allow-once", requestId: "another-request" }));

@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { BrokerOwnedSessionCleanupError } from "../../../engine/conversation-loop.js";
 import { createChatGroupLifecycle } from "../../../boot/chat-group-lifecycle.js";
@@ -939,7 +940,7 @@ describe("ave:chat:* with chat groups", () => {
       ok: true, snapshot: { rows: [{ text: add.text }] },
     });
 
-    events["did-navigate"]?.[0]?.();
+    for (const handler of events["did-navigate"] ?? []) handler();
     await invoke(CHANNELS.chat.getHistory, id);
     expect(snapshot()).toMatchObject({ ok: true, snapshot: { rows: [] } });
     expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
@@ -996,7 +997,7 @@ describe("ave:chat:* with chat groups", () => {
     const cleanup = deferred<void>();
     previous.cleanupSession.mockReturnValueOnce(cleanup.promise);
     const releasing = invoke(CHANNELS.chat.groupRelease, "group-2");
-    events["did-navigate"]?.[0]?.();
+    for (const handler of events["did-navigate"] ?? []) handler();
     const read = invoke(CHANNELS.chat.getHistory, "group-2");
     if (capacity === "deadline") {
       await expect(read).resolves.toEqual({ ok: false, error: "chat-group-limit-reached" });
@@ -1027,7 +1028,7 @@ describe("ave:chat:* with chat groups", () => {
     const oldRead = channel === "new"
       ? invoke(CHANNELS.chat.new, undefined, "late-group")
       : invoke(CHANNELS.chat.getHistory, "late-group");
-    events["did-navigate"]?.[0]?.();
+    for (const handler of events["did-navigate"] ?? []) handler();
     await expect(oldRead).resolves.toEqual({ ok: false, error: "chat-group-closed" });
     cleanup.resolve();
     await closing;
@@ -1226,7 +1227,7 @@ describe("ave:chat:* with chat groups", () => {
       "group-2",
     ) as Promise<unknown>;
     await resumeEntered;
-    events["did-navigate"]![0]!();
+    for (const handler of events["did-navigate"] ?? []) handler();
     await Promise.resolve();
     expect(onLoopCleaned).not.toHaveBeenCalledWith("group-2");
     expect(group.cleanupSession).not.toHaveBeenCalled();
@@ -1241,13 +1242,14 @@ describe("ave:chat:* with chat groups", () => {
     const { window, events } = fakeRenderer();
     const { invoke, groups, createGroupLoop, onLoopCleaned } = await registerWithGroups(window);
     invoke(CHANNELS.chat.hasProvider, "group-2");
+    const navigationListeners = events["did-navigate"].length;
     invoke(CHANNELS.chat.hasProvider, "group-3");
     const before = groups.get("group-2")!;
-    expect(events["did-navigate"]).toHaveLength(1); // installed once, not per group
+    expect(events["did-navigate"]).toHaveLength(navigationListeners);
     // Cancelled main-frame, in-page, and subframe navigation retain the owning document.
     expect(events["did-start-navigation"]).toBeUndefined();
     expect(onLoopCleaned).not.toHaveBeenCalled();
-    events["did-navigate"]![0]!();
+    for (const handler of events["did-navigate"] ?? []) handler();
     await vi.waitFor(() => {
       expect(onLoopCleaned.mock.calls.map((call) => call[0]).sort()).toEqual(["group-2", "group-3"]);
     });
@@ -1255,7 +1257,7 @@ describe("ave:chat:* with chat groups", () => {
     expect(createGroupLoop).toHaveBeenCalledTimes(3);
     expect(groups.get("group-2")).not.toBe(before);
     invoke(CHANNELS.chat.hasProvider, "group-4");
-    events["render-process-gone"]![0]!();
+    for (const handler of events["render-process-gone"] ?? []) handler();
     await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenLastCalledWith("group-4"));
     expect(onLoopCleaned).toHaveBeenLastCalledWith("group-4");
     // Only a committed main-frame error page replaces the document; aborted or subframe loads retain the tiles.
@@ -1326,7 +1328,7 @@ describe("ave:chat:* across several main windows", () => {
     const cleanup = deferred<void>();
     old.cleanupSession.mockReturnValueOnce(cleanup.promise);
     const closing = from(secondary.window.webContents, CHANNELS.chat.groupRelease);
-    secondary.events["did-navigate"]?.[0]?.();
+    for (const handler of secondary.events["did-navigate"] ?? []) handler();
     const fresh = await from(secondary.window.webContents, CHANNELS.chat.getHistory);
     expect(fresh).toMatchObject({ messages: [] });
     expect(fresh).not.toEqual(before);
@@ -1360,9 +1362,9 @@ describe("ave:chat:* across several main windows", () => {
     ]);
     expect(main.hasProvider).not.toHaveBeenCalled();
     expect(groups.get("group-2")).not.toBe(groups.get("window-20:group-2"));
-    expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(primary.window.webContents);
-    expect(approvalSurfaceRegistry.resolve(groups.get("group-2")!.getSessionId())).toBe(primary.window.webContents);
-    expect(approvalSurfaceRegistry.resolve(groups.get("window-20:group-2")!.getSessionId())).toBe(secondary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(testSurface(primary.window.webContents));
+    expect(approvalSurfaceRegistry.resolve(groups.get("group-2")!.getSessionId())).toBe(testSurface(primary.window.webContents));
+    expect(approvalSurfaceRegistry.resolve(groups.get("window-20:group-2")!.getSessionId())).toBe(testSurface(secondary.window.webContents));
     const releasedSession = groups.get("window-20:main")!.getSessionId();
 
     await expect(fromSecondary(CHANNELS.chat.groupRelease, MAIN_CHAT_GROUP_ID))
@@ -1456,16 +1458,16 @@ describe("ave:chat:* across several main windows", () => {
       for (const channel of [CHANNELS.chat.hasProvider, CHANNELS.chat.getHistory, CHANNELS.chat.new, CHANNELS.chat.sessionResume, CHANNELS.chat.groupRelease]) {
         expect(capture.events).toContainEqual({ event: "ipc_sender_refused", channel });
       }
-      expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(owner);
+      expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(testSurface(owner));
       // A native surface adopting a cached conversation refreshes delivery.
       expect(await handlers.get(CHANNELS.chat.hasProvider)!(native, MAIN_CHAT_GROUP_ID)).toBe(false);
       expect(await handlers.get(CHANNELS.chat.getHistory)!(native, MAIN_CHAT_GROUP_ID)).toMatchObject({ sessionId: main.getSessionId() });
       expect(registration).toHaveBeenCalledTimes(2);
       expect(registration).toHaveBeenNthCalledWith(1, {
-        kind: "attach", sessionId: main.getSessionId(), surface: owner,
+        kind: "attach", sessionId: main.getSessionId(), surface: testSurface(owner),
       });
       expect(registration).toHaveBeenNthCalledWith(2, {
-        kind: "attach", sessionId: main.getSessionId(), surface: owner,
+        kind: "attach", sessionId: main.getSessionId(), surface: testSurface(owner),
       });
     } finally {
       registration.mockRestore();
@@ -1482,15 +1484,15 @@ describe("ave:chat:* across several main windows", () => {
     const from = (sender: { mainFrame: unknown }, channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args);
     from(primary.window.webContents, CHANNELS.chat.hasProvider, "group-2");
     const sessionId = groups.get("group-2")!.getSessionId();
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(primary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(primary.window.webContents));
     await expect(from(secondary.window.webContents, CHANNELS.chat.sessionResume, sessionId, "group-2"))
       .resolves.toMatchObject({ ok: false, error: "session-open-in-other-group" });
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(primary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(primary.window.webContents));
     await from(primary.window.webContents, CHANNELS.chat.groupRelease, "group-2");
     expect(approvalSurfaceRegistry.resolve(sessionId)).toBeNull();
     await expect(from(secondary.window.webContents, CHANNELS.chat.sessionResume, sessionId, "group-2"))
       .resolves.toMatchObject({ ok: true });
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(secondary.window.webContents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(secondary.window.webContents));
   });
 
   it("retains a phone-bearing feedback ID only for the sender's bound session", async () => {

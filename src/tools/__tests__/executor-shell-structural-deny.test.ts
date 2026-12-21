@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Structural-ordering tests provide trusted startup and an independent native AST.
 // Actual executable admission and unavailable-install refusal have separate coverage.
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
@@ -68,12 +69,12 @@ function askingExecutor(toolName: string) {
       : originalCheck(name, src, cat);
 
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never);
+  const gate = new ApprovalGate(testSurface(wc));
   const requestAndWait = vi.spyOn(gate, "requestAndWait");
   wc.send.mockImplementation((channel: string, card: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) queueMicrotask(() => gate.resolveFromDesktopRenderer(card.id, {
       requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac,
-    }, wc as never));
+    }, testSurface(wc)));
   });
   const executor = new ToolExecutor(
     registry,

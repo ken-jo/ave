@@ -1,11 +1,11 @@
 /** The card and the notice for extension starts that nothing confines. */
 import { randomUUID } from "node:crypto";
 import type { ExtensionStartApprovalRow, ExtensionStartChoice } from "../shared/permissions-events.js";
-import { admitApprovalAnswer, approvalFailureKind, type AnsweredRecord, type ApprovalGate } from "./approval-gate.js";
+import { admitApprovalAnswer, approvalFailureKind, type AnsweredRecord, type ApprovalPort } from "./approval-gate.js";
 import type { ExtensionStartAsker, PendingExtensionStart } from "./extension-start-consent.js";
 
 export function createExtensionStartAsker(deps: {
-  approvalGate: Pick<ApprovalGate, "requestAndWait">;
+  approvalGate: Pick<ApprovalPort, "requestAndWait">;
   /** The localized question on the card, for every start it lists. */
   reason: (starts: readonly PendingExtensionStart[]) => string;
   notify: ExtensionStartAsker["notify"];

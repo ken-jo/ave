@@ -21,6 +21,10 @@ export function windowsOwnerClaimBundlePinDeclaration(imageSha256) {
   return `const ${WINDOWS_OWNER_CLAIM_BUNDLE_PIN} = ${JSON.stringify(imageSha256)};`;
 }
 
+export function helperDaemonBundlePinDeclaration(digest) {
+  return JSON.stringify(digest);
+}
+
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function packagedHelper(appOutDir, arch, name = "ave-path-kind.exe") {
@@ -39,7 +43,7 @@ function isWithin(parent, file) {
 }
 
 /** before-pack: the fresh build must be the image pinned by the producer. */
-export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath, build, bundleDir, jobRoot }) {
+export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath, build, bundleDir, jobRoot, daemon }) {
   if (!receiptPath || !isAbsolute(receiptPath)) throw new Error("Missing absolute Windows main bundle build receipt path");
   const staging = resolve(bundleDir, "../..");
   const receipt = realpathSync(receiptPath);
@@ -57,6 +61,10 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
   if (jobRoot && (typeof pin.jobSha256 !== "string" || !SHA256.test(pin.jobSha256))) {
     throw new Error("Missing Windows job helper main bundle pin");
   }
+  if ((daemon || pin.daemonSha256 !== undefined) && (!daemon || !SHA256.test(daemon.imageSha256) || pin.daemonSha256 !== daemon.imageSha256)) {
+    throw new Error("Helper daemon bundle pin mismatch");
+  }
+  let daemonPinned = false;
   const banner = jobRoot ? `${declaration}${windowsJobBundlePinDeclaration(pin.jobSha256)}\n` : declaration;
   for (const [file, digest] of bundle) {
     if (!BUNDLE_FILE.test(file) || typeof digest !== "string" || !SHA256.test(digest)) {
@@ -64,20 +72,27 @@ export function recordWindowsPathKindPackageBuild({ appOutDir, arch, receiptPath
     }
     const bytes = readFileSync(join(bundleDir, file));
     if (sha256(bytes) !== digest) throw new Error("The main bundle bytes do not match the producing build");
+    if (daemon && /^chunks\/desktop-helper-[a-z0-9]+\.js$/iu.test(file)) {
+      daemonPinned = bytes.includes(helperDaemonBundlePinDeclaration(daemon.imageSha256));
+    }
     const headerStart = bytes.subarray(0, 2).equals(Buffer.from("#!")) ? bytes.indexOf(10) + 1 : 0;
     if (bytes.toString("utf8", headerStart, headerStart + banner.length) !== banner) {
       throw new Error("The main bundle pin does not match the before-pack build");
     }
   }
+  if (daemon && !daemonPinned) throw new Error("Desktop helper chunk does not pin the daemon");
   if (jobRoot) {
     recordWindowsJobPackageBuild({ appOutDir, arch, root: jobRoot, sha256: pin.jobSha256, sourceSha256: pin.jobSourceSha256 });
   }
-  builds.set(appOutDir, { ...build, arch, bundle });
+  builds.set(appOutDir, { ...build, arch, bundle, daemon });
 }
 
 /** after-pack: the packaged copy must be the before-pack build byte for byte. */
 export function assertPackagedWindowsPathKind(appOutDir, arch) {
-  const { binarySha256, ownerClaimBinarySha256, bundle } = recordedBuild(appOutDir, arch);
+  const { binarySha256, ownerClaimBinarySha256, bundle, daemon } = recordedBuild(appOutDir, arch);
+  if (daemon && sha256(readFileSync(join(appOutDir, "resources", "ave-core", arch, "ave-core.exe"))) !== daemon.binarySha256) {
+    throw new Error("Packaged helper daemon differs from build");
+  }
   if (sha256(readFileSync(packagedHelper(appOutDir, arch))) !== binarySha256) {
     throw new Error("The packaged Windows path helper is not the before-pack build");
   }
@@ -113,7 +128,11 @@ export function assertPackagedWindowsPathKind(appOutDir, arch) {
 
 /** after-sign: signing may change only the fields the image digest leaves out. */
 export function assertSignedWindowsPathKind(appOutDir, arch) {
-  assertWindowsPathKindImages(appOutDir, arch, recordedBuild(appOutDir, arch));
+  const build = recordedBuild(appOutDir, arch);
+  assertWindowsPathKindImages(appOutDir, arch, build);
+  if (build.daemon && windowsPeImageDigest(readFileSync(join(appOutDir, "resources", "ave-core", arch, "ave-core.exe"))) !== build.daemon.imageSha256) {
+    throw new Error("Signed helper daemon differs from build");
+  }
 }
 
 function assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256 }) {

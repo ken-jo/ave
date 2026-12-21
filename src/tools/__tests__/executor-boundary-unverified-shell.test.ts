@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // An unverifiable Ave home read boundary leaves host shells unconfined only through a human ask: once, or for this session's later shells.
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -224,11 +225,11 @@ describe("host shells under an unverifiable Ave home boundary", () => {
             }
             else if (change === "rule change") pm.setRules([{ pattern: "Bash(npm test)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]);
             else pm.setMode("strict");
-            gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+            gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
           }, 0);
         });
         const webContents = { isDestroyed: () => false, send };
-        gate = new ApprovalGate(webContents as never);
+        gate = new ApprovalGate(testSurface(webContents));
         const [result] = await runWithToolExecutionCwd(testRoot, () => new ToolExecutor(registry, undefined, pm, undefined, gate).executeAll(
           [{ id: "deny-unenforceable-stale", name: dialect.toolName, input: { command: dialect.command } }],
           { sessionId: "deny-unenforceable-stale", permissionContext: permissionContext() },

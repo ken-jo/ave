@@ -1,4 +1,5 @@
 import type * as Ffi from "koffi";
+import { createRequire } from "node:module";
 import { win32 as winPath } from "node:path";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
 import { admitWindowsReparse, readWindowsDacls, type WindowsDacl } from "../shared/windows-path-facts.js";
@@ -53,6 +54,11 @@ export function assertMxcInstallAcl(executablePath: string, resourcesPath: strin
 }
 
 const MACHINE_PROGRAM_FILES_ID = Buffer.from("b6635e90bfc14e49b29c65b732d3d21a", "hex");
+
+export function findCurrentMachineInstallRoot(): string | undefined {
+  const ffi: typeof Ffi = createRequire(import.meta.url)("koffi");
+  return findMachineInstallRoot(ffi, process.execPath);
+}
 
 export function findMachineInstallRoot(ffi: typeof Ffi, executable: string, system?: string): string | undefined {
   if (system === undefined) {

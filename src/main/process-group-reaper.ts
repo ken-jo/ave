@@ -4,18 +4,11 @@ import { errorMessage } from "../shared/error-message.js";
 
 const log = createLogger("ave");
 
-// The POSIX analog of the Windows job object (`windows-job-launcher.ts`): a tracked group-kill child leads its own process group, so when the host
-// dies by SIGKILL, a crash or an OOM kill, nothing in the host survives to run the group kill and the group is reparented to launchd/init. A
-// sandboxed `bash -c 'sleep 100000'` or an MCP server that ignores stdin EOF then lived on indefinitely. The reaper holds the host's end of a
-// pipe on its stdin. The OS closes that pipe in every host death mode, the reaper reads EOF and SIGKILLs every group still registered.
-//
-// Protocol on stdin, one line each: `+<pgid>` registers a group, `-<pgid>` forgets it, and `@<request>:<pgid>` acknowledges a retained group
-// with `@<request>\n` on stdout. Invalid input is ignored, including group 0 and 1: `kill -- -1`
-// would signal every process the user owns. The reaper runs in its own process group, so a signal sent to the host's group (`kill -9 -<pgid>`, a
-// terminal's Ctrl-C or Ctrl-\) cannot take it down with the host; HUP, INT and TERM sent to it directly are ignored as well. Plain POSIX sh, so it
-// needs no Electron runtime and costs one small shell per host.
+// The registration pipe orders launch acknowledgments and detects loss of the launch barrier.
+// A numeric registration cannot prove ownership at EOF. Only a watcher in the launch group
+// can safely act on host death. The registry must never dispatch signals to stored numbers.
 export const PROCESS_GROUP_REAPER_SCRIPT = [
-  // Host death can close stdout during an ack. Keep reading stdin through EOF to reap the retained groups.
+  // Host death can close stdout during an ack. Keep reading queued frames through EOF.
   "trap '' HUP INT TERM PIPE",
   "groups=' '",
   "while IFS= read -r line; do",
@@ -32,7 +25,6 @@ export const PROCESS_GROUP_REAPER_SCRIPT = [
   "      case $groups in *\" $id \"*) printf '@%s\\n' \"$request\" ;; esac ;;",
   "  esac",
   "done",
-  "for g in $groups; do kill -s KILL -- \"-$g\" 2>/dev/null; done",
   "exit 0",
 ].join("\n");
 
@@ -41,7 +33,7 @@ export interface ProcessGroupReaper {
   retain(processGroupId: number): void;
   acknowledge(processGroupId: number, signal: AbortSignal, onWritten?: () => void | Promise<void>): Promise<() => void>;
   release(processGroupId: number): void;
-  /** Close the reaper's stdin, which makes it kill every group still registered and exit. */
+  /** Close the registration pipe and exit. */
   shutdown(): void;
 }
 

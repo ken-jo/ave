@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
@@ -14,6 +15,7 @@ import { startEgressRelayService, stopEgressRelayService } from "../../permissio
 import * as posixPolicy from "../../permissions/mxc-posix.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import * as policyHome from "../../shared/policy-home.js";
+import * as filesystem from "../../shared/shell-filesystem-path.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 
@@ -46,9 +48,18 @@ vi.mock("../../permissions/mxc-background-shell-marker.js", async original => ({
   ...await original<typeof import("../../permissions/mxc-background-shell-marker.js")>(),
   recordMxcBackgroundShell: harness.recordOwner,
 }));
+// Drive-letter paths cannot be ranked as POSIX grants. Keep staging and admission real for the marker tests.
+vi.mock("../../permissions/mxc-macos.js", async original => {
+  const actual = await original<typeof import("../../permissions/mxc-macos.js")>();
+  return process.platform !== "win32" ? actual : {
+    ...actual,
+    buildSeatbeltShellRequest: ({ cwd }: { cwd: string }) => ({ request: { process: { cwd } }, grants: { readwrite: [] } }),
+  };
+});
 
 installVerifiedAveHomePrivacy();
 const host = process.platform;
+const posixIt = it.runIf(host === "darwin" || host === "linux");
 
 let root: string;
 let cwd: string;
@@ -139,19 +150,36 @@ it.each(MODES)("refuses a deep linked marker after yielding and before staging (
   expect(harness.startSupervisor).not.toHaveBeenCalled();
 });
 
-describe.runIf(host === "darwin" || host === "linux")("POSIX container launch requests and refusals", () => {
-  it.each([...MODES, "attended with enclosing repository", "linked worktree with external metadata", "linked worktree with external common directory",
-    "gitfile-backed submodule with external metadata"] as const)("stages the expected request with %s", async mode => {
+describe("POSIX container launch requests and refusals", () => {
+  const EXTERNAL_MODES = ["linked worktree with external metadata", "linked worktree with external common directory",
+    "gitfile-backed submodule with external metadata"] as const;
+  const BASELINE_MODES = ["setting off", ...EXTERNAL_MODES] as const;
+  const REQUEST_MODES = [...MODES, "attended with enclosing repository", ...EXTERNAL_MODES] as const;
+
+  posixIt.each(BASELINE_MODES)("stages the baseline request with %s", async mode => {
+    await checkRequest(mode, undefined);
+  });
+
+  posixIt.each(REQUEST_MODES)("stages the expected request with %s", async mode => {
+    const session = mode === "attended with enclosing repository" ? launchSession("attended")
+      : mode === "attended" || mode === "headless" || mode === "unattended" ? launchSession(mode) : createAveHomeBoundarySnapshot();
+    await checkRequest(mode, session);
+  });
+
+  async function checkRequest(
+    mode: typeof BASELINE_MODES[number] | typeof REQUEST_MODES[number],
+    session: ReturnType<typeof createAveHomeBoundarySnapshot> | undefined,
+  ) {
     const control = mode === "attended with enclosing repository";
     const local = control || mode === "unattended";
-    const session = control ? launchSession("attended")
-      : mode === "attended" || mode === "headless" || mode === "unattended" ? launchSession(mode) : undefined;
-    const external = session === undefined;
+    const external = EXTERNAL_MODES.some(value => value === mode);
     configureEnclosingRepository(() => local || external);
     const marker = join(root, ".git");
     if (!external) {
       mkdirSync(marker);
-      for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
+      if (session) {
+        for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
+      }
     }
     const home = join(root, "profile");
     const state = join(root, "ave-home");
@@ -163,11 +191,17 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     vi.stubEnv("AVE_HOME", state);
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
     vi.spyOn(posixPolicy, "posixPathFoldsCase").mockReturnValue(false);
-    // The reference uses a case-sensitive volume with the same fixture layout and no host root listing.
+    // The reference volume has no system symlinks. Keep the physical walk real inside the fixture.
+    const fixturePath = (path: string) => path === root || path.startsWith(`${root}/`);
+    const { inspectPhysicalFilesystemPath, resolvePhysicalFilesystemPath } = filesystem;
+    vi.spyOn(filesystem, "inspectPhysicalFilesystemPath").mockImplementation((path, ...args) =>
+      fixturePath(path) ? inspectPhysicalFilesystemPath(path, ...args)
+        : { path, firstMissingPath: undefined, unresolvedParentTraversal: false, routingSymlinkPaths: [] });
+    vi.spyOn(filesystem, "resolvePhysicalFilesystemPath").mockImplementation((path, ...args) =>
+      fixturePath(path) ? resolvePhysicalFilesystemPath(path, ...args) : path);
     const policyLookups = posixPolicy.posixPolicyLookups;
     vi.spyOn(posixPolicy, "posixPolicyLookups").mockImplementation((home, foldsCase) => {
       const lookups = policyLookups(home, foldsCase);
-      const fixturePath = (path: string) => path === root || path.startsWith(`${root}/`);
       const ancestor = (path: string) => path === "/" || root.startsWith(`${path}/`);
       return {
         ...lookups,
@@ -196,8 +230,8 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     const originalExecPath = process.execPath;
     process.execPath = "/home/example/.bun/bin/bun";
     const onRefused = vi.fn();
-    const launch = await (session ?? createAveHomeBoundarySnapshot()).run(() =>
-      prepareMxcPosixShellLaunch({ ...input, enclosingRepository, _onEnclosingRepositoryRefusedForTest: onRefused }, lifecycle))
+    const stage = () => prepareMxcPosixShellLaunch({ ...input, enclosingRepository, _onEnclosingRepositoryRefusedForTest: onRefused }, lifecycle);
+    const launch = await (session ? session.run(stage) : stage())
       .finally(() => { process.execPath = originalExecPath; });
     const [staging] = readdirSync(runtimeRoot);
     if (staging === undefined) throw new Error("Launch did not stage a request");
@@ -234,9 +268,9 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     expect(`${staged}\n`).toBe(expected);
     expect(launch.holdsHostGit).toBe(false);
     expect(verify).not.toHaveBeenCalled();
-  });
+  }
 
-  it("refuses a working directory inside another instance's runtime root", async () => {
+  posixIt("refuses a working directory inside another instance's runtime root", async () => {
     const other = join(runtimeRoot, "..", "fedc4321");
     mkdirSync(other);
     await expect(prepareMxcPosixShellLaunch({
@@ -246,33 +280,33 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("refuses when the container probe has no usable route", async () => {
+  posixIt("refuses when the container probe has no usable route", async () => {
     harness.readRoute.mockReturnValue(undefined);
     await expect(prepare()).rejects.toThrow("POSIX container shell route is unavailable");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("keeps a supervisor start refusal on the container route", async () => {
+  posixIt("keeps a supervisor start refusal on the container route", async () => {
     const launch = await prepare();
     harness.startSupervisor.mockImplementation(() => { throw new Error("Container supervisor refused startup"); });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container supervisor refused startup");
   });
 
-  it("refuses when its runtime root is lost before start", async () => {
+  posixIt("refuses when its runtime root is lost before start", async () => {
     const launch = await prepare();
     harness.requireRoot.mockImplementation(() => { throw new Error("Container runtime root is unavailable"); });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container runtime root is unavailable");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("refuses an already prepared request if the route has changed", async () => {
+  posixIt("refuses an already prepared request if the route has changed", async () => {
     const launch = await prepare();
     harness.readRoute.mockReturnValue({ ...harness.route });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container shell route is unavailable");
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("refuses when the approved cwd now holds a different directory", async () => {
+  posixIt("refuses when the approved cwd now holds a different directory", async () => {
     const cwdIdentity = captureShellWorkingDirectoryIdentity(cwd);
     expect(cwdIdentity).toBeDefined();
     renameSync(cwd, join(root, "held"));
@@ -281,19 +315,40 @@ describe.runIf(host === "darwin" || host === "linux")("POSIX container launch re
     expect(harness.startSupervisor).not.toHaveBeenCalled();
   });
 
-  it("declines the workload grant when its background owner cannot be recorded", async () => {
+  async function startBackground() {
     const launch = await prepare({ backgroundable: true });
     const grant = vi.fn(() => true);
-    harness.recordOwner.mockImplementation(() => { throw new Error("Could not record the background shell"); });
     harness.startSupervisor.mockImplementation((_request, _timeout, _signal, _revoke, _label, _metadata, authorizeRun) => ({
       child: { pid: 42 },
       completion: Promise.resolve().then(() => authorizeRun(grant)),
     }));
-    await expect(launch.start("test:refusal", authorize, () => true).completion).rejects.toThrow("Could not record the background shell");
+    return { grant, completion: launch.start("test:refusal", authorize, () => true).completion };
+  }
+
+  it("declines the workload grant when its background owner cannot be recorded", async () => {
+    harness.recordOwner.mockRejectedValue(new Error("Could not record the background shell"));
+    const { grant, completion } = await startBackground();
+    await expect(completion).rejects.toThrow("Could not record the background shell");
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it("refuses to start an interrupted request", async () => {
+  it("refuses a route replacement while the background marker is pending", async () => {
+    const started = deferred<void>();
+    const marker = deferred<void>();
+    harness.recordOwner.mockImplementation(() => {
+      started.resolve();
+      return marker.promise;
+    });
+    const { grant, completion } = await startBackground();
+    await started.promise;
+    expect(grant).not.toHaveBeenCalled();
+    harness.readRoute.mockReturnValue({ ...harness.route });
+    marker.resolve();
+    await expect(completion).rejects.toThrow("Container shell route is unavailable");
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  posixIt("refuses to start an interrupted request", async () => {
     const launch = await prepare();
     lifecycle.revoke();
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow(/aborted/iu);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalGate, type ApprovalRequestInput } from "./approval-gate.js";
+import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalPort, type ApprovalRequestInput } from "./approval-gate.js";
 import type { AppControlCardMark } from "./app-control-card-mark.js";
 
 // Host-built description of one non-tool mutation that needs explicit consent.
@@ -44,7 +44,7 @@ export interface AgentActionApprovalReceipt {
 
 // Build a fail-closed, single-flight ApprovalGate adapter for host mutations. The caller owns the user-facing reason and supplies only host-derived labels. Diagnostics are best-effort and receive tool/origin identity but never the possibly sensitive argument payload or raw gate error. Agent actions are host-constrained one-shot decisions: there is no exact-memory consumer on this mutation seam, so the UI must not imply that `allow-always` persists.
 export function buildSingleFlightAgentActionApprover(
-  approvalGate: Pick<ApprovalGate, "requestAndWait"> | undefined,
+  approvalGate: Pick<ApprovalPort, "requestAndWait"> | undefined,
   diagnostics: AgentActionApprovalDiagnostics = {},
   options: Readonly<{ allowOnceOnly?: boolean }> = {},
 ): AgentActionApprover | undefined {
