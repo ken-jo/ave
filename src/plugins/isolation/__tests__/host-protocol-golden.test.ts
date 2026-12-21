@@ -11,7 +11,7 @@ import { flattenAgentPluginsManifest } from "../../public-contract.js";
 import { resolveProcessLaunch } from "../../process-entry.js";
 import { StdioFrameDecoder } from "../../../mcp/stdio-framing.js";
 import { EffectBoundaryDeniedError } from "../../../permissions/effect-enforcement.js";
-import { DependencyLaunchUnsupportedError, ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
 import { PluginDeviceAuthError } from "../../../auth/plugin-device-auth-error.js";
 import { WorkerControlFailedError } from "../../../permissions/worker-stdio-control.js";
 import { WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
@@ -453,9 +453,9 @@ const ERROR_TRIGGERS: Readonly<Record<Exclude<HostApiWireErrorCode, "protocol-ve
     },
     provoke: throughStub("openExternalUrl"),
   },
-  "dependency-launch-unsupported": {
-    trigger: "the holder cannot launch a sealed dependency by descriptor",
-    overrides: { spawnWorker: throwing(() => new DependencyLaunchUnsupportedError()) },
+  "dependency-seal-mismatch": {
+    trigger: "the installed dependency no longer matches its seal",
+    overrides: { spawnWorker: throwing(() => new HostApiBoundaryError("dependency-seal-mismatch", "The sealed dependency could not be verified. Reinstall the plugin.")) },
     provoke: throughStub("spawnWorker"),
   },
   "managed-python-unverified": {

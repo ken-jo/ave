@@ -22,6 +22,7 @@ import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChil
 import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { atOrUnder } from "../permissions/mxc-posix.js";
+import { canonicalWhereItExists } from "../permissions/mxc-runtime-floor.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
 import { isWindowsPathAtOrUnder } from "../permissions/mxc-windows.js";
@@ -265,6 +266,18 @@ function pathForms(paths: readonly string[]): string[] {
 
 function overlaps(left: string, right: string): boolean {
   return atOrUnderOnHost(left, right) || atOrUnderOnHost(right, left);
+}
+
+/** Only the host's logical command binding can grant access to a sealed generation. */
+export function assertOutsideDependencyStore(paths: readonly string[]): void {
+  const directory = join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY, "plugin-deps");
+  const store = [directory, canonicalWhereItExists(directory)];
+  if (paths.some(path => {
+    const target = posixPath.isAbsolute(path) ? canonicalWhereItExists(path) : posixHolderPaths.target(path);
+    return store.some(root => overlaps(root, posixPath.normalize(path)) || overlaps(root, target));
+  })) {
+    throw new MxcProcessContractError("A sealed dependency requires its own read-only worker grant");
+  }
 }
 
 /** PATH resolution as the legacy spawn would find it, restricted to absolute directories and `.exe` programs: a relative
@@ -642,6 +655,7 @@ function sweepHolderStaging(parent: string, probe: ProcessRunStateProbe = readWi
 export interface MxcBundledHolderInput {
   readonly approvedDirectoryReads?: MxcConfinedChildSpec["approvedDirectoryReads"];
   readonly assertDirectoryReadAuthorityCurrent?: MxcConfinedChildSpec["assertDirectoryReadAuthorityCurrent"];
+  readonly posixDependency?: import("../permissions/sealed-dependency-worker.js").PosixDependencyWorker;
   readonly dependency?: import("../permissions/sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("../permissions/managed-python-worker.js").ManagedPythonBinding;
   readonly label: string;
@@ -726,11 +740,18 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
   if (windowsHost()) assertMxcHolderNotBashForm(input.command);
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
-  const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
+  const sealed = input.posixDependency;
+  sealed?.assertBound(input.egressOwner.pluginId, input.command);
+  // A sealed image already names the native executable. Never look it up or expand an interpreter line.
+  const posixLaunch = windowsHost() || sealed ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
+  const posixReads = posixLaunch?.files.map(file => posixExecutableReadRoot(file));
+  if (!windowsHost()) {
+    assertOutsideDependencyStore([...input.allowRead, ...input.allowWrite, ...(input.floorPierces ?? []), ...(posixReads ?? []), ...(posixLaunch?.files ?? [])]);
+  }
   input.managedPython?.assertCurrent();
   // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
   input.dependency?.assertBound(input.egressOwner.pluginId, input.command);
-  const executable = input.dependency?.pin.image ?? input.managedPython?.image ?? posixLaunch?.command
+  const executable = input.dependency?.pin.image ?? sealed?.pin.image ?? input.managedPython?.image ?? posixLaunch?.command
     ?? mxcHolderWorkloadCommand(withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv)));
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
@@ -753,9 +774,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   }
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
-  const runtimeReads = input.dependency ? [input.dependency.pin.root] : input.managedPython === undefined ? [] : hostRuntimeReads(executable);
+  const pin = input.dependency?.pin ?? sealed?.pin;
+  const runtimeReads = pin ? [pin.root] : input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   // The verified generation already covers the image and its libraries. Only that exact root can reopen the home boundary.
-  const executableReads = input.dependency ? [] : posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)];
+  const executableReads = pin ? [] : posixReads ?? [hostPath().dirname(executable)];
   const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...executableReads])];
   const cwd = requestedCwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
@@ -786,6 +808,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       }),
       ...(input.managedPython !== undefined ? { managedPython: input.managedPython } : {}),
       ...(input.dependency === undefined ? {} : { dependency: input.dependency }),
+      ...(sealed ? { posixDependency: sealed } : {}),
       holder: Object.freeze({ label: input.label }),
       ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.replacementScope === undefined ? {} : {

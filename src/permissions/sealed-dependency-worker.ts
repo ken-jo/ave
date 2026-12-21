@@ -1,10 +1,15 @@
-import { win32 } from "node:path";
-import { currentDependencyPlatform, declaredRuntimeDependencies, selectDependencyArtifact } from "../plugins/dependencies/declaration.js";
+import { realpathSync } from "node:fs";
+import { posix, win32 } from "node:path";
+import { t } from "../i18n/index.js";
+import { isNativeExecutableFile } from "../main/native-executable-format.js";
+import { treeDigest } from "../marketplace/resolve/tree-digest.js";
+import { type SelectedDependencyArtifact, currentDependencyPlatform, declaredRuntimeDependencies, selectDependencyArtifact } from "../plugins/dependencies/declaration.js";
 import { HostApiBoundaryError } from "../plugins/isolation/host-api-wire.js";
 import type { PluginManifestFields, PluginRuntimeDependencyDeclaration, PluginWorkerSpec } from "../plugins/public-contract.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
+import { openReadOnlyFile } from "../shared/ave-home-authority.js";
 import { ordinaryManagedRuntimePathFacts } from "./managed-python-worker.js";
-import { DependencyLaunchUnsupportedError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
+import { MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import { isMxcSealedDependencyPin, type MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
 
 /** Resolve only a declared logical name. The effect gate must review the same absolute image the holder starts. */
@@ -19,13 +24,64 @@ export async function resolveDependencyCommand(pluginId: string, manifest: Pick<
   if (typeof executable !== "string" || !Object.hasOwn(artifact.executables, executable)) {
     throw new HostApiBoundaryError("argument-marshalling-rejected", "Expected a declared worker executable name");
   }
-  // Only the Windows holder protects the verified image and its libraries through execution.
-  if (process.platform !== "win32") throw new DependencyLaunchUnsupportedError();
+  if (process.platform === "darwin" || process.platform === "linux") {
+    return resolvePosixDependency(pluginId, selection.selected, executable);
+  }
   try {
     return await WindowsDependencyWorker.resolve(pluginId, declaration, executable);
   } catch {
     throw new HostApiBoundaryError("host-internal", "Worker dependency is not sealed or could not be verified.");
   }
+}
+
+export interface PosixDependencyWorker {
+  readonly pin: { readonly root: string; readonly image: string };
+  assertBound(pluginId: string | undefined, image: string): void;
+  verifyBeforeLaunch(): Promise<void>;
+}
+
+/** Capture the reviewed generation. The gate reopens its receipt and hashes the installed tree after all async preparation. */
+async function resolvePosixDependency(pluginId: string, selected: SelectedDependencyArtifact, executable: string): Promise<PosixDependencyWorker> {
+  const { pluginDependencyStore } = await import("../plugins/dependencies/host.js");
+  const store = pluginDependencyStore();
+  const { declaration: { id }, sealKey, platform, artifact } = selected;
+  const root = store.rootOf(pluginId, id, sealKey);
+  const { sha256 } = artifact;
+  const relative = artifact.executables[executable];
+  const image = posix.join(root, relative);
+  // For a standalone image the manifest also pins the entire extracted tree directly.
+  const manifestDigest = artifact.archive === "file" ? treeDigest([{ path: relative, executable: true, sha256 }]) : undefined;
+  const mismatch = () => new HostApiBoundaryError("dependency-seal-mismatch", t("be_mxcExtensionErrors.dependencySealMismatch"));
+  const verify = async () => {
+    try {
+      const home = realpathSync.native(aveHome());
+      const canonicalRoot = posix.join(home, AVE_HOME_RUNTIME_DIRECTORY, "plugin-deps", pluginId, id, sealKey);
+      if (realpathSync.native(root) !== canonicalRoot || realpathSync.native(image) !== posix.join(canonicalRoot, relative)) throw mismatch();
+      const resolved = await store.resolveExecutable(pluginId, id, sealKey, executable);
+      const { record } = resolved;
+      if (resolved.root !== root || resolved.path !== image || record.platform !== platform || record.archiveSha256 !== sha256
+        || record.executables[executable] !== relative || (manifestDigest !== undefined && record.treeDigest !== manifestDigest)) throw mismatch();
+      const file = await openReadOnlyFile(image);
+      try {
+        if (((await file.stat()).mode & 0o100) === 0 || !await isNativeExecutableFile(file)) throw mismatch();
+      } finally {
+        await file.close();
+      }
+      return record.treeDigest;
+    } catch {
+      throw mismatch();
+    }
+  };
+  const reviewedDigest = await verify();
+  return Object.freeze({
+    pin: Object.freeze({ root, image }),
+    assertBound(owner: string | undefined, command: string) {
+      if (owner !== pluginId || command !== image) throw mismatch();
+    },
+    async verifyBeforeLaunch() {
+      if (await verify() !== reviewedDigest) throw mismatch();
+    },
+  });
 }
 
 /** Host-only selection from the active manifest. A plugin-supplied command string never creates this binding. */

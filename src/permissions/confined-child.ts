@@ -124,6 +124,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
   readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
   readonly assertDirectoryReadAuthorityCurrent?: () => void;
+  readonly posixDependency?: import("./sealed-dependency-worker.js").PosixDependencyWorker;
   readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
@@ -346,6 +347,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   }
   const managedPython = spec.managedPython;
   const dependency = spec.dependency;
+  const sealed = spec.posixDependency;
+  if (sealed) {
+    if ((process.platform !== "linux" && process.platform !== "darwin") || spec.egressOwner.role !== "worker"
+      || !spec.parent || managedPython || dependency || spec.interpretedFiles?.length || !spec.allowRead?.includes(sealed.pin.root)) {
+      throw new MxcProcessContractError("Expected a confined dependency worker");
+    }
+    sealed.assertBound(spec.egressOwner.pluginId, spec.command);
+  }
   if (dependency) {
     if (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent || managedPython
       || approvedDirectoryReads.length > 0) throw new MxcImagePathUnverifiedError();
@@ -872,6 +881,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const staging = linuxStaging;
         starting = linuxAdmission.startLinuxContainerHolder({
           label: spec.label, route: linuxRoute, rows: linuxRows, staging,
+          ...(sealed ? { verifyBeforeLaunch: sealed.verifyBeforeLaunch } : {}),
           argv: [spec.command, ...spec.args], cwd: spec.cwd,
           env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
           proxySocket: "staging", commandId: egress.token,
@@ -912,6 +922,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // The launch gate holds the holder until this recheck passed; the gate then compares the launch record with this digest.
         starting = startSeatbeltHolder(launch, {
           label: spec.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
+          ...(sealed ? { verifyBeforeLaunch: sealed.verifyBeforeLaunch } : {}),
           assertStillValid: () => withLocalityDecision(() => {
             recheck("before native creation");
             if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");

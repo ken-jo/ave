@@ -1180,7 +1180,7 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     expect(publishWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
   });
 
-  it.each(["linux", "darwin"] as const)("reports a sealed worker refusal to the isolated caller on %s", async platform => {
+  it.each(["linux", "darwin"] as const)("reports a missing seal with recovery guidance to the isolated caller on %s", async platform => {
     const original = process.platform;
     const artifact = {
       archive: "zip" as const, url: "https://example.org/encoder.zip", size: 4,
@@ -1203,8 +1203,8 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
       await expect(launch({
         command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
       })).rejects.toMatchObject({
-        code: "dependency-launch-unsupported",
-        message: "This host cannot launch sealed dependency workers on this platform.",
+        code: "dependency-seal-mismatch",
+        message: expect.stringMatching(/reinstall|다시 설치/i),
       });
       expect(start).not.toHaveBeenCalled();
     } finally {

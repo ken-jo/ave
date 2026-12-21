@@ -21,13 +21,13 @@
     "error": {
       "code": -32000,
       "data": {
-        "code": "dependency-launch-unsupported",
-        "name": "DependencyLaunchUnsupportedError"
+        "code": "dependency-seal-mismatch",
+        "name": "HostApiBoundaryError"
       },
-      "message": "This host cannot launch sealed dependency workers on this platform."
+      "message": "The sealed dependency could not be verified. Reinstall the plugin."
     },
     "id": 1,
     "jsonrpc": "2.0"
   },
-  "trigger": "the holder cannot launch a sealed dependency by descriptor"
+  "trigger": "the installed dependency no longer matches its seal"
 }

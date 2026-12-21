@@ -274,6 +274,17 @@ describe("PluginDependencyStore", () => {
     await expect(stat(store.stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.skipIf(process.platform === "win32")("rehashes sibling libraries even after a successful resolution", async () => {
+    const pin = selected(bytes);
+    await store.commit("demo", [await store.seal("demo", pin, async () => bytes)]);
+    const { root } = await store.resolveExecutable("demo", "tool", pin.sealKey, "tool");
+    const lib = join(root, "lib", "libtool.so");
+    await chmod(lib, 0o644);
+    await writeFile(lib, "swapped");
+    await chmod(lib, 0o444);
+    await expect(store.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+  });
+
   it("resolves a committed executable and refuses a root changed since sealing", async () => {
     const pin = selected(bytes);
     const record = await store.seal("demo", pin, async () => bytes);

@@ -145,6 +145,7 @@ export async function startLinuxContainerHolder(input: {
   /** Row 2's grant checks (the captured write envelope) on the rows ranked under the lock. */
   readonly assertGrants: (grants: PosixFilesystemGrants) => void;
   /** Row 2's synchronous recheck, the executable identity included. It runs again inside the gate. */
+  readonly verifyBeforeLaunch?: () => Promise<void>;
   readonly recheck: () => void;
   readonly signal: AbortSignal;
 }): Promise<LinuxHolder> {
@@ -219,6 +220,7 @@ export async function startLinuxContainerHolder(input: {
     const holder = await startLinuxHolder(call, {
       label: input.label, bwrap: route.bwrap, cwd: request.process.cwd, admittedDigest: admitted, currentDigest: digest,
       online: input.proxySocket !== "offline",
+      ...(input.verifyBeforeLaunch ? { verifyBeforeLaunch: input.verifyBeforeLaunch } : {}),
       assertStillValid: () => {
         const check = (): void => {
           input.recheck();

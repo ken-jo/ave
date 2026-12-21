@@ -6,7 +6,7 @@
  * - Each plugin's dependency receipt (`receipt.json` beside its roots) names the committed seals and the seal keys an install or
  *   update has announced but not yet activated. A root is live while either names it; retirement deletes only a root that, under
  *   its own lock, no receipt row names, so an older generation's cleanup can never delete a root a newer one still uses.
- * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed on the first spawn of each boot.
+ * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed for every executable resolution.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
@@ -137,7 +137,6 @@ function digestOfTree(tree: DependencyTree, executables: Readonly<Record<string,
 export class PluginDependencyStore {
   private readonly deferred = new Map<string, string>();
   private readonly mutex = new KeyedMutex();
-  private readonly verifiedThisBoot = new Set<string>();
   private readonly mismatched = new Set<string>();
   private readonly allowSymlinks: boolean;
 
@@ -372,7 +371,6 @@ export class PluginDependencyStore {
             if (abandoned) throw error;
             return;
           }
-          this.verifiedThisBoot.delete(path);
           this.mismatched.delete(path);
           removed += 1;
         });
@@ -448,7 +446,6 @@ export class PluginDependencyStore {
         await this.protectTree(staging, tree, artifact.executables, record);
         await this.ensureDir(dirname(root));
         await bindAveHomeFiles(root).rename(staging, root);
-        if (process.platform !== "win32") this.verifiedThisBoot.add(root);
         return record;
       } catch (error) {
         await this.makeWritable(staging);
@@ -537,10 +534,7 @@ export class PluginDependencyStore {
     return treeDigest(lines);
   }
 
-  /**
-   * The sealed executable for a worker of this plugin, from this plugin's own receipt. The first resolution of each root per boot
-   * recomputes its tree digest; a mismatch marks it and refuses, and nothing repairs it in place.
-   */
+  /** Rehash the complete tree, including each executable's full SHA-256, on every resolution. */
   async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
     const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
     if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}" for its current declaration`);
@@ -557,7 +551,6 @@ export class PluginDependencyStore {
     await this.mutex.run([this.rootKey(pluginId, record.dependencyId, record.sealKey)], async () => {
       if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
       // A writable directory allows replacement even when the file's read-only attribute was set.
-      if (this.verifiedThisBoot.has(root)) return;
       const mirror = await this.readSealMirror(root);
       if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
       let digest: string | null = null;
@@ -566,11 +559,12 @@ export class PluginDependencyStore {
       } catch (error) {
         if (!(error instanceof PluginDependencyError)) throw error;
       }
-      if (digest !== record.treeDigest || mirror?.sealKey !== record.sealKey) {
+      if (digest !== record.treeDigest || mirror?.sealKey !== record.sealKey
+        || (process.platform !== "win32" && (mirror.treeDigest !== digest || mirror.archiveSha256 !== record.archiveSha256
+          || mirror.platform !== record.platform || mirror.dependencyId !== record.dependencyId))) {
         this.mismatched.add(root);
         throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" no longer matches the digest recorded at sealing`);
       }
-      if (process.platform !== "win32") this.verifiedThisBoot.add(root);
     });
   }
 

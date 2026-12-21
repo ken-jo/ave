@@ -467,6 +467,7 @@ export interface StartLinuxHolderOptions {
   /** The digest admitted for this launch, and how to recompute it now. The gate refuses when they differ. */
   readonly admittedDigest: string;
   readonly currentDigest: () => string;
+  readonly verifyBeforeLaunch?: () => Promise<void>;
   /** The row-2 recheck. It runs synchronously after the group is registered and before the release byte. */
   readonly assertStillValid: () => void;
   /** Synchronous, inside the gate after every check and before the release byte: the outer bwrap's marker (design 3 rule 4). */
@@ -615,6 +616,7 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
   const stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe", "ignore", "pipe", "pipe", "pipe", "pipe"];
   const child = await spawnGatedManagedProcess(options.bwrap.path, replay.argv, { cwd: options.cwd, env: {}, stdio }, {
     label: options.label,
+    ...(options.verifyBeforeLaunch ? { verifyBeforeLaunch: options.verifyBeforeLaunch } : {}),
     onSpawn: (started) => {
       spawned = started;
       started.stdout?.pipe(output.stdout);

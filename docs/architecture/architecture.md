@@ -3205,9 +3205,9 @@ plugin's dependency receipt names the committed roots and the roots an install
 announced. Before promotion the complete pending set is bound to the registry
 manifest digest. Recovery compares that digest after artifact rollback or commit,
 even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
-lock. Staging under `runtime/.staging` is removed at boot. The first resolution
-of a root in each boot recomputes its tree digest. On Windows each resolution
-rechecks file protection and the digest because files can be replaced. A mismatch is
+lock. Staging under `runtime/.staging` is removed at boot. Each resolution rechecks file protection and the complete tree digest. On macOS
+and Linux the launch gate repeats that check before releasing the confined worker.
+A same-user process can replace the installed image between the last check and execution. A mismatch is
 `dependency-seal-mismatch`. Uninstall removes the roots and the receipt and keeps
 the plugin's `data/`.
 
