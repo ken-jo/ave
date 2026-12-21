@@ -377,7 +377,11 @@ export async function ensureIndex(scope: TranscriptScope, signal?: AbortSignal,
         admit(item);
         const { generation, commit, totals, rows } = entry.root;
         const snapshot = Object.freeze({ generation, commit, turns: totals[0], rows, stats: Object.freeze(entry.stats) });
-        const unlock = lockfile.lockSync(join(entry.dir, `p-${randomId()}`), { realpath: false });
+        const unlock = lockfile.lockSync(join(entry.dir, `p-${randomId()}`), {
+          realpath: false,
+          // The heartbeat has already relinquished ownership. Invalidate only its snapshot.
+          onCompromised: () => { pins.delete(snapshot); },
+        });
         pins.set(snapshot, { entry: item, cursors: new Cursors(), unlock });
         resolve(snapshot);
       } catch (error) { reject(errorFor(error)); }

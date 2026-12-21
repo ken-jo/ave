@@ -1,11 +1,32 @@
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
-import { locate, readTurns } from "../transcript-index.js";
+import { locate, readTurns, release } from "../transcript-index.js";
 
 const fixture = transcriptFixture();
+
+it("expires a compromised reader without throwing from its heartbeat", async () => {
+  const { dir, write, build } = fixture();
+  write([question("first")]);
+  release(await build());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const snapshot = await build();
+    const store = join(dir, "transcript-index");
+    const folder = join(store, readdirSync(store)[0]);
+    const lease = readdirSync(folder).find(name => name.startsWith("p-"));
+    if (!lease) throw new Error("Missing reader lease");
+    rmdirSync(join(folder, lease));
+    vi.advanceTimersByTime(10000);
+    await expect(readTurns(snapshot, { kind: "latest" })).rejects.toMatchObject({ code: "stale" });
+    await expect(locate(snapshot, { turn: 0 })).rejects.toMatchObject({ code: "stale" });
+    release(snapshot);
+    release(snapshot);
+  } finally { vi.useRealTimers(); }
+  expect((await readTurns(await build(), { kind: "latest" })).messages).toEqual([question("first")]);
+});
 
 it("discards a mixed build when the journal changes", async () => {
   const { write, build, dir } = fixture();
