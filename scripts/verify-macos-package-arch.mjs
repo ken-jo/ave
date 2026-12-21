@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
+import { daemonSigningPolicy } from "./lib/daemon-signature.mjs";
 import { assertPosixDaemon } from "./lib/posix-daemon-package.mjs";
 import { verifyReleasedMacosDirOps } from "./lib/macos-dir-ops-package.mjs";
 
@@ -27,13 +28,13 @@ function requireArm64(file, label = file) {
   if (architectures !== "arm64") throw new Error(`Expected arm64 Mach-O, found ${architectures}: ${label}`);
 }
 
-function verifyMacosPackageArch(app, executable) {
+function verifyMacosPackageArch(app, executable, policy) {
   const contents = path.join(app, "Contents");
   const main = path.join(contents, "MacOS", executable);
   // Validate the main executable even when the rest of the app contains no Mach-O files.
   requireArm64(main);
   verifyReleasedMacosDirOps(path.join(contents, "Resources"));
-  assertPosixDaemon(path.join(contents, "Resources"), "arm64", undefined, app);
+  assertPosixDaemon(path.join(contents, "Resources"), "arm64", undefined, app, policy);
   const header = Buffer.alloc(4);
   let binaries = 1;
   for (const entry of readdirSync(contents, { recursive: true, withFileTypes: true })) {
@@ -58,6 +59,8 @@ function verifyMacosPackageArch(app, executable) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const { build: { productName } } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const app = process.argv[2] ?? path.join("release", "mac-arm64", `${productName}.app`);
-  console.log(`Verified ${verifyMacosPackageArch(app, productName)} arm64 Mach-O files in ${app}`);
+  const development = process.argv[2] === "--development";
+  const policy = daemonSigningPolicy(development ? "development" : "release", process.env.APPLE_TEAM_ID);
+  const app = process.argv[development ? 3 : 2] ?? path.join("release", "mac-arm64", `${productName}.app`);
+  console.log(`Verified ${verifyMacosPackageArch(app, productName, policy)} arm64 Mach-O files in ${app}`);
 }

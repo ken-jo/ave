@@ -29,6 +29,7 @@ import { MAIN_BUNDLE_EXTERNALS } from "./lib/main-bundle-externals.mjs";
 import { mxcVerificationBuild, mxcVerificationEntries } from "./lib/mxc-verification-build.mjs";
 import { MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild, writeMxcDevHolderPins } from "./lib/mxc-dev-holder-build.mjs";
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
+import { daemonPolicyPin, daemonSigningPolicy } from "./lib/daemon-signature.mjs";
 import { buildHelperDaemon } from "./build-helper-daemon.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import {
@@ -55,6 +56,9 @@ const ownerClaimSha256 = pathKind?.ownerClaimImageSha256 ?? null;
 const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null;
 const daemonBuild = buildHelperDaemon(repoRoot, process.platform === "linux" ? process.env.AVE_LINUX_PACKAGE_ARCH ?? process.arch : process.arch);
 const daemonSha256 = daemonBuild.imageSha256;
+// A plain source build has no packaged identity. Only the installer supplies one.
+const daemonPolicy = process.platform === "darwin" && process.env.AVE_MAC_DAEMON_PROFILE
+  ? daemonSigningPolicy(process.env.AVE_MAC_DAEMON_PROFILE, process.env.APPLE_TEAM_ID) : null;
 const jobSha256 = windowsJob?.sha256 ?? null;
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
@@ -105,6 +109,7 @@ const buildOptions = {
   define: {
     __AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN,
     __AVE_WINDOWS_OWNER_CLAIM_SHA256__: ownerClaimSha256 === null ? "null" : WINDOWS_OWNER_CLAIM_BUNDLE_PIN,
+    __AVE_MAC_DAEMON_POLICY__: JSON.stringify(daemonPolicy ? daemonPolicyPin(daemonPolicy) : ""),
     __AVE_HELPER_DAEMON_SHA256__: daemonPin.declaration(daemonPin.sha256),
     __AVE_WINDOWS_JOB_SHA256__: jobSha256 === null ? "null" : WINDOWS_JOB_BUNDLE_PIN,
     __AVE_MACOS_DIR_OPS_SHA256__: dirOpsSha256 === null ? "null" : MACOS_DIR_OPS_BUNDLE_PIN,

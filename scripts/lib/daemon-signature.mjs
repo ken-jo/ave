@@ -8,7 +8,7 @@ function codesign(args, timeout) {
   return result.stderr;
 }
 
-export function macSignature(file, timeout) {
+function macSignature(file, timeout) {
   const report = codesign(["--display", "--verbose=4", file], timeout);
   const hash = /^CDHash=([0-9a-f]{40})$/mu.exec(report)?.[1];
   const team = /^TeamIdentifier=([A-Z0-9]{10}|not set)$/mu.exec(report)?.[1];
@@ -19,17 +19,39 @@ export function macSignature(file, timeout) {
   return { hash, team: team === "not set" ? undefined : team, runtime: flags.split(",").includes("runtime") };
 }
 
-// Bind the strict verification and the live process check to the same code directory.
-// Development and ad hoc packages have no release team. Their image pin still applies.
-export function verifyDaemonSignature(file, team, timeout) {
+function releaseTeam(policy) {
+  if (policy?.profile === "development") return undefined;
+  if (policy?.profile !== "release" || typeof policy.team !== "string" || !/^[A-Z0-9]{10}$/u.test(policy.team)) {
+    throw new Error("Invalid helper daemon release signing team");
+  }
+  return policy.team;
+}
+
+export function daemonSigningPolicy(profile, team) {
+  const policy = profile === "development" ? { profile } : { profile, team };
+  releaseTeam(policy);
+  return policy;
+}
+
+export function daemonPolicyPin(policy) {
+  releaseTeam(policy);
+  return Buffer.from(JSON.stringify(policy)).toString("base64");
+}
+
+// Bind verification and the live process check to the same code directory.
+// The observed host signature never selects the signing profile.
+function verifySignature(file, policy, daemon, timeout) {
+  const team = releaseTeam(policy);
   const signature = macSignature(file, timeout);
   const requirements = [`cdhash H"${signature.hash}"`];
   if (team !== undefined) {
-    if (!/^[A-Z0-9]{10}$/u.test(team)) throw new Error("Invalid helper daemon signature team");
     requirements.push(
       "anchor apple generic", "certificate 1[field.1.2.840.113635.100.6.2.6] exists",
       "certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
-      `certificate leaf[subject.OU] = "${team}"`, 'identifier "ave-core"',
+      `certificate leaf[subject.OU] = "${team}"`,
+    );
+    if (daemon) requirements.push(
+      'identifier "ave-core"',
       '!(entitlement["com.apple.security.cs.disable-library-validation"] exists)',
       '!(entitlement["com.apple.private.security.clear-library-validation"] exists)',
     );
@@ -39,4 +61,12 @@ export function verifyDaemonSignature(file, team, timeout) {
     throw new Error("Helper daemon signing team or hardened runtime mismatch");
   }
   return signature.hash;
+}
+
+export function verifyDaemonHost(file, policy, timeout) {
+  return verifySignature(file, policy, false, timeout);
+}
+
+export function verifyDaemonSignature(file, policy, timeout) {
+  return verifySignature(file, policy, true, timeout);
 }

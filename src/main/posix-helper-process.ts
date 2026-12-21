@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import type * as Ffi from "koffi";
-import { macSignature, verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
+import { type DaemonSigningPolicy, verifyDaemonHost, verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
@@ -20,10 +20,13 @@ function checkRunningSignature(pid: number, expected: string) {
   }
 }
 
+declare const __AVE_MAC_DAEMON_POLICY__: string;
+
 function macDaemonHash(image: string, packaged: boolean) {
-  const host = packaged ? macSignature(process.execPath, DEADLINE_MS) : undefined;
-  if (host) checkRunningSignature(process.pid, host.hash);
-  return verifyDaemonSignature(image, host?.team, DEADLINE_MS);
+  const policy: DaemonSigningPolicy = packaged
+    ? JSON.parse(Buffer.from(__AVE_MAC_DAEMON_POLICY__, "base64").toString()) : { profile: "development" };
+  if (packaged) checkRunningSignature(process.pid, verifyDaemonHost(process.execPath, policy, DEADLINE_MS));
+  return verifyDaemonSignature(image, policy, DEADLINE_MS);
 }
 
 export function holdPosixHelper(image: string, digest: string, packaged: boolean) {

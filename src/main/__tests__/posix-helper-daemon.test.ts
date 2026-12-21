@@ -103,7 +103,7 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     copyFileSync(image, altered);
     execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", "wrong.helper", altered]);
     expect(machoImageDigest(readFileSync(altered))).toBe(digest);
-    expect(() => verifyDaemonSignature(altered, "1234567890")).toThrow(/signature requirement/);
+    expect(() => verifyDaemonSignature(altered, { profile: "release", team: "1234567890" })).toThrow(/signature requirement/);
   });
 
   it.runIf(mac)("rejects a broken signature before handing off the launch key", async () => {

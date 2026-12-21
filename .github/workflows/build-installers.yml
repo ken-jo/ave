@@ -429,7 +429,9 @@ jobs:
           set -euo pipefail
           node scripts/build-installers.mjs "--$INSTALLER_TARGET" --skip-code-sign --publish never \
             --dev-version "${DEV_VERSION:?missing dev version}" --skip-native-rebuild
-      - *installer-macos-arch
+      - name: Verify development macOS app and helpers are arm64
+        if: matrix.target == 'mac'
+        run: node scripts/verify-macos-package-arch.mjs --development
       # Dev macOS builds refresh the ad-hoc signature after writing the fuses.
       - name: Smoke launch packaged app
         if: matrix.target != 'linux'

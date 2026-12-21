@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
+import { daemonSigningPolicy, verifyDaemonHost, verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
 
 const { run } = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(), spawnSync: run }));
 
 const TEAM = "ABCDE12345";
+const RELEASE = daemonSigningPolicy("release", TEAM);
 const HASH = "a".repeat(40);
 
 function report(team: string, flags: string) {
@@ -16,7 +17,7 @@ function report(team: string, flags: string) {
 describe("signed daemon policy", () => {
   it("requires the same code directory, release team, identifier and library validation in one strict verification", () => {
     report(TEAM, "runtime");
-    expect(verifyDaemonSignature("/ave-core", TEAM)).toBe(HASH);
+    expect(verifyDaemonSignature("/ave-core", RELEASE)).toBe(HASH);
     const [command, args] = run.mock.calls[1];
     expect(command).toBe("/usr/bin/codesign");
     expect(args).toEqual(["--verify", "--strict", "--test-requirement", expect.any(String), "/ave-core"]);
@@ -33,12 +34,25 @@ describe("signed daemon policy", () => {
   it.each([[TEAM, "none"], ["OTHER12345", "runtime"], ["not set", "adhoc,runtime"]])(
     "refuses team %s and flags %s even with a successful verification", (team, flags) => {
       report(team, flags);
-      expect(() => verifyDaemonSignature("/ave-core", TEAM)).toThrow(/team or hardened runtime/);
+      expect(() => verifyDaemonSignature("/ave-core", RELEASE)).toThrow(/team or hardened runtime/);
     },
   );
 
+  it("refuses an ad hoc host under the release policy", () => {
+    report("not set", "adhoc,runtime");
+    expect(() => verifyDaemonHost("/app", RELEASE)).toThrow(/team or hardened runtime/);
+    expect(run.mock.calls[1][1][3]).toContain(`certificate leaf[subject.OU] = "${TEAM}"`);
+  });
+
+  it("requires an explicit profile and configured release team", () => {
+    expect(() => daemonSigningPolicy("release")).toThrow(/release signing team/);
+    expect(() => daemonSigningPolicy("", TEAM)).toThrow(/release signing team/);
+    report("not set", "adhoc");
+    expect(verifyDaemonSignature("/ave-core", daemonSigningPolicy("development"))).toBe(HASH);
+  });
+
   it("fails closed when the signature cannot be described", () => {
     run.mockReset().mockReturnValue({ status: 0, stderr: "" });
-    expect(() => verifyDaemonSignature("/ave-core", TEAM)).toThrow(/identity unavailable/);
+    expect(() => verifyDaemonSignature("/ave-core", RELEASE)).toThrow(/identity unavailable/);
   });
 });

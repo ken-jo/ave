@@ -1,2 +1,5 @@
-export function macSignature(file: string, timeout?: number): { hash: string; team: string | undefined; runtime: boolean };
-export function verifyDaemonSignature(file: string, team: string | undefined, timeout?: number): string;
+export type DaemonSigningPolicy = { profile: "development" } | { profile: "release"; team: string };
+export function daemonSigningPolicy(profile: string, team?: string): DaemonSigningPolicy;
+export function daemonPolicyPin(policy: DaemonSigningPolicy): string;
+export function verifyDaemonHost(file: string, policy: DaemonSigningPolicy, timeout?: number): string;
+export function verifyDaemonSignature(file: string, policy: DaemonSigningPolicy, timeout?: number): string;
