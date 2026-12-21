@@ -726,7 +726,7 @@ export interface PluginManifestFields {
    * `sha256` before it decompresses anything, extracts it under the archive
    * rules, checks that its shared libraries resolve from the binary's own
    * folder, and seals it in a host-owned root that no run-time grant can
-   * write. No plugin code runs while it does so. Workers reach a sealed
+   * write. No plugin code runs while it does so. On Windows workers reach a sealed
    * executable through `spawnWorker({ command: { dependency, executable } })`.
    * Requires Ave 0.17.0 or later: earlier hosts reject the key, so a plugin
    * declaring it sets `requires.minAppVersion` to `"0.17.0"` or later.
@@ -1362,8 +1362,10 @@ export interface PluginWorkerSpec {
    * invalid ids fail closed so case-insensitive filesystems cannot alias workers.
    */
   readonly workerId: string;
-  /** The worker executable to spawn (absolute path or PATH-resolved name). */
-  readonly command: string;
+  /** A host program (absolute path or lookup name), or on Windows a declared runtime dependency
+   * and the logical key of an executable in its platform artifact. The host
+   * verifies the sealed executable before review and never searches for that key. */
+  readonly command: string | { readonly dependency: string; readonly executable: string };
   /** Argv for the worker. */
   readonly args?: readonly string[];
   /** Extra env merged onto the host's secret-stripped base env. */
@@ -1684,6 +1686,8 @@ export interface PluginHostApi {
    * run the declared mode refuses before creating the process with
    * `worker-transport-unsupported`. If the host cannot verify its managed
    * Python interpreter for a confined worker, it throws `managed-python-unverified`.
+   * On Linux and macOS a declared dependency command rejects before launch
+   * with `dependency-launch-unsupported`.
    * Reusing a workerId that is running or
    * stopping rejects with `worker-already-running`.
    *
@@ -1691,6 +1695,15 @@ export interface PluginHostApi {
    * `typeof hostApi.spawnWorker === "function"`, mirroring `resolveApiKey?`.
    */
   spawnWorker?(spec: PluginWorkerSpec): Promise<SpawnedPluginWorker>;
+
+  /**
+   * Publish a copy of one finished regular file (at most 64 MiB) from this
+   * plugin's workers/<workerId>/ into its data/ directory. fileName is one
+   * name. relPath uses forward slashes and its parent must already exist.
+   * Close the output before calling. Publication replaces the destination
+   * atomically. The source stays in the worker state directory.
+   */
+  publishWorkerOutput?(relPath: string, workerId: string, fileName: string): Promise<void>;
   // ─── 외부 포털 interactive 인증 (쿠키 수집) ──────────────────────────
   /**
    * Electron BrowserWindow로 외부 포털 로그인 페이지를 띄우고,

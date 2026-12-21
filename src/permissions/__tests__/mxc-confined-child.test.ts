@@ -2198,7 +2198,7 @@ it.each([
   const { PluginLoopbackManager } = await import("../../mcp/plugin-loopback-manager.js");
   const { consumePluginChildInput } = await import("../../__tests__/support/plugin-child-input.js");
   const { servePluginChild } = await import("../../plugins/isolation/plugin-child-main.js");
-  const { spawnWorker } = await import("../worker-spawn.js");
+  const { spawnWorker, withWorkerCommand } = await import("../worker-spawn.js");
   const root = mkdtempSync(join(tmpdir(), "ave-worker-retirement-"));
   state.nativeRoot = root;
   const paths = { rootDir: root, pluginsRoot: join(root, "plugins"), registryPath: join(root, "registry.json") };
@@ -2274,7 +2274,7 @@ it.each([
   });
   let delegateFailure: unknown;
   const delegated = vi.fn((worker: Parameters<NonNullable<ReturnType<typeof createNoopHostApiForTests>["spawnWorker"]>>[0]) =>
-    spawnWorker({ ...worker, pluginId }).catch((error: unknown) => { delegateFailure = error; throw error; }));
+    withWorkerCommand(pluginId, manifest, worker, resolved => spawnWorker({ ...resolved, pluginId })).catch((error: unknown) => { delegateFailure = error; throw error; }));
   const runtime = makeTestPluginRuntime(paths, { installReceiptCacheRoot: root });
   const lifecycle = new PluginBundleLifecycle({
     pluginRuntime: runtime,

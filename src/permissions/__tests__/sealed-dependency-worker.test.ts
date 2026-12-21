@@ -5,7 +5,7 @@ import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
 import { isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
 import { holdMxcSealedDependencyImage } from "../mxc-supervisor-image-hold.js";
-import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
+import { resolveDependencyCommand, WindowsDependencyWorker } from "../sealed-dependency-worker.js";
 
 const ordinary = vi.hoisted(() => vi.fn((): object | undefined => ({})));
 vi.mock("../managed-python-worker.js", () => ({ ordinaryManagedRuntimePathFacts: ordinary }));
@@ -24,6 +24,28 @@ const digest = treeDigest([{ path: "bin/tool.exe", executable: true, data: Buffe
 const record = { archiveSha256: artifact.sha256, dependencyId: "tool", sealKey, platform: "win32-x64", executables: artifact.executables, treeDigest: digest };
 
 describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed dependency worker", () => {
+  const manifest = { runtimeDependencies: [declaration], requires: { minAppVersion: "0.17.0" } };
+  const command = { dependency: "tool", executable: "tool" };
+
+  it("selects the sealed command and carries its host binding", async () => {
+    resolveExecutable.mockResolvedValueOnce({ root, path: image, record });
+    const selected = await resolveDependencyCommand("sample", manifest, command);
+    expect(selected.pin.image).toBe(image);
+    expect(selected).toBeInstanceOf(WindowsDependencyWorker);
+  });
+
+  it.each(["../tool", "/bin/tool", "C:\\tool.exe", "bin/tool.exe", "unknown"])("rejects executable %s", async executable => {
+    await expect(resolveDependencyCommand("sample", manifest, { ...command, executable })).rejects.toThrow(/declared worker executable/);
+  });
+
+  it("rejects undeclared dependencies and propagates missing or invalid seals", async () => {
+    await expect(resolveDependencyCommand("sample", manifest, { ...command, dependency: "other" })).rejects.toThrow(/Undeclared/);
+    for (const message of ["not sealed", "digest mismatch"]) {
+      resolveExecutable.mockRejectedValueOnce(new Error(message));
+      await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toThrow(/not sealed or could not be verified/);
+    }
+  });
+
   it("binds the declared executable to the calling plugin and the verified receipt", async () => {
     resolveExecutable.mockResolvedValueOnce({ root, path: image, record });
     const worker = await WindowsDependencyWorker.resolve("sample", declaration, "tool");

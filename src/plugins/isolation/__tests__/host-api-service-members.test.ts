@@ -25,7 +25,8 @@ import type {
   WorkerControlRequestHandler,
 } from "../../types.js";
 import { WorkerControlError } from "../../public-contract.js";
-import { WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
+import { delegateWindowsWorker, withWorkerCommand, WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
+import type { MxcConfinedChildSpawn } from "../../../permissions/confined-child.js";
 import { PluginDeviceAuth } from "../../../main/plugin-device-auth.js";
 import { SecretEncryptionUnavailableError } from "../../../data/secret-document-store.js";
 import type { PluginRuntimeContext } from "../../public-contract.js";
@@ -227,7 +228,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("this group implements exactly the members left after the other three", () => {
   it("binds every service-reaching member, and only against a real hostApi", () => {
-    const optional = { resolveApiKey: () => {}, hostFetch: () => {}, spawnWorker: () => {} };
+    const optional = { publishWorkerOutput: () => {}, resolveApiKey: () => {}, hostFetch: () => {}, spawnWorker: () => {} };
     const bound = createServiceHostApiPaths(optional as unknown as PluginHostApi, CONFINEMENT);
     expect(Object.keys(bound).sort()).toEqual([...SERVICE_HOSTAPI_PATHS].sort());
     for (const path of SERVICE_HOSTAPI_PATHS) {
@@ -242,7 +243,7 @@ describe("this group implements exactly the members left after the other three",
     // Advertise only members the bound dispatcher can actually serve.
     const bound = createServiceHostApiPaths({} as PluginHostApi, CONFINEMENT);
     const unbound = SERVICE_HOSTAPI_PATHS.filter((path) => bound[path].status === "unimplemented");
-    expect(unbound.sort()).toEqual(["hostFetch", "resolveApiKey", "spawnWorker"]);
+    expect(unbound.sort()).toEqual(["hostFetch", "publishWorkerOutput", "resolveApiKey", "spawnWorker"]);
   });
 
   it("cancels an abort-bearing member per request, so only the lease outlives its reply", () => {
@@ -1168,6 +1169,100 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     });
     expect(harness.host.openSubscriptionCount).toBe(0);
     expect(harness.child.openSubscriptionCount).toBe(0);
+  });
+
+  it("passes only the destination and worker-local names to the bound host", async () => {
+    const publishWorkerOutput = vi.fn(async () => {});
+    const harness = await createServiceHarness({ publishWorkerOutput });
+    const publish = harness.child.hostApi.publishWorkerOutput;
+    if (!publish) throw new Error("Missing worker publisher");
+    await publish("out/one", "segments", "one");
+    expect(publishWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
+  });
+
+  it.each(["linux", "darwin"] as const)("reports a sealed worker refusal to the isolated caller on %s", async platform => {
+    const original = process.platform;
+    const artifact = {
+      archive: "zip" as const, url: "https://example.org/encoder.zip", size: 4,
+      sha256: "a".repeat(64), executables: { encode: "bin/encoder" },
+    };
+    const manifest = {
+      ...MANIFEST, requires: { minAppVersion: "0.17.0" },
+      runtimeDependencies: [{
+        id: "encoder", license: "MIT", sourceUrl: artifact.url, artifacts: { [`${platform}-${process.arch}`]: artifact },
+      }],
+    };
+    const start = vi.fn(async () => makeFakeWorker());
+    const harness = await createServiceHarness({
+      spawnWorker: worker => withWorkerCommand(PLUGIN_ID, manifest, worker, start),
+    }, manifest);
+    const launch = harness.child.hostApi.spawnWorker;
+    if (!launch) throw new Error("Missing worker launcher");
+    try {
+      setProcessPlatform(platform);
+      await expect(launch({
+        command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
+      })).rejects.toMatchObject({
+        code: "dependency-launch-unsupported",
+        message: "This host cannot launch sealed dependency workers on this platform.",
+      });
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      setProcessPlatform(original);
+    }
+  });
+
+  it.runIf(process.platform === "win32")("dispatches a sealed worker and the managed launcher from the same plugin", async () => {
+    const platform = process.platform;
+    setProcessPlatform("win32");
+    try {
+      const root = "D:\\payload";
+      const script = `${root}\\worker.py`;
+      const python = { launcher: "python", image: "D:\\runtime\\python.exe", sitePackages: "D:\\runtime\\site", assertCurrent: vi.fn() };
+      const image = "D:\\sealed\\encoder.exe";
+      const holder = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
+      const dependency = await import("../../../permissions/sealed-dependency-worker.js");
+      const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue({
+        pin: { image },
+      } as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>);
+      const start = vi.fn(async (_spec: PluginWorkerSpec) => makeFakeWorker());
+      const harness = await createServiceHarness({
+        spawnWorker: worker => delegateWindowsWorker(holder, worker,
+          effective => withWorkerCommand(PLUGIN_ID, MANIFEST, effective, start), python),
+      }, MANIFEST, undefined, {}, { read: [root], write: [] });
+      const launch = harness.child.hostApi.spawnWorker;
+      if (!launch) throw new Error("Missing worker launcher");
+      const command = { dependency: "encoder", executable: "encode" };
+      await launch({ command, workerId: "encode", control: "output-only-v1" });
+      expect(select).toHaveBeenCalledWith(PLUGIN_ID, MANIFEST, command);
+      expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({ command: image }));
+      const request = { workerId: "parse", control: "output-only-v1" as const, args: [script], allowReadPaths: [root] };
+      await launch({ ...request, command: python.launcher });
+      expect(start).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        command: python.image, args: expect.arrayContaining(["-I", "-S", "-B", script]),
+      }));
+      expect(python.assertCurrent).toHaveBeenCalledOnce();
+      await expect(launch({ ...request, command: "foreign" })).rejects.toMatchObject({ code: "managed-python-unverified" });
+      expect(select).toHaveBeenCalledOnce();
+    } finally {
+      setProcessPlatform(platform);
+    }
+  });
+
+  it("delegates a logical executable without accepting extra command fields", async () => {
+    const spawnWorker = vi.fn(async () => makeFakeWorker());
+    const harness = await createServiceHarness({ spawnWorker });
+    const command = { dependency: "index", executable: "scan" };
+    const spec = { workerId: "scan", control: "output-only-v1" as const, command };
+    const requestWorker = harness.child.hostApi.spawnWorker;
+    if (!requestWorker) throw new Error("Missing worker launcher");
+    await requestWorker(spec);
+    expect(spawnWorker).toHaveBeenCalledWith(spec);
+    const forged = { ...command, root: "/foreign" };
+    await expect(requestWorker({ ...spec, command: forged })).rejects.toMatchObject({
+      code: "argument-marshalling-rejected",
+    });
+    expect(spawnWorker).toHaveBeenCalledTimes(1);
   });
 
   it("returns actionable validation for a relative worker command to the plugin", async () => {

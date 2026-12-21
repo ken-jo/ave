@@ -44,6 +44,7 @@
           "ai.agent-connector.ave/host/openExternalUrl",
           "ai.agent-connector.ave/host/pickFolders",
           "ai.agent-connector.ave/host/probePrivateHost",
+          "ai.agent-connector.ave/host/publishWorkerOutput",
           "ai.agent-connector.ave/host/raiseAlert",
           "ai.agent-connector.ave/host/resolveApiKey",
           "ai.agent-connector.ave/host/resolveMappedDriveRoot",

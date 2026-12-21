@@ -41,6 +41,8 @@ import {
   createPluginStorageAuditSink,
   type PluginStorageAuditLog,
 } from "../../../plugins/storage.js";
+import { resolvePluginStoragePath } from "../../../plugins/plugin-storage-containment.js";
+import { publishWorkerOutput } from "../../../plugins/worker-output.js";
 import { resolvePluginHostStorageDir } from "../../../plugins/plugin-storage-layout.js";
 import {
   isPluginInstallLockHeld,
@@ -97,7 +99,7 @@ import {
   type ResolveApiKeyPurpose,
   type ResolveApiKeyVendor,
 } from "../../../main/host-api/resolve-api-key.js";
-import { spawnWorker } from "../../../permissions/worker-spawn.js";
+import { spawnWorker, withWorkerCommand } from "../../../permissions/worker-spawn.js";
 import { pluginStartLabel, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
@@ -559,7 +561,7 @@ export function createHostApiFactory(
       registerOwnedDisposer(() => deviceAuth.dispose());
       // Record every HostApi effect from the shared path classification; storage instrumentation is idempotent.
       // Enforce outside the recorder so denied mutations are not recorded as observed; hostFetch gates its own verb.
-      boundApi = enforceActiveHostApi(pluginId, hostIncarnation, enforceMutatingEffects(
+      const gatedApi = enforceMutatingEffects(
         instrumentEffectsByPath<ConfigPersistenceApi>({
       storage: pluginStorage,
       // Read merged config live so changes from other surfaces are immediately visible.
@@ -956,8 +958,13 @@ export function createHostApiFactory(
           throw error;
         }
       },
+      publishWorkerOutput: (relPath, workerId, fileName) =>
+        publishWorkerOutput(pluginId, pluginDataDir, relPath, workerId, fileName,
+          () => assertActiveHostApi(pluginId, hostIncarnation, "hostApi.publishWorkerOutput")),
       // Bind worker identity host-side; a self-claimed worker id cannot authorize host-routed tools.
       spawnWorker: async (workerSpec) => {
+        if (typeof workerSpec.command !== "string") throw new Error("Unresolved worker command");
+        const command = workerSpec.command;
         const call = currentEffectGateContext();
         // Inside a tool call that session answers for an unconfined worker; outside one there is no session to ask.
         const session = call === undefined || call.standalone === true || call.sessionId === undefined ? undefined : {
@@ -970,6 +977,7 @@ export function createHostApiFactory(
           session,
           (extensionStart) => spawnWorker({
             ...workerSpec,
+            command,
             pluginId,
             // Only reviewed host declarations may allow worker reads inside the protected floor.
             floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
@@ -1288,11 +1296,18 @@ export function createHostApiFactory(
           approvalGate,
           permissionManager,
           resolveStoragePath: (relativePath) => pluginStorage.resolve(relativePath),
+          resolveWorkerOutputPath: relativePath => resolvePluginStoragePath(pluginId, pluginDataDir, [relativePath]),
           assertActive: () =>
             assertActiveHostApi(pluginId, hostIncarnation, "hostApi.approvedEffect"),
           standaloneScope,
         },
-      ), async (key, nestedLifecycleMutation) => {
+      );
+      const launchWorker = gatedApi.spawnWorker;
+      if (!launchWorker) throw new Error("Worker launcher unavailable");
+      boundApi = enforceActiveHostApi(pluginId, hostIncarnation, {
+        ...gatedApi,
+        spawnWorker: spec => withWorkerCommand(pluginId, manifest, spec, launchWorker),
+      }, async (key, nestedLifecycleMutation) => {
         if (!shouldRestartAfterPluginConfigWrite({
           mutatedCleartextConfig: true,
           restartUnsafe: local || nestedLifecycleMutation || pluginRuntime.isPluginRestartPending?.(pluginId) === true,

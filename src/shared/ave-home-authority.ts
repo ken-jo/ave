@@ -1,6 +1,7 @@
 import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
@@ -136,6 +137,7 @@ export function bindAveHomeFiles(destination: string, home?: string) {
       admit();
       const handle = await open(path, "wx", mode);
       return {
+        stat: () => handle.stat({ bigint: true }),
         write: async (bytes: Uint8Array) => {
           // Admit each bounded submission, including short-write retries; oversized buffers stay within the write length limit.
           const size = bytes.byteLength;
@@ -198,6 +200,16 @@ export function bindAveHomeFilesSync(destination: string) {
     chmodDescriptor: (fd: number, mode: number) => {
       admit();
       fchmodSync(fd, mode);
+    },
+    // Publish relative to a held directory even if a child replaces its name during the copy.
+    renameIntoDirectory: (from: string, to: string, directory: number) => {
+      bindAveHomeMove(from, to)();
+      if (process.platform === "linux") return renameFileOnceSync(from, `/proc/self/fd/${directory}/${basename(to)}`);
+      if (process.platform !== "darwin") throw new Error("Unsupported directory-relative rename");
+      const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+      const ffi: typeof import("koffi") = requireNative("koffi");
+      const renameAt = ffi.load(null).func("int renameat(int, const char *, int, const char *)");
+      if (renameAt(-2, from, directory, basename(to)) !== 0) throw new Error("Directory-relative rename failed");
     },
     rename: (from: string, to: string, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();

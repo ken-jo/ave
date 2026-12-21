@@ -271,7 +271,21 @@ worker.onExit(({ reason }) => {
 const status = await worker.request("index_status", { scope: "all" });
 ```
 
-For a worker or a stdio server entered in MCP settings, use an absolute `command` path or a program name on `PATH`.
+For a string `command`, use an absolute path or a program name on `PATH`.
+On Windows a confined worker can also set `command` to `{ dependency: "encoder", executable: "split" }`.
+Declare `encoder` in `runtimeDependencies` and map the key `split` to its relative executable
+path in the platform artifact. The host verifies the plugin's own seal and grants read access
+to that root. An unavailable seal or unknown key fails the call without a program lookup.
+On Linux and macOS the host rejects declared dependency commands before launch with
+`dependency-launch-unsupported`. It never retries by pathname.
+
+To collect a finished output, request `stateDirectory: true` and have the worker write a single
+regular file directly there. After the worker closes it, call
+`await api.publishWorkerOutput("segments/part.bin", "indexer", "part.bin")`.
+This publishes up to 64 MiB into the existing `data/segments/` directory by atomic replacement.
+The host copies from the verified file handle and leaves the source in worker state.
+The worker retains read-only access to data and writes only to its state directory.
+Use the protocol capability list to check availability.
 
 `spawnWorker` resolves only after the hello. A worker that writes anything else
 first, answers wrongly or never answers is stopped and the call rejects with

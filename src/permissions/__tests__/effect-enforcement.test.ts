@@ -183,6 +183,20 @@ describe("mandatory effect policy and standalone lifecycle", () => {
 describe("standalone frames run only the approved background scope", () => {
   const standalone = { headless: false, standalone: true, toolName: "storage.write" } as const;
 
+  it("judges worker output against the caller's data root and refuses a destination outside it", async () => {
+    const { gate, requests } = makeGate("deny-once");
+    const publishWorkerOutput = vi.fn(async (_relPath: string) => {});
+    const api = enforceMutatingEffects({ publishWorkerOutput }, {
+      ...deps(gate), standaloneScope: () => false,
+      resolveWorkerOutputPath: relative => join(tmpdir(), "caller-data", relative),
+    });
+    await runWithEffectGateContext(standalone, () => api.publishWorkerOutput("out"));
+    await expect(runWithEffectGateContext(standalone, () => api.publishWorkerOutput("../peer/out")))
+      .rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(publishWorkerOutput).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(0);
+  });
+
   it("runs an in-scope effect without asking or reviewing", async () => {
     const log: string[] = [];
     const { gate, requests } = makeGate("deny-once");

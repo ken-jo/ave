@@ -531,6 +531,7 @@ export const HOST_API_WIRE_ERROR_CODES = [
   "lease-audience-denied",
   "credential-conflict",
   "worker-transport-unsupported",
+  "dependency-launch-unsupported",
   "managed-python-unverified",
   "plugin-directory-read-refused",
   "worker-control-failed",
@@ -1047,6 +1048,13 @@ export const HOSTAPI_PATH_CONTRACTS = {
     lifetime: "none",
     errors: ["effect-boundary-denied", "lease-unavailable", "lease-audience-denied", "credential-conflict"],
   },
+  publishWorkerOutput: {
+    params: ["relPath", "workerId", "fileName"],
+    arguments: "plain-json",
+    result: "void",
+    lifetime: "none",
+    errors: ["plugin-storage", "effect-boundary-denied"],
+  },
   // The host KEEPS OWNING the worker process — the sandbox grant machinery, the
   // wrapped-worker registry, the Windows holder-PID ACL lifecycle and the
   // managed-child registry all live in main. The child receives
@@ -1060,8 +1068,8 @@ export const HOSTAPI_PATH_CONTRACTS = {
     arguments: "plain-json",
     result: "handle",
     lifetime: "child-disposable",
-    errors: ["effect-boundary-denied", "worker-transport-unsupported", "managed-python-unverified", "plugin-directory-read-refused",
-      "worker-control-failed", "worker-already-running"],
+    errors: ["effect-boundary-denied", "worker-transport-unsupported", "dependency-launch-unsupported",
+      "managed-python-unverified", "plugin-directory-read-refused", "worker-control-failed", "worker-already-running"],
   },
   openExternalUrl: {
     params: ["url"],
@@ -1298,6 +1306,7 @@ export const SERVICE_HOSTAPI_PATHS = [
   "authDeviceCode.fetch",
   "authDeviceCode.clear",
   "spawnWorker",
+  "publishWorkerOutput",
   "resolveMappedDriveRoot",
   "listAudioInputDevices",
   "startAudioCapture",

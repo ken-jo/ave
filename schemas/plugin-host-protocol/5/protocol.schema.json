@@ -26,6 +26,7 @@
           "ai.agent-connector.ave/host/openExternalUrl",
           "ai.agent-connector.ave/host/pickFolders",
           "ai.agent-connector.ave/host/probePrivateHost",
+          "ai.agent-connector.ave/host/publishWorkerOutput",
           "ai.agent-connector.ave/host/raiseAlert",
           "ai.agent-connector.ave/host/resolveApiKey",
           "ai.agent-connector.ave/host/resolveMappedDriveRoot",
@@ -102,6 +103,7 @@
                 "lease-audience-denied",
                 "credential-conflict",
                 "worker-transport-unsupported",
+                "dependency-launch-unsupported",
                 "managed-python-unverified",
                 "plugin-directory-read-refused",
                 "worker-control-failed",
@@ -166,6 +168,7 @@
         "lease-audience-denied",
         "credential-conflict",
         "worker-transport-unsupported",
+        "dependency-launch-unsupported",
         "managed-python-unverified",
         "plugin-directory-read-refused",
         "worker-control-failed",
@@ -237,6 +240,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -379,6 +383,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -501,6 +506,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -623,6 +629,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -737,6 +744,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -859,6 +867,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -982,6 +991,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1110,6 +1120,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1227,6 +1238,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1341,6 +1353,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1493,6 +1506,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1611,6 +1625,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1758,6 +1773,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1875,6 +1891,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -1989,6 +2006,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2106,6 +2124,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2223,6 +2242,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2333,6 +2353,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2458,6 +2479,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2691,6 +2713,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2805,6 +2828,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2927,6 +2951,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -2993,6 +3018,129 @@
           "type": "boolean"
         }
       },
+      "ai.agent-connector.ave/host/publishWorkerOutput": {
+        "description": "Publish a copy of one finished regular file (at most 64 MiB) from this plugin's workers/<workerId>/ into its data/ directory. fileName is one name. relPath uses forward slashes and its parent must already exist. Close the output before calling. Publication replaces the destination atomically. The source stays in the worker state directory.",
+        "errors": {
+          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises plugin-storage, effect-boundary-denied.",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "data": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "code": {
+                        "const": "rate-limited"
+                      }
+                    },
+                    "required": [
+                      "code"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "retryAfterMs": {
+                        "maximum": 5000,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "retryAfterMs"
+                    ]
+                  }
+                }
+              ],
+              "properties": {
+                "code": {
+                  "enum": [
+                    "plugin-inactive",
+                    "path-unknown",
+                    "path-not-dispatchable",
+                    "path-not-implemented",
+                    "argument-marshalling-rejected",
+                    "result-marshalling-rejected",
+                    "payload-too-large",
+                    "subscription-unknown",
+                    "rate-limited",
+                    "effect-boundary-denied",
+                    "manifest-integrity-violation",
+                    "detached-operation",
+                    "plugin-storage",
+                    "plugin-storage-encryption-unavailable",
+                    "lease-unavailable",
+                    "lease-audience-denied",
+                    "credential-conflict",
+                    "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
+                    "managed-python-unverified",
+                    "plugin-directory-read-refused",
+                    "worker-control-failed",
+                    "worker-already-running",
+                    "oauth-device-human-required",
+                    "oauth-device-encrypted-storage-unavailable",
+                    "oauth-device-denied",
+                    "oauth-device-expired",
+                    "oauth-device-canceled",
+                    "oauth-device-unsupported",
+                    "oauth-device-failed",
+                    "host-internal"
+                  ]
+                },
+                "detail": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "retryAfterMs": {
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "code",
+                "name"
+              ],
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "data"
+          ],
+          "type": "object"
+        },
+        "params": {
+          "properties": {
+            "fileName": {
+              "type": "string"
+            },
+            "relPath": {
+              "type": "string"
+            },
+            "workerId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "relPath",
+            "workerId",
+            "fileName"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "type": "null"
+        }
+      },
       "ai.agent-connector.ave/host/raiseAlert": {
         "description": "Raise one alert of a kind declared in this plugin's `alerts` block.",
         "errors": {
@@ -3049,6 +3197,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -3354,6 +3503,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -3472,6 +3622,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -3536,7 +3687,7 @@
       "ai.agent-connector.ave/host/spawnWorker": {
         "description": "Spawn a plugin worker, host-mediated and (when the OS-tool sandbox gate is ON) confined. The worker talks to the plugin only over its standard streams, as the spec's `control` declares (see {@link PluginWorkerControl}); the host never allocates a socket or a port for it.",
         "errors": {
-          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises effect-boundary-denied, worker-transport-unsupported, managed-python-unverified, plugin-directory-read-refused, worker-control-failed, worker-already-running.",
+          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises effect-boundary-denied, worker-transport-unsupported, dependency-launch-unsupported, managed-python-unverified, plugin-directory-read-refused, worker-control-failed, worker-already-running.",
           "properties": {
             "code": {
               "type": "integer"
@@ -3589,6 +3740,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -3814,7 +3966,26 @@
                   "type": "array"
                 },
                 "command": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "properties": {
+                        "dependency": {
+                          "type": "string"
+                        },
+                        "executable": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "dependency",
+                        "executable"
+                      ],
+                      "type": "object"
+                    }
+                  ]
                 },
                 "control": {
                   "$ref": "#/$defs/types/PluginWorkerControl"
@@ -3905,6 +4076,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4090,6 +4262,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4204,6 +4377,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4318,6 +4492,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4432,6 +4607,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4546,6 +4722,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4660,6 +4837,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4781,6 +4959,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -4908,6 +5087,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -5030,6 +5210,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -5161,6 +5342,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -5279,6 +5461,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
@@ -5400,6 +5583,7 @@
                     "lease-audience-denied",
                     "credential-conflict",
                     "worker-transport-unsupported",
+                    "dependency-launch-unsupported",
                     "managed-python-unverified",
                     "plugin-directory-read-refused",
                     "worker-control-failed",
