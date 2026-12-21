@@ -50,7 +50,7 @@ import { ToolExecutor } from "../../../tools/executor.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
-import { BrowserTabRegistry } from "../browser-tab-registry.js";
+import { BrowserDocumentChangedError, BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
 import {
   PAGE_HAS_FOCUS,
@@ -228,6 +228,77 @@ function snapshotFixture() {
 }
 
 describe("browser snapshot refs", () => {
+  it("reads the first twelve eligible comboboxes concurrently in each frame's own world", async () => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.frameTree.childFrames.push({ frame: { ...cdp.frameTree.frame, id: "child", loaderId: "loader-2" } });
+    cdp.nodes = page([
+      ax("missing", "combobox", "No id"),
+      ...Array.from({ length: 13 }, (_, i) => ax(String(i), "combobox", `Choice ${i}`, { backendDOMNodeId: i + 1 })),
+    ]);
+    const send = cdp.send.bind(cdp);
+    const active = new Map<string, number>();
+    const peaks = new Map<string, number>();
+    cdp.send = async (method, params) => {
+      const count = (active.get(method) ?? 0) + 1;
+      active.set(method, count);
+      peaks.set(method, Math.max(peaks.get(method) ?? 0, count));
+      const result = await send(method, params);
+      const pending = active.get(method);
+      if (!pending) throw new Error("Missing pending request");
+      active.set(method, pending - 1);
+      if (method === "Page.createIsolatedWorld") return { executionContextId: params?.frameId === "main" ? 23 : 24 };
+      if (method === "Runtime.callFunctionOn") {
+        const id = params?.objectId;
+        if (id === "select-1") return { result: { value: "not-native-select" } };
+        if (id === "select-2") return { result: { value: "ambiguous-select" } };
+        if (id === "select-3") return { result: { value: "wrong-input-target" } };
+        return { result: { value: { options: [{ value: id, label: "x".repeat(201), disabled: true }], selected: 0 } } };
+      }
+      return result;
+    };
+    const shot = await snapshot(target(cdp), {}, refs);
+    expect(shot.text.match(/options=/g)).toHaveLength(18);
+    expect(shot.text).toContain(`options=[{"value":"select-12","label":"${"x".repeat(200)}","disabled":true}]`);
+    expect(cdp.calls.filter(c => c.method === "Page.createIsolatedWorld").map(c => c.params)).toEqual(
+      ["main", "child"].map(frameId => ({ frameId, worldName: BROWSER_ACTION_WORLD })));
+    expect(cdp.calls.filter(c => c.method === "DOM.resolveNode").map(c => c.params)).toEqual(
+      [23, 24].flatMap(executionContextId => Array.from({ length: 12 }, (_, i) => ({ backendNodeId: i + 1, executionContextId }))));
+    for (const method of ["DOM.resolveNode", "Runtime.callFunctionOn", "Runtime.releaseObject"]) {
+      expect(peaks.get(method)).toBe(12);
+      expect(cdp.calls.filter(c => c.method === method)).toHaveLength(24);
+    }
+  });
+
+  it.each(["cancelled", "document-changed", "resolve", "read"])("drains resolved snapshot objects on %s", async failure => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.nodes = page([1, 2, 3].map(id => ax(String(id), "combobox", "Choice", { backendDOMNodeId: id })));
+    const controller = new AbortController();
+    const send = cdp.send.bind(cdp);
+    const released: unknown[] = [];
+    const error = new Error("Protocol failure");
+    cdp.send = async (method, params) => {
+      const result = await send(method, params);
+      if (method === "DOM.resolveNode" && params?.backendNodeId === 1) {
+        if (failure === "resolve") throw error;
+        if (failure === "cancelled") controller.abort();
+      }
+      if (method === "Runtime.callFunctionOn" && params?.objectId === "select-1") {
+        if (failure === "read") throw error;
+        if (failure === "document-changed") controller.abort(new BrowserDocumentChangedError());
+      }
+      if (method === "Runtime.releaseObject") {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        released.push(params?.objectId);
+      }
+      return result;
+    };
+    const shot = snapshot(target(cdp, { signal: controller.signal }), {}, refs);
+    if (failure === "resolve" || failure === "read") await expect(shot).rejects.toBe(error);
+    else await expect(shot).rejects.toMatchObject({ code: failure });
+    expect(released.sort()).toEqual(failure === "resolve" ? ["select-2", "select-3"] : ["select-1", "select-2", "select-3"]);
+    if (failure === "cancelled") expect(cdp.calls.some(c => c.method === "Runtime.callFunctionOn")).toBe(false);
+  });
+
   it("reads the human-edited value and replaces pre-hand-back refs on the same document", async () => {
     const { refs, cdp } = snapshotFixture();
     const field = (value: string) => page([ax("field", "textbox", "Name", { backendDOMNodeId: 17, value: { value } })]);
@@ -3596,7 +3667,8 @@ describe("Stage 1 performance and accuracy refinements", () => {
     await expect(select(target(cdp), "e2", "b", refs)).resolves.toBeUndefined();
     const selection = cdp.calls.slice(selectCallStart);
     expect(selection.filter(call => call.method.startsWith("Accessibility."))).toEqual([]);
-    expect(selection.filter(call => call.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(2);
+    expect(selection.filter(call => call.method === "Runtime.callFunctionOn" && call.params?.objectId === "select-11")
+      .map(call => call.params?.functionDeclaration)).toEqual([READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION, READ_NATIVE_OPTIONS]);
     expect(selection.some(call => call.method === "DOM.getDocument" || call.method === "DOM.describeNode")).toBe(false);
   });
 

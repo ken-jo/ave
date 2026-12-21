@@ -273,20 +273,33 @@ async function readSelectOptionsForNodes(
   nodes: readonly AXNode[],
   signal: AbortSignal,
   frameId: string,
-): Promise<Map<number, { value: string; label: string; disabled: boolean }[]>> {
-  const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
-  let remaining = 12;
+): Promise<Map<number, NativeOption[]>> {
+  const nativeSelectOptions = new Map<number, NativeOption[]>();
+  const ids: number[] = [];
   for (const node of nodes) {
     if (node.role?.value !== "combobox" || node.backendDOMNodeId === undefined) continue;
-    throwIfAborted(signal);
-    const selectId = node.backendDOMNodeId;
-    try {
-      const { options } = await readNativeOptions(cdp, selectId, signal, frameId);
-      nativeSelectOptions.set(selectId, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
-    } catch (err) {
+    ids.push(node.backendDOMNodeId);
+    if (ids.length === 12) break;
+  }
+  if (!ids.length) return nativeSelectOptions;
+  throwIfAborted(signal);
+  const executionContextId = await resolveActionContextId(cdp, frameId);
+  throwIfAborted(signal);
+  // Each node owns its resolve/read/release sequence. Drain all releases before
+  // reporting errors or projecting results in the original accessibility order.
+  const reads = await Promise.allSettled(ids.map(async id => {
+    const { options } = await readNativeOptionsInContext(cdp, id, signal, executionContextId);
+    return { id, options };
+  }));
+  throwIfAborted(signal);
+  for (const read of reads) {
+    if (read.status === "rejected") {
+      const err: unknown = read.reason;
       if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select", "wrong-input-target"].includes(err.code)) throw err;
+      continue;
     }
-    if (--remaining === 0) break;
+    const { id, options } = read.value;
+    nativeSelectOptions.set(id, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
   }
   return nativeSelectOptions;
 }
@@ -1672,6 +1685,11 @@ function selectTooLarge(): never {
 async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal: AbortSignal, frameId: string) {
   throwIfAborted(signal);
   const executionContextId = await resolveActionContextId(cdp, frameId);
+  return readNativeOptionsInContext(cdp, backendNodeId, signal, executionContextId);
+}
+
+async function readNativeOptionsInContext(cdp: CdpSession, backendNodeId: number, signal: AbortSignal, executionContextId: number) {
+  throwIfAborted(signal);
   const resolved = await cdp.send("DOM.resolveNode", { backendNodeId, executionContextId }) as { object?: { objectId?: string } };
   const objectId = resolved.object?.objectId;
   if (!objectId) throw new BrowserActionError("wrong-input-target", "the native select is no longer in the approved frame");
