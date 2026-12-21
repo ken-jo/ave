@@ -82,6 +82,9 @@ export function bucketEntries(
  * listed) that creator's parent, the same fallback as sub-agent nesting, else the conversation whose work panel holds it
  * (owner decision 2026-12-11: the panel belongs to the conversation). So a sub-agent's page in its parent's panel stays under
  * the sub-agent. Main picks the same parent (`sidebarSessionRows`), so both count the surface the same way. */
+/** The conversation a sub-agent row nests under, if it names one. */
+const subAgentOriginId = (session: SessionSummary): string | undefined => session.family === "subagent" ? session.originSessionId : undefined;
+
 function surfaceParentSessionId(surface: Pick<SidebarSurface, "creator" | "panelOwner">, listed: (sessionId: string) => boolean): string | undefined {
   const creator = surface.creator;
   if (creator && listed(creator.sessionId)) return creator.sessionId;
@@ -101,7 +104,7 @@ export function nestSessionEntries(
   const sessions = new Map(entries.flatMap((entry) => entry.kind === "session" ? [[entry.session.id, entry] as const] : []));
   const parentOf = new Map<string, string>();
   for (const [id, entry] of sessions) {
-    const origin = entry.session.family === "subagent" ? entry.session.originSessionId : undefined;
+    const origin = subAgentOriginId(entry.session);
     const parent = origin ? sessions.get(origin) : undefined;
     if (origin && parent && origin !== id && (entry.session.projectRoot === undefined && parent.session.projectRoot === undefined || projectRootEquals(entry.session.projectRoot, parent.session.projectRoot))) parentOf.set(id, origin);
   }
@@ -173,6 +176,24 @@ export const SESSION_BRANCH_MEMORY = 50;
 export function rememberSessionBranch(current: SessionBranches, id: string, open: boolean): SessionBranches {
   const ids = [...Object.keys(current).filter((each) => each !== id), id].slice(-SESSION_BRANCH_MEMORY);
   return Object.fromEntries(ids.map((each) => [each, each === id ? open : current[each] === true]));
+}
+
+/** The conversation the tree treats as selected: an open sub-agent, else the current conversation while it is on screen. */
+export function selectedTreeSessionId(activeSubAgentSessionId: string | undefined, conversationSurfaceVisible: boolean, currentSessionId: string | undefined): string | undefined {
+  return activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
+}
+
+/** Whether a listed conversation has rows below it, by the parent rules `nestSessionEntries` nests with and the expander's
+ * `hasChildren`: a sub-agent it started, or a page or terminal it created, its sub-agent created, or its panel holds. */
+export function sessionHasRowsBelow(
+  id: string,
+  sessions: readonly SessionSummary[],
+  surfaces: readonly Pick<SidebarSurface, "creator" | "panelOwner">[],
+): boolean {
+  const listed = new Set(sessions.map((session) => session.id));
+  if (!listed.has(id)) return false;
+  return sessions.some((session) => session.id === id ? session.hasChildren === true : subAgentOriginId(session) === id)
+    || surfaces.some((surface) => surfaceParentSessionId(surface, (each) => listed.has(each)) === id);
 }
 
 /** The parents main reads children for: the selection first, then open branches, newest first, within main's bound. */

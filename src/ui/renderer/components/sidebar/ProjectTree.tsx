@@ -36,6 +36,7 @@ import {
   expandedParentIds,
   nestSessionEntries,
   rememberSessionBranch,
+  selectedTreeSessionId,
   sessionBranchExpanded,
   GROUP_PAGE_SIZE,
   sessionEntryKey,
@@ -664,7 +665,7 @@ export function ProjectTree({
     setShownByScope((current) => ({ ...current, [scope]: (current[scope] ?? firstPage(scope)) + page }));
   const shownRecent = shownByScope.project ?? TREE_RECENT_LIMIT;
 
-  const selectedId = activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
+  const selectedId = selectedTreeSessionId(activeSubAgentSessionId, conversationSurfaceVisible, currentSessionId);
   // Main projects at least a full page for a project's list even while the tree shows fewer rows: the rest of the window reads
   // the same list (a pane's title, the project chats view, search).
   const rootLimits = Object.fromEntries(Object.entries(shownByScope).map(([scope, count]) => [

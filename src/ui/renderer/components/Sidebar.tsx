@@ -42,7 +42,7 @@ import { ProjectMark, ProjectMenu, type ProjectMenuModel } from "./sidebar/Proje
 import { ProjectPicker } from "./sidebar/ProjectPicker.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { ProjectTree, type ConversationRowActions, type ProjectRowActions, type SidebarAddFlow } from "./sidebar/ProjectTree.js";
-import { rememberSessionBranch, type SessionBranches } from "./sidebar/project-tree-model.js";
+import { rememberSessionBranch, selectedTreeSessionId, sessionHasRowsBelow, type SessionBranches } from "./sidebar/project-tree-model.js";
 import type { InlineViewKey } from "../../../shared/view-key.js";
 import type { PluginCardSummary, PluginUiExtension } from "../types.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
@@ -800,9 +800,9 @@ export function Sidebar({
   const [, setSessionBranches] = sessionBranches;
   // A selected conversation's branch stays open once a view takes the selection, until the person closes it. It is recorded here,
   // not in the tree, so a selection made on the rail counts too; only a conversation with rows below it is recorded.
-  const selectedSessionId = activeSubAgentSessionId ?? (activeView === "home" ? currentSessionId : undefined);
-  const selectedHasChildren = selectedSessionId !== undefined && sessions.some((session) => session.originSessionId === selectedSessionId
-    || session.id === selectedSessionId && session.hasChildren === true);
+  const conversationSurfaceVisible = activeView === "home";
+  const selectedSessionId = selectedTreeSessionId(activeSubAgentSessionId, conversationSurfaceVisible, currentSessionId);
+  const selectedHasChildren = selectedSessionId !== undefined && sessionHasRowsBelow(selectedSessionId, sessions, surfaces);
   useEffect(() => {
     if (selectedSessionId === undefined || !selectedHasChildren) return;
     setSessionBranches((current) => selectedSessionId in current ? current : rememberSessionBranch(current, selectedSessionId, true));
@@ -1343,7 +1343,7 @@ export function Sidebar({
                   surfaces={surfaces}
                   bindingsLoaded={bindingsLoaded}
                   currentSessionId={currentSessionId}
-                  conversationSurfaceVisible={activeView === "home"}
+                  conversationSurfaceVisible={conversationSurfaceVisible}
                   onLoadSession={onLoadSession}
                   onOpenWorkBoardItem={onOpenWorkBoardItem}
                   onOpenSideChat={onOpenSideChat}

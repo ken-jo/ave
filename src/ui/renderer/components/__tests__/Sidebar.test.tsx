@@ -3193,6 +3193,17 @@ describe("Sidebar surfaces under the conversation that created them", () => {
     } finally { act(() => control.unregister()); view.restore(); }
   });
 
+  it("keeps the branch of a conversation whose only rows below are its pages open after a view opens", async () => {
+    const control = withControl([owned("browser:a1", { sessionId: "conv-a" })]);
+    const view = renderSidebar({ ...inProject, sessions: [a, b], currentSessionId: "conv-a", mainSurfaces: [page("browser:a1")] }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2"));
+      view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+      expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "true");
+      expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2");
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
   it("counts only the root rows toward the recent five", async () => {
     const control = withControl(Array.from({ length: 6 }, (_, index) => owned(`browser:many${index}`, { sessionId: "conv-a" })));
     const others = [1, 2, 3, 4].map((index) => sessionRow({ id: `conv-${index}`, title: `S${index}`, modifiedAt: ago(index) }));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../../hooks/use-sidebar-items.js";
-import { bucketEntries, expandedParentIds, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
+import { bucketEntries, expandedParentIds, nestSessionEntries, rememberSessionBranch, SESSION_BRANCH_MEMORY, sessionBranchExpanded, sessionHasRowsBelow, TREE_RECENT_LIMIT, treeEntries, type SessionBranches, type TreeEntry } from "../project-tree-model.js";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 const DAY = 86_400_000;
@@ -149,5 +149,12 @@ describe("session branch memory", () => {
     expect(sent.slice(0, 3)).toEqual(["selected", "parent-100", "parent-149"]);
     expect(sent).not.toContain("parent-147");
     expect(sent.length).toBeLessThanOrEqual(SESSION_BRANCH_MEMORY + 1);
+  });
+
+  it("finds rows below a conversation by the tree's parent rules: sub-agents, and pages it created or its panel holds", () => {
+    const sub: SessionSummary = { ...session("sub", 0), family: "subagent", sessionKind: "subagent", originSessionId: "starter" };
+    const rows = [session("lone", 1), session("starter", 2), sub, session("creator", 3), session("owner", 4)];
+    const surfaces = [{ creator: { sessionId: "creator" } }, { creator: { sessionId: "unlisted", directParentSessionId: "unlisted-too" }, panelOwner: "owner" }];
+    expect(["lone", "starter", "creator", "owner", "sub", "unlisted"].filter((id) => sessionHasRowsBelow(id, rows, surfaces))).toEqual(["starter", "creator", "owner"]);
   });
 });
