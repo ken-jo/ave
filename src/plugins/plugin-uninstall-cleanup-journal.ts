@@ -24,7 +24,8 @@ export type PluginUninstallCleanupPhase =
   | "config"
   | "secrets"
   | "auth-tracker"
-  | "cache";
+  | "cache"
+  | "dependencies";
 
 interface JournalFile {
   version: 3 | 4;
@@ -51,6 +52,7 @@ const CLEANUP_PHASES = new Set<PluginUninstallCleanupPhase>([
   "secrets",
   "auth-tracker",
   "cache",
+  "dependencies",
 ]);
 const MAX_RECORDS = 1_000;
 const MAX_VALUES_PER_RECORD = 1_000;

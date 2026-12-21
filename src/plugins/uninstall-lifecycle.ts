@@ -206,6 +206,12 @@ async function cleanupRecordedPluginState(
     journal.completePhase(record.pluginId, "cache");
   }
 
+  // Runtime dependency roots are host install state; the plugin's data/ lives elsewhere and stays.
+  await attemptPhase("dependencies", async () => {
+    const { removePluginDependencies } = await import("./dependencies/host.js");
+    await removePluginDependencies(record.pluginId);
+  });
+
   if (failures.length > 0) {
     deps.log?.warn(
       `plugin uninstall residual cleanup pending for ${record.pluginId}: ${failures
