@@ -43,7 +43,7 @@ const { PermissionManager } = await import("../../src/permissions/permission-man
 const { SessionRepository } = await import("../../src/memory/session-repository.js");
 const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-builder.js");
 const { freshAllVendorBlocks } = await import("../../src/shared/llm-vendor-defaults.js");
-const { mintUserKeyboardIntent } = await import("../../src/shared/chat-origin.js");
+const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
 const { FallbackProvider } = await import("../../src/engine/llm/vercel/fallback-chain.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
@@ -369,9 +369,12 @@ async function runSession(extendedTtl: boolean): Promise<{ requests: Recorded[];
       provider.script.push([{ type: "tool_call", id: `toolu_probe_${turn}_${round}`, name: "probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }]);
     }
     provider.script.push([{ type: "text_delta", text: `Turn ${turn}: the probe shows ${turn * 3 + 1} handles in use.` }, { type: "message_complete", stopReason: "end_turn" }]);
-    const intent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true });
+    const text = `Check the workspace probe and the dashboard, pass ${turn}.`;
+    const sessionId = loop.getSessionId();
+    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text);
+    const intent = receiveUserKeyboardIntent(record, sessionId, text);
     const start = performance.now();
-    await loop.runTurn(`Check the workspace probe and the dashboard, pass ${turn}.`, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
+    await loop.runTurn(text, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
     turnMs.push(performance.now() - start);
   }
   rmSync(dir, { recursive: true, force: true });

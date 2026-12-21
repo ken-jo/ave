@@ -1,4 +1,12 @@
-import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
+import {
+  BROWSER_CODE_COMPUTE_IN_SCRIPT,
+  BROWSER_CODE_EVAL_BODY,
+  BROWSER_CODE_MULTI_PAGE_EXAMPLE,
+  BROWSER_CODE_PAGE_LOAD_GUARANTEE,
+  browserWorkflowGuidance,
+  searchBrowserCodeCatalog,
+} from "../browser-code-catalog.js";
+import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -33,6 +41,7 @@ vi.mock("../../main/main-paths.js", async (importOriginal) => {
   };
 });
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, answeredApprovalProvenance, answeredRecordForAction, type ApprovalDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -3156,6 +3165,130 @@ describe("browser tools", () => {
     }
   });
 
+  it("teaches one script to read several pages and total them there, with an eval body parsed once, and its example runs as written", async () => {
+    // Measured on a 5-page total: the model put JSON.stringify inside the eval expression and parsed the body once, got a
+    // string back, and its one-script page loop stopped after page 1; it then added the numbers in its reply and asked for bash.
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const execute = harness().modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        expect(execute, locale).toContain(BROWSER_CODE_EVAL_BODY);
+        expect(execute, locale).not.toContain("eval and fetch bodies are text to parse");
+        expect(execute, locale).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
+        expect(execute, locale).toContain(BROWSER_CODE_MULTI_PAGE_EXAMPLE);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+    expect(BROWSER_CODE_EVAL_BODY).toContain("no JSON.stringify there");
+    expect(BROWSER_CODE_COMPUTE_IN_SCRIPT).toContain("not in your reply or with another tool");
+    expect(browserWorkflowGuidance()).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
+  });
+
+  it.each([false, true])("runs the documented page expression through dispatch with truncated=%s", async (truncated) => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://example.com/");
+    h.manager.browserSites.allow(HOST_SESSION, "https://example.com/", "this-site");
+    const pages: string[] = [];
+    h.page.actions.evalPage = async (target, expression) => {
+      expect(target.tab.guest).toBe(tab.guest);
+      const url = tab.guest.getURL();
+      pages.push(url);
+      const first = url === "https://example.com/list?page=1";
+      const document = {
+        querySelectorAll: (selector: string) => selector === "td.amount"
+          ? (first ? ["1,200", "30"] : ["5"]).map(innerText => ({ innerText })) : [],
+        querySelector: (selector: string) => selector === "a[rel=next]" && first ? { href: "https://example.com/list?page=2" } : null,
+      };
+      // Even a truncated value can be valid JSON. It must never contribute to a total.
+      return { url, title: "List", value: runInNewContext(expression, { document }), truncated };
+    };
+    const result = await h.run(BROWSER_TOOL.execute, {
+      code: `const tabId = ${JSON.stringify(tab.handle)};\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`,
+    });
+    expect(result.isError, result.output).toBe(truncated);
+    expect(result.output).toContain(truncated ? "Eval result truncated" : '"value":1235');
+    if (!truncated) expect(browserHeader(result.output).calls).toBe(4);
+    expect(pages).toEqual(truncated ? ["https://example.com/list?page=1"] : ["https://example.com/list?page=1", "https://example.com/list?page=2"]);
+  });
+
+  it.each([
+    ["navigate", false, "navigation failed"],
+    ["navigate", true, "Navigation result truncated"],
+    ["eval", false, "evaluation failed"],
+    ["eval", true, "Eval result truncated"],
+  ] as const)("stops the page example on %s with truncated=%s before reading the body", async (action, truncated, reason) => {
+    const calls: string[] = [];
+    const run = runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`, async method => {
+      calls.push(method);
+      const ok = method !== action || truncated;
+      const header = { truncated: method === action && truncated };
+      return { ok: true, result: { ok, isError: !ok, header, body: ok ? "{" : reason, raw: "", hasImage: false } };
+    });
+    await expect(run).rejects.toMatchObject({ message: `Error: ${reason}` });
+    expect(calls).toEqual(action === "navigate" ? ["navigate"] : ["navigate", "eval"]);
+  });
+
+  it.each([
+    [false, false, "title unavailable"],
+    [true, true, "Eval result truncated"],
+    [true, false, ""],
+  ] as const)("runs the catalog eval example with ok=%s and truncated=%s", async (ok, truncated, reason) => {
+    const detail = searchBrowserCodeCatalog({ method: "eval" }).text;
+    const example = detail.match(/- Example: `([^`]+)`/u)?.[1];
+    expect(example).toBeDefined();
+    const run = runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${example}`, async () => ({
+      ok: true,
+      result: { ok, isError: !ok, header: { truncated }, body: ok ? '"Page"' : reason, raw: "", hasImage: false },
+    }));
+    if (reason) await expect(run).rejects.toMatchObject({ message: `Error: ${reason}` });
+    else expect((await run).logs).toEqual(["Page"]);
+  });
+
+  it.each(["< browser-content>", "<browser-content>", "</BrOwSeR-CoNtEnT>", "< / browser-content >"])(
+    "round-trips %s through eval dispatch and the script result inside a single fence",
+    async (text) => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/dashboard");
+      h.manager.browserSites.allow(HOST_SESSION, tab.guest.getURL(), "this-site");
+      const value = { [text]: [text, "\\u003c", "a < b && c > d"] };
+      h.page.actions.evalPage = async () => ({ url: tab.guest.getURL(), title: "Page", value, truncated: false });
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          const r = await browser.eval({ tabId: ${JSON.stringify(tab.handle)}, expression: "document.title" });
+          if (!r.ok || r.header?.truncated) throw new Error("Incomplete eval");
+          return { page: JSON.parse(r.body), raw: r.raw };
+        `,
+      });
+      expect(result.isError, result.output).toBe(false);
+      expectBrowserFence(result.output);
+      expect(browserHeader(result.output).truncated).toBeFalsy();
+      const payload = JSON.parse(result.output.split("\n").slice(3, -1).join("\n"));
+      expect(payload.value.page).toEqual(value);
+      expectBrowserFence(payload.value.raw);
+    },
+  );
+
+  it("hands a script an eval body that one JSON.parse turns into the page value, and a failed call's reason in body", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/dashboard");
+    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/dashboard", "this-site");
+    const res = await h.run(BROWSER_TOOL.execute, {
+      code: `
+        const ev = await browser.eval({ tabId: ${JSON.stringify(tab.handle)}, expression: "({ n: 1 })" });
+        const failed = await browser.scroll({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1", direction: "down", pixels: 99999 });
+        return { evaluated: JSON.parse(ev.body).evaluated, failedOk: failed.ok, reason: failed.body };
+      `,
+    });
+    expect(res.isError).toBe(false);
+    expect(res.output).toContain('"evaluated":"({ n: 1 })"');
+    // The description promises the reason in body; a script that reports r.body on failure must not get "".
+    expect(res.output).toContain('"failedOk":false,"reason":"scroll needs a direction and 1 to 2000 pixels"');
+  });
+
   it("requires the exact option value from the snapshot in both select descriptions", async () => {
     const prev = getLocale();
     try {
@@ -4050,5 +4183,42 @@ describe("browser tools", () => {
       expect(mutFetch.hostRefused).toBe(true);
       expect(h.cards).toHaveLength(0);
     });
+  });
+});
+
+describe("browser model tools wait for a browser surface", () => {
+  function modelTools(state: { tabs: number; pane?: "browser" | "terminal" }) {
+    const tabs = {
+      listTabs: (windowId: number) => (windowId === 1 ? Array.from({ length: state.tabs }, (_, i) => ({ tabId: `b-${i}` })) : []),
+      conversationSurface: (windowId: number, sessionId: string) =>
+        windowId === 1 && sessionId === "host" && state.pane ? { kind: state.pane, tabId: "pane-1" } : undefined,
+    };
+    return createBrowserToolSurface<FakeGuest>({
+      windowIdForHostedSession: (sessionId) => (sessionId === "host" ? 1 : null),
+      liveOriginSessionId: (sessionId) => (sessionId === "child" ? "host" : undefined),
+      tabs: tabs as unknown as Parameters<typeof createBrowserToolSurface<FakeGuest>>[0]["tabs"],
+      pickUploadFiles: async () => null,
+      opensAgentTabs: () => true,
+      loadActions: async () => { throw new Error("not loaded"); },
+    }).modelTools;
+  }
+
+  it("defers browser_search and browser_execute until the window shows a browser tab or pane", () => {
+    const state: { tabs: number; pane?: "browser" | "terminal" } = { tabs: 0 };
+    const tools = modelTools(state);
+    expect(tools.map((tool) => tool.name).sort()).toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.search].sort());
+    const deferred = (sessionId: string) => tools.map((tool) => tool.deferredInSession?.(sessionId));
+    expect(deferred("host")).toEqual([true, true]);
+    // No window at all: nothing to act on yet.
+    expect(deferred("headless")).toEqual([true, true]);
+    state.pane = "terminal";
+    expect(deferred("host")).toEqual([true, true]);
+    state.pane = "browser";
+    expect(deferred("host")).toEqual([false, false]);
+    state.pane = undefined;
+    state.tabs = 1;
+    expect(deferred("host")).toEqual([false, false]);
+    // A sub-agent sees its origin's window.
+    expect(deferred("child")).toEqual([false, false]);
   });
 });
