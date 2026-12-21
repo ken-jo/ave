@@ -50,7 +50,8 @@ async function measure(home: string) {
     const original = cp[name];
     cp[name] = (file: string, ...args: unknown[]) => {
       const result = original(file, ...args);
-      if (result.pid && /[\\/]ave-(?:job|path-kind|owner-claim)\.exe$/iu.test(file)) starts++;
+      // A successful execFileSync returns the output directly, without a process ID.
+      if ((name === "execFileSync" || result.pid) && /[\\/]ave-(?:job|path-kind|owner-claim)\.exe$/iu.test(file)) starts++;
       return result;
     };
   }
