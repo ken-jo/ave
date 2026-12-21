@@ -119,6 +119,53 @@ describe("session tool output artifacts", () => {
     expect(store.read(SESSION_ID, "limit", info)?.length).toBe(MAX_TOOL_RESULT_ARTIFACT_BYTES);
   });
 
+  it("writes ready chunks in order in batches up to 64 KiB without waiting for more", async () => {
+    const lengths: number[] = [];
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      lengths.push(length);
+      return writeSync(fd, bytes, offset, length, position);
+    };
+    const capture = store.start(SESSION_ID, "burst");
+    capture.append(Buffer.from("first"));
+    await Promise.resolve();
+    const firstWrite = lengths.slice();
+    const text = `first${"a".repeat(65_535)}😀\r\n`;
+    const bytes = Buffer.from(text);
+    for (let offset = 5; offset < bytes.length; offset += 1024) {
+      capture.append(bytes.subarray(offset, offset + 1024));
+    }
+    const info = await capture.finish();
+    expect(firstWrite).toEqual([5]);
+    expect(lengths).toEqual([5, 65_536, 5]);
+    expect(info).toMatchObject({
+      status: "complete", capturedBytes: bytes.length, observedBytes: bytes.length,
+      capturedChars: text.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    expect(readFileSync(onlyFile(".bin")).equals(bytes)).toBe(true);
+    expect(store.read(SESSION_ID, "burst", info)).toBe(text);
+  });
+
+  it.each([3, 65_536])("checks the staging path again after writing %i bytes of a burst", async (limit) => {
+    const lengths: number[] = [];
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      lengths.push(length);
+      const written = writeSync(fd, bytes, offset, Math.min(limit, length), position);
+      if (lengths.length === 1) {
+        const path = onlyFile(".part");
+        renameSync(path, `${path}.moved`);
+        writeFileSync(path, "replacement", { mode: 0o600 });
+      }
+      return written;
+    };
+    const capture = store.start(SESSION_ID, "changed");
+    capture.append(Buffer.alloc(32_768, 97));
+    capture.append(Buffer.alloc(32_768, 98));
+    capture.append(Buffer.from("tail"));
+    expect(await capture.finish()).toMatchObject({ status: "unavailable", reason: "write-failed" });
+    expect(lengths).toEqual([65_536]);
+    expect(readFileSync(onlyFile(".part"), "utf8")).toBe("replacement");
+  });
+
   it("backpressures accepted bytes and drains after a delayed write", async () => {
     let releaseWrite!: () => void;
     const gate = new Promise<void>((resolveGate) => { releaseWrite = resolveGate; });

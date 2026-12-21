@@ -23,6 +23,7 @@ interface OwnedPath { path: string; stat: BigIntStats; realPath?: string }
 interface ArtifactPaths { temporary: string; data: string; metadataTemporary: string; metadata: string }
 
 const MAX_METADATA_BYTES = 4_096;
+const MAX_WRITE_BATCH_BYTES = 64 * 1024;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCKING = constants.O_NONBLOCK ?? 0;
 const PUBLISHED_TEMPORARY_PATTERN = /^\.([a-f0-9]{64}-([a-f0-9-]{36}))\.(part|json\.tmp)$/;
@@ -239,12 +240,23 @@ class ArtifactCapture implements ToolOutputCapture {
     return this.settlement;
   }
 
+  private takeWriteBatch(): Buffer {
+    // Combine only whole chunks already waiting. A lone or larger chunk stays intact.
+    let size = this.queue[0].length;
+    let count = 1;
+    while (count < this.queue.length && size + this.queue[count].length <= MAX_WRITE_BATCH_BYTES) {
+      size += this.queue[count].length;
+      count++;
+    }
+    return count === 1 ? this.queue.shift()! : Buffer.concat(this.queue.splice(0, count), size);
+  }
+
   private async flushQueue(): Promise<void> {
     // Yield before consuming so append can publish the single pump promise.
     await Promise.resolve();
     try {
       while (this.queue.length > 0) {
-        const chunk = this.queue.shift()!;
+        const chunk = this.takeWriteBatch();
         let offset = 0;
         while (offset < chunk.length) {
           verifyDirectories(this.directories);
