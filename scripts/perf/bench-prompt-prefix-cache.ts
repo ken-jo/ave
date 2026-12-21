@@ -53,7 +53,7 @@ type Ttl = "5m" | "1h";
 const TURNS = 10;
 // Tool rounds per turn: 3 by default. --tool-rounds=N models longer agentic turns: the more blocks a turn adds, the
 // further the next turn's breakpoints sit from an entry written early in the turn, beyond the provider's 20-block
-// lookback (the comparison layout 1h-round0 loses its hit that way; the shipped 1h-older layout does not).
+// lookback (the comparison layout 1h-first-request loses its hit that way; the shipped 1h-older layout does not).
 const TOOL_ROUNDS = Number(process.argv.find((arg) => arg.startsWith("--tool-rounds="))?.split("=")[1] ?? 3);
 if (!Number.isInteger(TOOL_ROUNDS) || TOOL_ROUNDS < 0) throw new Error("bench: --tool-rounds must be a non-negative integer");
 // Filler builtins bring the tools array near the measured floor of a real session (about 14K tokens).
@@ -230,16 +230,16 @@ async function wireBlocks(request: Recorded): Promise<WireBlock[]> {
   return blocks;
 }
 
-// all-5m: every breakpoint 5m. 1h-static: tools and system 1h, messages 5m. 1h-round0: as 1h-static, and every
+// all-5m: every breakpoint 5m. 1h-static: tools and system 1h, messages 5m. 1h-first-request: as 1h-static, and every
 // breakpoint 1h on a turn's first request. 1h-older: every breakpoint but the newest 1h on every request.
 // all-1h: every breakpoint 1h on every request.
-type Layout = "as-sent" | "all-5m" | "1h-static" | "1h-round0" | "1h-older" | "all-1h";
+type Layout = "as-sent" | "all-5m" | "1h-static" | "1h-first-request" | "1h-older" | "all-1h";
 function retag(blocks: WireBlock[], layout: Layout, round: number): WireBlock[] {
   if (layout === "as-sent") return blocks;
   const newest = blocks.findLastIndex((block) => block.ttl !== undefined);
   return blocks.map((block, at) => {
     if (block.ttl === undefined) return block;
-    const long = layout === "all-1h" || (layout === "1h-round0" && round === 0) || (layout === "1h-older" && at !== newest)
+    const long = layout === "all-1h" || (layout === "1h-first-request" && round === 0) || (layout === "1h-older" && at !== newest)
       || (layout !== "all-5m" && block.region !== "messages");
     const ttl: Ttl = long ? "1h" : "5m";
     return { ...block, ttl };
@@ -395,7 +395,7 @@ async function measureArm(extendedTtl: boolean) {
     if (sha(JSON.stringify(request.tools ?? [])) !== sha(JSON.stringify(previous.tools ?? []))) toolChanges += 1;
   });
   const ttls = [...new Set(blocks.flatMap(({ blocks: wire }) => wire.flatMap((block) => (block.ttl ? [block.ttl] : []))))].sort();
-  const layouts: Layout[] = ["as-sent", "all-5m", "1h-static", "1h-round0", "1h-older", "all-1h"];
+  const layouts: Layout[] = ["as-sent", "all-5m", "1h-static", "1h-first-request", "1h-older", "all-1h"];
   const scenarios = SCENARIOS.map((scenario) => {
     const seeds = scenario.name === "mixed" ? Array.from({ length: MIXED_SEEDS }, (_, i) => SEED + i) : [SEED];
     const perLayout = Object.fromEntries(layouts.map((layout) => {
