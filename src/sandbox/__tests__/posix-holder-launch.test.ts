@@ -34,8 +34,27 @@ it.each(["/usr/bin/env runtime", "/bin/sh", "runtime"])("refuses the external in
     };
     const lookup = vi.fn(() => dir);
     expect(() => resolvePosixHolderLaunch(script, { get PATH() { return lookup(); } }, assertSealed))
-      .toThrow(line === "runtime" ? expect.objectContaining({ code: "executable-not-admissible" }) : "Unsealed interpreter");
+      .toThrow(expect.objectContaining({ code: "executable-not-admissible" }));
     expect(lookup).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses a sealed interpreter under another name before it can select a runtime from PATH", () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-")));
+  try {
+    const interpreter = program(dir, "dispatch", "\x7fELF");
+    const script = program(dir, "worker", `#!${interpreter} runtime\n`);
+    const assertSealed = vi.fn((file: string) => {
+      if (file !== script && file !== interpreter) throw new Error("Unsealed file");
+    });
+    const lookup = vi.fn(() => dir);
+    expect(() => resolvePosixHolderLaunch(script, { get PATH() { return lookup(); } }, assertSealed))
+      .toThrow(expect.objectContaining({ code: "executable-not-admissible" }));
+    expect(assertSealed).not.toHaveBeenCalledWith(interpreter);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(resolvePosixHolderLaunch(interpreter, {}, assertSealed).command).toBe(interpreter);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -74,17 +93,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("P
       }
     },
   );
-
-  it("runs a sealed script through its own sealed native interpreter", () => {
-    const interpreter = join(bin, "fake-node");
-    const script = program(bin, "sealed", `#!${interpreter} -e\n`);
-    const assertSealed = (file: string) => {
-      if (file !== script && file !== interpreter) throw new Error("Unsealed interpreter");
-    };
-    expect(resolvePosixHolderLaunch(script, {}, assertSealed)).toEqual({
-      command: interpreter, prefix: ["-e", script], files: [script, interpreter],
-    });
-  });
 
   it("runs a binary as itself, with no prefix", () => {
     const launch = resolvePosixHolderLaunch(join(bin, "fake-node"), { PATH: bin });

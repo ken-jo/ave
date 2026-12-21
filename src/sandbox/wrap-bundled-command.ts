@@ -357,14 +357,15 @@ export function resolvePosixHolderLaunch(command: string, env: NodeJS.ProcessEnv
   const refuse = (): never => {
     throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.interpreterNotAdmissible", { path: file, line: `#!${line}` }));
   };
+  // A seal names the native image itself. Even a declared interpreter can delegate to PATH.
+  if (assertSealed) return refuse();
   const [interpreter, ...interpreterArgs] = line.trim().split(/[ \t]+/u);
   if (interpreter === undefined || !posixPath.isAbsolute(interpreter)) return refuse();
   let program: string;
   let programArgs: readonly string[];
   // Decide on the program the line names, not its spelling: `//usr/bin/env` and `/usr/bin/../bin/env` are env too.
   const resolvedInterpreter = resolveProgram(interpreter);
-  if (assertSealed && posixPath.basename(resolvedInterpreter) === "env") return refuse();
-  if (!assertSealed && resolvedInterpreter === systemEnv()) {
+  if (resolvedInterpreter === systemEnv()) {
     const [name, ...rest] = interpreterArgs;
     if (name === undefined || rest.length > 0 || name.startsWith("-") || name.includes("=") || name.includes("/")) return refuse();
     program = resolvePosixHolderExecutable(name, env);
