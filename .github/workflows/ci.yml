@@ -56,6 +56,8 @@ jobs:
       windows_script_tests: ${{ steps.jobs.outputs.windows_script_tests || 'false' }}
       windows_dev_boot: ${{ steps.jobs.outputs.windows_dev_boot || 'false' }}
       background_ui: ${{ steps.jobs.outputs.background_ui || 'false' }}
+      # Path-filtered on pull requests (scripts/plan-ci-jobs.mjs), always nightly and on dispatch, never on pushes.
+      windows_native_capture_ui: ${{ steps.jobs.outputs.windows_native_capture_ui || 'false' }}
       linux_confinement_x64: ${{ steps.jobs.outputs.linux_confinement_x64 || 'false' }}
       packaged_smoke_linux: >-
         ${{ (github.event_name == 'pull_request' && steps.docs-impact.outputs.docs_only != 'true' &&
@@ -71,6 +73,7 @@ jobs:
       vitest_tier_job: ${{ steps.tiers.outputs.vitest_tier_job || 'false' }}
       # A selected Windows tier runs even when the platform matrix is skipped.
       windows_tiers: ${{ steps.tiers.outputs.windows_tiers }}
+      helper_daemon_shard: ${{ steps.windows-plan.outputs.helper_daemon_shard }}
       windows_tier_tests: ${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}
     env: &ci-build-env
       # Parallel runners may share a home; each workspace owns its Bun cache.
@@ -189,13 +192,17 @@ jobs:
           done
           echo "::warning::No usable main run timings. Using committed Windows timings."
       - name: Plan Windows regressions
+        id: windows-plan
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         env:
           AVE_WINDOWS_TIMES_FILE: ${{ runner.temp }}/windows-test-times.json
           AVE_WINDOWS_TEST_TIERS: ${{ steps.tiers.outputs.windows_tiers }}
           AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
-        run: bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
+        run: |
+          bun run scripts/plan-windows-tests.ts "$RUNNER_TEMP/windows-ci/windows-plan.json"
+          shard=$(jq -r '.shards[] | select(.files | index("src/main/__tests__/helper-daemon.test.ts")) | .id' "$RUNNER_TEMP/windows-ci/windows-plan.json")
+          echo "helper_daemon_shard=$shard" >> "$GITHUB_OUTPUT"
       - name: Upload the Windows regression plan
         if: steps.docs-impact.outputs.docs_only != 'true' && (steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -724,6 +731,7 @@ jobs:
           VITEST_TIER_JOB: ${{ needs.build.outputs.vitest_tier_job }}
           VITEST_TIERS_RESULT: ${{ needs.vitest-tiers.result }}
           WINDOWS_TIER_TESTS: ${{ needs.build.outputs.windows_tier_tests }}
+          WINDOWS_NATIVE_CAPTURE_UI: ${{ needs.build.outputs.windows_native_capture_ui }}
           WINDOWS_TIER_RESULT: ${{ needs.windows-tier-tests.result }}
           DOCS_ONLY: ${{ needs.build.outputs.docs_only }}
           PLATFORM_CHECKS: ${{ needs.build.outputs.platform_checks }}
@@ -833,6 +841,7 @@ jobs:
           if [ "$PLATFORM_CHECKS" = "true" ]; then expected=success; fi
           preparation=$expected
           if [ "$WINDOWS_TIER_TESTS" = "true" ]; then preparation=success; fi
+          if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi
           if [ "$WINDOWS_PREPARATION_RESULT" != "$preparation" ]; then
             echo "::error::Windows native preparation ended $WINDOWS_PREPARATION_RESULT, expected $preparation"
             exit 1
@@ -908,7 +917,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-windows-prepare-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: build
-    if: needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'
+    if: needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true' || needs.build.outputs.windows_native_capture_ui == 'true'
     # GitHub-hosted runner, as every job is; see workflow-runner-policy.ts.
     # The runner needs Git for Windows (bash), the pinned Rust toolchain and
     # the MSVC static CRT and Windows SDK libraries that the native helper
@@ -1349,6 +1358,11 @@ jobs:
         run: node .github/scripts/restore-windows-ci-inputs.mjs
       # Fetch the container runtime on each runner.
       - *windows-container-runtime
+      # The transport suite builds its own daemon alongside the downloaded helpers.
+      - name: Install the pinned toolchain for the helper daemon
+        if: steps.docs-impact.outputs.docs_only != 'true' && matrix.shard == needs.build.outputs.helper_daemon_shard
+        working-directory: ave
+        run: node .github/scripts/install-windows-path-kind-rust.mjs x64
       - name: Resolve the native interpreter archive key
         if: steps.docs-impact.outputs.docs_only != 'true'
         id: python-archive
@@ -1823,6 +1837,87 @@ jobs:
           AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ${{ steps.windows-job-root-probe-build.outputs.receipt_sha256 }}
           AVE_CI_JOB_ROOT_PROBE_SHA256: ${{ steps.windows-job-root-probe-build.outputs.binary_sha256 }}
         run: node ave/.github/scripts/isolate-job-home.mjs --cleanup
+
+  windows-native-capture-ui:
+    # The browser UI specs that compare real composited pixels, captured with Windows.Graphics.Capture. Not part of
+    # build-and-test, so it never blocks a merge; a runner without WGC fails here loudly instead of skipping.
+    name: Windows native capture UI
+    concurrency:
+      group: ci-platform-${{ github.workflow }}-windows-native-capture-ui-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    needs: [build, windows-native-preparation]
+    if: needs.build.outputs.windows_native_capture_ui == 'true' && needs.windows-native-preparation.result == 'success'
+    runs-on: windows-2025
+    env: *windows-validation-env
+    steps:
+      - *windows-checkout
+      - *windows-node
+      - *windows-docs-impact
+      - *windows-path-kind-rust
+      - name: Build the native window capture helper
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: bash
+        run: node scripts/build-windows-window-capture.mjs --fetch --test-builds
+      - name: Require Windows.Graphics.Capture on this runner
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p test-results/native-window-capture
+          status=0
+          output=$(.cache/windows-window-capture/target/x86_64-pc-windows-msvc/release/ave-window-capture.exe --preflight 2>&1) || status=$?
+          printf '%s\n' "$output" | tee test-results/native-window-capture/preflight.json
+          if [ "$status" -ne 0 ] || ! grep -Fq '"graphicsCaptureSupported":true' test-results/native-window-capture/preflight.json; then
+            echo "::error::WGC unavailable: Windows.Graphics.Capture is not supported on this runner (exit $status: $output)"
+            exit 1
+          fi
+      - *windows-bun
+      - *windows-download-job-root-probe
+      - *windows-verify-job-root-probe
+      - *windows-downstream-home
+      - *windows-modules
+      - *windows-bun-cache
+      - *windows-runtime-cache
+      - *windows-electron-cache
+      - *windows-install
+      - *windows-validate-commands
+      - *windows-uv
+      - *windows-download-helpers
+      - *windows-download-mirror
+      - *windows-restore-inputs
+      - *windows-container-runtime
+      # A real capture of the helper's own window before any Ave launch: the preflight only proves the API exists, and a
+      # refused capture names its stage here in seconds instead of failing every browser UI case after its launch.
+      - name: Prove native capture on a plain window
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/native-window-capture-win32.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/proof
+      - name: Build Windows development desktop
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        env:
+          AVE_BUILD_MINIFIER: esbuild
+        run: node .github/scripts/run-in-job.mjs bun run build
+      # The same step timeout as the Linux background UI run.
+      - name: Verify native capture browser UI
+        if: steps.docs-impact.outputs.docs_only != 'true'
+        working-directory: ave
+        timeout-minutes: 20
+        env:
+          AVE_E2E_OS_FOCUS: '0'
+        run: node .github/scripts/run-in-job.mjs bun run test:ui-e2e ui/browser-ui-app-card.spec.ts ui/browser-ui-chrome.spec.ts ui/browser-ui-decisions.spec.ts ui/browser-ui-interactions.spec.ts ui/browser-ui-layer.spec.ts ui/browser-ui-overlays.spec.ts ui/browser-ui-page-preview.spec.ts ui/browser-ui-system-alert.spec.ts ui/browser-ui-system-alert-prefix.spec.ts ui/browser-ui-toast.spec.ts --retries=0 --reporter=list --output=test-results/native-window-capture/cases
+      # Playwright traces, failure screenshots and videos, the captured PNGs with their native state, and the preflight output.
+      - name: Upload native capture evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-native-capture-ui-results
+          path: ave/test-results/native-window-capture
+          if-no-files-found: warn
+          retention-days: 7
+      - *windows-downstream-cleanup
 
   macos-permission-tests:
     name: macOS permission path tests (${{ matrix.shard }})

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
-import { planCiJobs } from "../../scripts/plan-ci-jobs.mjs";
+import { planCiJobs, windowsNativeCaptureUiSelected } from "../../scripts/plan-ci-jobs.mjs";
 
 const UNRELATED_TEST = "src/engine/__tests__/auto-compact.test.ts";
 const affected = (tests: string[] = [UNRELATED_TEST], tracedEvent: unknown = "pull_request") => ({
@@ -190,6 +190,39 @@ describe("CI job path selection", () => {
       platformChecks: false,
       windowsTierTests: false,
     })).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_script_tests: false,
+      windows_dev_boot: false,
+      linux_confinement_x64: false,
+    });
+  });
+
+  it("runs the Windows native-capture UI job nightly, on dispatch and on its paths only, never on pushes or other pull requests", () => {
+    const select = (eventName: string, changedPaths: string[] | null) => windowsNativeCaptureUiSelected({ eventName, changedPaths });
+    for (const eventName of ["schedule", "workflow_dispatch"]) expect(select(eventName, [])).toBe(true);
+    expect(select("push", ["test/e2e/ui/browser-ui-layer.spec.ts"])).toBe(false);
+    for (const path of ["test/e2e/ui/native-window-capture-win32.ts", "test/e2e/ui/browser-ui-toast.spec.ts", "native/windows-window-capture/src/main.rs",
+      "scripts/build-windows-window-capture.mjs", "src/main/browser/browser-capture.ts"]) {
+      expect(select("pull_request", [path]), path).toBe(true);
+    }
+    // The fail-closed fallbacks that run every other job (global infra, unresolved diffs) do not select it.
+    for (const changedPaths of [["package.json"], [".github/workflows/ci.yml"], ["src/engine/auto-compact.ts"], [], null]) {
+      expect(select("pull_request", changedPaths), String(changedPaths)).toBe(false);
+    }
+  });
+
+  it("selects the native-capture UI job for renderer-only browser UI changes and leaves other renderer changes as they were", () => {
+    const browser = "src/ui/renderer/components/BrowserWorkspacePanel.tsx";
+    const preview = "src/ui/renderer/preview/PreviewPane.tsx";
+    const unrelated = "src/ui/renderer/components/Composer.tsx";
+    // Renderer-only diffs run no platform checks; the capture selection alone prepares the native helpers it restores.
+    for (const path of [browser, preview]) {
+      expect(windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths: [path] }), path).toBe(true);
+      expect(pr([path], { platformChecks: false }), path).toEqual(pr([unrelated], { platformChecks: false }));
+    }
+    expect(windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths: [unrelated] })).toBe(false);
+    expect(pr([unrelated], { platformChecks: false })).toMatchObject({
       windows_arm64_path_kind: false,
       windows_payload_packaging: false,
       windows_script_tests: false,

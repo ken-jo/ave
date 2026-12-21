@@ -30,6 +30,7 @@ const ARM64_JOB = "windows-arm64-path-kind";
 const PACKAGING_JOB = "windows-payload-packaging";
 const SCRIPT_TEST_JOB = "windows-script-tests";
 const DEV_BOOT_JOB = "windows-dev-boot";
+const NATIVE_CAPTURE_JOB = "windows-native-capture-ui";
 const VALIDATION_JOBS = {
   [PACKAGING_JOB]: { output: "windows_payload_packaging", selection: "WINDOWS_PACKAGING", result: "WINDOWS_PACKAGING_RESULT" },
   [SCRIPT_TEST_JOB]: { output: "windows_script_tests", selection: "WINDOWS_SCRIPTS", result: "WINDOWS_SCRIPTS_RESULT" },
@@ -45,6 +46,7 @@ const CONTAINED_CONDITIONS = new Map([
   [PACKAGING_JOB, REGRESSION_CONDITION], // Contains both payload packaging commands and their child processes.
   [SCRIPT_TEST_JOB, REGRESSION_CONDITION], // Contains the script test suite and its child processes.
   [DEV_BOOT_JOB, REGRESSION_CONDITION], // Contains the development build and desktop boot smoke.
+  [NATIVE_CAPTURE_JOB, REGRESSION_CONDITION], // Contains the development build and the native capture UI specs.
 ]);
 const CONTAINED_JOBS = [...CONTAINED_CONDITIONS.keys()];
 const WINDOWS_PLAN_PATH = "${{ runner.temp }}/windows-ci/windows-plan.json";
@@ -657,6 +659,8 @@ function checkJobRootProbeProvisioning(jobs) {
 }
 
 const TIER_SELECTION = "needs.build.outputs.windows_tier_tests == 'true'";
+// The native capture UI job restores the prepared helpers, so its selection (which covers renderer-only browser UI changes) also prepares.
+const NATIVE_CAPTURE_SELECTION = "needs.build.outputs.windows_native_capture_ui == 'true'";
 const TIER_SELECTION_OUTPUT = "${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}";
 const PLAN_UPLOAD_CONDITION = "steps.docs-impact.outputs.docs_only != 'true' && "
   + "(steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')";
@@ -664,6 +668,7 @@ const TIER_AGGREGATE = 'case "$WINDOWS_TIER_TESTS:$WINDOWS_TIER_RESULT" in\n  tr
 const PREPARATION_AGGREGATE = [
   "preparation=$expected",
   'if [ "$WINDOWS_TIER_TESTS" = "true" ]; then preparation=success; fi',
+  'if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi',
   'if [ "$WINDOWS_PREPARATION_RESULT" != "$preparation" ]; then',
 ].join("\n");
 
@@ -678,6 +683,7 @@ function checkTierSelection(jobs, tierCondition) {
     || tierJob?.if !== tierCondition || JSON.stringify(tierJob?.needs) !== JSON.stringify(["build", PREPARATION_JOB])
     || !Array.isArray(aggregate?.needs) || !aggregate.needs.includes(TIER_JOB) || !aggregate.needs.includes(PREPARATION_JOB)
     || result?.env?.WINDOWS_TIER_TESTS !== "${{ needs.build.outputs.windows_tier_tests }}"
+    || result?.env?.WINDOWS_NATIVE_CAPTURE_UI !== "${{ needs.build.outputs.windows_native_capture_ui }}"
     || result.env.WINDOWS_TIER_RESULT !== `\${{ needs.${TIER_JOB}.result }}`
     || result.env.WINDOWS_PREPARATION_RESULT !== `\${{ needs.${PREPARATION_JOB}.result }}`
     || typeof result.run !== "string" || !result.run.includes(TIER_AGGREGATE) || !result.run.includes(PREPARATION_AGGREGATE)
@@ -723,10 +729,14 @@ export function checkWindowsWorkflow(workflow, inspect) {
   const job = jobs[CONTAINED_JOB];
   const platform = "needs.build.outputs.platform_checks == 'true'";
   const prepared = "needs.windows-native-preparation.result == 'success'";
-  if (jobs[PREPARATION_JOB]?.if !== `${platform} || ${TIER_SELECTION}` || jobs[PREPARATION_JOB]?.needs !== "build"
+  if (jobs[PREPARATION_JOB]?.if !== `${platform} || ${TIER_SELECTION} || ${NATIVE_CAPTURE_SELECTION}` || jobs[PREPARATION_JOB]?.needs !== "build"
     || job?.if !== `${platform} && ${prepared}`
     || JSON.stringify(job?.needs) !== JSON.stringify(["build", PREPARATION_JOB])) {
     throw new Error("Windows preparation and every shard must follow native platform selection");
+  }
+  if (jobs[NATIVE_CAPTURE_JOB]?.if !== `${NATIVE_CAPTURE_SELECTION} && ${prepared}`
+    || JSON.stringify(jobs[NATIVE_CAPTURE_JOB]?.needs) !== JSON.stringify(["build", PREPARATION_JOB])) {
+    throw new Error(`${NATIVE_CAPTURE_JOB}: must follow its own selection and the prepared helpers`);
   }
   const tierJob = jobs[TIER_JOB];
   checkTierSelection(jobs, `${TIER_SELECTION} && ${prepared}`);

@@ -3,7 +3,10 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type TestInfo } from "@playwright/test";
 import type { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
+import { openPagePointCandidates } from "./browser-open-page-points.js";
+import { capturedColorDistance, capturedColorTolerance, windowDisplayScale } from "./electron-display-scale.js";
 import { captureNativeWindow, sampleNativeWindow } from "./native-window-capture.js";
+import { SEEDED_SESSION_ID } from "./seeded-electron.js";
 
 export type UiLayerFixture = Awaited<ReturnType<typeof launchUiLayerFixture>>;
 export interface OverlayBounds { x: number; y: number; width: number; height: number }
@@ -11,11 +14,13 @@ const PAGE_COLOR = [180, 0, 200, 255];
 
 export const DENIAL_ID = "12345678-1234-1234-1234-123456789abc";
 
+/** One denial in the resumed chat: the composer counts only its own chat's denials. */
 export async function seedDenialHistory(aveHome: string) {
   const directory = join(aveHome, "permissions");
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   await fs.writeFile(join(directory, "recently-denied.json"), `${JSON.stringify([{
     id: DENIAL_ID, ts: new Date().toISOString(), toolName: "routine_schedule", source: "builtin", category: "write",
+    sessionId: SEEDED_SESSION_ID,
     inputSummary: JSON.stringify({ execution: "llm-session", payload: "Retained native page dialog fixture" }),
     reason: "The request needs a new approval.",
   }])}\n`, { mode: 0o600 });
@@ -38,25 +43,29 @@ export async function openPagePoint(fixture: UiLayerFixture, excluded: readonly 
   const viewport = await fixture.app.evaluate(async ({ webContents }, id) => {
     const contents = webContents.fromId(id);
     if (!contents) throw new Error("Native body sample target unavailable");
-    return contents.executeJavaScript("({width:innerWidth,height:innerHeight,clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight})");
+    return contents.executeJavaScript(`({width:innerWidth,height:innerHeight,clientWidth:document.documentElement.clientWidth,
+      clientHeight:document.documentElement.clientHeight,elements:[...document.body.querySelectorAll('*')].map(element=>{
+        const rect=element.getBoundingClientRect();return {x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+      }).filter(rect=>rect.width>0&&rect.height>0)})`) as Promise<{ width: number; height: number; clientWidth: number; clientHeight: number;
+      elements: OverlayBounds[] }>;
   }, fixture.targetId);
   assert(viewport.width > 0 && viewport.height > 0 && viewport.clientWidth > 0 && viewport.clientHeight > 0, "Native body sample geometry unavailable");
   const bodyBounds = { x: box.x, y: box.y, width: box.width * viewport.clientWidth / viewport.width,
     height: box.height * viewport.clientHeight / viewport.height };
-  const point = await fixture.page.evaluate(({ bounds, excluded }) => {
-    const painted = [...document.querySelectorAll('[data-testid="agent-browser-pip-card"]')].flatMap(element => {
+  // The page's own controls, in host coordinates: a background sample stays off them.
+  const scaleX = box.width / viewport.width, scaleY = box.height / viewport.height;
+  const pageElements = viewport.elements.map(rect => ({ x: box.x + rect.x * scaleX, y: box.y + rect.y * scaleY,
+    width: rect.width * scaleX, height: rect.height * scaleY }));
+  const painted = await fixture.page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="agent-browser-pip-card"]')].flatMap(element => {
       const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
-      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden" ? [rect] : [];
-    });
-    for (const y of [bounds.y + bounds.height - 30, bounds.y + bounds.height / 2]) {
-      for (const x of [bounds.x + bounds.width / 2, bounds.x + 12, bounds.x + bounds.width - 12]) {
-        if ([...excluded, ...painted].some(rect => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height)) continue;
-        if (document.elementFromPoint(x, y)?.closest("[data-ave-native-page]")) return { x, y };
-      }
-    }
-    return null;
-  }, { bounds: bodyBounds, excluded });
-  assert(point, "Partial overlay must leave an interactive page hole");
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden"
+        ? [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }] : [];
+    }));
+  const candidates = openPagePointCandidates(bodyBounds, [...excluded, ...painted, ...pageElements]);
+  const point = await hole.evaluate((element, points) => points.find(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest("[data-ave-native-page]") === element), candidates);
+  assert(point, `Partial overlay must leave an interactive page hole (page ${JSON.stringify(bodyBounds)}, exclusions ${JSON.stringify(excluded)}, candidates ${candidates.length})`);
   return { ...point, bodyBounds, nativeViewport: viewport };
 }
 
@@ -91,14 +100,37 @@ export async function captureOverlay(fixture: UiLayerFixture, overlay: Locator, 
     return [{ kind: element.getAttribute("data-testid") ?? element.tagName, tabId: element.getAttribute("data-tab-id"),
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, ancestors }];
   }));
-  const geometry = { pageRect, overlayRect, intersection, area, overlayPoint, exposed, pixels, paint };
+  // What composites over the live page: the hole's ancestors (each must keep the native branch that clears its paint) and
+  // every element whose backdrop or filter reaches the page box.
+  const filters = await fixture.page.evaluate((page) => {
+    const label = (node: Element) => node.getAttribute("data-testid") ?? `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ""}`;
+    const effects = (node: Element) => { const style = getComputedStyle(node); return { backdropFilter: style.backdropFilter, filter: style.filter }; };
+    const hole = document.querySelector("[data-ave-native-page]");
+    const ancestors: Array<{ node: string; branch: boolean; backdropFilter: string; filter: string }> = [];
+    for (let node: Element | null = hole; node; node = node.parentElement) {
+      ancestors.push({ node: label(node), branch: node.hasAttribute("data-ave-native-branch"), ...effects(node) });
+    }
+    const covering = [...document.querySelectorAll("*")].flatMap(node => {
+      const { backdropFilter, filter } = effects(node);
+      if (backdropFilter === "none" && filter === "none") return [];
+      const rect = node.getBoundingClientRect();
+      if (rect.right <= page.x || rect.bottom <= page.y || rect.left >= page.x + page.width || rect.top >= page.y + page.height) return [];
+      return [{ node: label(node), branch: node.hasAttribute("data-ave-native-branch"), backdropFilter, filter,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } }];
+    });
+    return { ancestors, covering };
+  }, pageRect);
+  const geometry = { pageRect, overlayRect, intersection, area, overlayPoint, exposed, pixels, paint, filters };
   const geometryPath = testInfo.outputPath(`${name}-geometry.json`);
   await fs.writeFile(geometryPath, JSON.stringify(geometry, null, 2));
   await testInfo.attach(`${name}-geometry`, { contentType: "application/json", path: geometryPath });
   if (options.overlap) expect(area).toBeGreaterThan(0);
   else expect(area).toBe(0);
   expect(pixels[0]).not.toEqual(PAGE_COLOR);
-  if (exposed) expect(pixels[1]).toEqual(PAGE_COLOR);
+  if (exposed) {
+    const tolerance = capturedColorTolerance(await windowDisplayScale(fixture.app, fixture.host.windowId));
+    expect(capturedColorDistance(pixels[1] ?? [], PAGE_COLOR), `Exposed page pixel ${JSON.stringify(pixels[1])}`).toBeLessThanOrEqual(tolerance);
+  }
   return { capture, geometry };
 }
 
@@ -125,9 +157,11 @@ export async function assertExposedActionPaint(fixture: UiLayerFixture, rendered
   expect(point.x >= rect.x && point.x < rect.x + rect.width && point.y >= rect.y && point.y < rect.y + rect.height).toBe(false);
   const [actual] = await sampleNativeWindow(fixture.app, rendered.capture, [point]);
   const path = testInfo.outputPath(`${name}-page-action-paint.json`);
-  await fs.writeFile(path, JSON.stringify({ point, computed: action.computed, expected: action.expected, actual, paint: rendered.geometry.paint }, null, 2));
+  await fs.writeFile(path, JSON.stringify({ point, computed: action.computed, expected: action.expected, actual, paint: rendered.geometry.paint, filters: rendered.geometry.filters }, null, 2));
   await testInfo.attach(`${name}-page-action-paint`, { path, contentType: "application/json" });
-  expect(actual).toEqual(action.expected);
+  const tolerance = capturedColorTolerance(await windowDisplayScale(fixture.app, fixture.host.windowId));
+  expect(capturedColorDistance(actual ?? [], action.expected), `Page action pixel ${JSON.stringify(actual)} vs ${JSON.stringify(action.expected)}`)
+    .toBeLessThanOrEqual(tolerance);
 }
 
 export async function scrollExposedPage(fixture: UiLayerFixture, excluded: readonly OverlayBounds[] = []) {

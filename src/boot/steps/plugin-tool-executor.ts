@@ -1,3 +1,5 @@
+import type { ApprovalPort } from "../../permissions/approval-gate.js";
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { configureWindowsExtensionDesktop } from "../../permissions/windows-extension-launch.js";
 import { createHostSecretStore } from "../../lib/host-secret-store.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -99,7 +101,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
       secrets: () => createHostSecretStore(ctx.host.encryption),
       surface: (sessionId) => {
         const contents = ctx.host.desktop?.findSessionSurface(sessionId);
-        return contents && !contents.isDestroyed() ? contents : undefined;
+        return surfaceForContents(contents) ?? undefined;
       },
       policyEpoch: () => permissionManager.getPolicyEpoch(),
     });
@@ -706,7 +708,8 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
             forceExplicit: true,
             abortSignal: admission.signal,
           } satisfies ApprovalRequestInput;
-          const decision = await approvalGate.requestAndWait(card);
+          const approvalPort: Pick<ApprovalPort, "requestAndWait"> = approvalGate;
+          const decision = await approvalPort.requestAndWait(card);
           let answer: ReturnType<typeof admitApprovalAnswer>;
           let denialReason: string | undefined;
           try {

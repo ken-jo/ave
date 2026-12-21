@@ -610,6 +610,10 @@
           ]
         },
         {
+          "from": "resources/ave-core/${arch}/ave-core.exe",
+          "to": "ave-core/${arch}/ave-core.exe"
+        },
+        {
           "from": "resources/windows-job/${arch}/ave-job.exe",
           "to": "windows-job/${arch}/ave-job.exe"
         },

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -164,7 +165,7 @@ async function run(input: {
       choice,
       nonce: request.nonce,
       hmac: request.hmac,
-    }, nativeWebContents as never);
+    }, testSurface(nativeWebContents));
     if (input.onCard) input.onCard(pm, gate, request, answer);
     else answer(input.answer);
   });
@@ -181,7 +182,7 @@ async function run(input: {
     nativeWebContents.emit("unresponsive");
     if (input.renderer === "responsive") nativeWebContents.emit("responsive");
   }
-  gate = new ApprovalGate(nativeWebContents as never);
+  gate = new ApprovalGate(testSurface(nativeWebContents));
   const executor = new ToolExecutor(registry, input.hookRunner, pm, undefined, gate);
   const toolInput = {
     command: input.command,

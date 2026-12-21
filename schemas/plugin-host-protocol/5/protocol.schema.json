@@ -6413,6 +6413,12 @@
             },
             "type": "array"
           },
+          "runtimeDependencies": {
+            "items": {
+              "$ref": "#/$defs/types/PluginRuntimeDependencyDeclaration"
+            },
+            "type": "array"
+          },
           "sandbox": {
             "$ref": "#/$defs/types/PluginSandboxDeclaration"
           },
@@ -6869,6 +6875,45 @@
         ],
         "type": "object"
       },
+      "PluginDependencyArtifact": {
+        "properties": {
+          "archive": {
+            "enum": [
+              "zip",
+              "tar.gz",
+              "tar.xz",
+              "file"
+            ],
+            "type": "string"
+          },
+          "executables": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "number"
+          },
+          "stripComponents": {
+            "type": "number"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "sha256",
+          "size",
+          "archive",
+          "executables"
+        ],
+        "type": "object"
+      },
       "PluginFirstTaskCopy": {
         "properties": {
           "actionLabel": {
@@ -7051,6 +7096,52 @@
         },
         "required": [
           "command"
+        ],
+        "type": "object"
+      },
+      "PluginRuntimeDependencyDeclaration": {
+        "properties": {
+          "artifacts": {
+            "properties": {
+              "darwin-arm64": {
+                "$ref": "#/$defs/types/PluginDependencyArtifact"
+              },
+              "darwin-x64": {
+                "$ref": "#/$defs/types/PluginDependencyArtifact"
+              },
+              "linux-arm64": {
+                "$ref": "#/$defs/types/PluginDependencyArtifact"
+              },
+              "linux-x64": {
+                "$ref": "#/$defs/types/PluginDependencyArtifact"
+              },
+              "win32-arm64": {
+                "$ref": "#/$defs/types/PluginDependencyArtifact"
+              },
+              "win32-x64": {
+                "$ref": "#/$defs/types/PluginDependencyArtifact"
+              }
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "sourceUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "license",
+          "sourceUrl",
+          "artifacts"
         ],
         "type": "object"
       },
@@ -7510,6 +7601,12 @@
           "routineTemplates": {
             "items": {
               "$ref": "#/$defs/types/PluginContributionDeclaration"
+            },
+            "type": "array"
+          },
+          "runtimeDependencies": {
+            "items": {
+              "$ref": "#/$defs/types/PluginRuntimeDependencyDeclaration"
             },
             "type": "array"
           },

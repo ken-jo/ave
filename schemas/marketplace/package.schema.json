@@ -402,6 +402,9 @@
         },
         "sandbox": {
           "$ref": "https://ave.agent-connector.ai/schemas/plugin/3/plugin.schema.json#/properties/extensions/properties/ai.agent-connector.ave/properties/sandbox"
+        },
+        "runtimeDependencies": {
+          "$ref": "https://ave.agent-connector.ai/schemas/plugin/3/plugin.schema.json#/properties/extensions/properties/ai.agent-connector.ave/properties/runtimeDependencies"
         }
       }
     },

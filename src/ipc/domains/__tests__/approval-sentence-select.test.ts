@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -51,7 +52,7 @@ async function harness(
   const otherWc = makeWebContents(2);
   const window = { isDestroyed: () => false, webContents: wc };
   const otherWindow = { isDestroyed: () => false, webContents: otherWc };
-  const gate = new ApprovalGate(wc as never, undefined, 60_000);
+  const gate = new ApprovalGate(testSurface(wc), undefined, 60_000);
   const provider = providerReturning(opts.providerText ?? selected("o3"));
   const selector = new LlmApprovalSentenceSelector(provider as never, "test-model");
 

@@ -1,8 +1,8 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 // Stop must cancel pending approval and release the execution lease before the approval timeout.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { WebContents } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import {
   makeMockWebContents,
@@ -46,7 +46,7 @@ describe("ave:chat:abort with a turn parked on an approval", () => {
   }> {
     const runtime = createConversationSurfaceRuntime();
     const approvalWindow = makeMockWebContents();
-    const gate = new ApprovalGate(approvalWindow as unknown as WebContents);
+    const gate = new ApprovalGate(testSurface(approvalWindow));
     const turnAbortController = new AbortController();
     const abortCurrentTurn = vi.fn(() => {
       turnAbortController.abort(new Error("user cancelled turn"));

@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import type { ConversationLoopDeps } from "../../conversation-loop.js";
@@ -28,11 +29,11 @@ export function makeConversationPermissionDeps(choice: "allow-once" | "deny-once
     isDestroyed: () => false,
     send: (channel: string, card: ApprovalRequest) => {
       if (channel === IPC_APPROVAL_REQUEST) queueMicrotask(() => {
-        void approvalGate.resolveFromDesktopRendererWithFreshIdentity(card.id, { ...allowOnceCardAnswer(card), choice }, contents as never);
+        void approvalGate.resolveWithFreshIdentity(card.id, { ...allowOnceCardAnswer(card), choice }, { surface: testSurface(contents), frame: "main" });
       });
     },
   };
-  const approvalGate = new ApprovalGate(contents as never);
+  const approvalGate = new ApprovalGate(testSurface(contents));
   approvalGates.add(approvalGate);
   return { permissionManager, approvalGate };
 }

@@ -2,7 +2,8 @@
 import { approvalPresentationDenial, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "../permissions/approval-presentation.js";
 import { randomUUID } from "node:crypto";
 import { ASK_USER_QUESTION_RESPOND_CHANNEL, ASK_USER_QUESTION_TIMEOUT_CHANNEL } from "../contract/app-contract.js";
-import type { WebContents } from "electron";
+import { registeredSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
+import { approvalCardDelivery } from "../permissions/approval-presentation.js";
 import type { NotificationService } from "./notification-service.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -68,12 +69,21 @@ export const IPC_ASK_USER_QUESTION_RESPOND = ASK_USER_QUESTION_RESPOND_CHANNEL;
 
 interface PendingEntry {
   request: AskUserQuestionRequest;
-  // Every renderer the card reached: the one it was sent to, plus each one that read it back through {@link AskUserQuestionGate.listPending}. When the
-  // question ends — answered in any of them, cancelled or timed out — all of them are told, so no copy is left on screen as a dead card.
-  deliveredTo: Set<WebContents>;
+  recipient: SurfaceRef | null;
   resolve: (response: AskUserQuestionResponse) => void;
   // Every terminal path clears timer, abort listener, and pending state to prevent leaks on reused controllers.
   cleanup: () => void;
+}
+
+function retireQuestion(entry: PendingEntry): void {
+  const previous = entry.recipient;
+  if (!previous) return;
+  entry.recipient = null;
+  try {
+    approvalCardDelivery().retireQuestion(previous, entry.request.id);
+  } catch {
+    // A closing window must not block delivery to its successor or settlement.
+  }
 }
 
 function normalizeQuestion(value: unknown): AskUserQuestionItem | null {
@@ -195,26 +205,23 @@ const MAX_CONCURRENT_PENDING = 5;
 // Notify every renderer when a question ends so copies in other windows cannot remain answerable.
 export const IPC_ASK_USER_QUESTION_TIMEOUT = ASK_USER_QUESTION_TIMEOUT_CHANNEL;
 
-// Resolve live webContents for each send, preferring the asking session’s window, then primary or last-focused main window.
-export type WebContentsResolver = (sessionId: string) => WebContents | null;
+// Resolve the live surface for each send, preferring the asking session’s window, then primary or last-focused main window.
+export type QuestionSurfaceResolver = (sessionId: string) => SurfaceRef | null;
 
 export class AskUserQuestionGate {
   private readonly pending = new Map<string, PendingEntry>();
   private readonly timeoutMs: number;
   private readonly notificationService?: NotificationService;
-  private readonly resolveWebContents: WebContentsResolver;
+  private readonly resolveSurface: QuestionSurfaceResolver;
 
   constructor(
-    webContents: WebContents | WebContentsResolver,
+    surface: SurfaceRef | QuestionSurfaceResolver,
     timeoutMs: number = DEFAULT_TIMEOUT_MS,
     notificationService?: NotificationService,
   ) {
     this.timeoutMs = timeoutMs;
     this.notificationService = notificationService;
-    // Accept either a direct WebContents (legacy/tests) or a resolver function. Direct WebContents is wrapped so the rest of the gate talks to one shape.
-    this.resolveWebContents = typeof webContents === "function"
-      ? (webContents as WebContentsResolver)
-      : () => (webContents.isDestroyed() ? null : webContents);
+    this.resolveSurface = typeof surface === "function" ? surface : () => surface;
   }
 
   ask(input: {
@@ -250,8 +257,8 @@ export class AskUserQuestionGate {
         dismissed: true,
       });
     }
-    const wc = this.resolveWebContents(req.sessionId);
-    if (!wc) {
+    const recipient = this.recipientFor(req);
+    if (!recipient) {
       return Promise.resolve({ requestId: req.id, dismissed: true });
     }
     if (input.abortSignal?.aborted) {
@@ -274,26 +281,6 @@ export class AskUserQuestionGate {
       // notification failure must never block the gate
     }
     return new Promise<AskUserQuestionResponse>((resolve) => {
-      const deliveredTo = new Set<WebContents>([wc]);
-      // Tell every renderer the card reached — and whichever renderer shows the session by now — that it is no longer answerable, so each drops its copy.
-      // Best-effort: a renderer may be tearing down.
-      const announceStale = () => {
-        // Nothing here may throw: the caller resolves the gate right after, and a throw would leave the asking turn waiting forever.
-        const targets = new Set<WebContents | null>(deliveredTo);
-        try {
-          targets.add(this.resolveWebContents(req.sessionId));
-        } catch {
-          // resolver failed — the renderers it reached are still told
-        }
-        for (const target of targets) {
-          try {
-            if (!target || target.isDestroyed()) continue;
-            target.send(IPC_ASK_USER_QUESTION_TIMEOUT, { requestId: req.id });
-          } catch {
-            // renderer may be tearing down — best-effort
-          }
-        }
-      };
       const timer = setTimeout(() => {
         cleanup();
         // ignore send failures — the resolve below clears the gate either way
@@ -313,14 +300,15 @@ export class AskUserQuestionGate {
         if (abortListener) input.abortSignal?.removeEventListener("abort", abortListener);
         if (settled) return;
         settled = true;
-        announceStale();
+        retireQuestion(entry);
       };
       if (abortListener) {
         input.abortSignal?.addEventListener("abort", abortListener, { once: true });
       }
-      this.pending.set(req.id, { request: req, deliveredTo, resolve, cleanup });
+      const entry = { request: req, recipient, resolve, cleanup };
+      this.pending.set(req.id, entry);
       try {
-        requireApprovalCardPresenters().presentQuestionCard(wc, req);
+        requireApprovalCardPresenters().presentQuestionCard(recipient, req);
       } catch (err) {
         cleanup();
         log.warn(
@@ -336,9 +324,10 @@ export class AskUserQuestionGate {
     });
   }
 
-  resolve(response: AskUserQuestionResponse): boolean {
+  resolve(response: AskUserQuestionResponse, surface: SurfaceRef): boolean {
     const entry = this.pending.get(response.requestId);
-    if (!entry) return false;
+    const recipient = registeredSurface(surface);
+    if (!entry || !recipient || recipient !== this.recipientFor(entry.request)) return false;
     const normalized = normalizeResponse(entry.request, response);
     if (!normalized) return false;
     entry.cleanup();
@@ -354,12 +343,41 @@ export class AskUserQuestionGate {
     this.pending.clear();
   }
 
+  // A mounted renderer only requests a snapshot once. Move the live card without
+  // restarting the timeout or issuing another notification.
+  refreshRecipients(): void {
+    for (const entry of this.pending.values()) {
+      try {
+        const next = this.recipientFor(entry.request);
+        if (next === entry.recipient) continue;
+        retireQuestion(entry);
+        if (!next) continue;
+        requireApprovalCardPresenters().presentQuestionCard(next, entry.request);
+        entry.recipient = next;
+      } catch (err) {
+        // Leave the question pending for replay or the next route change.
+        log.warn("ask-user-question hand-off failed: %s", String(err));
+      }
+    }
+  }
+
   // Late-loading renderers replay pending questions for their owned sessions so window closure cannot strand the turn.
-  listPending(recipient?: WebContents): AskUserQuestionRequest[] {
-    const entries = [...this.pending.values()];
-    // The reader now holds a copy of each card; it is told when they end.
-    if (recipient) for (const entry of entries) entry.deliveredTo.add(recipient);
-    return entries.map((entry) => entry.request);
+  listPending(surface: SurfaceRef): AskUserQuestionRequest[] {
+    const recipient = registeredSurface(surface);
+    const requests: AskUserQuestionRequest[] = [];
+    if (recipient) for (const entry of this.pending.values()) {
+      if (this.recipientFor(entry.request) !== recipient) continue;
+      if (entry.recipient !== recipient) {
+        retireQuestion(entry);
+        entry.recipient = recipient;
+      }
+      requests.push(entry.request);
+    }
+    return requests;
+  }
+
+  private recipientFor(request: AskUserQuestionRequest): SurfaceRef | null {
+    return registeredSurface(this.resolveSurface(request.sessionId));
   }
 
   get pendingCount(): number {

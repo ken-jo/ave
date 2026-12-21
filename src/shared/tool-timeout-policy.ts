@@ -49,6 +49,7 @@ export const TOOL_TIMEOUT_POLICY = {
   tailnetPortHintMs: 2_000,
   // The path-kind helper answers drive and Documents queries from the OS in milliseconds; this bound only ends a stalled start.
   windowsPathKindQueryMs: 15_000,
+  helperDaemonHandshakeMs: 15_000,
   // Confirming a missing admin policy file is a few lstat calls; a healthy boot spends about 50 ms on the whole approval-gate step, helper
   // round trip included. Past this bound the file counts as unreadable (fail closed), never as absent.
   adminPolicyAbsenceProbeMs: 5_000,

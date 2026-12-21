@@ -432,7 +432,7 @@ describe("native confined holder admission", () => {
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previous = getConfiguredHostResources();
     configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
-    const owner = {};
+    const owner = { surfaceId: "desk", generation: 1 };
     const secretValues = new Map<string, string>();
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: key => secretValues.get(key) ?? null, write: (key, value) => { secretValues.set(key, value); } }),
@@ -704,7 +704,7 @@ describe("native confined holder admission", () => {
     const launch = spec();
     if (scenario === "working directory missing") state.missing.add(launch.cwd);
     const component = egressOwner.role === "mcp-server" ? "mcp-stdio" : egressOwner.role === "hook" ? "plugin-hook" : "plugin-child";
-    const surface = {};
+    const surface = { surfaceId: "desk", generation: 1 };
     state.useRealConsent = true;
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture",
@@ -927,7 +927,7 @@ describe("native confined holder admission", () => {
         ...input, command: holder.command, args: holder.args, egressOwner: holder.egressOwner,
         allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
       }));
-    const surface = {};
+    const surface = { surfaceId: "desk", generation: 1 };
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => kind,
     });
@@ -999,7 +999,7 @@ describe("native confined holder admission", () => {
           allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
         }));
       configureWindowsExtensionDesktop({
-        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({}), policyEpoch: () => caller,
+        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }), policyEpoch: () => caller,
       });
       const ask = vi.fn(async () => new Map<string, "no">());
       setExtensionStartAsker({ ask, notify: () => {} });

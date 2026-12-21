@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   AskUserQuestionGate,
@@ -8,7 +9,7 @@ import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 
 function questionGate() {
   const wc = makeMockWebContents();
-  return { wc, gate: new AskUserQuestionGate(wc as never, 60_000) };
+  return { wc, gate: new AskUserQuestionGate(testSurface(wc), 60_000) };
 }
 
 function requestCall(wc: ReturnType<typeof makeMockWebContents>) {
@@ -29,7 +30,7 @@ describe("AskUserQuestionGate — timeout path", () => {
 
   it("resolves with dismissed=true after 5 minutes and emits timeout event", async () => {
     const wc = makeMockWebContents();
-    const gate = new AskUserQuestionGate(wc as never, 5 * 60 * 1000);
+    const gate = new AskUserQuestionGate(testSurface(wc), 5 * 60 * 1000);
     const promise = gate.ask(single("still there?"));
     expect(wc.send).toHaveBeenCalledWith(
       "ave:ask-user-question:request",
@@ -100,7 +101,7 @@ describe("AskUserQuestionGate — timeout path", () => {
     const requestId = (reqCall![1] as { id: string }).id;
 
     // User confirms — this is what `ipcMain.handle("ave:ask-user-question:respond")` calls.
-    gate.resolve({ requestId, answers: [{ choice: "Continue" }] });
+    gate.resolve({ requestId, answers: [{ choice: "Continue" }] }, testSurface(wc));
     const response = await slot;
     expect(response.answers).toEqual([{ choice: "Continue" }]);
 
@@ -128,7 +129,7 @@ describe("AskUserQuestionGate — timeout path", () => {
     const fresh = makeMockWebContents();
     let current = stale;
 
-    const gate = new AskUserQuestionGate(() => (current.isDestroyed() ? null : (current as never)), 60_000);
+    const gate = new AskUserQuestionGate(() => (current.isDestroyed() ? null : (testSurface(current))), 60_000);
 
     // Stale window: gate must short-circuit to dismissed.
     const dismissed = await gate.ask(single("before reload"));
@@ -270,7 +271,7 @@ describe("AskUserQuestionGate — multi-question contract", () => {
     gate.resolve({
       requestId,
       answers: [{ choice: "서울" }, { choice: "내일" }],
-    });
+    }, testSurface(wc));
 
     const response = await slot;
     expect(response.answers).toEqual([{ choice: "서울" }, { choice: "내일" }]);
@@ -293,21 +294,21 @@ describe("AskUserQuestionGate — multi-question contract", () => {
     expect(gate.resolve({
       requestId,
       answers: [{ freeText: "수기 응답" }, { choices: ["AI"] }],
-    })).toBe(false);
+    }, testSurface(wc))).toBe(false);
     expect(gate.resolve({
       requestId,
       answers: [{ choice: "임의 입력" }, { choices: ["AI"] }],
-    })).toBe(false);
+    }, testSurface(wc))).toBe(false);
     expect(gate.resolve({
       requestId,
       answers: [{ choice: "서울" }, { choices: ["AI", "AI"] }],
-    })).toBe(false);
+    }, testSurface(wc))).toBe(false);
     expect(gate.pendingCount).toBe(1);
 
     expect(gate.resolve({
       requestId,
       answers: [{ choice: "부산" }, { choices: ["UX", "AI"] }],
-    })).toBe(true);
+    }, testSurface(wc))).toBe(true);
     await expect(slot).resolves.toEqual({
       requestId,
       answers: [{ choice: "부산" }, { choices: ["AI", "UX"] }],
@@ -368,17 +369,17 @@ describe("AskUserQuestionGate — multi-question contract", () => {
     expect(gate.resolve({
       requestId,
       answers: [{ freeText: "   " }, { choices: ["AI"] }],
-    })).toBe(false);
+    }, testSurface(wc))).toBe(false);
     // Past the cap the text stops being an answer and becomes a payload.
     expect(gate.resolve({
       requestId,
       answers: [{ freeText: "x".repeat(MAX_FREE_TEXT_LENGTH + 1) }, { choices: ["AI"] }],
-    })).toBe(false);
+    }, testSurface(wc))).toBe(false);
     // The first question has no chips, so an empty multi-select with no text leaves it unanswered.
     expect(gate.resolve({
       requestId,
       answers: [{ freeText: "10" }, {}],
-    })).toBe(false);
+    }, testSurface(wc))).toBe(false);
     expect(gate.pendingCount).toBe(1);
 
     expect(gate.resolve({
@@ -387,7 +388,7 @@ describe("AskUserQuestionGate — multi-question contract", () => {
         { freeText: "  10  " },
         { choices: ["UX", "AI"], freeText: "직접 만든 도구" },
       ],
-    })).toBe(true);
+    }, testSurface(wc))).toBe(true);
     await expect(slot).resolves.toEqual({
       requestId,
       answers: [
@@ -399,31 +400,64 @@ describe("AskUserQuestionGate — multi-question contract", () => {
 });
 
 describe("AskUserQuestionGate — copies in several windows", () => {
-  it("an answer in window A dismisses the copy window B re-fetched", async () => {
+  it("limits replay and answers to the current session recipient through a hand-off", async () => {
     const windowA = makeMockWebContents();
     const windowB = makeMockWebContents();
-    const gate = new AskUserQuestionGate(() => windowA as never, 60_000);
+    const a = testSurface(windowA);
+    const b = testSurface(windowB);
+    let owner = a;
+    const gate = new AskUserQuestionGate(() => owner, 60_000);
     const slot = gate.ask(single("which?"));
-    // Window B loaded later and read the question back.
-    const [parked] = gate.listPending(windowB as never);
-    expect(parked).toBeDefined();
-    expect(windowB.send).not.toHaveBeenCalled();
-
-    expect(gate.resolve({ requestId: parked!.id, answers: [{ choice: "Continue" }] })).toBe(true);
-    await slot;
+    const [card] = gate.listPending(structuredClone(a));
+    const answer = { requestId: card.id, answers: [{ choice: "Continue" }] };
+    expect.soft(gate.listPending(b)).toEqual([]);
+    owner = b;
+    expect.soft(gate.listPending(a)).toEqual([]);
+    expect(gate.listPending(structuredClone(b))).toEqual([card]);
+    expect(gate.resolve(answer, a)).toBe(false);
+    expect(gate.resolve(answer, { ...b, generation: b.generation + 1 })).toBe(false);
+    expect(gate.resolve(answer, structuredClone(b))).toBe(true);
+    await expect(slot).resolves.toEqual(answer);
     for (const wc of [windowA, windowB]) {
-      expect(wc.send).toHaveBeenCalledWith(IPC_ASK_USER_QUESTION_TIMEOUT, { requestId: parked!.id });
+      expect(wc.send).toHaveBeenCalledWith(IPC_ASK_USER_QUESTION_TIMEOUT, { requestId: card.id });
+    }
+  });
+
+  it("keeps the original deadline across a gap in window ownership", async () => {
+    vi.useFakeTimers();
+    const first = makeMockWebContents();
+    const next = makeMockWebContents();
+    let owner: ReturnType<typeof testSurface> | null = testSurface(first);
+    const gate = new AskUserQuestionGate(() => owner, 1_000);
+    try {
+      const pending = gate.ask(single("continue?"));
+      const [card] = gate.listPending(owner);
+      vi.advanceTimersByTime(600);
+      owner = null;
+      gate.refreshRecipients();
+      expect(first.send).toHaveBeenCalledWith(IPC_ASK_USER_QUESTION_TIMEOUT, { requestId: card.id });
+      owner = testSurface(next);
+      gate.refreshRecipients();
+      expect(requestCall(next)?.[1]).toEqual(card);
+      vi.advanceTimersByTime(400);
+      expect(gate.pendingCount).toBe(0);
+      await expect(pending).resolves.toEqual({ requestId: card.id, dismissed: true });
+    } finally {
+      gate.disposeAll();
+      vi.useRealTimers();
     }
   });
 
   it("a cancelled question is taken down in every window it reached, once each", async () => {
     const windowA = makeMockWebContents();
     const windowB = makeMockWebContents();
-    const gate = new AskUserQuestionGate(() => windowA as never, 60_000);
+    let owner = testSurface(windowA);
+    const gate = new AskUserQuestionGate(() => owner, 60_000);
     const ac = new AbortController();
     const slot = gate.ask({ ...single("still?"), abortSignal: ac.signal });
-    gate.listPending(windowB as never);
-    gate.listPending(windowB as never);
+    owner = testSurface(windowB);
+    gate.listPending(owner);
+    gate.listPending(testSurface(windowB));
     ac.abort();
     await slot;
     const staleNotices = (wc: ReturnType<typeof makeMockWebContents>) =>

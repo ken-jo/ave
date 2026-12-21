@@ -3383,7 +3383,7 @@ async function runPosixContainerShell(input: {
   readonly cwdProbe?: ShellCwdProbe;
   readonly spawnAuthorization: HostShellSpawnAuthorization | undefined;
   readonly background?: PosixBackgroundOptions;
-  readonly transferPreparation?: () => () => void;
+  readonly transferPreparation?: () => () => void | Promise<void>;
   readonly assertLaunchAvailable?: () => void;
 }): Promise<SpawnResult> {
   const lifecycle = createContainedShellLifecycle();
@@ -3743,7 +3743,7 @@ export async function spawnWithSandbox(
       assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
     });
-  } finally { releaseClaim(); await cwdHold?.dispose(); }
+  } finally { await releaseClaim(); await cwdHold?.dispose(); }
 }
 
 function directoryHoldRefusal(error: unknown): HostShellDirectoryHoldError {
@@ -6015,7 +6015,7 @@ async function spawnPowerShellWithSandbox(
       timeoutSeconds, toolName: "powershell", toolUseId, sessionId, signal, outputCaptureFactory, progress, spawnAuthorization,
     });
   } finally {
-    sandboxHome.cleanup();
+    await sandboxHome.cleanup();
   }
   } finally { await cwdHold.dispose(); }
 }

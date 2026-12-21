@@ -7,6 +7,7 @@ import {
   admitApprovalAnswer,
   approvalFailureKind,
   type ApprovalDecision,
+  type ApprovalPort,
   type ApprovalFailureKind,
   type PendingApprovalObserver,
   type PendingApprovalView,
@@ -64,13 +65,8 @@ const APPROVAL_FAILURE_TEXT = {
 
 // The narrow slice of the approval gate this feature is allowed to touch: observe what is parked, and answer through the one shared resolve chokepoint
 // as the `"platform-bridge"` answerer.
-export interface TelegramRemoteApprovalGatePort {
-  observePendingApprovals(observer: PendingApprovalObserver): () => void;
-  resolveWithFreshIdentity(
-    requestId: string,
-    decision: ApprovalDecision,
-    answeredBy: "platform-bridge",
-  ): Promise<ApprovalDecision | null> | ApprovalDecision | null;
+export interface TelegramRemoteApprovalGatePort extends Pick<ApprovalPort, "observePending"> {
+  resolveWithFreshIdentity(requestId: string, decision: ApprovalDecision, answerer: "platform-bridge"): Promise<ApprovalDecision | null>;
 }
 
 export interface TelegramRemoteApprovalCoordinator {
@@ -162,7 +158,7 @@ export function createTelegramRemoteApprovalCoordinator(
     || typeof options.client?.sendDecisionCard !== "function"
     || typeof options.client?.editMessageText !== "function"
     || typeof options.client?.answerCallbackQuery !== "function"
-    || typeof options.gate?.observePendingApprovals !== "function"
+    || typeof options.gate?.observePending !== "function"
     || typeof options.gate?.resolveWithFreshIdentity !== "function"
     || typeof options.routeChatIdForConversation !== "function"
     || typeof options.isPairedOwner !== "function"
@@ -309,7 +305,7 @@ export function createTelegramRemoteApprovalCoordinator(
       for (const card of [...(cardsByRequest.get(requestId) ?? [])]) retireCard(card, finalTextFor(card, decision));
     },
   };
-  const unsubscribe = gate.observePendingApprovals(observer);
+  const unsubscribe = gate.observePending(observer);
 
   const acknowledge = async (callbackQueryId: string, text?: string): Promise<void> => {
     try {

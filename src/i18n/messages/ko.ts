@@ -1268,6 +1268,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // be_pluginRuntime
   "be_pluginRuntime.overlaySummaryTruncationMarker": "\n…[잘림 — 확인하기 후 채팅에서 전체 보기]",
   "be_pluginRuntime.pluginRuntimePreparationStarting": "익스텐션 런타임 준비를 시작합니다.",
+  "be_pluginRuntime.pluginDependenciesInstalling": "익스텐션 의존성을 설치하고 있습니다 ({done}/{total}).",
   "be_pluginRuntime.pluginRuntimeReady": "익스텐션 부팅 준비 완료",
   "be_pluginRuntime.overlayPrimaryActionLabel": "확인하기",
 
@@ -3440,6 +3441,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.warning.unencryptedUpdates": "{source}의 업데이트는 http로 전달됩니다. 네트워크 경로에 있는 누구든 이를 자신의 코드로 바꿀 수 있고, 그 코드는 묻지 않고 설치될 수 있습니다. 그래도 자동 업데이트를 켤까요?",
   "gitMarketplace.consent.field.mcpServer": "MCP 서버 {id}",
   "gitMarketplace.consent.field.hook": "훅 {id}",
+  "gitMarketplace.consent.field.dependencyOrigin": "의존성 {id}의 다운로드 호스트",
   "gitMarketplace.consent.field.all": "동의한 모든 항목(설치된 버전에서 읽을 수 없음)",
   "gitMarketplace.consent.field.minAppVersion": "최소 Ave 버전",
   "gitMarketplace.consent.field.hostProtocol": "호스트 프로토콜",

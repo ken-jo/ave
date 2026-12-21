@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import * as filesystem from "node:fs";
 vi.mock("node:fs", async (importOriginal) => {
@@ -183,21 +183,46 @@ describe.skipIf(process.platform === "win32")("prepared shell facts and resource
     expect(matchesPreparedShellInvocation({} as PreparedShellInvocation, identity)).toBe(false);
     expect(() => preparedShellFacts({} as PreparedShellInvocation)).toThrow(/not issued/);
   });
+});
 
-  it("disposes a denied or otherwise unspawned call exactly once", () => {
+describe("prepared shell HOME ownership", () => {
+  beforeEach(() => {
+    if (process.platform !== "win32") return;
+    // Exercise child lifetime without requiring a host shell installation.
+    vi.spyOn(resolver, "resolveShell").mockReturnValue({
+      cmd: process.execPath,
+      shellArgs: () => ["-e", "process.stdout.write('ready'); process.stdin.resume()"],
+    });
+    vi.spyOn(resolver, "getBashCapabilities").mockReturnValue({ unicodeEscapes: true, prefixAssignmentRhs: "incoming" });
+  });
+
+  // Disposal and preparation failure invalidate synchronously. Observe the owner's
+  // actual removal promise without initiating a second cleanup from the test.
+  function observeHomeCleanup() {
+    const home = homeOwner.createSandboxProcessHome();
+    const cleanup = vi.fn(home.cleanup);
+    vi.spyOn(homeOwner, "createSandboxProcessHome").mockReturnValue({ ...home, cleanup });
+    return { path: home.path, cleanup };
+  }
+
+  it("disposes a denied or otherwise unspawned call exactly once", async () => {
+    const { cleanup } = observeHomeCleanup();
     const { handle } = fixture(); const path = preparedShellCommand(handle).homePath!;
     expect(existsSync(path)).toBe(true); disposePreparedShellInvocation(handle); disposePreparedShellInvocation(handle);
-    expect(existsSync(path)).toBe(false); expect(() => preparedShellFacts(handle)).toThrow(/no longer live/);
+    expect(() => preparedShellFacts(handle)).toThrow(/no longer live/);
+    expect(cleanup).toHaveBeenCalledOnce();
+    await cleanup.mock.results[0]?.value;
+    expect(existsSync(path)).toBe(false);
   });
 
   it("does not remove a live child's HOME when its caller releases preparation", async () => {
     const { cwd, handle } = fixture("printf ready; read -r finish");
     const prepared = preparedShellCommand(handle);
     const releaseClaim = claimPreparedShellInvocation(handle);
-    const child = spawn(prepared.shell.cmd, prepared.shell.shellArgs(preparedSandboxBootstrap(handle)), { cwd, env: { ...prepared.environment }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(prepared.shell.cmd, prepared.shell.shellArgs(preparedSandboxBootstrap(handle)), { cwd, env: { ...prepared.environment, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["pipe", "pipe", "pipe"] });
     const cleanup = transferPreparedShellInvocation(handle);
     releaseClaim();
-    const closed = new Promise<void>((resolve) => child.once("close", () => { cleanup(); resolve(); }));
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve(cleanup())));
     try {
       await new Promise<void>((resolve, reject) => { child.stdout.once("data", () => resolve()); child.once("error", reject); });
       disposePreparedShellInvocation(handle);
@@ -207,18 +232,24 @@ describe.skipIf(process.platform === "win32")("prepared shell facts and resource
     } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await closed; }
   });
 
-  it("cleans its allocated HOME when cancellation arrives during preparation", () => {
+  it("cleans its allocated HOME when cancellation arrives during preparation", async () => {
     const controller = new AbortController();
-    const create = vi.spyOn(homeOwner, "createSandboxProcessHome");
-    const original = resolver.getBashCapabilities;
-    vi.spyOn(resolver, "getBashCapabilities").mockImplementation((...args) => { const result = original(...args); controller.abort(); return result; });
+    const { path, cleanup } = observeHomeCleanup();
+    vi.spyOn(resolver, "getBashCapabilities").mockImplementation(() => {
+      controller.abort();
+      return { unicodeEscapes: true, prefixAssignmentRhs: "incoming" };
+    });
     const cwd = process.cwd();
     const plan = buildHostShellExecutionPlan({ platform: process.platform, requestedSandbox: true,
       activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
-    expect(() => prepareShellInvocation({ command: "printf ready", executionCwd: cwd, resolvedCwd: cwd, plan }, controller.signal)).toThrow();
-    expect(create).toHaveBeenCalledOnce(); expect(existsSync(create.mock.results[0]!.value.path)).toBe(false);
+    expect(() => prepareShellInvocation({ command: "printf ready", executionCwd: cwd, resolvedCwd: cwd, plan }, controller.signal)).toThrow(/abort/i);
+    expect(cleanup).toHaveBeenCalledOnce();
+    await cleanup.mock.results[0]?.value;
+    expect(existsSync(path)).toBe(false);
   });
+});
 
+describe.skipIf(process.platform === "win32")("shell HOME availability", () => {
   it("carries the named refusal, and prepares nothing, when no sandbox HOME can be made", () => {
     const unavailable = new SandboxHomeUnavailableError(new Error("root unproved"));
     const create = vi.spyOn(homeOwner, "createSandboxProcessHome").mockImplementation(() => { throw unavailable; });
