@@ -78,9 +78,15 @@ describe("PluginDependencyStore", () => {
     const small = new PluginDependencyStore({ runtimeRoot: runtime, limits: { ...DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, maxCompressedBytes: 16 } });
     const pin = selected(bytes);
     const record = await small.seal("demo", pin, async function* () {
-      yield bytes.subarray(0, 16);
+      const chunk = Buffer.alloc(16);
+      bytes.copy(chunk, 0, 0, 16);
+      yield chunk;
       expect(await readdir(small.stagingRoot)).toHaveLength(1);
-      yield bytes.subarray(16);
+      // A streaming source can reuse its buffer as soon as the consumer asks for more.
+      for (let offset = chunk.length; offset < bytes.length; offset += chunk.length) {
+        const length = bytes.copy(chunk, 0, offset, offset + chunk.length);
+        yield chunk.subarray(0, length);
+      }
     });
     expect(record.archiveSha256).toBe(pin.artifact.sha256);
     expect(await readdir(small.stagingRoot)).toEqual([]);
