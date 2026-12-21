@@ -34,6 +34,7 @@ import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
+import * as pathFacts from "../../shared/windows-boot-path-facts.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
@@ -1186,6 +1187,75 @@ describe("native confined holder admission", () => {
     });
     await expect(spawnMxcConfinedChild(spec())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
     expect(revoke).toHaveBeenCalledOnce();
+  });
+
+  it("reuses three transports without dropping repeated grant observations before creation", async () => {
+    const run = async (available: boolean) => {
+      const requests: string[] = [];
+      const launches = new Set<object>();
+      const runtime = {};
+      let active: object | undefined;
+      const scoped = <T>(session: object | undefined, check: () => T): T => {
+        const previous = active;
+        active = session;
+        try { return check(); } finally { active = previous; }
+      };
+      const makeScope = pathFacts.createWindowsPinScope;
+      const entry = vi.spyOn(pathFacts, "getWindowsPathFactsWorkerEntry").mockReturnValue(available ? import.meta.filename : undefined);
+      const pins = vi.spyOn(pathFacts, "createWindowsPinScope").mockImplementation((signal, owner, worker) => {
+        const scope = makeScope(signal, owner, worker);
+        const checkCurrent = scope.run.bind(scope);
+        scope.run = check => checkCurrent(() => scoped(worker ? scope : undefined, check));
+        return scope;
+      });
+      const warm = vi.spyOn(pathFacts, "withWindowsRuntimePathFacts").mockImplementation(
+        (check, worker = entry()) => scoped(worker ? runtime : undefined, check),
+      );
+      const observe = (path: string) => {
+        launches.add(active ?? {});
+        requests.push(path);
+      };
+      const validate = () => {
+        observe("D:\\work");
+        observe("C:\\runtime");
+        observe("D:\\work");
+      };
+      const admission = state.admit.getMockImplementation();
+      if (!admission) throw new Error("Missing fixture admission");
+      state.admit.mockImplementationOnce(() => {
+        observe("C:\\Windows");
+        validate();
+        return admission();
+      });
+      state.validate.mockImplementation(validate);
+      state.lease.mockImplementationOnce(async (_token, check, options) => {
+        check();
+        await Promise.resolve();
+        check();
+        await options.beforePublish();
+        check();
+        return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
+      });
+      try {
+        const result = { requests: [] as string[], launches: 0 };
+        const holder = await spawnMxcConfinedChild({ ...spec(), beforeCreate: async () => {
+          result.requests = [...requests];
+          result.launches = launches.size;
+        } });
+        await holder.release();
+        return result;
+      } finally {
+        entry.mockRestore();
+        pins.mockRestore();
+        warm.mockRestore();
+      }
+    };
+    const direct = await run(false);
+    const shared = await run(true);
+    expect(direct.requests).toEqual(["C:\\Windows", ...Array(7).fill(["D:\\work", "C:\\runtime", "D:\\work"]).flat()]);
+    expect(direct.launches).toBe(direct.requests.length);
+    expect(shared.requests).toEqual(direct.requests);
+    expect(shared.launches).toBe(3);
   });
 
   it("revalidates the caller's and the admitted filesystem in one decision per launch pass", async () => {
