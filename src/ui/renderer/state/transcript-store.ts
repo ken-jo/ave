@@ -18,42 +18,46 @@ function freeze<T>(value: T): T {
 }
 
 class DocumentPages {
-  private pages = new Map<string, { session: string; entries: DisplayPage["entries"]; cost: number; owners: Set<object> }>();
-  private reservations = new Map<object, { session: string; cost: number }>();
+  private pages = new Map<string, { entries: DisplayPage["entries"]; references: number }>();
+  private reservations = new Map<object, { session: string; cost: number; sharedKey?: string }>();
   readonly requests = new Map<object, { speculative: boolean; cancel(): void }>();
 
-  reserve(owner: object, session: string, bytes: number) {
+  reserve(ticket: object, session: string, bytes: number) {
     // Charge parsed fields, strings, object headers and validation copies before UTF-8 decoding.
     const cost = bytes * 12 + 512 * 1024;
-    let total = cost, own = cost;
-    for (const item of [...this.reservations.values(), ...this.pages.values()]) {
-      total += item.cost;
-      if (item.session === session) own += item.cost;
-    }
-    if (total > 64 * MIB || own > 24 * MIB) {
-      for (const [key, job] of this.requests) if (key !== owner && job.speculative) job.cancel();
-      for (const [key, item] of this.pages) {
-        if (total <= 64 * MIB && own <= 24 * MIB) break;
-        if (item.session !== session && total <= 64 * MIB) continue;
-        this.pages.delete(key);
-        total -= item.cost;
-        if (item.session === session) own -= item.cost;
+    const fits = () => {
+      let total = cost, own = cost;
+      for (const item of this.reservations.values()) {
+        total += item.cost;
+        if (item.session === session) own += item.cost;
       }
+      return total <= 64 * MIB && own <= 24 * MIB;
+    };
+    if (!fits()) {
+      for (const [key, job] of this.requests) if (key !== ticket && job.speculative) job.cancel();
+      if (!fits()) return false;
     }
-    if (total > 64 * MIB || own > 24 * MIB) return false;
-    this.reservations.set(owner, { session, cost });
+    this.reservations.set(ticket, { session, cost });
     return true;
   }
 
-  publish(owner: object, ticket: object, page: DisplayPage) {
+  publish(ticket: object, page: DisplayPage, child: boolean) {
     const reservation = this.reservations.get(ticket);
-    if (!reservation || page.active) return freeze(page);
-    const key = JSON.stringify([reservation.session, page.version, page.start, page.end]);
-    const item = this.pages.get(key) ?? { ...reservation, entries: freeze(page.entries), owners: new Set<object>() };
-    item.owners.add(owner);
-    this.pages.delete(key);
-    this.pages.set(key, item);
-    return freeze({ ...page, entries: item.entries });
+    if (!reservation) throw new Error("Missing page reservation");
+    if (!child && !page.active) {
+      const key = JSON.stringify([reservation.session, page.version, page.start, page.end]);
+      const shared = this.pages.get(key) ?? { entries: page.entries, references: 0 };
+      shared.references++;
+      this.pages.set(key, shared);
+      reservation.sharedKey = key;
+      page.entries = shared.entries;
+    }
+    // Transfer the charge before releasing request credit. Even shared deliveries
+    // have their own decoded schedule, header and view lifetime.
+    freeze(page);
+    this.reservations.set(page, reservation);
+    this.reservations.delete(ticket);
+    return page;
   }
 
   finish(ticket: object) {
@@ -61,10 +65,12 @@ class DocumentPages {
     this.reservations.delete(ticket);
   }
 
-  drop(owner: object) {
-    for (const [key, page] of this.pages) {
-      page.owners.delete(owner);
-      if (!page.owners.size) this.pages.delete(key);
+  release(page: DisplayPage) {
+    const key = this.reservations.get(page)?.sharedKey;
+    this.reservations.delete(page);
+    if (key) {
+      const shared = this.pages.get(key);
+      if (shared && --shared.references === 0) this.pages.delete(key);
     }
   }
 }
@@ -72,6 +78,7 @@ class DocumentPages {
 /** A view owns an admission and subscriptions. Only settled display entries can be interned across views. */
 export class TranscriptStore {
   private cache: DocumentPages;
+  private held = new Set<DisplayPage>();
   private session = "";
   private child = false;
   private binding?: Pick<PageBinding, "handle" | "version">;
@@ -185,7 +192,9 @@ export class TranscriptStore {
         return stale;
       }
       this.requests.delete(ticket.requestId);
-      return this.child ? freeze(parsed) : this.cache.publish(this, ticket, parsed);
+      const page = this.cache.publish(ticket, parsed, this.child);
+      this.held.add(page);
+      return page;
     } catch {
       this.invalidate();
       return unavailable;
@@ -196,12 +205,17 @@ export class TranscriptStore {
     }
   }
 
+  /** A mounted view releases each delivery when it drops that page. */
+  release(page: DisplayPage) {
+    if (this.held.delete(page)) this.cache.release(page);
+  }
+
   close() {
     if (this.closed) return;
     this.closed = true;
     this.unsubscribe?.();
     for (const cancel of this.requests.values()) cancel();
-    this.cache.drop(this);
+    for (const page of this.held) this.release(page);
     if (this.opening) void this.api.cancel({ requestId: this.opening }).catch(() => {});
     if (this.binding) void this.api.close(this.binding).catch(() => {});
     this.binding = undefined;

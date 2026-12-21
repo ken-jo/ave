@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { PageChange, TranscriptPages } from "../../../../shared/transcript-pages.js";
+import { TranscriptStore } from "../../state/transcript-store.js";
 import { useTranscriptPages } from "../use-transcript-pages.js";
 
 vi.mock("../../../../i18n/react.js", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -37,4 +38,45 @@ it("subscribes before open, validates and acknowledges receipt, and drops a reti
   expect(order.at(-1)).toBe("unsubscribe");
   hook.unmount();
   expect(close).toHaveBeenCalledExactlyOnceWith(binding);
+});
+
+it.each(["child", "live"] as const)("charges mounted %s pages until release or close", async kind => {
+  const active = kind === "live";
+  const surface = active ? { kind: "live" as const }
+    : { kind: "child" as const, scope: "sidebar" as const, originSessionId: "aaaaaaaa-1111-4222-8333-555555555555" };
+  const ack = vi.fn(async () => ({ ok: true as const }));
+  const cancel = vi.fn(async () => ({ ok: true as const }));
+  let sequence = 0;
+  const api: TranscriptPages = {
+    onChanged: () => () => {},
+    async open() { return { ...binding, handle: String(++sequence).repeat(32), watermark: 0, state: "ready" }; },
+    async read({ handle, version, requestId }) {
+      const page = { handle, version, requestId, active, start: 0, end: 1, schedules: [],
+        entries: [{ ordinal: 0, turn: 0, order: 0, kind: "message", dependencies: [],
+          message: { role: "user", index: 0, messageId: "q", content: "x".repeat(500 * 1024) } }],
+        preceding: { entries: 0, users: 0, answers: 0, stars: 0, schedules: 0 },
+        previousAnswer: false, continuesTurn: false, continuesAfter: false };
+      return new Uint8Array(new TextEncoder().encode(JSON.stringify(page)));
+    },
+    async locate() { return { kind: "gone" }; },
+    async close() { return { ok: true }; },
+    ack, cancel,
+  };
+  const views = Array.from({ length: 4 }, () => new TranscriptStore(api, document, () => {}));
+  const read = (i: number) => views[i].read({ direction: "latest" });
+  try {
+    for (const view of views) await view.open({ sessionId: selection.sessionId, surface });
+    const first = await read(0);
+    if ("error" in first) throw new Error(first.error);
+    for (const i of [1, 2]) expect(await read(i)).toMatchObject({ active });
+    expect(await read(3)).toEqual({ ok: false, error: "resource" });
+    expect(ack).toHaveBeenCalledTimes(3);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    views[0].release(first);
+    expect(await read(3)).toMatchObject({ active });
+    views[1].close();
+    expect(await read(0)).toMatchObject({ active });
+  } finally {
+    for (const view of views) view.close();
+  }
 });

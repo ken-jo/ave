@@ -117,6 +117,7 @@ if (mode === "measure") {
         const next = await client.read({ direction, cursor });
         assert("entries" in next);
         assert(direction === "after" ? current.end === next.start : current.start === next.end);
+        client.release(current);
         current = next;
         crossings++;
       }
