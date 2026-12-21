@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getUsageSummary } from "../../engine/usage-stats.js";
+import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
 import { SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
@@ -28,6 +28,7 @@ vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   return { ...actual, syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
 });
 
+const transcriptReads = vi.hoisted(() => [] as string[]);
 const journalFault = vi.hoisted(() => ({
   path: "",
   error: Object.assign(new Error("Cannot read journal"), { code: "EACCES" }),
@@ -38,6 +39,7 @@ vi.mock("node:fs", async (importOriginal) => {
     ...actual,
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
       if (journalFault.path && args[0] === journalFault.path) throw journalFault.error;
+      if (typeof args[0] === "string" && args[0].endsWith(".jsonl")) transcriptReads.push(args[0]);
       return actual.readFileSync(...args);
     },
   };
@@ -53,6 +55,7 @@ describe("SessionRepository", () => {
   });
 
   afterEach(async () => {
+    transcriptReads.length = 0;
     appendFault.datasync = false;
     vi.mocked(syncExistingFile).mockReset();
     vi.mocked(writeUtf8FileAtomic).mockReset();
@@ -61,6 +64,96 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it("shares one transcript read across ranges and refreshes only changed sessions", async () => {
+    const now = new Date(2026, 5, 16, 0, 1);
+    const first = "aaaaaaaa-1111-2222-3333-444444444444";
+    const second = "bbbbbbbb-1111-2222-3333-444444444444";
+    const path = (id: string) => join(dir, "sessions", `${id}.jsonl`);
+    const turn = (messageId: string, createdAt: Date, tokensOut: number) => `${JSON.stringify({
+      role: "assistant", content: "answer", meta: {
+        messageId, createdAt: createdAt.getTime(), turnSummary: {
+          freshInputTokens: 100, tokensOut, vendorProvider: "openai", vendorModel: "model",
+          modelSettings: { pricing: { source: "user", rates: { inputPer1M: 10, outputPer1M: 20 } } },
+        },
+      },
+    })}\n`;
+    writeFileSync(path(first), turn("shared", new Date(2026, 5, 15, 23, 59), 10)
+      + turn("early", new Date(2026, 0, 1), 20));
+    writeFileSync(path(second), turn("shared", now, 30));
+    const stamp = new Date(2026, 5, 1);
+    utimesSync(path(first), now, now);
+    utimesSync(path(second), stamp, stamp);
+    // Isolate usage reads from the separate preview reads in the session list.
+    const listed = repository.listSessions({ kind: "all" });
+    const list = vi.spyOn(repository, "listSessions").mockReturnValue(listed);
+    const ranges = [
+      { dateFrom: "2026-06-16", dateTo: "2026-06-16" },
+      { dateFrom: "2026-06-01", dateTo: "2026-06-30" },
+      { dateFrom: "2026-01-01", dateTo: "2026-12-31" },
+    ];
+    const query = async () => {
+      transcriptReads.length = 0;
+      return Promise.all(ranges.map(range => getUsageRange(repository, range, now)));
+    };
+    const initial = await query();
+    expect(initial.map(reply => reply.perModel[0].outputTokens)).toEqual([30, 10, 30]);
+    expect(initial[0].today.cost).toBeCloseTo(0.0016, 10);
+    expect(transcriptReads).toEqual([path(first), path(second)]);
+    expect(await query()).toStrictEqual(initial);
+    expect(transcriptReads).toEqual([]);
+
+    appendFileSync(path(first), turn("new", now, 40));
+    const updated = await query();
+    expect(transcriptReads).toEqual([path(first)]);
+    expect(updated.map(reply => reply.perModel[0].outputTokens)).toEqual([70, 50, 70]);
+    const uncached = { listSessions: list, loadSession: repository.loadSession.bind(repository) };
+    expect(updated).toStrictEqual(await Promise.all(ranges.map(range => getUsageRange(uncached, range, now))));
+
+    list.mockReturnValue(listed.toReversed());
+    expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([70, 70, 90]);
+    expect(transcriptReads).toEqual([]);
+    unlinkSync(path(first));
+    list.mockReturnValue(listed.filter(row => row.id !== first));
+    expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([30, 30, 30]);
+    expect(transcriptReads).toEqual([]);
+  });
+
+  it("rereads usage during a live turn, orphan recovery and checkpoint recovery", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const now = new Date(2026, 5, 16, 12);
+    writeFileSync(path, JSON.stringify({ role: "assistant", content: "answer", meta: {
+      createdAt: now.getTime(), turnSummary: { freshInputTokens: 100, tokensOut: 10 },
+    } }));
+    const listed = repository.listSessions({ kind: "all" });
+    vi.spyOn(repository, "listSessions").mockReturnValue(listed);
+    const query = async () => {
+      transcriptReads.length = 0;
+      expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(10);
+      return transcriptReads.filter(file => file === path).length;
+    };
+    expect(await query()).toBe(1);
+    expect(await query()).toBe(0);
+    await repository.beginTurnJournal(id, now.getTime());
+    try {
+      expect(await query()).toBe(1);
+    } finally {
+      repository.endTurnJournal(id);
+    }
+    expect(await query()).toBe(1);
+    repository.clearTurnJournal(id);
+    expect(await query()).toBe(1);
+    expect(await query()).toBe(0);
+    await repository.saveCheckpointSnapshot(id, 1, [{ role: "user", content: "recovered" }]);
+    writeFileSync(join(dir, "sessions", `${id}.meta.json`), JSON.stringify({ checkpoints: [{
+      id: "checkpoint", triggeredAt: now.toISOString(), trigger: "manual", ctxUsageAtTrigger: 0.8,
+      summary: null, messageCountAtTrigger: 1, compactNum: 1,
+    }] }));
+    expect(await query()).toBe(1);
+    expect(await query()).toBe(1);
+    expect(transcriptReads).toContain(join(dir, "sessions", ".checkpoints", id, "1.jsonl"));
   });
 
   it("refreshes titles, previews and usage on an equal-size rewrite at the same mtime", async () => {

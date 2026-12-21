@@ -1451,6 +1451,27 @@ export class SessionRepository {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
 
+  // Recovery can change row identities without changing the transcript.
+  private usageVersion(sessionId: string): string | undefined {
+    if (this.isTurnJournalLive(sessionId) || fileVersion(turnInflightPath(this.sessionsDir, sessionId))
+      || fileVersion(join(this.checkpointsDir, sessionId))) return undefined;
+    return fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+  }
+
+  loadSessionForUsage(sessionId: string, previousVersion?: string):
+    "unchanged" | { messages: unknown[]; version?: string } | null {
+    if (!isValidSessionId(sessionId)) return null;
+    const version = this.usageVersion(sessionId);
+    if (version && version === previousVersion) return "unchanged";
+    const loaded = this.loadSessionWithSource(sessionId);
+    if (!loaded) return null;
+    // A sidecar can appear and disappear within the read. Never retain a recovered projection.
+    if (loaded.transcriptOnly && version && version === this.usageVersion(sessionId)) {
+      return { messages: loaded.messages, version };
+    }
+    return { messages: loaded.messages };
+  }
+
   private loadSessionWithSource(sessionId: string): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
