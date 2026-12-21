@@ -1680,6 +1680,100 @@ describe("HostApi incarnation authority", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
+  it("follows a server redirect carrying a signed token to an approved host in the background, and only that", async () => {
+    // The shape of a real signed release-asset Location: identifier UUIDs, a base64 signature and a JWT, past 512 characters.
+    const token = "sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-21T02%3A51%3A04Z"
+      + "&rscd=attachment%3B+filename%3Dffmpeg-N-127021-ge0c94b2d1c-win64-lgpl-shared.zip&rsct=application%2Foctet-stream"
+      + "&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de"
+      + "&skt=2026-12-21T01%3A50%3A50Z&ske=2026-12-21T02%3A51%3A04Z&sks=b&skv=2018-11-09"
+      + "&sig=c2lnbmF0dXJlLXZhbHVlLWZvci10ZXN0aW5nLW9ubHkxMjM0NTY%3D"
+      + "&jwt=eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiYXNzZXQifQ.c2lnbmF0dXJlLXZhbHVl"
+      + "&response-content-type=application%2Foctet-stream";
+    const transport = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/release")) return new Response(null, { status: url.includes("/release-307") ? 307 : 302, headers: { location: `https://93.184.216.36/asset?${token}` } });
+      if (url.includes("/elsewhere")) return new Response(null, { status: 302, headers: { location: `https://93.184.216.37/asset?${token}` } });
+      return new Response("ok");
+    }) as unknown as typeof fetch;
+    const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-background-redirect-")));
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
+    const approvals = new PluginBackgroundEffectApprovals();
+    const getAuthPartition = vi.fn(() => ({ cookies: { get: vi.fn(async () => []) } }));
+    const createHostApi = await initAndGetFactory(makeSettingsService(new Map()), transport, { requestAndWait }, {
+      permissionManager, backgroundEffectApprovals: approvals, getAuthPartition,
+    });
+    const manifest = {
+      id: "plugin-a", name: "Sample", version: "1.0.0", entry: "dist/plugin.js", description: "sample", tools: [], config: {}, capabilities: ["external-auth-consumer"],
+      networkAccess: { allowedDomains: ["93.184.216.34", "93.184.216.36"] },
+    } as unknown as PluginManifest;
+    const entry: PluginRegistryTrust = {
+      installSource: "user",
+      origin: {
+        sourceId: "example-source", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "plugins/a", version: "1.0.0",
+        rung: "release", artifactSha256: "b".repeat(64), installedAt: "2026-11-01T00:00:00.000Z",
+      },
+    };
+    const api = createHostApi("plugin-a", manifest, pluginDataDirIn(root), activeIncarnation(), null, entry) as unknown as Required<PluginHostApi>;
+    approvals.approve(backgroundEffectSubject(manifest, entry));
+    const background = <T>(run: () => Promise<T>) => runWithEffectGateContext({ headless: false, standalone: true, toolName: "background" }, run);
+    const assetCalls = () => (transport as ReturnType<typeof vi.fn>).mock.calls.filter(([input]) => String(input).includes("/asset")).length;
+
+    const download = { "user-agent": "ave-plugin-sample", range: "bytes=0-1048575", accept: "*/*", "accept-encoding": "identity", "if-none-match": "\"0x8DC\"" };
+    await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow" })).text())).resolves.toBe("ok");
+    await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers: download })).text())).resolves.toBe("ok");
+    await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers: { range: "bytes=1048576-" } })).text())).resolves.toBe("ok");
+    expect(assetCalls()).toBe(3);
+    // Each refusal names the exfiltration screen at the asset origin; the redirected ones send their first hop and stop at the Location hop.
+    const sent = (path: string) => (transport as ReturnType<typeof vi.fn>).mock.calls.filter(([input]) => String(input).includes(path)).length;
+    const verdicts: string[] = [];
+    const check = permissionManager.checkDetailed.bind(permissionManager);
+    vi.spyOn(permissionManager, "checkDetailed").mockImplementation((...args: Parameters<typeof check>) => {
+      const result = check(...args);
+      verdicts.push(result.reasonCode ?? result.decision);
+      return result;
+    });
+    const refusedAtAsset = async (url: string, init: Parameters<typeof api.hostFetch>[1], firstHop: string | null, caller = api) => {
+      const before = firstHop === null ? 0 : sent(firstHop);
+      const error = await background(() => caller.hostFetch(url, init)).then(() => undefined, (caught: unknown) => caught);
+      expect(error).toBeInstanceOf(EffectBoundaryDeniedError);
+      expect((error as Error).message).toContain("hostFetch → https://93.184.216.36");
+      expect(verdicts.at(-1)).toBe("exfiltration-guardrail");
+      if (firstHop !== null) expect(sent(firstHop)).toBe(before + 1);
+    };
+    // The plugin's own URL keeps every screen.
+    await refusedAtAsset(`https://93.184.216.36/asset?${token}`, undefined, null);
+    await refusedAtAsset("https://93.184.216.36/asset?skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0", undefined, null);
+    // A header off the allow-list, a malformed range, or a credential or opaque header value turns the exemption off at the redirect.
+    const refusedHeaders: Record<string, string>[] = [
+      { ...download, "x-foo": "1" },
+      { ...download, authorization: "Bearer abc" },
+      { range: "bytes=10-2" },
+      { range: "bytes=0-1,5-9" },
+      { range: "items=0-9" },
+      { "user-agent": "sample eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiYXNzZXQifQ.c2lnbmF0dXJlLXZhbHVl" },
+      { "user-agent": "c2VjcmV0LWRhdGEtY2FycmllZC1pbi1hLWhlYWRlcg" },
+    ];
+    for (const headers of refusedHeaders) {
+      await refusedAtAsset("https://93.184.216.34/release", { redirect: "follow", headers }, "/release");
+    }
+    // A plugin body carried onto the redirect turns it off too; an undeclared Location never reaches the gate.
+    await refusedAtAsset("https://93.184.216.34/release-307", { redirect: "follow", method: "POST", body: "x" }, "/release-307");
+    // A hop bound to a host credential (here the plugin's auth cookie partition) keeps the exemption off.
+    const partitioned = { ...manifest, id: "plugin-b", networkAccess: { ...manifest.networkAccess, authCookiePartition: "main" } } as unknown as PluginManifest;
+    const partitionedApi = createHostApi("plugin-b", partitioned, pluginDataDirIn(root), activeIncarnation(), null, entry) as unknown as Required<PluginHostApi>;
+    approvals.approve(backgroundEffectSubject(partitioned, entry));
+    await refusedAtAsset("https://93.184.216.34/release", { redirect: "follow" }, "/release", partitionedApi);
+    expect(getAuthPartition).toHaveBeenCalled();
+    const beforeElsewhere = sent("/elsewhere");
+    const verdictsBeforeElsewhere = verdicts.length;
+    await expect(background(() => api.hostFetch("https://93.184.216.34/elsewhere", { redirect: "follow" }))).rejects.toThrow(/93\.184\.216\.37/);
+    expect(sent("/elsewhere")).toBe(beforeElsewhere + 1);
+    expect(verdicts.length).toBe(verdictsBeforeElsewhere + 1);
+    expect(assetCalls()).toBe(3);
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
   it.each(["strict", "auto"] as const)("in %s mode writes a plugin's own storage outside a tool call with no card or approval, and nothing past it", async (mode) => {
     const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-background-own-storage-")));
     const permissionManager = new PermissionManager(join(root, "permissions.json"));

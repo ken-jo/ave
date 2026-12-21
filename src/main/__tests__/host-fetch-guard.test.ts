@@ -1100,9 +1100,13 @@ describe("runHostFetchHops exact-hop authorization", () => {
     const authorized: unknown[] = [];
     await runHostFetchHops({ ...options, authorizeHop: async (hop) => {
       expect(calls).toHaveLength(hop.index);
-      authorized.push({ url: hop.url.toString(), method: hop.method, body: hop.body });
+      authorized.push({ url: hop.url.toString(), method: hop.method, body: hop.body, serverRedirect: hop.serverRedirect });
     } });
-    expect(authorized).toEqual([{ url: "https://api.example.com/start", method: "POST", body: "payload" }, { url: "https://sso.example.com/next", method: "GET", body: undefined }]);
+    // Only the hop taken from the Location header is marked as a server redirect.
+    expect(authorized).toEqual([
+      { url: "https://api.example.com/start", method: "POST", body: "payload", serverRedirect: false },
+      { url: "https://sso.example.com/next", method: "GET", body: undefined, serverRedirect: true },
+    ]);
   });
 
   it("a denied redirect permission never reaches its transport", async () => {
