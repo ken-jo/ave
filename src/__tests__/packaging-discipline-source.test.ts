@@ -7,6 +7,7 @@ import { ts } from "ts-morph";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { windowsRegressionSuites } from "../../.github/scripts/check-windows-workflow.mjs";
+import { spawnWorkflow } from "../../test/scripts/probes/workflow-process.mjs";
 import { githubExpression, readRepoFile, useTempDirs } from "./test-helpers.js";
 import {
   TRUSTED_EVENTS,
@@ -1626,6 +1627,15 @@ describe("installer smoke and packaging discipline", () => {
   });
 
   const mockShardJobs = 'gh() { printf "%s" "$SHARD_JOB_EVIDENCE"; return "$SHARD_JOB_EXIT"; }\n';
+  function runAggregate(env: Record<string, string>) {
+    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
+    const command = workflow.jobs["build-and-test"].steps[0].run as string;
+    return spawnWorkflow("bash", ["-e", "-c", mockShardJobs + command], {
+      encoding: "utf8",
+      env: { ...process.env, ...env },
+    });
+  }
+
   const completedShard = (shard: number, conclusion = "success") => ({
     name: `Vitest shard ${shard}`, status: "completed", conclusion,
   });
@@ -1676,10 +1686,8 @@ describe("installer smoke and packaging discipline", () => {
     selected, native, build, vitest, docs, background = docs === "true" ? "skipped" : "success", status,
     count = "1", matrix = "[1]", jobs, jobExit,
   }) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
-    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
+    const result = runAggregate({
+      COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
       BACKGROUND_UI: docs === "true" ? "false" : "true",
       BACKGROUND_UI_RESULT: background, VITEST_RESULT: vitest, DOCS_ONLY: docs,
       PACKAGED_SMOKE_LINUX: docs === "true" ? "false" : "true",
@@ -1696,7 +1704,7 @@ describe("installer smoke and packaging discipline", () => {
       WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
       WINDOWS_NSIS_SMOKE: "false:skipped",
-    } });
+    });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
 
@@ -1708,10 +1716,8 @@ describe("installer smoke and packaging discipline", () => {
     { preparation: "success", shards: "cancelled", status: 1 },
     { preparation: "success", shards: "skipped", status: 1 },
   ])("gates Windows preparation ($preparation) and shard results ($shards) independently", ({ preparation, shards, status }) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
-    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+    const result = runAggregate({
+      COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
       BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
@@ -1725,7 +1731,7 @@ describe("installer smoke and packaging discipline", () => {
       WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
       WINDOWS_NSIS_SMOKE: "false:skipped",
-    } });
+    });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
 
@@ -1738,10 +1744,8 @@ describe("installer smoke and packaging discipline", () => {
     { smoke: "false:success", status: 1 },
     { smoke: ":skipped", status: 1 },
   ])("gates the Windows NSIS smoke selection and result ($smoke)", ({ smoke, status }) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
-    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+    const result = runAggregate({
+      COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
       BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
       SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
@@ -1755,19 +1759,17 @@ describe("installer smoke and packaging discipline", () => {
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
       PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
       WINDOWS_NSIS_SMOKE: smoke,
-    } });
+    });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
 
   // gate-core and mxc-pins are not required status checks (gh api repos/ken-jo/ave/branches/main/protection --jq
   // .required_status_checks.contexts lists build-and-test, naming-gate and Linux confinement path tests), so the aggregate must reject any result but success.
   it.each(["GATE_CORE_RESULT", "MXC_PINS_RESULT"])("requires %s success before the docs-only exit", (variable) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
     for (const docs of ["true", "false"]) {
       for (const result of ["failure", "cancelled", "skipped", ""]) {
-        const run = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-          ...process.env, COMPILE_RESULT: "success", BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
+        const run = runAggregate({
+          COMPILE_RESULT: "success", BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
           BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
           PACKAGED_SMOKE_LINUX: "false", PACKAGED_SMOKE_LINUX_RESULT: "skipped",
@@ -1781,7 +1783,7 @@ describe("installer smoke and packaging discipline", () => {
           WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped",
           LINUX_X64: "false", LINUX_X64_RESULT: "skipped",
           GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", [variable]: result,
-        } });
+        });
         expect(run.status, run.stderr + run.stdout).toBe(1);
       }
     }
