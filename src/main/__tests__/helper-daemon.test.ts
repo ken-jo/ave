@@ -28,7 +28,7 @@ function connect(inspect?: (process: bigint) => void) {
     const auth = createHmac("sha256", key).update(initialize).digest("hex");
     child.send(Buffer.from(`${initialize.slice(0, -2)},"auth":"${auth}"}}\n`));
   };
-  return { ...child, send };
+  return { ...child, send, identity: locked.identity(), depth: locked.path.split("\\").length - 6 };
 }
 
 describe.runIf(process.platform === "win32")("private helper transport", () => {
@@ -50,11 +50,11 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
   });
 
   it("exits on owner EOF even while the request pipe remains open", async () => {
-    const { send, writeKey, reply, closeOwner, closed } = connect();
+    const { send, writeKey, reply, closeOwner, closed, identity, depth } = connect();
     const key = randomBytes(32);
     writeKey(key);
     send(key);
-    expect(JSON.parse((await reply()).toString()).result).toMatchObject({ protocolVersion: 1, capabilities: {} });
+    expect(JSON.parse((await reply()).toString()).result).toMatchObject({ protocolVersion: 1, image: identity, depth });
     closeOwner();
     expect(await closed).toBe(0);
   });
@@ -192,21 +192,35 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
     expect(await session.closed).toBe(0);
   });
 
-  it("retains the image directory after main releases its startup lock", async () => {
+  it("denies write and delete access and renames throughout the held chain until exit", async () => {
     const root = mkdtempSync(resolve(tmpdir(), "daemon-image-"));
     const directory = resolve(root, "runtime");
-    const moved = resolve(root, "moved");
+    const api = helperProcessApi();
     const staged = resolve(directory, "ave-core.exe");
+    const paths = [root, directory, staged];
+    const probe = (locked: boolean) => {
+      for (const path of paths) {
+        for (const access of [2, 0x10000]) {
+          const handle = api.open(path, access, 7, null, 3, 0x02200000, 0);
+          const error = api.lastError();
+          if (BigInt(handle) !== -1n) api.close(handle);
+          expect(BigInt(handle) === -1n).toBe(locked);
+          if (locked) expect(error).toBe(32);
+        }
+        if (locked) expect(() => renameSync(path, path + ".moved")).toThrow();
+      }
+    };
     try {
       mkdirSync(directory);
       copyFileSync(image, staged);
+      probe(false);
       const session = await launchHelperDaemon(staged, windowsPeImageDigest(readFileSync(image)));
       try {
-        expect(() => renameSync(directory, moved)).toThrow();
+        probe(true);
       } finally {
         await session.shutdown();
       }
-      renameSync(directory, moved);
+      probe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

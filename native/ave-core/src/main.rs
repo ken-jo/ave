@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"capabilities":{}}}"#;
-const READY: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"capabilities":{}}}"#;
+
 const SHUTDOWN: &str = r#"{"jsonrpc":"2.0","id":2,"method":"core/shutdown","params":{}}"#;
 const STOPPED: &str = r#"{"jsonrpc":"2.0","id":2,"result":{"receipt":{"drained":true}}}"#;
 
@@ -48,7 +48,12 @@ fn receive(input: impl BufRead, expected: &str) -> io::Result<()> {
 #[cfg(windows)]
 fn serve() -> io::Result<()> {
     windows::require_host_token()?;
-    let _held_image = windows::hold_image()?;
+    let chain = windows::hold_image()?;
+    let identity = windows::image_identity(&chain)?;
+    let ready = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"capabilities":{{}},"image":"{identity}","depth":{}}}}}"#,
+        chain.len()
+    );
     let mut owner = windows::owner_pipe()?;
     let mut key = [0u8; 32];
     owner.read_exact(&mut key)?;
@@ -60,7 +65,7 @@ fn serve() -> io::Result<()> {
         std::process::exit(if eof { 0 } else { 1 });
     })?;
     let mut input = io::stdin().lock();
-    for (request, response) in [(INITIALIZE, READY), (SHUTDOWN, STOPPED)] {
+    for (request, response) in [(INITIALIZE, ready.as_str()), (SHUTDOWN, STOPPED)] {
         receive(&mut input, &frame(&key, request)?)?;
         let mut output = io::stdout().lock();
         output.write_all(frame(&key, response)?.as_bytes())?;

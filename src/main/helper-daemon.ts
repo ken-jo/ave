@@ -29,6 +29,8 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
   try {
     if (windowsPeImageDigest(held.bytes) !== digest) throw new Error("Helper daemon digest mismatch");
     verifyLocation?.();
+    // Compare the full file ID and every component below the volume root.
+    const binding = { image: held.identity(), depth: held.path.split("\\").length - 6 };
     const key = randomBytes(32);
     const child = startHelperProcess(held.path);
     const { closed, abort } = child;
@@ -48,7 +50,7 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
       }
     };
     const protocol = { protocolVersion: 1, capabilities: {} };
-    await exchange(1, "initialize", protocol, protocol);
+    await exchange(1, "initialize", protocol, { ...protocol, ...binding });
     return {
       closed, pid: child.pid,
       async shutdown() {

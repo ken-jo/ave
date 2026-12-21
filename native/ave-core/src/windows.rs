@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::BorrowedHandle;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 
 type Handle = *mut c_void;
 
@@ -20,6 +20,7 @@ struct StartupInfo {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetFileInformationByHandleEx(file: Handle, class: u32, info: Handle, len: u32) -> i32;
     fn GetStartupInfoW(info: *mut StartupInfo);
     fn GetFileType(file: Handle) -> u32;
     fn SetHandleInformation(file: Handle, mask: u32, flags: u32) -> i32;
@@ -161,6 +162,21 @@ pub fn owner_pipe() -> io::Result<File> {
 
 fn monitor_file(descriptor: BorrowedHandle<'_>) -> io::Result<File> {
     descriptor.try_clone_to_owned().map(File::from)
+}
+
+pub fn image_identity(chain: &[File]) -> io::Result<String> {
+    let image = chain
+        .last()
+        .ok_or_else(|| io::Error::other("Empty image chain"))?;
+    let mut id = [0u8; 24];
+    // FileIdInfo includes both the volume serial and the full file identifier.
+    if unsafe {
+        GetFileInformationByHandleEx(image.as_raw_handle(), 18, id.as_mut_ptr().cast(), 24)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn hold_image() -> io::Result<Vec<File>> {
