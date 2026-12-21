@@ -8,6 +8,7 @@
  */
 import { posix } from "node:path";
 import type { PluginDependencyPlatform } from "../public-contract.js";
+import { FileRange, inspectBinary } from "./file-range.js";
 import type { DependencyTree, DependencyTreeEntry } from "./archive.js";
 import { PluginDependencyError } from "./errors.js";
 
@@ -27,30 +28,35 @@ export interface RelocatabilityProblem {
   why: string;
 }
 
+type Binary = Buffer | FileRange;
+
+function range(data: Binary, at: number, size: number): Buffer {
+  return data instanceof FileRange ? data.read(at, size) : data.subarray(at, at + size);
+}
+
 class Bytes {
-  constructor(readonly data: Buffer, readonly little: boolean) {}
+  constructor(readonly data: Binary, readonly little: boolean) {}
   u16(at: number): number {
-    this.need(at, 2);
-    return this.little ? this.data.readUInt16LE(at) : this.data.readUInt16BE(at);
+    const bytes = range(this.data, at, 2);
+    return this.little ? bytes.readUInt16LE(0) : bytes.readUInt16BE(0);
   }
   u32(at: number): number {
-    this.need(at, 4);
-    return this.little ? this.data.readUInt32LE(at) : this.data.readUInt32BE(at);
+    const bytes = range(this.data, at, 4);
+    return this.little ? bytes.readUInt32LE(0) : bytes.readUInt32BE(0);
   }
   u64(at: number): number {
-    this.need(at, 8);
-    const value = this.little ? this.data.readBigUInt64LE(at) : this.data.readBigUInt64BE(at);
+    const bytes = range(this.data, at, 8);
+    const value = this.little ? bytes.readBigUInt64LE(0) : bytes.readBigUInt64BE(0);
     if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("header value too large");
     return Number(value);
   }
   cstring(at: number, end = this.data.length): string {
     if (at < 0 || at >= end) throw new RangeError("string outside the file");
-    const stop = this.data.indexOf(0, at);
-    if (stop < 0 || stop >= end) throw new RangeError("unterminated string");
-    return this.data.toString("utf8", at, stop);
-  }
-  private need(at: number, size: number): void {
-    if (!Number.isSafeInteger(at) || at < 0 || at + size > this.data.length) throw new RangeError("header field outside the file");
+    // An import name or loader path must fit within one header window.
+    const bytes = range(this.data, at, Math.min(end - at, this.data.length - at, 65536));
+    const stop = bytes.indexOf(0);
+    if (stop < 0) throw new RangeError("unterminated string");
+    return bytes.toString("utf8", 0, stop);
   }
 }
 
@@ -66,16 +72,17 @@ const DT_RUNPATH = 29;
 const PT_LOAD = 1;
 const PT_DYNAMIC = 2;
 
-function isElf(data: Buffer): boolean {
-  return data.length >= 52 && data[0] === 0x7f && data[1] === 0x45 && data[2] === 0x4c && data[3] === 0x46;
+function isElf(data: Binary): boolean {
+  return data.length >= 52 && range(data, 0, 4).readUInt32BE() === 0x7f454c46;
 }
 
 /** Null for a static ELF (no dynamic section). */
-export function parseElfDynamic(data: Buffer): ElfDynamic | null {
-  const is64 = data[4] === 2;
-  if (data[4] !== 1 && !is64) throw new RangeError("unknown ELF class");
-  if (data[5] !== 1 && data[5] !== 2) throw new RangeError("unknown ELF data encoding");
-  const b = new Bytes(data, data[5] === 1);
+export function parseElfDynamic(data: Binary): ElfDynamic | null {
+  const ident = range(data, 0, 6);
+  const is64 = ident[4] === 2;
+  if (ident[4] !== 1 && !is64) throw new RangeError("unknown ELF class");
+  if (ident[5] !== 1 && ident[5] !== 2) throw new RangeError("unknown ELF data encoding");
+  const b = new Bytes(data, ident[5] === 1);
   const word = (at: number) => (is64 ? b.u64(at) : b.u32(at));
   const phoff = is64 ? b.u64(32) : b.u32(28);
   const phentsize = b.u16(is64 ? 54 : 42);
@@ -125,10 +132,10 @@ function originRelative(component: string): boolean {
 function elfProblems(tree: DependencyTree, executables: ReadonlySet<string>): RelocatabilityProblem[] {
   const problems: RelocatabilityProblem[] = [];
   for (const entry of tree.entries.values()) {
-    if (entry.kind !== "file" || !isElf(entry.data)) continue;
+    if (entry.kind !== "file") continue;
     let dynamic: ElfDynamic | null;
     try {
-      dynamic = parseElfDynamic(entry.data);
+      dynamic = inspectBinary(entry.data, (data) => isElf(data) ? parseElfDynamic(data) : null);
     } catch (error) {
       problems.push({ file: entry.path, entry: "ELF header", why: `cannot be parsed (${(error as Error).message})` });
       continue;
@@ -178,11 +185,11 @@ const LC_RPATH = (0x1c | LC_REQ_DYLD) >>> 0;
 interface MachLoad { dylibs: string[]; rpaths: string[] }
 
 /** Null when the bytes are not a Mach-O file (thin or fat). */
-export function parseMachO(data: Buffer): MachLoad[] | null {
+export function parseMachO(data: Binary): MachLoad[] | null {
   if (data.length < 8) return null;
-  const be = data.readUInt32BE(0);
+  const be = range(data, 0, 4).readUInt32BE();
   if (be === FAT_MAGIC || be === FAT_MAGIC_64) {
-    const count = data.readUInt32BE(4);
+    const count = range(data, 4, 4).readUInt32BE();
     // Java class files share the fat magic; their "count" is a version number far above any real arch count.
     if (count === 0 || count > MAX_FAT_ARCHES) return null;
     const b = new Bytes(data, false);
@@ -193,7 +200,7 @@ export function parseMachO(data: Buffer): MachLoad[] | null {
       const offset = be === FAT_MAGIC_64 ? b.u64(at + 8) : b.u32(at + 8);
       const length = be === FAT_MAGIC_64 ? b.u64(at + 16) : b.u32(at + 12);
       if (offset + length > data.length) throw new RangeError("fat slice outside the file");
-      const slice = parseThinMachO(data.subarray(offset, offset + length));
+      const slice = parseThinMachO(data instanceof FileRange ? data.slice(offset, length) : data.subarray(offset, offset + length));
       if (slice === null) throw new RangeError("fat slice is not a Mach-O image");
       slices.push(slice);
     }
@@ -203,11 +210,11 @@ export function parseMachO(data: Buffer): MachLoad[] | null {
   return thin === null ? null : [thin];
 }
 
-function parseThinMachO(data: Buffer): MachLoad | null {
+function parseThinMachO(data: Binary): MachLoad | null {
   if (data.length < 28) return null;
-  const le = data.readUInt32LE(0);
+  const le = range(data, 0, 4).readUInt32LE();
   const little = le === MH_MAGIC || le === MH_MAGIC_64;
-  const bigMagic = data.readUInt32BE(0);
+  const bigMagic = range(data, 0, 4).readUInt32BE();
   if (!little && bigMagic !== MH_MAGIC && bigMagic !== MH_MAGIC_64) return null;
   const b = new Bytes(data, little);
   const is64 = b.u32(0) === MH_MAGIC_64;
@@ -231,7 +238,7 @@ function machOProblems(tree: DependencyTree): RelocatabilityProblem[] {
     if (entry.kind !== "file") continue;
     let loads: MachLoad[] | null;
     try {
-      loads = parseMachO(entry.data);
+      loads = inspectBinary(entry.data, parseMachO);
     } catch (error) {
       problems.push({ file: entry.path, entry: "Mach-O header", why: `cannot be parsed (${(error as Error).message})` });
       continue;
@@ -254,8 +261,8 @@ function machOProblems(tree: DependencyTree): RelocatabilityProblem[] {
 // ── PE ──────────────────────────────────────────────────────────────
 
 /** Imported DLL names (normal and delay-load), or null when the bytes are not a PE image. */
-export function parsePeImports(data: Buffer): string[] | null {
-  if (data.length < 64 || data[0] !== 0x4d || data[1] !== 0x5a) return null;
+export function parsePeImports(data: Binary): string[] | null {
+  if (data.length < 64 || range(data, 0, 2).readUInt16BE() !== 0x4d5a) return null;
   const b = new Bytes(data, true);
   const pe = b.u32(0x3c);
   if (pe + 24 > data.length || b.u32(pe) !== 0x00004550) return null;
@@ -321,7 +328,7 @@ function peProblems(tree: DependencyTree, executables: readonly string[]): Reloc
       if (entry === undefined) continue;
       let imports: string[] | null;
       try {
-        imports = parsePeImports(entry.data);
+        imports = inspectBinary(entry.data, parsePeImports);
       } catch (error) {
         problems.push({ file, entry: "PE header", why: `cannot be parsed (${(error as Error).message})` });
         continue;

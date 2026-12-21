@@ -9,6 +9,7 @@
  * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed on the first spawn of each boot.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rm, statfs, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
@@ -117,13 +118,19 @@ function parseReceipt(pluginId: string, text: string): DependencyReceipt {
   return { schemaVersion: 1, pluginId, committed: committed as DependencySealRecord[], pending: pending as PendingDependencySeal[], ...(target ? { pendingManifestSha256: target } : {}) };
 }
 
+async function fileDigest(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
 /** Digest lines for the tree as sealed: files, executables (by declaration, not file mode) and links. */
 function digestOfTree(tree: DependencyTree, executables: Readonly<Record<string, string>>): string {
   const declared = new Set(Object.values(executables));
-  const lines: Array<{ path: string; data: Buffer; executable: boolean; symlink?: boolean }> = [];
+  const lines: Array<{ path: string; sha256: string; executable: boolean; symlink?: boolean }> = [];
   for (const entry of tree.entries.values()) {
-    if (entry.kind === "file") lines.push({ path: entry.path, data: entry.data, executable: declared.has(entry.path) });
-    else if (entry.kind === "symlink") lines.push({ path: entry.path, data: Buffer.from(entry.target, "utf8"), executable: false, symlink: true });
+    if (entry.kind === "file") lines.push({ path: entry.path, sha256: Buffer.isBuffer(entry.data) ? sha256Hex(entry.data) : entry.data.sha256, executable: declared.has(entry.path) });
+    else if (entry.kind === "symlink") lines.push({ path: entry.path, sha256: sha256Hex(Buffer.from(entry.target, "utf8")), executable: false, symlink: true });
   }
   return treeDigest(lines);
 }
@@ -357,43 +364,35 @@ export class PluginDependencyStore {
     return available;
   }
 
-  private async download(selected: SelectedDependencyArtifact, fetchArchive: DependencyArchiveFetch): Promise<Buffer> {
+  private async download(path: string, selected: SelectedDependencyArtifact, fetchArchive: DependencyArchiveFetch): Promise<void> {
     const { artifact, declaration } = selected;
     await this.ensureDir(this.stagingRoot);
     await this.requireSpace(artifact.size);
-    const path = join(this.stagingRoot, randomBytes(12).toString("hex"));
     const file = await open(path, "wx", 0o600);
+    let size = 0;
+    const hash = createHash("sha256");
+    const mismatch = () => new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${size} bytes, the manifest pins ${artifact.size}`);
     try {
-      let size = 0;
-      const hash = createHash("sha256");
-      const mismatch = () => new PluginDependencyError("dependency-size-mismatch", `dependency "${declaration.id}" downloaded ${size} bytes, the manifest pins ${artifact.size}`);
-      try {
-        const source = await fetchArchive(selected);
-        for await (const chunk of Buffer.isBuffer(source) ? [source] : source) {
-          size += chunk.byteLength;
-          if (size > artifact.size) throw mismatch();
-          await this.requireSpace(chunk.byteLength);
-          hash.update(chunk);
-          await file.writeFile(chunk);
-        }
-      } finally {
-        await file.close();
+      const source = await fetchArchive(selected);
+      for await (const chunk of Buffer.isBuffer(source) ? [source] : source) {
+        size += chunk.byteLength;
+        if (size > artifact.size) throw mismatch();
+        await this.requireSpace(chunk.byteLength);
+        hash.update(chunk);
+        await file.writeFile(chunk);
       }
-      if (size !== artifact.size) throw mismatch();
-      if (hash.digest("hex") !== artifact.sha256) throw new PluginDependencyError("dependency-digest-mismatch", `dependency "${declaration.id}" failed SHA-256 verification`);
-      // The decoder needs random access. Verify its input again after reading the private staging file.
-      const bytes = await readFile(path);
-      if (bytes.length !== artifact.size || sha256Hex(bytes) !== artifact.sha256) {
-        throw new PluginDependencyError("dependency-digest-mismatch", `staged dependency "${declaration.id}" changed`);
-      }
-      return bytes;
     } finally {
-      await rm(path, { force: true });
+      await file.close();
+    }
+    if (size !== artifact.size) throw mismatch();
+    if (hash.digest("hex") !== artifact.sha256) throw new PluginDependencyError("dependency-digest-mismatch", `dependency "${declaration.id}" failed SHA-256 verification`);
+    if ((await lstat(path)).size !== artifact.size || await fileDigest(path) !== artifact.sha256) {
+      throw new PluginDependencyError("dependency-digest-mismatch", `staged dependency "${declaration.id}" changed`);
     }
   }
 
   /**
-   * Seal one artifact, or reuse its root when a matching seal is already there. Fetch, size and digest check, capped decode,
+   * Seal one artifact, or reuse its root when a matching seal is already there. Fetch, size and digest check, streaming decode,
    * extraction, relocatability and the tree digest all run in staging; only a complete root is published by rename.
    */
   async seal(pluginId: string, selected: SelectedDependencyArtifact, fetchArchive: DependencyArchiveFetch): Promise<DependencySealRecord> {
@@ -407,34 +406,38 @@ export class PluginDependencyStore {
         }
         return existing;
       }
-      const bytes = await this.download(selected, fetchArchive);
-      const available = await this.requireSpace(1);
-      const limits = { ...this.options.limits, maxEntryUncompressedBytes: available, maxTotalUncompressedBytes: available };
-      const tree = await extractVerifiedArtifact({
-        dependencyId: declaration.id, artifact, verifiedBytes: bytes, limits, allowSymlinks: this.allowSymlinks,
-      });
-      assertRelocatable(declaration.id, tree, platform, artifact.executables);
-      const record: DependencySealRecord = {
-        dependencyId: declaration.id, platform, sealKey, archiveSha256: artifact.sha256,
-        treeDigest: digestOfTree(tree, artifact.executables), executables: { ...artifact.executables }, origin,
-      };
       const staging = join(this.stagingRoot, randomBytes(12).toString("hex"));
+      const verifiedPath = `${staging}.download`;
       try {
-        await this.materialize(staging, tree, artifact.executables, record);
+        await this.download(verifiedPath, selected, fetchArchive);
+        const available = await this.requireSpace(1);
+        const limits = { ...this.options.limits, maxEntryUncompressedBytes: available, maxTotalUncompressedBytes: available };
+        await mkdir(staging, { mode: 0o700 });
+        const tree = await extractVerifiedArtifact({
+          dependencyId: declaration.id, artifact, verifiedPath, staging, limits, allowSymlinks: this.allowSymlinks,
+          requireSpace: (bytes) => this.requireSpace(bytes),
+        });
+        assertRelocatable(declaration.id, tree, platform, artifact.executables);
+        const record: DependencySealRecord = {
+          dependencyId: declaration.id, platform, sealKey, archiveSha256: artifact.sha256,
+          treeDigest: digestOfTree(tree, artifact.executables), executables: { ...artifact.executables }, origin,
+        };
+        await this.protectTree(staging, tree, artifact.executables, record);
         await this.ensureDir(dirname(root));
         await renameDirectoryOnce(staging, root);
+        if (process.platform !== "win32") this.verifiedThisBoot.add(root);
+        return record;
       } catch (error) {
         await this.makeWritable(staging);
         await rm(staging, { recursive: true, force: true });
         throw error;
+      } finally {
+        await rm(verifiedPath, { force: true });
       }
-      if (process.platform !== "win32") this.verifiedThisBoot.add(root);
-      return record;
     });
   }
 
-  private async materialize(staging: string, tree: DependencyTree, executables: Readonly<Record<string, string>>, record: DependencySealRecord): Promise<void> {
-    await mkdir(staging, { mode: 0o700 });
+  private async protectTree(staging: string, tree: DependencyTree, executables: Readonly<Record<string, string>>, record: DependencySealRecord): Promise<void> {
     const declared = new Set(Object.values(executables));
     const ordered = [...tree.entries.values()].sort((a, b) => a.path.localeCompare(b.path));
     const target = (relPath: string) => join(staging, ...relPath.split(posix.sep));
@@ -442,12 +445,7 @@ export class PluginDependencyStore {
       if (entry.kind === "directory") await mkdir(target(entry.path), { recursive: true, mode: 0o755 });
     }
     for (const entry of ordered) {
-      if (entry.kind === "directory") continue;
-      await mkdir(dirname(target(entry.path)), { recursive: true, mode: 0o755 });
-      if (entry.kind === "file") {
-        await this.requireSpace(entry.data.byteLength);
-        await writeFile(target(entry.path), entry.data, { flag: "wx", mode: declared.has(entry.path) ? 0o755 : 0o644 });
-      } else await symlink(entry.target, target(entry.path));
+      if (entry.kind === "symlink") await symlink(entry.target, target(entry.path));
     }
     const mirror = `${JSON.stringify(record, null, 2)}\n`;
     await this.requireSpace(Buffer.byteLength(mirror));
@@ -497,7 +495,7 @@ export class PluginDependencyStore {
   /** Recomputes a sealed root's tree digest from disk; any entry other than a folder, file or link is a mismatch. */
   private async digestOnDisk(root: string, executables: Readonly<Record<string, string>>): Promise<string> {
     const declared = new Set(Object.values(executables));
-    const lines: Array<{ path: string; data: Buffer; executable: boolean; symlink?: boolean }> = [];
+    const lines: Array<{ path: string; sha256: string; executable: boolean; symlink?: boolean }> = [];
     const walk = async (dir: string, prefix: string): Promise<void> => {
       for (const name of await readdir(dir)) {
         const relPath = prefix ? `${prefix}/${name}` : name;
@@ -506,8 +504,8 @@ export class PluginDependencyStore {
         if (info.isFile() && (info.mode & 0o222) !== 0) throw new PluginDependencyError("dependency-seal-mismatch", "a sealed file is writable");
         if (relPath === SEAL_MIRROR_FILE && info.isFile() && info.nlink === 1) continue;
         if (info.isDirectory()) await walk(abs, relPath);
-        else if (info.isSymbolicLink()) lines.push({ path: relPath, data: Buffer.from(await readlink(abs), "utf8"), executable: false, symlink: true });
-        else if (info.isFile() && info.nlink === 1) lines.push({ path: relPath, data: await readFile(abs), executable: declared.has(relPath) });
+        else if (info.isSymbolicLink()) lines.push({ path: relPath, sha256: sha256Hex(Buffer.from(await readlink(abs), "utf8")), executable: false, symlink: true });
+        else if (info.isFile() && info.nlink === 1) lines.push({ path: relPath, sha256: await fileDigest(abs), executable: declared.has(relPath) });
         else throw new PluginDependencyError("dependency-seal-mismatch", `${relPath} in a sealed root is not a plain file, folder or link`);
       }
     };

@@ -1,6 +1,11 @@
 import AdmZip from "adm-zip";
+import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { FileRange } from "../file-range.js";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, type MarketplaceArtifactLimits } from "../../marketplace-artifact-limits.js";
 import type { PluginDependencyArtifact } from "../../public-contract.js";
 import { extractVerifiedArtifact } from "../archive.js";
@@ -51,11 +56,36 @@ function artifact(overrides: Partial<PluginDependencyArtifact> = {}): PluginDepe
   };
 }
 
+async function scratch() {
+  const dir = await mkdtemp(join(tmpdir(), "dependency-archive-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function decode(bytes: Buffer, cap: number) {
+  const dir = await scratch();
+  const source = join(dir, "input.xz");
+  const target = join(dir, "output");
+  await writeFile(source, bytes);
+  const input = await open(source, "r");
+  const output = await open(target, "wx+");
+  try {
+    await decodeXz(new FileRange(input.fd, bytes.length), output, cap, async () => {});
+  } finally {
+    await input.close();
+    await output.close();
+  }
+  return readFile(target);
+}
+
 async function extract(bytes: Buffer, overrides: Partial<PluginDependencyArtifact> = {}, limits: Partial<MarketplaceArtifactLimits> = {}, allowSymlinks = true) {
+  const staging = await scratch();
+  const verifiedPath = join(await scratch(), "download");
+  await writeFile(verifiedPath, bytes);
   return extractVerifiedArtifact({
     dependencyId: "tool",
-    artifact: artifact(overrides),
-    verifiedBytes: bytes,
+    artifact: artifact({ ...overrides, size: bytes.length }),
+    verifiedPath, staging, requireSpace: async () => {},
     limits: { ...DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, ...limits },
     allowSymlinks,
   });
@@ -63,26 +93,26 @@ async function extract(bytes: Buffer, overrides: Partial<PluginDependencyArtifac
 
 describe("decodeXz", () => {
   it("decodes blocks whose dictionaries start at unaligned offsets with lc=2 lp=2 pb=2", async () => {
-    const out = await decodeXz(Buffer.from(XZ_BLOCKS_LP2, "base64"), 1 << 20);
+    const out = await decode(Buffer.from(XZ_BLOCKS_LP2, "base64"), 1 << 20);
     expect(out.length).toBe(2000);
     expect(sha(out)).toBe(XZ_PLAIN_SHA256);
   });
 
   it("decodes concatenated streams with different properties and check types", async () => {
-    const out = await decodeXz(Buffer.from(XZ_TWO_STREAMS, "base64"), 1 << 20);
+    const out = await decode(Buffer.from(XZ_TWO_STREAMS, "base64"), 1 << 20);
     expect(out.length).toBe(4000);
     expect(sha(out.subarray(0, 2000))).toBe(XZ_PLAIN_SHA256);
     expect(sha(out.subarray(2000))).toBe(XZ_PLAIN_SHA256);
   });
 
   it("stops at the output cap instead of decoding past it", async () => {
-    await expect(decodeXz(Buffer.from(XZ_TWO_STREAMS, "base64"), 2500)).rejects.toMatchObject({ code: "dependency-archive-limit" });
+    await expect(decode(Buffer.from(XZ_TWO_STREAMS, "base64"), 2500)).rejects.toMatchObject({ code: "dependency-archive-limit" });
   });
 
   it("refuses a corrupted block instead of returning wrong bytes", async () => {
     const bytes = Buffer.from(XZ_BLOCKS_LP2, "base64");
     bytes[200] = bytes[200] ^ 0x55;
-    await expect(decodeXz(bytes, 1 << 20)).rejects.toMatchObject({ code: "dependency-archive-invalid" });
+    await expect(decode(bytes, 1 << 20)).rejects.toMatchObject({ code: "dependency-archive-invalid" });
   });
 });
 
@@ -96,6 +126,14 @@ describe("extractVerifiedArtifact", () => {
   it("refuses every archive symlink where symlinks are not admitted (Windows)", async () => {
     await expect(extract(Buffer.from(TAR_XZ_SONAME, "base64"), { archive: "tar.xz", stripComponents: 1, executables: { ffmpeg: "bin/ffmpeg" } }, {}, false))
       .rejects.toThrow(/symbolic link, which Windows refuses/);
+  });
+
+  it.each(["tar.gz", "tar.xz"] as const)("stops %s at the ratio limit before processing a corrupt trailer", async (archive) => {
+    const bytes = archive === "tar.gz"
+      ? gzipSync(tarOf(tarMember("bin/tool", "0", Buffer.alloc(512 * 1024))))
+      : Buffer.from(TAR_XZ_SONAME, "base64");
+    bytes[bytes.length - 1] ^= 1;
+    await expect(extract(bytes, { archive }, { maxCompressionRatio: 2 })).rejects.toMatchObject({ code: "dependency-archive-limit" });
   });
 
   it("caps the decoded tar.xz output", async () => {
@@ -164,6 +202,37 @@ describe("extractVerifiedArtifact", () => {
   it("caps the gzip output", async () => {
     const tar = gzipSync(tarOf(tarMember("bin/tool", "0", Buffer.alloc(64 * 1024))));
     await expect(extract(tar, {}, { maxTotalUncompressedBytes: 1024, maxEntryCount: 1 })).rejects.toMatchObject({ code: "dependency-archive-limit" });
+  });
+
+  it.each(["tar.gz", "zip"] as const)("streams a %s file to staging and checks available space between writes", async (archive) => {
+    const content = randomBytes(384 * 1024);
+    const zip = new AdmZip();
+    zip.addFile("bin/tool", content);
+    const bytes = archive === "zip" ? zip.toBuffer() : gzipSync(tarOf(tarMember("bin/tool", "0", content)));
+    const staging = await scratch();
+    const verifiedPath = join(await scratch(), "archive");
+    await writeFile(verifiedPath, bytes);
+    const writes: number[] = [];
+    const tree = await extractVerifiedArtifact({
+      dependencyId: "tool", artifact: artifact({ archive, size: bytes.length }), verifiedPath, staging,
+      requireSpace: async (size) => { writes.push(size); },
+      limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: false,
+    });
+    expect(writes.length).toBeGreaterThan(1);
+    expect(writes.reduce((total, size) => total + size, 0)).toBe(content.length);
+    expect(tree.entries.get("bin/tool")).toMatchObject({ kind: "file", data: { sha256: sha(content) } });
+    expect(sha(await readFile(join(staging, "bin/tool")))).toBe(sha(content));
+  });
+
+  it("checks a stored zip entry's checksum as it is written", async () => {
+    const zip = new AdmZip();
+    zip.addFile("bin/tool", Buffer.from("payload"));
+    zipEntry(zip, "bin/tool").header.method = 0;
+    const bytes = zip.toBuffer();
+    const offset = bytes.indexOf("payload");
+    expect(offset).toBeGreaterThan(0);
+    bytes[offset] ^= 1;
+    await expect(extract(bytes, { archive: "zip" })).rejects.toThrow(/checksum mismatch/);
   });
 
   it("reads a zip with an in-root symlink and refuses one that escapes", async () => {

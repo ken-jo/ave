@@ -4,6 +4,8 @@
  * layout of XZ Embedded; block checks (CRC32, CRC64, SHA-256) and the index are verified, so a decoder fault cannot pass silently.
  */
 import { createHash } from "node:crypto";
+import type { FileHandle } from "node:fs/promises";
+import { FileRange } from "./file-range.js";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { PluginDependencyError } from "./errors.js";
 
@@ -28,9 +30,9 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-function crc32(bytes: Uint8Array, start: number, end: number): number {
+function crc32(bytes: FileRange, start: number, end: number): number {
   let crc = 0xffffffff;
-  for (let i = start; i < end; i += 1) crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  for (let i = start; i < end; i += 1) crc = CRC32_TABLE[(crc ^ bytes.byte(i)) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }
 
@@ -56,11 +58,11 @@ const CRC64_TABLE = (() => {
   return { lo, hi };
 })();
 
-function crc64(bytes: Uint8Array, start: number, end: number): Buffer {
+function crc64(bytes: FileRange, start: number, end: number): Buffer {
   let lo = 0xffffffff;
   let hi = 0xffffffff;
   for (let i = start; i < end; i += 1) {
-    const index = (lo ^ bytes[i]) & 0xff;
+    const index = (lo ^ bytes.byte(i)) & 0xff;
     lo = (((lo >>> 8) | (hi << 24)) ^ CRC64_TABLE.lo[index]) >>> 0;
     hi = ((hi >>> 8) ^ CRC64_TABLE.hi[index]) >>> 0;
   }
@@ -71,11 +73,11 @@ function crc64(bytes: Uint8Array, start: number, end: number): Buffer {
 }
 
 class Reader {
-  constructor(readonly bytes: Uint8Array, public pos: number) {}
+  constructor(readonly bytes: FileRange, public pos: number) {}
 
   byte(): number {
     if (this.pos >= this.bytes.length) throw invalid("input ends early");
-    return this.bytes[this.pos++];
+    return this.bytes.byte(this.pos++);
   }
 
   /** Multibyte integer: 7 bits per byte, at most 9 bytes, no redundant trailing zero byte. */
@@ -104,26 +106,42 @@ class Reader {
   }
 }
 
-/** Growable output that is also the LZMA dictionary; refuses to grow past the cap. */
+/** Keep a hot window of dictionary history. Older matches read the already written TAR.
+ * A chunk has at most 21 bits of output length, regardless of the dictionary property. */
 class Output {
-  buf: Uint8Array;
+  readonly buf = new Uint8Array(8 << 20);
+  readonly history: FileRange;
   pos = 0;
+  base = 0;
+  private written = 0;
 
-  constructor(private readonly cap: number) {
-    this.buf = new Uint8Array(Math.min(cap, 1 << 20));
+  constructor(
+    private readonly file: FileHandle,
+    private readonly cap: number,
+    private readonly requireSpace: (bytes: number) => Promise<unknown>,
+  ) {
+    this.history = new FileRange(file.fd, cap);
   }
 
-  reserve(extra: number): void {
-    const needed = this.pos + extra;
-    if (needed > this.cap) {
+  async reserve(extra: number): Promise<void> {
+    if (this.pos + extra > this.cap) {
       throw new PluginDependencyError("dependency-archive-limit", `xz: decoded output passes ${this.cap} bytes`);
     }
-    if (needed <= this.buf.length) return;
-    let size = this.buf.length;
-    while (size < needed) size = Math.min(this.cap, size * 2);
-    const next = new Uint8Array(size);
-    next.set(this.buf.subarray(0, this.pos));
-    this.buf = next;
+    await this.requireSpace(extra);
+    if (this.pos + extra - this.base > this.buf.length) {
+      const keep = this.buf.length / 2;
+      this.buf.copyWithin(0, this.pos - this.base - keep, this.pos - this.base);
+      this.base = this.pos - keep;
+    }
+  }
+
+  byte(at: number): number {
+    return at < this.base ? this.history.byte(at) : this.buf[at - this.base];
+  }
+
+  async flush(): Promise<void> {
+    await this.file.writeFile(this.buf.subarray(this.written - this.base, this.pos - this.base));
+    this.written = this.pos;
   }
 }
 
@@ -201,9 +219,10 @@ class Lzma2Decoder {
         else if (this.needDictReset) throw invalid("first LZMA2 chunk does not reset the dictionary");
         const size = ((reader.byte() << 8) | reader.byte()) + 1;
         if (reader.pos + size > reader.bytes.length) throw invalid("uncompressed chunk ends early");
-        this.out.reserve(size);
-        this.out.buf.set(reader.bytes.subarray(reader.pos, reader.pos + size), this.out.pos);
+        await this.out.reserve(size);
+        this.out.buf.set(reader.bytes.read(reader.pos, size), this.out.pos - this.out.base);
         this.out.pos += size;
+        await this.out.flush();
         reader.pos += size;
         continue;
       }
@@ -221,7 +240,9 @@ class Lzma2Decoder {
       }
       if (reset >= 1) this.resetState();
       if (reader.pos + compressed > reader.bytes.length) throw invalid("LZMA chunk ends early");
-      this.decodeChunk(reader.bytes, reader.pos, compressed, uncompressed);
+      await this.out.reserve(uncompressed);
+      this.decodeChunk(reader.bytes.read(reader.pos, compressed), 0, compressed, uncompressed);
+      await this.out.flush();
       reader.pos += compressed;
     }
   }
@@ -361,7 +382,6 @@ class Lzma2Decoder {
     this.rc[0] = 0xffffffff;
 
     const out = this.out;
-    out.reserve(uncompressed);
     const buf = out.buf;
     const end = out.pos + uncompressed;
     const pbMask = (1 << this.pb) - 1;
@@ -372,11 +392,11 @@ class Lzma2Decoder {
       const posState = (pos - this.dictStart) & pbMask;
       const state = this.state;
       if (this.bit(this.isMatch, state * POS_STATES_MAX + posState) === 0) {
-        const prev = pos > this.dictStart ? buf[pos - 1] : 0;
+        const prev = pos > this.dictStart ? out.byte(pos - 1) : 0;
         const offset = 0x300 * ((((pos - this.dictStart) & lpMask) << this.lc) + (prev >>> (8 - this.lc)));
         let symbol = 1;
         if (state >= 7) {
-          let matchByte = buf[pos - this.rep0 - 1];
+          let matchByte = out.byte(pos - this.rep0 - 1);
           do {
             const matchBit = (matchByte >>> 7) & 1;
             matchByte <<= 1;
@@ -386,7 +406,7 @@ class Lzma2Decoder {
           } while (symbol < 0x100);
         }
         while (symbol < 0x100) symbol = (symbol << 1) | this.bit(this.literal, offset + symbol);
-        buf[pos] = symbol & 0xff;
+        buf[pos - out.base] = symbol & 0xff;
         out.pos = pos + 1;
         this.state = state < 4 ? 0 : state < 10 ? state - 3 : state - 6;
         continue;
@@ -405,7 +425,7 @@ class Lzma2Decoder {
         if (this.bit(this.isRepG0, state) === 0) {
           if (this.bit(this.isRep0Long, state * POS_STATES_MAX + posState) === 0) {
             this.state = state < 7 ? 9 : 11;
-            buf[pos] = buf[pos - this.rep0 - 1];
+            buf[pos - out.base] = out.byte(pos - this.rep0 - 1);
             out.pos = pos + 1;
             continue;
           }
@@ -433,7 +453,7 @@ class Lzma2Decoder {
       if (len > end - pos) throw invalid("match runs past the chunk");
       let from = pos - distance;
       let to = pos;
-      for (let i = 0; i < len; i += 1) buf[to++] = buf[from++];
+      for (let i = 0; i < len; i += 1) buf[to++ - out.base] = out.byte(from++);
       out.pos = to;
     }
     this.normalize();
@@ -447,11 +467,11 @@ function lzma2DictSize(props: number): number {
   return (2 | (props & 1)) * 2 ** (Math.floor(props / 2) + 11);
 }
 
-function equalBytes(bytes: Uint8Array, at: number, expected: readonly number[]): boolean {
-  return expected.every((value, index) => bytes[at + index] === value);
+function equalBytes(bytes: FileRange, at: number, expected: readonly number[]): boolean {
+  return at + expected.length <= bytes.length && expected.every((value, index) => bytes.byte(at + index) === value);
 }
 
-function verifyCheck(type: number, data: Uint8Array, start: number, end: number, stored: Uint8Array): void {
+function verifyCheck(type: number, data: FileRange, start: number, end: number, stored: Uint8Array): void {
   let computed: Uint8Array;
   if (type === 0x01) {
     computed = Buffer.alloc(4);
@@ -459,14 +479,23 @@ function verifyCheck(type: number, data: Uint8Array, start: number, end: number,
   } else if (type === 0x04) {
     computed = crc64(data, start, end);
   } else if (type === 0x0a) {
-    computed = createHash("sha256").update(data.subarray(start, end)).digest();
+    const hash = createHash("sha256");
+    for (let at = start; at < end; at += 65536) hash.update(data.read(at, Math.min(65536, end - at)));
+    computed = hash.digest();
   } else {
     throw invalid(`unsupported block check type ${type}`);
   }
   if (!Buffer.from(computed).equals(Buffer.from(stored))) throw invalid("block check does not match its data");
 }
 
-interface IndexRecord { unpadded: number; uncompressed: number }
+// Compare the ordered index without retaining one record per block.
+function indexDigest() {
+  const hash = createHash("sha256");
+  return {
+    add: (unpadded: number, uncompressed: number) => hash.update(`${unpadded}:${uncompressed}\n`),
+    digest: () => hash.digest(),
+  };
+}
 
 async function decodeStream(reader: Reader, out: Output): Promise<void> {
   const bytes = reader.bytes;
@@ -478,7 +507,8 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
   if (flags0 !== 0 || checkType > 0x0f) throw invalid("unsupported stream flags");
   if (reader.u32le() !== crc32(bytes, headerStart + 6, headerStart + 8)) throw invalid("stream header CRC32 mismatch");
 
-  const records: IndexRecord[] = [];
+  const records = indexDigest();
+  let blocks = 0;
   for (;;) {
     const blockStart = reader.pos;
     const sizeByte = reader.byte();
@@ -486,7 +516,7 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
     const headerSize = (sizeByte + 1) * 4;
     if (blockStart + headerSize > bytes.length) throw invalid("block header ends early");
     const headerEnd = blockStart + headerSize - 4;
-    const header = new Reader(bytes.subarray(0, headerEnd), blockStart + 1);
+    const header = new Reader(bytes.slice(0, headerEnd), blockStart + 1);
     const blockFlags = header.byte();
     if (blockFlags & 0x3c) throw invalid("reserved block flags set");
     if ((blockFlags & 0x03) !== 0) throw invalid("only a single LZMA2 filter is supported");
@@ -495,7 +525,7 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
     if (header.vli() !== LZMA2_FILTER_ID) throw invalid("only the LZMA2 filter is supported");
     if (header.vli() !== 1) throw invalid("LZMA2 filter properties must be one byte");
     const dictSize = lzma2DictSize(header.byte());
-    for (let i = header.pos; i < headerEnd; i += 1) if (bytes[i] !== 0) throw invalid("block header padding is not zero");
+    for (let i = header.pos; i < headerEnd; i += 1) if (bytes.byte(i) !== 0) throw invalid("block header padding is not zero");
     const headerCrc = new Reader(bytes, headerEnd).u32le();
     if (headerCrc !== crc32(bytes, blockStart, headerEnd)) throw invalid("block header CRC32 mismatch");
 
@@ -510,18 +540,19 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
     while ((body.pos - blockStart) % 4 !== 0) if (body.byte() !== 0) throw invalid("block padding is not zero");
     const checkSize = CHECK_SIZES[checkType];
     if (body.pos + checkSize > bytes.length) throw invalid("block check ends early");
-    if (checkType !== 0) verifyCheck(checkType, out.buf, outStart, out.pos, bytes.subarray(body.pos, body.pos + checkSize));
+    if (checkType !== 0) verifyCheck(checkType, out.history, outStart, out.pos, bytes.read(body.pos, checkSize));
     reader.pos = body.pos + checkSize;
-    records.push({ unpadded: headerSize + compressed + checkSize, uncompressed });
+    records.add(headerSize + compressed + checkSize, uncompressed);
+    blocks += 1;
   }
 
   // Index: the indicator byte was consumed by the loop above.
   const indexStart = reader.pos - 1;
   const count = reader.vli();
-  if (count !== records.length) throw invalid("index record count mismatch");
-  for (const record of records) {
-    if (reader.vli() !== record.unpadded || reader.vli() !== record.uncompressed) throw invalid("index record mismatch");
-  }
+  if (count !== blocks) throw invalid("index record count mismatch");
+  const index = indexDigest();
+  for (let i = 0; i < count; i += 1) index.add(reader.vli(), reader.vli());
+  if (!index.digest().equals(records.digest())) throw invalid("index record mismatch");
   while ((reader.pos - indexStart) % 4 !== 0) if (reader.byte() !== 0) throw invalid("index padding is not zero");
   const indexEnd = reader.pos;
   if (reader.u32le() !== crc32(bytes, indexStart, indexEnd)) throw invalid("index CRC32 mismatch");
@@ -540,15 +571,17 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
 }
 
 /** Decodes every concatenated stream; refuses as soon as the output would pass `maxOutputBytes`. */
-export async function decodeXz(input: Uint8Array, maxOutputBytes: number): Promise<Buffer> {
-  const out = new Output(maxOutputBytes);
+export async function decodeXz(
+  input: FileRange, file: FileHandle, maxOutputBytes: number, requireSpace: (bytes: number) => Promise<unknown>,
+): Promise<void> {
+  const out = new Output(file, maxOutputBytes, requireSpace);
   const reader = new Reader(input, 0);
   let streams = 0;
   while (reader.pos < input.length) {
     // Stream padding: zero bytes in multiples of four between and after streams.
-    if (streams > 0 && input[reader.pos] === 0) {
+    if (streams > 0 && input.byte(reader.pos) === 0) {
       const padStart = reader.pos;
-      while (reader.pos < input.length && input[reader.pos] === 0) reader.pos += 1;
+      while (reader.pos < input.length && input.byte(reader.pos) === 0) reader.pos += 1;
       if ((reader.pos - padStart) % 4 !== 0) throw invalid("stream padding is not a multiple of four bytes");
       continue;
     }
@@ -556,5 +589,4 @@ export async function decodeXz(input: Uint8Array, maxOutputBytes: number): Promi
     streams += 1;
   }
   if (streams === 0) throw invalid("no stream");
-  return Buffer.from(out.buf.buffer, out.buf.byteOffset, out.pos);
 }

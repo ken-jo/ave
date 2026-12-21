@@ -1,13 +1,14 @@
-/**
- * Turn verified runtime-dependency bytes into an in-memory tree under the marketplace archive rules, before anything touches disk:
- * portable in-root paths, no case collisions, no devices, FIFOs or hard links, and symbolic links only when relative and resolving,
- * through every other link, to an entry inside the root. Decompression runs on verified bytes only and stops at the output caps.
- */
-import AdmZip from "adm-zip";
-import { entriesSync } from "tar";
+/** Stream verified artifacts into private staging. Links are created only after validating the whole tree. */
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, open, rm } from "node:fs/promises";
+import { dirname, join, posix } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { crc32, createGunzip, createInflateRaw } from "node:zlib";
+import { zipEntries } from "./zip-directory.js";
+import { entries } from "tar";
+import { FileRange } from "./file-range.js";
 import { decodeXz } from "./xz.js";
-import { posix } from "node:path";
-import { gunzipSync } from "node:zlib";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
 import type { PluginDependencyArtifact } from "../public-contract.js";
 import { canonicalZipEntryPathIdentity, sanitizeArchiveEntryPath } from "../zip-entry-path.js";
@@ -15,7 +16,7 @@ import { PluginDependencyError } from "./errors.js";
 
 export type DependencyTreeEntry =
   | { kind: "directory"; path: string }
-  | { kind: "file"; path: string; data: Buffer }
+  | { kind: "file"; path: string; data: Buffer | { file: string; sha256: string } }
   | { kind: "symlink"; path: string; target: string };
 
 export interface DependencyTree {
@@ -38,7 +39,7 @@ function limit(dependencyId: string, message: string): PluginDependencyError {
 interface RawEntry {
   name: string;
   kind: "directory" | "file" | "symlink";
-  data?: Buffer;
+  size?: number;
   target?: string;
 }
 
@@ -52,9 +53,34 @@ class TreeBuilder {
     private readonly strip: number,
     private readonly limits: Readonly<MarketplaceArtifactLimits>,
     private readonly allowSymlinks: boolean,
+    private readonly staging: string,
+    private readonly requireSpace: (bytes: number) => Promise<unknown>,
   ) {}
 
-  add(raw: RawEntry): void {
+  async file(name: string, size: number, chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<void> {
+    const path = this.add({ name, kind: "file", size });
+    if (!path) throw invalid(this.dependencyId, "missing file path");
+    const target = join(this.staging, path);
+    await mkdir(dirname(target), { recursive: true, mode: 0o755 });
+    const digest = createHash("sha256");
+    const output = await open(target, "wx", 0o600);
+    try {
+      let actual = 0;
+      for await (const chunk of chunks) {
+        actual += chunk.byteLength;
+        if (actual > size) throw invalid(this.dependencyId, `entry ${name} exceeds its declared size`);
+        await this.requireSpace(chunk.byteLength);
+        digest.update(chunk);
+        await output.writeFile(chunk);
+      }
+      if (actual !== size) throw invalid(this.dependencyId, `entry ${name} is truncated`);
+    } finally {
+      await output.close();
+    }
+    this.entries.set(path, { kind: "file", path, data: { file: target, sha256: digest.digest("hex") } });
+  }
+
+  add(raw: RawEntry): string | undefined {
     if (this.entries.size >= this.limits.maxEntryCount) throw limit(this.dependencyId, `more than ${this.limits.maxEntryCount} entries`);
     let path: string | null;
     try {
@@ -82,16 +108,16 @@ class TreeBuilder {
       this.entries.set(path, { kind: "directory", path });
       return;
     }
-    const data = raw.data;
-    if (data === undefined) throw new Error(`archive reader contract: file ${raw.name} has no bytes`);
-    if (data.byteLength > this.limits.maxEntryUncompressedBytes) {
+    const size = raw.size;
+    if (size === undefined || !Number.isSafeInteger(size) || size < 0) throw invalid(this.dependencyId, `invalid size for ${raw.name}`);
+    if (size > this.limits.maxEntryUncompressedBytes) {
       throw limit(this.dependencyId, `entry ${raw.name} is over ${this.limits.maxEntryUncompressedBytes} bytes`);
     }
-    this.totalBytes += data.byteLength;
+    this.totalBytes += size;
     if (this.totalBytes > this.limits.maxTotalUncompressedBytes) {
       throw limit(this.dependencyId, `the archive expands to more than ${this.limits.maxTotalUncompressedBytes} bytes`);
     }
-    this.entries.set(path, { kind: "file", path, data });
+    return path;
   }
 
   finish(executables: Readonly<Record<string, string>>): DependencyTree {
@@ -163,46 +189,61 @@ class TreeBuilder {
   }
 }
 
-async function readZip(dependencyId: string, bytes: Buffer, builder: TreeBuilder, limits: Readonly<MarketplaceArtifactLimits>): Promise<void> {
-  let zip: InstanceType<typeof AdmZip>;
+async function readZip(dependencyId: string, path: string, builder: TreeBuilder, limits: Readonly<MarketplaceArtifactLimits>): Promise<void> {
+  const source = await open(path, "r");
   try {
-    zip = new AdmZip(bytes);
-  } catch (error) {
-    throw invalid(dependencyId, `not a zip archive: ${(error as Error).message}`, error);
-  }
-  if (zip.getEntryCount() > limits.maxEntryCount) throw limit(dependencyId, `more than ${limits.maxEntryCount} entries`);
-  for (const entry of zip.getEntries()) {
-    const unixType = ((entry.attr >>> 16) & 0xffff) & 0o170000;
-    const declared = entry.header.size;
-    const compressed = entry.header.compressedSize;
-    if (!Number.isSafeInteger(declared) || declared < 0 || !Number.isSafeInteger(compressed) || compressed < 0) {
-      throw invalid(dependencyId, `zip entry ${entry.entryName} has an invalid size`);
+    const file = new FileRange(source.fd, (await source.stat()).size);
+    for (const entry of zipEntries(file, limits.maxEntryCount)) {
+      const unixType = (entry.attr >>> 16) & 0o170000;
+      const { declared, compressed, start, entryName } = entry;
+      if (!Number.isSafeInteger(declared) || declared < 0 || !Number.isSafeInteger(compressed) || compressed < 0) {
+        throw invalid(dependencyId, `zip entry ${entryName} has an invalid size`);
+      }
+      if (declared > limits.maxEntryUncompressedBytes) throw limit(dependencyId, `zip entry ${entryName} is over ${limits.maxEntryUncompressedBytes} bytes`);
+      if (declared > 0 && (compressed === 0 || declared / compressed > limits.maxCompressionRatio)) {
+        throw limit(dependencyId, `zip entry ${entryName} passes the ${limits.maxCompressionRatio}:1 compression ratio`);
+      }
+      if (entryName.endsWith("/")) {
+        if (unixType !== 0 && unixType !== 0o040000) throw invalid(dependencyId, `zip entry ${entryName} has an unsupported kind`);
+        builder.add({ name: entryName, kind: "directory" });
+        continue;
+      }
+      async function consume(chunks: AsyncIterable<Buffer> | Buffer[]) {
+        async function* checked() {
+          let size = 0;
+          let crc = 0;
+          for await (const chunk of chunks) {
+            size += chunk.length;
+            if (size > compressed * limits.maxCompressionRatio) throw limit(dependencyId, "zip compression ratio exceeded");
+            if (size > declared) throw invalid(dependencyId, "zip size mismatch");
+            crc = crc32(chunk, crc);
+            yield chunk;
+          }
+          if (size !== declared || crc !== entry.crc) throw invalid(dependencyId, "zip size or checksum mismatch");
+        }
+        if (unixType === 0o120000) {
+          if (declared > 65536) throw invalid(dependencyId, "invalid zip link target");
+          const parts: Buffer[] = [];
+          for await (const chunk of checked()) parts.push(chunk);
+          builder.add({ name: entryName, kind: "symlink", target: Buffer.concat(parts).toString("utf8") });
+        } else if (unixType === 0 || unixType === 0o100000) await builder.file(entryName, declared, checked());
+        else throw invalid(dependencyId, `zip entry ${entryName} is a device, FIFO or other unsupported kind`);
+      }
+      if (compressed === 0) await consume([]);
+      else {
+        const data = createReadStream(path, { start, end: start + compressed - 1 });
+        if (entry.method === 8) await pipeline(data, createInflateRaw(), consume);
+        else await pipeline(data, consume);
+      }
     }
-    if (declared > limits.maxEntryUncompressedBytes) throw limit(dependencyId, `zip entry ${entry.entryName} is over ${limits.maxEntryUncompressedBytes} bytes`);
-    if (declared > 0 && (compressed === 0 || declared / compressed > limits.maxCompressionRatio)) {
-      throw limit(dependencyId, `zip entry ${entry.entryName} passes the ${limits.maxCompressionRatio}:1 compression ratio`);
-    }
-    if (entry.isDirectory) {
-      if (unixType !== 0 && unixType !== 0o040000) throw invalid(dependencyId, `zip entry ${entry.entryName} has an unsupported kind`);
-      builder.add({ name: entry.entryName, kind: "directory" });
-      continue;
-    }
-    let data: Buffer;
-    try {
-      data = entry.getData();
-    } catch (error) {
-      throw invalid(dependencyId, `zip entry ${entry.entryName} does not inflate: ${(error as Error).message}`, error);
-    }
-    if (data.byteLength !== declared) throw invalid(dependencyId, `zip entry ${entry.entryName} inflates to a size other than declared`);
-    if (unixType === 0o120000) builder.add({ name: entry.entryName, kind: "symlink", target: data.toString("utf8") });
-    else if (unixType === 0 || unixType === 0o100000) builder.add({ name: entry.entryName, kind: "file", data });
-    else throw invalid(dependencyId, `zip entry ${entry.entryName} is a device, FIFO or other unsupported kind`);
+  } finally {
+    await source.close();
   }
 }
 
-async function readTar(dependencyId: string, tar: Buffer, builder: TreeBuilder): Promise<void> {
+async function readTar(dependencyId: string, tar: AsyncIterable<Uint8Array>, builder: TreeBuilder): Promise<void> {
   try {
-    for (const entry of entriesSync(tar)) {
+    for await (const entry of entries(tar, { codecs: [] })) {
       const name = entry.path;
       if (entry.invalid || entry.unsupported) throw invalid(dependencyId, `tar entry ${name} has an invalid or unsupported header`);
       switch (entry.type) {
@@ -212,9 +253,7 @@ async function readTar(dependencyId: string, tar: Buffer, builder: TreeBuilder):
         case "File":
         case "OldFile":
         case "ContiguousFile": {
-          const body = entry.bytes();
-          if (body.byteLength !== entry.size) throw invalid(dependencyId, `tar entry ${name} is truncated`);
-          builder.add({ name, kind: "file", data: Buffer.from(body.buffer, body.byteOffset, body.byteLength) });
+          await builder.file(name, entry.size, entry.body);
           break;
         }
         case "SymbolicLink":
@@ -239,48 +278,67 @@ async function readTar(dependencyId: string, tar: Buffer, builder: TreeBuilder):
 export async function extractVerifiedArtifact(input: {
   dependencyId: string;
   artifact: PluginDependencyArtifact;
-  verifiedBytes: Buffer;
+  verifiedPath: string;
+  staging: string;
+  requireSpace: (bytes: number) => Promise<unknown>;
   limits: Readonly<MarketplaceArtifactLimits>;
   allowSymlinks: boolean;
 }): Promise<DependencyTree> {
-  const { dependencyId, artifact, verifiedBytes, limits } = input;
-  const builder = new TreeBuilder(dependencyId, artifact.stripComponents ?? 0, limits, input.allowSymlinks);
-  const tarCap = limits.maxTotalUncompressedBytes + limits.maxEntryCount * TAR_OVERHEAD_PER_ENTRY;
-  const checkRatio = (decoded: number) => {
-    if (decoded > 0 && decoded / Math.max(1, verifiedBytes.byteLength) > limits.maxCompressionRatio) {
-      throw limit(dependencyId, `the archive passes the ${limits.maxCompressionRatio}:1 compression ratio`);
-    }
-  };
-  switch (artifact.archive) {
-    case "file": {
-      const [relPath] = Object.values(artifact.executables);
-      if (relPath === undefined) throw new Error(`declaration contract: file dependency "${dependencyId}" names no executable`);
-      builder.add({ name: relPath, kind: "file", data: verifiedBytes });
-      break;
-    }
-    case "zip":
-      await readZip(dependencyId, verifiedBytes, builder, limits);
-      break;
-    case "tar.gz": {
-      let tar: Buffer;
-      try {
-        tar = gunzipSync(verifiedBytes, { maxOutputLength: tarCap });
-      } catch (error) {
-        if ((error as { code?: string }).code === "ERR_BUFFER_TOO_LARGE" || error instanceof RangeError) {
-          throw limit(dependencyId, `gzip output passes ${tarCap} bytes`);
-        }
-        throw invalid(dependencyId, `gzip stream is corrupt: ${(error as Error).message}`, error);
+  const { dependencyId, artifact, verifiedPath, staging, requireSpace, limits } = input;
+  const builder = new TreeBuilder(dependencyId, artifact.stripComponents ?? 0, limits, input.allowSymlinks, staging, requireSpace);
+  const tarCap = Math.min(
+    limits.maxTotalUncompressedBytes + limits.maxEntryCount * TAR_OVERHEAD_PER_ENTRY,
+    Math.floor(artifact.size * limits.maxCompressionRatio),
+  );
+  try {
+    switch (artifact.archive) {
+      case "file": {
+        const [relPath] = Object.values(artifact.executables);
+        if (relPath === undefined) throw invalid(dependencyId, "missing executable");
+        await pipeline(createReadStream(verifiedPath), (chunks) => builder.file(relPath, artifact.size, chunks));
+        break;
       }
-      checkRatio(tar.byteLength);
-      await readTar(dependencyId, tar, builder);
-      break;
+      case "zip":
+        await readZip(dependencyId, verifiedPath, builder, limits);
+        break;
+      case "tar.gz": {
+        await pipeline(createReadStream(verifiedPath), createGunzip(), async (source) => {
+          async function* bounded() {
+            let decoded = 0;
+            for await (const chunk of source) {
+              decoded += chunk.length;
+              if (decoded > tarCap) throw limit(dependencyId, `gzip output passes ${tarCap} bytes`);
+              yield chunk;
+            }
+          }
+          // The TAR end marker can precede padding and the gzip checksum. Drain and check both.
+          const chunks = bounded();
+          await readTar(dependencyId, { [Symbol.asyncIterator]: () => ({ next: () => chunks.next() }) }, builder);
+          while (!(await chunks.next()).done) { /* validate trailing bytes */ }
+        });
+        break;
+      }
+      case "tar.xz": {
+        const path = `${verifiedPath}.tar`;
+        const source = await open(verifiedPath, "r");
+        try {
+          const tar = await open(path, "wx+", 0o600);
+          try {
+            await decodeXz(new FileRange(source.fd, artifact.size), tar, tarCap, requireSpace);
+          } finally {
+            await tar.close();
+          }
+          await pipeline(createReadStream(path), (chunks) => readTar(dependencyId, chunks, builder));
+        } finally {
+          await source.close();
+          await rm(path, { force: true });
+        }
+        break;
+      }
     }
-    case "tar.xz": {
-      const tar = await decodeXz(verifiedBytes, tarCap);
-      checkRatio(tar.byteLength);
-      await readTar(dependencyId, tar, builder);
-      break;
-    }
+    return builder.finish(artifact.executables);
+  } catch (error) {
+    if (error instanceof PluginDependencyError) throw error;
+    throw invalid(dependencyId, (error as Error).message, error);
   }
-  return builder.finish(artifact.executables);
 }
