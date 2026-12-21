@@ -41,6 +41,7 @@ vi.mock("../../main/main-paths.js", async (importOriginal) => {
   };
 });
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, answeredApprovalProvenance, answeredRecordForAction, type ApprovalDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -3185,23 +3186,66 @@ describe("browser tools", () => {
     expect(BROWSER_CODE_EVAL_BODY).toContain("no JSON.stringify there");
     expect(BROWSER_CODE_COMPUTE_IN_SCRIPT).toContain("not in your reply or with another tool");
     expect(browserWorkflowGuidance()).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
-    expect(searchBrowserCodeCatalog({ method: "eval" }).text).toContain("print(JSON.parse(title.body));");
+  });
 
-    // The example as the model reads it, with eval bodies shaped as browser_execute returns them (the JSON of the value).
-    const pages: Record<string, { amounts: string[]; next: string | null }> = {
-      "https://example.com/list?page=1": { amounts: ["1,200", "30"], next: "https://example.com/list?page=2" },
-      "https://example.com/list?page=2": { amounts: ["5"], next: null },
+  it.each([false, true])("runs the documented page expression through dispatch with truncated=%s", async (truncated) => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://example.com/");
+    h.manager.browserSites.allow(HOST_SESSION, "https://example.com/", "this-site");
+    const pages: string[] = [];
+    h.page.actions.evalPage = async (target, expression) => {
+      expect(target.tab.guest).toBe(tab.guest);
+      const url = tab.guest.getURL();
+      pages.push(url);
+      const first = url === "https://example.com/list?page=1";
+      const document = {
+        querySelectorAll: (selector: string) => selector === "td.amount"
+          ? (first ? ["1,200", "30"] : ["5"]).map(innerText => ({ innerText })) : [],
+        querySelector: (selector: string) => selector === "a[rel=next]" && first ? { href: "https://example.com/list?page=2" } : null,
+      };
+      // Even a truncated value can be valid JSON. It must never contribute to a total.
+      return { url, title: "List", value: runInNewContext(expression, { document }), truncated };
     };
-    let current = "";
-    const calls: string[] = [];
-    const { value } = await runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`, async (method, args) => {
-      calls.push(method);
-      if (method === "navigate") current = String(args.url);
-      const body = method === "eval" ? JSON.stringify(pages[current]) : "";
-      return { ok: true, result: { ok: true, isError: false, header: { tabId: "tab-1", url: current }, body, raw: "", hasImage: false } };
+    const result = await h.run(BROWSER_TOOL.execute, {
+      code: `const tabId = ${JSON.stringify(tab.handle)};\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`,
     });
-    expect(value).toBe(1235);
-    expect(calls).toEqual(["navigate", "eval", "navigate", "eval"]);
+    expect(result.isError, result.output).toBe(truncated);
+    expect(result.output).toContain(truncated ? "Eval result truncated" : '"value":1235');
+    if (!truncated) expect(browserHeader(result.output).calls).toBe(4);
+    expect(pages).toEqual(truncated ? ["https://example.com/list?page=1"] : ["https://example.com/list?page=1", "https://example.com/list?page=2"]);
+  });
+
+  it.each([
+    ["navigate", false, "navigation failed"],
+    ["navigate", true, "Navigation result truncated"],
+    ["eval", false, "evaluation failed"],
+    ["eval", true, "Eval result truncated"],
+  ] as const)("stops the page example on %s with truncated=%s before reading the body", async (action, truncated, reason) => {
+    const calls: string[] = [];
+    const run = runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`, async method => {
+      calls.push(method);
+      const ok = method !== action || truncated;
+      const header = { truncated: method === action && truncated };
+      return { ok: true, result: { ok, isError: !ok, header, body: ok ? "{" : reason, raw: "", hasImage: false } };
+    });
+    await expect(run).rejects.toMatchObject({ message: `Error: ${reason}` });
+    expect(calls).toEqual(action === "navigate" ? ["navigate"] : ["navigate", "eval"]);
+  });
+
+  it.each([
+    [false, false, "title unavailable"],
+    [true, true, "Eval result truncated"],
+    [true, false, ""],
+  ] as const)("runs the catalog eval example with ok=%s and truncated=%s", async (ok, truncated, reason) => {
+    const detail = searchBrowserCodeCatalog({ method: "eval" }).text;
+    const example = detail.match(/- Example: `([^`]+)`/u)?.[1];
+    expect(example).toBeDefined();
+    const run = runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${example}`, async () => ({
+      ok: true,
+      result: { ok, isError: !ok, header: { truncated }, body: ok ? '"Page"' : reason, raw: "", hasImage: false },
+    }));
+    if (reason) await expect(run).rejects.toMatchObject({ message: `Error: ${reason}` });
+    else expect((await run).logs).toEqual(["Page"]);
   });
 
   it("hands a script an eval body that one JSON.parse turns into the page value, and a failed call's reason in body", async () => {

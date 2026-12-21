@@ -1295,7 +1295,10 @@ type SignalResult =
   | { readonly type: "break" }
   | { readonly type: "continue" };
 
-type SandboxFn = ((...args: unknown[]) => unknown | Promise<unknown>) & { readonly __sandboxFn?: true };
+type SandboxFn = ((...args: unknown[]) => unknown | Promise<unknown>) & {
+  readonly __sandboxFn?: true;
+  readonly __ns?: Record<string, unknown>;
+};
 
 function makeSandboxRecord(entries?: ReadonlyArray<readonly [string, unknown]>): Record<string, unknown> {
   const obj = Object.create(null) as Record<string, unknown>;
@@ -1315,9 +1318,15 @@ function toSandboxNumber(value: unknown): number {
   return Number(safeToString(value));
 }
 
-/** The namespace record of a callable host global (Number), or undefined for any other value. */
-function callableNamespace(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "function" && Object.hasOwn(value, "__ns") ? (value as unknown as { __ns: Record<string, unknown> }).__ns : undefined;
+/** Object reads on a callable see only its explicit namespace, never the function's own properties. */
+function propertySource(value: unknown): object | undefined {
+  if (typeof value === "function" && Object.hasOwn(value, "__ns")) return (value as SandboxFn).__ns;
+  return typeof value === "object" && value !== null ? value : undefined;
+}
+
+function recordEntries(value: unknown): [string, unknown][] {
+  const source = propertySource(value);
+  return isPlainObjectRecord(source) ? Object.entries(source).filter(([key]) => !FORBIDDEN_PROPS.has(key)) : [];
 }
 
 function safeToString(value: unknown): string {
@@ -1450,11 +1459,12 @@ class Interpreter {
     ]));
 
     const objectNs = Object.freeze(makeSandboxRecord([
-      ["keys", markFn((obj: unknown) => isPlainObjectRecord(obj) ? Object.keys(obj).filter((k) => !FORBIDDEN_PROPS.has(k)) : [])],
-      ["values", markFn((obj: unknown) => isPlainObjectRecord(obj)
-        ? Object.entries(obj).filter(([k]) => !FORBIDDEN_PROPS.has(k)).map(([, v]) => v) : [])],
-      ["entries", markFn((obj: unknown) => isPlainObjectRecord(obj)
-        ? Object.entries(obj).filter(([k]) => !FORBIDDEN_PROPS.has(k)) : [])],
+      ["keys", markFn((obj: unknown) => {
+        const source = propertySource(obj);
+        return isPlainObjectRecord(source) ? Object.keys(source).filter((key) => !FORBIDDEN_PROPS.has(key)) : [];
+      })],
+      ["values", markFn((obj: unknown) => recordEntries(obj).map(([, value]) => value))],
+      ["entries", markFn(recordEntries)],
       ["fromEntries", markFn((entries: unknown) => {
         const out = makeSandboxRecord();
         if (!Array.isArray(entries) && !(entries instanceof Map)) return out;
@@ -1469,18 +1479,15 @@ class Interpreter {
       ["assign", markFn((target: unknown, ...sources: unknown[]) => {
         if (!isPlainObjectRecord(target)) throw new BrowserCodeSandboxError("sandbox-type-error", "Object.assign target must be a plain object");
         for (const src of sources) {
-          if (isPlainObjectRecord(src)) {
-            for (const [k, v] of Object.entries(src)) {
-              if (!FORBIDDEN_PROPS.has(k)) target[k] = v;
-            }
-          }
+          for (const [key, value] of recordEntries(src)) target[key] = value;
         }
         return target;
       })],
       ["hasOwn", markFn((obj: unknown, key: unknown) => {
         const name = String(key);
         assertSafePropertyName(name);
-        return typeof obj === "object" && obj !== null && Object.hasOwn(obj, name);
+        const source = propertySource(obj);
+        return source !== undefined && Object.hasOwn(source, name);
       })],
     ]));
 
@@ -1620,20 +1627,21 @@ class Interpreter {
       }
       return;
     }
-    if (typeof value !== "object" || value === null) {
+    const source = propertySource(value);
+    if (!source) {
       throw new BrowserCodeSandboxError("sandbox-type-error", "Cannot destructure null or primitive value as object");
     }
     const usedKeys = new Set<string>();
     for (const prop of target.props) {
       assertSafePropertyName(prop.key);
       usedKeys.add(prop.key);
-      let propVal = Object.hasOwn(value, prop.key) ? (value as Record<string, unknown>)[prop.key] : undefined;
+      let propVal = Object.hasOwn(source, prop.key) ? (source as Record<string, unknown>)[prop.key] : undefined;
       if (propVal === undefined && prop.defaultExpr) propVal = await this.evalExpr(prop.defaultExpr, env);
       await this.bindPattern(prop.target, propVal, env, mode);
     }
     if (target.rest) {
       const restObj = makeSandboxRecord();
-      for (const [k, v] of Object.entries(value)) {
+      for (const [k, v] of Object.entries(source)) {
         if (!usedKeys.has(k) && !FORBIDDEN_PROPS.has(k)) restObj[k] = v;
       }
       bind(target.rest, restObj);
@@ -1805,8 +1813,9 @@ class Interpreter {
       }
       case "forEach": {
         const targetVal = await this.evalExpr(stmt.rhs, env);
+        const source = propertySource(targetVal);
         const items: unknown[] = stmt.kind === "in"
-          ? (typeof targetVal === "object" && targetVal !== null ? Object.keys(targetVal).filter((k) => !FORBIDDEN_PROPS.has(k)) : [])
+          ? (source ? Object.keys(source).filter((k) => !FORBIDDEN_PROPS.has(k)) : [])
           : (Array.isArray(targetVal) || typeof targetVal === "string" || targetVal instanceof Set || targetVal instanceof Map
             ? [...(targetVal as Iterable<unknown>)]
             : []);
@@ -1945,12 +1954,11 @@ class Interpreter {
       const allowedUrlProps = new Set(["href", "origin", "protocol", "hostname", "host", "port", "pathname", "search", "searchParams", "hash"]);
       return typeof key === "string" && allowedUrlProps.has(key) ? (obj as unknown as Record<string, unknown>)[key] : undefined;
     }
-    const namespace = callableNamespace(obj);
-    if (namespace) return this.readMember(namespace, key, optional);
-    if (typeof obj === "object") {
+    const source = propertySource(obj);
+    if (source) {
       const k = String(key);
       assertSafePropertyName(k);
-      return Object.hasOwn(obj, k) ? (obj as Record<string, unknown>)[k] : undefined;
+      return Object.hasOwn(source, k) ? (source as Record<string, unknown>)[k] : undefined;
     }
     return undefined;
   }
@@ -2256,10 +2264,9 @@ class Interpreter {
       throw new BrowserCodeSandboxError("sandbox-type-error", `URL.${propName} is not supported in browser sandbox`);
     }
 
-    const namespace = callableNamespace(receiver);
-    if (namespace) return this.evalMethodCall(namespace, propName, args, optional);
-    if (typeof receiver === "object") {
-      const fn = Object.hasOwn(receiver, propName) ? (receiver as Record<string, unknown>)[propName] : undefined;
+    const source = propertySource(receiver);
+    if (source) {
+      const fn = Object.hasOwn(source, propName) ? (source as Record<string, unknown>)[propName] : undefined;
       if (fn === undefined && optional) return undefined;
       return this.callUserFn(fn, args);
     }
@@ -2343,8 +2350,8 @@ class Interpreter {
         const out = makeSandboxRecord();
         for (const prop of expr.props) {
           if (prop.kind === "spread") {
-            const src = await this.evalExpr(prop.expr, env);
-            if (typeof src === "object" && src !== null) {
+            const src = propertySource(await this.evalExpr(prop.expr, env));
+            if (src) {
               for (const [k, v] of Object.entries(src)) {
                 if (!FORBIDDEN_PROPS.has(k)) out[k] = v;
               }
@@ -2456,7 +2463,8 @@ class Interpreter {
           case "in": {
             const key = String(l);
             if (FORBIDDEN_PROPS.has(key)) return false;
-            return typeof r === "object" && r !== null && Object.hasOwn(r, key);
+            const source = propertySource(r);
+            return source !== undefined && Object.hasOwn(source, key);
           }
           default:
             throw new BrowserCodeSandboxError("sandbox-syntax-error", `Unsupported binary operator ${expr.op}`);

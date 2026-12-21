@@ -63,7 +63,7 @@ export function browserCodeMethodReference(): string {
 /** How a script reads browser.eval: the body is the JSON of the expression's value, so it is parsed once. */
 export const BROWSER_CODE_EVAL_BODY =
   "An eval body is the JSON of the expression's value: return an object or array from the expression (no JSON.stringify there) "
-  + "and read it with one JSON.parse(r.body) after checking r.ok.";
+  + "and use JSON.parse(r.body) once if r.ok && !r.header?.truncated.";
 
 /** Where the arithmetic of a browser task belongs: in the script, not in the reply or another tool. */
 export const BROWSER_CODE_COMPUTE_IN_SCRIPT =
@@ -77,8 +77,12 @@ export const BROWSER_CODE_COMPUTE_IN_SCRIPT =
 export const BROWSER_CODE_MULTI_PAGE_EXAMPLE = [
   "let url = 'https://example.com/list?page=1', total = 0;",
   "while (url) {",
-  "  await browser.navigate({ tabId, url });",
+  "  const nav = await browser.navigate({ tabId, url });",
+  "  if (!nav.ok) throw new Error(nav.body);",
+  "  if (nav.header?.truncated) throw new Error('Navigation result truncated');",
   "  const r = await browser.eval({ tabId, expression: \"({ amounts: [...document.querySelectorAll('td.amount')].map(td => td.innerText), next: document.querySelector('a[rel=next]')?.href ?? null })\" });",
+  "  if (!r.ok) throw new Error(r.body);",
+  "  if (r.header?.truncated) throw new Error('Eval result truncated');",
   "  const page = JSON.parse(r.body);",
   "  for (const amount of page.amounts) total += Number(amount.replace(/,/g, ''));",
   "  url = page.next;",
@@ -233,7 +237,7 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     category: "write",
     summary: "Evaluate a JavaScript expression or function inside the non-popup page context.",
     notes: "Requires exact-origin this-site grant (any-site excluded, popups excluded, headless denied). Exfiltration and secret signals require human review. Page JS can reach any network and non-HttpOnly storage. It can also click, submit forms and trigger other page actions without the dedicated tools' manual-submit guard.",
-    usage: "print(JSON.parse(title.body));",
+    usage: "if (!title.ok) throw new Error(title.body); if (title.header?.truncated) throw new Error('Eval result truncated'); print(JSON.parse(title.body));",
   },
   {
     method: "fetch",
