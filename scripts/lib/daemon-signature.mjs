@@ -20,6 +20,7 @@ function macSignature(file, timeout) {
 }
 
 function releaseTeam(policy) {
+  if (policy?.profile === "disabled") throw new Error("Helper daemon disabled in unsigned package");
   if (policy?.profile === "development") return undefined;
   if (policy?.profile !== "release" || typeof policy.team !== "string" || !/^[A-Z0-9]{10}$/u.test(policy.team)) {
     throw new Error("Invalid helper daemon release signing team");
@@ -28,13 +29,14 @@ function releaseTeam(policy) {
 }
 
 export function daemonSigningPolicy(profile, team) {
+  if (profile === "disabled") return { profile };
   const policy = profile === "development" ? { profile } : { profile, team };
   releaseTeam(policy);
   return policy;
 }
 
 export function daemonPolicyPin(policy) {
-  releaseTeam(policy);
+  if (policy?.profile !== "disabled") releaseTeam(policy);
   return Buffer.from(JSON.stringify(policy)).toString("base64");
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { daemonSigningPolicy, verifyDaemonHost, verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
+import { daemonPolicyPin, daemonSigningPolicy, verifyDaemonHost, verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
 
 const { run } = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(), spawnSync: run }));
@@ -15,6 +15,15 @@ function report(team: string, flags: string) {
 }
 
 describe("signed daemon policy", () => {
+  it("pins disabled packages independently of any ambient team and refuses both signature checks", () => {
+    const disabled = daemonSigningPolicy("disabled", TEAM);
+    expect(JSON.parse(Buffer.from(daemonPolicyPin(disabled), "base64").toString())).toEqual({ profile: "disabled" });
+    report(TEAM, "runtime");
+    expect(() => verifyDaemonHost("/app", disabled)).toThrow(/disabled/);
+    expect(() => verifyDaemonSignature("/ave-core", disabled)).toThrow(/disabled/);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("requires the same code directory, release team, identifier and library validation in one strict verification", () => {
     report(TEAM, "runtime");
     expect(verifyDaemonSignature("/ave-core", RELEASE)).toBe(HASH);

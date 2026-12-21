@@ -32,10 +32,19 @@ function checkRunningSignature(pid: number, expected: string) {
 
 declare const __AVE_MAC_DAEMON_POLICY__: string;
 
+export function macDaemonPolicy(packaged: boolean): DaemonSigningPolicy | undefined {
+  // Only a source build without an installer pin can use development signing.
+  if (typeof __AVE_MAC_DAEMON_POLICY__ === "undefined" || !__AVE_MAC_DAEMON_POLICY__) {
+    return packaged ? undefined : { profile: "development" };
+  }
+  const policy: DaemonSigningPolicy = JSON.parse(Buffer.from(__AVE_MAC_DAEMON_POLICY__, "base64").toString());
+  return policy.profile === "release" ? policy : undefined;
+}
+
 function macDaemonHash(image: string, packaged: boolean) {
-  const policy: DaemonSigningPolicy = packaged
-    ? JSON.parse(Buffer.from(__AVE_MAC_DAEMON_POLICY__, "base64").toString()) : { profile: "development" };
-  if (packaged) checkRunningSignature(process.pid, verifyDaemonHost(process.execPath, policy, DEADLINE_MS));
+  const policy = macDaemonPolicy(packaged);
+  if (!policy) throw new Error("Missing helper daemon release signer");
+  if (policy.profile === "release") checkRunningSignature(process.pid, verifyDaemonHost(process.execPath, policy, DEADLINE_MS));
   return verifyDaemonSignature(image, policy, DEADLINE_MS);
 }
 

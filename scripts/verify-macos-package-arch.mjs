@@ -58,9 +58,11 @@ function verifyMacosPackageArch(app, executable, policy) {
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const { build: { productName } } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const development = process.argv[2] === "--development";
-  const policy = daemonSigningPolicy(development ? "development" : "release", process.env.APPLE_TEAM_ID);
-  const app = process.argv[development ? 3 : 2] ?? path.join("release", "mac-arm64", `${productName}.app`);
+  const { build: { productName }, aveRelease } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const team = process.env.APPLE_TEAM_ID;
+  // The unsigned route must match an explicitly disabled pin in the archive.
+  const unsigned = aveRelease?.signing === "unsigned" && !team;
+  const policy = daemonSigningPolicy(unsigned ? "disabled" : "release", team);
+  const app = process.argv[2] ?? path.join("release", "mac-arm64", `${productName}.app`);
   console.log(`Verified ${verifyMacosPackageArch(app, productName, policy)} arm64 Mach-O files in ${app}`);
 }

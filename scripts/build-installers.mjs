@@ -430,12 +430,8 @@ async function main() {
     ...process.env,
   };
   if (selected.includes("mac")) {
-    env.AVE_MAC_DAEMON_PROFILE = devVersion ? "development" : "release";
-    if (!devVersion) {
-      const { daemonSigningPolicy } = await import("./lib/daemon-signature.mjs");
-      daemonSigningPolicy("release", env.APPLE_TEAM_ID);
-      if (skipCodeSign) throw new Error("Release helper daemon requires code signing");
-    }
+    const { daemonSigningPolicy } = await import("./lib/daemon-signature.mjs");
+    env.AVE_MAC_DAEMON_PROFILE = daemonSigningPolicy(skipCodeSign ? "disabled" : "release", env.APPLE_TEAM_ID).profile;
   }
   if (selected.includes("win")) {
     env.CSC_LINK = env.CSC_LINK ?? env.WIN_CSC_LINK;
