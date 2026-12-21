@@ -3,7 +3,7 @@
  *
  *   bun scripts/perf/bench-win-powershell-classify.ts [--json] [--warmup N] [--iterations N] [--classify-only]
  *
- * The body (bench-win-powershell-classify.body.ts) runs under the Vitest harness so the container runtime root, the
+ * The body (bench-win-powershell-classify.body.test.ts) runs under the Vitest harness so the container runtime root, the
  * sandbox HOMEs and every profile path stay in the run's isolated test directories; it starts real containers with the
  * installed launcher and never touches the account's own runtime root. Needs the native helpers built
  * (`bun run build:windows-job`, `bun run build:windows-path-kind`) and a host where the container start probe passes.

@@ -25,7 +25,7 @@ export default defineConfig({
         name: "bench",
         environment: "node",
         setupFiles: node.test.setupFiles,
-        include: ["scripts/perf/bench-win-powershell-classify.body.ts"],
+        include: ["scripts/perf/bench-win-powershell-classify.body.test.ts"],
       },
     }],
   },
