@@ -87,12 +87,13 @@ async function measure(home: string) {
       rows.push({ readMs, readStarts, holdMs, holdStarts: count() - before - readStarts, ...memory(child.pid) });
     } finally {
       child.stdin.end();
-      const [code] = await exited;
-      if (code !== 0) throw new Error("Hold helper failed with exit " + code);
+      await exited;
     }
+    const [code] = await exited;
+    if (code !== 0) throw new Error(`Hold helper failed with exit ${code}`);
   }
   return {
-    host: process.platform + "-" + process.arch + " node " + process.versions.node, warmup: WARMUP, iterations: ITERATIONS,
+    host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup: WARMUP, iterations: ITERATIONS,
     readHostMs: metric(rows.map(row => row.readMs)), readStarts: metric(rows.map(row => row.readStarts)),
     holdReadyMs: metric(rows.map(row => row.holdMs)), holdStarts: metric(rows.map(row => row.holdStarts)),
     holdRssBytes: metric(rows.map(row => row.rss)), holdPrivateBytes: metric(rows.map(row => row.privateBytes)),
@@ -134,6 +135,8 @@ async function run() {
 
 if (process.versions.bun) await run();
 else {
-  writeFileSync(process.argv[3]!, JSON.stringify(await measure(process.argv[2]!), null, 2) + "\n");
+  const [, , scratch, result] = process.argv;
+  if (!result || !scratch) throw new Error("Missing benchmark scratch directory or output");
+  writeFileSync(result, `${JSON.stringify(await measure(scratch), null, 2)}\n`);
   process.exit(0);
 }

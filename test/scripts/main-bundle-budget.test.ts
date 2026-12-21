@@ -19,7 +19,7 @@ import {
 } from "../../scripts/lib/main-bundle-budget.mjs";
 import { MAIN_BUNDLE_EXTERNALS } from "../../scripts/lib/main-bundle-externals.mjs";
 import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
-import { windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
+import { helperDaemonBundlePinDeclaration, windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
 import { windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -446,6 +446,15 @@ describe("main bundle budget", () => {
     expect(worstMainBundlePlatformPinBannerBytes(twoOnMac)).toBe(Buffer.byteLength(macosLine) + Buffer.byteLength(windowsLine));
     expect(() => mainBundlePlatformPinBanner([{ ...pins[0], sha256: "not-a-digest" }])).toThrow(/is not a SHA-256/);
     expect(() => worstMainBundlePlatformPinBannerBytes([])).toThrow(/no main bundle platform pins/);
+  });
+
+  it("counts a consumer-local daemon digest only in the module that imports it", () => {
+    const sha256 = "a".repeat(64);
+    const shared = { platform: "win32" as const, sha256, declaration: windowsJobBundlePinDeclaration };
+    const local = { ...shared, inline: "desktop-helper", declaration: helperDaemonBundlePinDeclaration };
+    expect(JSON.parse(local.declaration(sha256))).toBe(sha256);
+    expect(mainBundlePlatformPinBanner([shared, local])).toBe(`${shared.declaration(sha256)}\n`);
+    expect(worstMainBundlePlatformPinBannerBytes([shared, local])).toBe(Buffer.byteLength(mainBundlePlatformPinBanner([shared])));
   });
 
   it("keeps every platform pin of the build in the one list the banner and the budget read", () => {
