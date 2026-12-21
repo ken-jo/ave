@@ -50,6 +50,10 @@ runs:
         for entry in "${tools[@]}"; do
           command -v "${entry%%:*}" >/dev/null 2>&1 || missing+=("${entry#*:}")
         done
+        # The standalone image uses the host MAC provider, even without a package install.
+        if [ "$host" = x86_64 ] && [ "$LAUNCH_CHECKS" = true ] && ! dpkg-query -W -f='${db:Status-Status}' libssl3t64 2>/dev/null | grep -qx installed; then
+          missing+=(libssl3t64)
+        fi
         if [ "${#missing[@]}" -gt 0 ]; then
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends --no-upgrade "${missing[@]}"

@@ -184,7 +184,7 @@ function expectPinnedAction(source: string, action: string): void {
 }
 
 describe("installer smoke and packaging discipline", () => {
-  it("requires the audio runtime in Linux installer dependencies", () => {
+  it("requires the audio and helper runtimes in Linux installer dependencies", () => {
     const packageJson = JSON.parse(readRepoFile("package.json")) as {
       build?: {
         deb?: { depends?: string[] };
@@ -202,6 +202,7 @@ describe("installer smoke and packaging discipline", () => {
       "libatspi2.0-0",
       "libuuid1",
       "libsecret-1-0",
+      "libssl3t64 | libssl3",
       "libasound2t64 | libasound2",
       "git",
     ]);
@@ -215,6 +216,7 @@ describe("installer smoke and packaging discipline", () => {
       "at-spi2-core",
       "(libuuid or libuuid1)",
       "alsa-lib",
+      "libcrypto.so.3()(64bit)",
       "git",
     ]);
   });
