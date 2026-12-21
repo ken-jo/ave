@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 // Keep runtime imports independent of child-process code: spawn fixtures load this module inside their factory.
+import { decodeWindowsNativeReply, windowsHelper } from "../shared/windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
 // The host exits after this long without a request; the next one starts a fresh host.
@@ -312,9 +313,15 @@ export class WindowsAclHost implements WindowsAclTransport {
     }
     const id = ++this.factsRequestId;
     const data = Buffer.from(operand, "utf16le").toString("hex");
-    void host.requestLine(id, `${id} ${operation} ${data}`, {
+    const native = facts.claimRequested ? undefined : windowsHelper?.exec([`--${operation}`, operand], pending.timeoutMs, MAX_DESCRIPTOR_REPLY_BYTES);
+    const reply = native?.then(({ status, stdout, stderr }) => {
+      const line = decodeWindowsNativeReply(stdout);
+      if (status !== 0 || stderr.length || !/^[^\r\n]+\r\n$/u.test(line)) throw new WindowsAclHostError("Invalid Windows ACL fact");
+      return line.slice(0, -2);
+    }) ?? host.requestLine(id, `${id} ${operation} ${data}`, {
       command: "", args: [], options: launch.options,
-    }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES }).then(
+    }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES });
+    void reply.then(
       (reply) => {
         if (operation === "package" && !isPackageFactReply(reply)) {
           this.fail(child, new WindowsAclHostError("Windows ACL package fact reply is invalid"));

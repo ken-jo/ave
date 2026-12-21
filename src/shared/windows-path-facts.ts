@@ -7,7 +7,7 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
-import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
+import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 /** Match native ledger output to requests; this spelling key is never object identity. */
@@ -198,6 +198,11 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
   const decodeReply = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
+  const native = windowsHelper?.sync(args, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, MAX_PATH_FACTS_OUTPUT_BYTES, input);
+  if (native) {
+    if (native.status !== 0) throw Object.assign(new Error("Windows path facts helper failed"), { status: native.status });
+    return decodeReply(native.stdout);
+  }
   const oneShot = (deadline?: number): T => {
     const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
@@ -667,7 +672,7 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         reject(Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" }));
         return;
       }
-      const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = windowsHelper?.stream(args) ?? spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
       let settled = false;
@@ -683,13 +688,14 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
       const settle = (error: unknown): void => { if (finish(true)) reject(error); };
       const expire = () => settle(deadline.signal.reason);
       deadline.signal.addEventListener("abort", expire, { once: true });
-      child.on("error", error => settle(error));
+      const events: NodeJS.EventEmitter = child;
+      events.on("error", (error: Error) => settle(error));
       child.stdout.on("data", (chunk: Buffer) => {
         received += chunk.length;
         if (received > MAX_PATH_FACTS_OUTPUT_BYTES) settle(Object.assign(new Error("Windows path facts reply exceeds its limit"), { code: "ENOBUFS" }));
         else chunks.push(chunk);
       });
-      child.once("close", (status: number | null) => {
+      events.once("close", (status: number | null) => {
         if (status === CONTENT_TOO_LARGE_EXIT_CODE) {
           settle(Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" }));
           return;

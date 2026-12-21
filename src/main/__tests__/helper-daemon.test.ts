@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { buildSync } from "esbuild";
@@ -193,6 +193,29 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
     expect(await session.closed).toBe(0);
   });
 
+  it("refuses handoff if the ready receipt changes in transit", async () => {
+    const api = helperProcessApi();
+    const read = api.read;
+    let changed = false;
+    const spy = vi.spyOn(api, "read").mockImplementation((handle, target, size, count, ...rest) => {
+      const result = read(handle, target, size, count, ...rest);
+      if (result && Buffer.isBuffer(target)) {
+        const offset = target.indexOf('"image":"');
+        if (offset >= 0) {
+          target.writeUInt8(target.readUInt8(offset + 9) ^ 1, offset + 9);
+          changed = true;
+        }
+      }
+      return result;
+    });
+    try {
+      await expect(launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)))).rejects.toThrow("unauthenticated");
+      expect(changed).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("denies write and delete access and renames throughout the held chain until exit", async () => {
     const root = mkdtempSync(resolve(tmpdir(), "daemon-image-"));
     const directory = resolve(root, "runtime");
@@ -208,20 +231,30 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
           expect(BigInt(handle) === -1n).toBe(locked);
           if (locked) expect(error).toBe(32);
         }
-        if (locked) expect(() => renameSync(path, path + ".moved")).toThrow();
+        if (locked) expect(() => renameSync(path, `${path}.moved`)).toThrow();
       }
     };
     try {
       mkdirSync(directory);
       copyFileSync(image, staged);
       probe(false);
-      const session = await launchHelperDaemon(staged, windowsPeImageDigest(readFileSync(image)));
+      const resume = api.resume;
+      const guard = vi.spyOn(api, "resume").mockImplementation(thread => {
+        probe(true);
+        return resume(thread);
+      });
+      const session = await launchHelperDaemon(staged, windowsPeImageDigest(readFileSync(image))).finally(() => guard.mockRestore());
       try {
         probe(true);
       } finally {
         await session.shutdown();
       }
       probe(false);
+      const digest = windowsPeImageDigest(readFileSync(staged));
+      const replacement = readFileSync(staged);
+      replacement.writeUInt8(replacement.readUInt8(1024) ^ 1, 1024);
+      writeFileSync(staged, replacement);
+      await expect(launchHelperDaemon(staged, digest)).rejects.toThrow("digest");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -234,11 +267,55 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
       const args = ["--pin", ...Array<string>(50).fill(image)];
       const reply = sync(args, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 8 * 1024 * 1024);
       expect(reply?.status).toBe(0);
-      expect(JSON.parse(reply!.stdout.toString())).toHaveLength(50);
+      expect(JSON.parse(reply?.stdout.toString() ?? "")).toHaveLength(50);
       expect((await exec(["--dacl", "--invalid"], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 4096))?.status).toBe(2);
       expect((await exec(["--system-directory"], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 4096))?.status).toBe(0);
     } finally {
       await session.shutdown();
+    }
+  });
+
+  it("keeps admission and the final mutation on the held directory, including cancellation", async () => {
+    const { configureHostResources } = await import("../host-resources.js");
+    const { attachWindowsHelper } = await import("../../shared/windows-native-host.js");
+    const { heldFileOperations } = await import("../browser/browser-download-files.js");
+    const { holdWindowsFolderSelection, statWindowsFolderEntry } = await import("../windows-path-kind-launcher.js");
+    const { pinWindowsPaths } = await import("../../shared/windows-path-facts.js");
+    const root = realpathSync(mkdtempSync(resolve(tmpdir(), "held-native-")));
+    const path = resolve(root, "entry.txt");
+    const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
+    try {
+      const resourcePath = resolve("resources");
+      configureHostResources({ resourcePath, isPackaged: false });
+      attachWindowsHelper(session);
+      writeFileSync(path, "fixed");
+      const [facts] = pinWindowsPaths([root]);
+      if (!facts?.volumeSerial || !facts.fileId) throw new Error("Missing directory identity");
+      const { dev, ino } = statSync(root, { bigint: true });
+      const directory = { path: root, dev, ino };
+      const files = heldFileOperations(resourcePath);
+      const stamp = await files.stamp(directory, "entry.txt");
+      if (!stamp) throw new Error("Missing stamp");
+      const stop = new AbortController().signal;
+      expect(await files.remove(directory, "entry.txt", () => {
+        expect(() => renameSync(root, `${root}.moved`)).toThrow();
+        return false;
+      }, stop, stamp)).toBe("cancelled");
+      expect((await statWindowsFolderEntry(path)).kind).toBe("file");
+      const selection = await holdWindowsFolderSelection(path, []);
+      try {
+        expect(() => renameSync(path, `${path}.moved`)).toThrow();
+        expect((await selection.readFile(20)).toString()).toBe("fixed");
+        await selection.finish();
+      } finally {
+        await selection.close();
+      }
+      expect(await files.remove(directory, "entry.txt", () => true, stop, stamp)).toBe("removed");
+      expect(await files.stamp(directory, "entry.txt")).toBeNull();
+      expect(session.requests.count).toBe(7);
+    } finally {
+      await session.shutdown();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

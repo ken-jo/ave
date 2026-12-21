@@ -9,6 +9,7 @@ import { createLogger } from "../lib/logger.js";
 import type { CorpCaConfig } from "../shared/corp-ca-config.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
+import { windowsHelper } from "../shared/windows-native-host.js";
 import { withWindowsPathKindHelper } from "./windows-path-kind-launcher.js";
 
 const log = createLogger("corp-ca");
@@ -157,6 +158,14 @@ async function readWindowsTrustStore(lookup: CorpCaLookup): Promise<string> {
   try {
     const request = Buffer.from(lookup.commonName, "utf16le");
     return await withWindowsPathKindHelper(helper => new Promise<string>((resolve, reject) => {
+      const lookup = windowsHelper?.exec(["--corp-ca-v1"], TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs, MAX_SOURCE_BYTES + 128, request);
+      if (lookup) {
+        resolve(lookup.then(({ status, stdout, stderr }) => {
+          if (status !== 0) throw new Error("Windows CA lookup failed");
+          return validateWindowsReply(stdout, stderr);
+        }));
+        return;
+      }
       const child = execFile(helper, ["--corp-ca-v1"], {
         encoding: "buffer",
         timeout: TOOL_TIMEOUT_POLICY.windowsCorpCaLookupMs,

@@ -8,7 +8,7 @@ import {
   type WindowsBootPathFactsFailure,
 } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
+import { decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "./windows-native-host.js";
 
 // The helper's one answer about a drive: the OS has no mapping for it (native/windows-path-kind/README.md).
 const EXIT_NO_MAPPING = 1;
@@ -30,6 +30,10 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   });
 
   try {
+    if (windowsHelper) {
+      const reply = runWindowsNative(() => windowsHelper?.sync([drive], budget, 1024 * 1024));
+      if (reply) return reply.status === EXIT_NO_MAPPING ? null : decodeMapping(reply.stdout, drive, reply.status);
+    }
     let oneShot: ReturnType<typeof spawnOneShot> | undefined;
     if (entry !== undefined) {
       const warm = runWindowsNative(() => {

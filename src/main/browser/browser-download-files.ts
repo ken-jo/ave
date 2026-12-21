@@ -7,6 +7,8 @@ import { createLogger } from "../../lib/logger.js";
 import { getSystemErrorName } from "node:util";
 import { errorMessage } from "../../shared/error-message.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { windowsHelper } from "../../shared/windows-native-host.js";
+import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "../../shared/windows-command-line.js";
 import { forceKillManagedChildProcess, spawnManaged } from "../managed-child-processes.js";
 import { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperIn, withWindowsPathKindHelper } from "../windows-path-kind-launcher.js";
 
@@ -263,7 +265,7 @@ export function heldFileOperations(resourcePath: string, platform: NodeJS.Platfo
         throw new HeldFileHelperUnavailableError(windowsPathKindHelperIn(resourcePath), why);
       }
     };
-    return helperFileOperations(withHelper, true);
+    return helperFileOperations(withHelper, true, POLICY_BOUNDS, true);
   }
   const helper = join(resourcePath, "macos-dir-ops", process.arch, "ave-dir-ops");
   const withHelper = <T>(launch: (path: string) => T): T => {
@@ -1044,9 +1046,14 @@ function statusOf(last: string): number {
  * delivery order is independent of stdout. Killing and confirming exit share one independent `killMs` ceiling, including
  * when the platform's kill request does not finish. A valid outcome before a confirmed kill is retained only if the protocol stayed valid.
  */
-function runHelper(helper: string, args: readonly string[], proceed: Proceed, stop: AbortSignal, bounds: HelperBounds, parseInode: typeof parseUnsigned, onWriting?: (file: FileIdentity) => void, journal?: DownloadTargetJournal, onRecord?: (bytes: Buffer, file: FileIdentity) => boolean): Promise<string> {
+function runHelper(useDaemon: boolean, helper: string, args: readonly string[], proceed: Proceed, stop: AbortSignal, bounds: HelperBounds, parseInode: typeof parseUnsigned, onWriting?: (file: FileIdentity) => void, journal?: DownloadTargetJournal, onRecord?: (bytes: Buffer, file: FileIdentity) => boolean): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawnManaged(helper, args, { stdio: ["pipe", "pipe", "pipe"], shell: false, env: {} }, { label: "browser-download-files" });
+    const operation = useDaemon && windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT
+      ? windowsHelper.stream(args) : undefined;
+    const managed = operation ? undefined : spawnManaged(helper, args, { stdio: ["pipe", "pipe", "pipe"], shell: false, env: {} }, { label: "browser-download-files" });
+    const child = operation ?? managed;
+    if (!child) throw new Error("Missing directory operation");
+    const events: NodeJS.EventEmitter = child;
     const { stdin, stdout, stderr } = child;
     if (stdin === null || stdout === null || stderr === null) throw new Error("the download file helper was started without pipes");
     let pending = "";
@@ -1153,13 +1160,13 @@ function runHelper(helper: string, args: readonly string[], proceed: Proceed, st
         else {
           log.error({ helper, pid: child.pid ?? null }, "the download file helper did not end when killed");
           lateExit = new Promise((resolve) => {
-            child.once("exit", () => { log.warn({ helper }, "the download file helper ended after its run was given up"); resolve(); });
+            events.once("exit", () => { log.warn({ helper }, "the download file helper ended after its run was given up"); resolve(); });
           });
           settle(null, null, true);
         }
       }, bounds.killMs);
       try {
-        void Promise.resolve(forceKillManagedChildProcess(child, "browser download file helper stalled")).catch((error: unknown) => {
+        void Promise.resolve(managed ? forceKillManagedChildProcess(managed, "browser download file helper stalled") : operation?.kill()).catch((error: unknown) => {
           log.warn({ error: String(error) }, "the download file helper could not be killed");
         });
       } catch (error) {
@@ -1388,12 +1395,12 @@ function runHelper(helper: string, args: readonly string[], proceed: Proceed, st
       if (outcome !== null && !outcome.startsWith("failed ")) violate();
     });
     // The helper did not start (it cannot be executed); a helper that started reports through its exit status instead.
-    child.once("error", (error) => {
+    events.once("error", (error: Error) => {
       if (child.pid !== undefined) return;
       startFailure = error.message;
       settle(null, null, false);
     });
-    child.once("close", (status, signal) => settle(status, signal, false));
+    events.once("close", (status: number | null, signal: NodeJS.Signals | null) => settle(status, signal, false));
     if (stop.aborted) beginStopping();
     else awaitLine("while holding its folders");
   });
@@ -1412,12 +1419,12 @@ export function _helperFileOperationsForTest(helper: string, bounds?: HelperBoun
   return helperFileOperations(launch => launch(helper), windowsFileIds, bounds);
 }
 
-function helperFileOperations(withHelper: <T>(launch: (helper: string) => T) => T, windowsFileIds: boolean, bounds: HelperBounds = POLICY_BOUNDS): HeldFileOperations {
+function helperFileOperations(withHelper: <T>(launch: (helper: string) => T) => T, windowsFileIds: boolean, bounds: HelperBounds = POLICY_BOUNDS, useDaemon = false): HeldFileOperations {
   const helper = withHelper(path => path);
   const parseInode = windowsFileIds ? parseWindowsInode : parseUnsigned;
   const run = async (args: readonly string[], proceed: Proceed, stop: AbortSignal, onWriting?: (file: FileIdentity) => void,
     journal?: DownloadTargetJournal): Promise<string> =>
-    withHelper(path => runHelper(path, args, proceed, stop, bounds, parseInode, onWriting, journal));
+    withHelper(path => runHelper(useDaemon, path, args, proceed, stop, bounds, parseInode, onWriting, journal));
   const go = (): boolean => true;
   const recover: HeldFileOperations["recover"] = async (folder, name, original, identity) => {
     const left: OwnFileResult = { outcome: "left", at: { name, identity } };
@@ -1532,7 +1539,7 @@ function helperFileOperations(withHelper: <T>(launch: (helper: string) => T) => 
     readRecord: async (directory, name, max, sweep) => {
       if (sweep !== undefined) {
         let bytes: Buffer | null = null;
-        const answer = await withHelper(path => runHelper(path, ["--dir-sweep-record", ...directoryArguments(directory), name, String(max)],
+        const answer = await withHelper(path => runHelper(useDaemon, path, ["--dir-sweep-record", ...directoryArguments(directory), name, String(max)],
           go, UNSTOPPED, bounds, parseInode, undefined, undefined, (body, file) => {
             bytes = body;
             return sweep.reject(body, recordStamp(file, body));

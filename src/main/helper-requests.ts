@@ -13,7 +13,7 @@ function request(key: Buffer, id: number, seq: number, bytes: Buffer) {
   const params = { seq, data: bytes.toString("hex") };
   const header = { jsonrpc: "2.0", id, method };
   const auth = createHmac("sha256", key).update(JSON.stringify({ ...header, params })).digest("hex");
-  return Buffer.from(JSON.stringify({ ...header, params: { ...params, auth } }) + "\n");
+  return Buffer.from(`${JSON.stringify({ ...header, params: { ...params, auth } })}\n`);
 }
 
 function decode(key: Buffer, id: number, seq: number, line: Buffer) {
@@ -21,7 +21,7 @@ function decode(key: Buffer, id: number, seq: number, line: Buffer) {
   const result = { seq, kind, data };
   const header = { jsonrpc: "2.0", id };
   const auth = createHmac("sha256", key).update(JSON.stringify({ ...header, result })).digest("hex");
-  const expected = Buffer.from(JSON.stringify({ ...header, result: { ...result, auth } }) + "\n");
+  const expected = Buffer.from(`${JSON.stringify({ ...header, result: { ...result, auth } })}\n`);
   if (line.length !== expected.length || !timingSafeEqual(line, expected) || typeof data !== "string" ||
     data.length % 2 || /[^0-9a-f]/u.test(data)) throw new Error("Invalid helper receipt");
   return { kind, bytes: Buffer.from(data, "hex") };
@@ -83,7 +83,8 @@ export function helperRequests(child: Child, key: Buffer) {
   function sync(args: readonly string[], timeout: number, maxBuffer: number, input?: Buffer): Reply | undefined {
     const work = begin(args, input);
     if (!work) return;
-    const deadline = performance.now() + timeout;
+    const start = performance.now();
+    const deadline = start + timeout;
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let received = 0;
@@ -94,7 +95,8 @@ export function helperRequests(child: Child, key: Buffer) {
         if (next.done) return { status: next.value, stdout: Buffer.concat(out), stderr: Buffer.concat(err) };
         const step = next.value;
         if (step.kind === "wait") {
-          Atomics.wait(sleep, 0, 0, 0.1);
+          // A sub-millisecond wait can round up to a full scheduler tick. Poll briefly for fast local facts.
+          if (performance.now() - start > 0.5) Atomics.wait(sleep, 0, 0, 0.1);
         } else if (step.kind === "out" || step.kind === "err") {
           received += step.data.length;
           if (received > maxBuffer) throw Object.assign(new Error("Helper output too large"), { code: "ENOBUFS" });
