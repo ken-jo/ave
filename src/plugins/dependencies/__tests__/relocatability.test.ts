@@ -169,7 +169,25 @@ describe("ELF", () => {
   });
 });
 
+function fatMachO(slice: Buffer, count: number): Buffer {
+  const header = Buffer.alloc(8 + 20 * count);
+  header.writeUInt32BE(0xcafebabe);
+  header.writeUInt32BE(count, 4);
+  for (let i = 0; i < count; i += 1) {
+    header.writeUInt32BE(0x0100000c, 8 + i * 20);
+    header.writeUInt32BE(header.length + i * slice.length, 16 + i * 20);
+    header.writeUInt32BE(slice.length, 20 + i * 20);
+  }
+  return Buffer.concat([header, ...Array<Buffer>(count).fill(slice)]);
+}
+
 describe("Mach-O", () => {
+  it("inspects every slice at the architecture limit and rejects a count overlapping a class version", () => {
+    const slice = machO64({ dylibs: ["@rpath/a"] });
+    expect(parseMachO(fatMachO(slice, 16))).toEqual(Array(16).fill({ dylibs: ["@rpath/a"], rpaths: [] }));
+    expect(() => parseMachO(fatMachO(slice, 45))).toThrow(/too many Mach-O architectures/);
+  });
+
   it.each([0xcafebabe, 0xcafebabf])("refuses excess architecture records for magic %i", (magic) => {
     const header = Buffer.alloc(8);
     header.writeUInt32BE(magic);
@@ -187,14 +205,7 @@ describe("Mach-O", () => {
       dylibs: Array<string>(5).fill(`@rpath/${"a".repeat(60000)}`),
       rpaths: Array<string>(5).fill(`@loader_path/${"b".repeat(60000)}`),
     });
-    const header = Buffer.alloc(48);
-    header.writeUInt32BE(0xcafebabe);
-    header.writeUInt32BE(2, 4);
-    for (const i of [0, 1]) {
-      header.writeUInt32BE(header.length + i * slice.length, 16 + i * 20);
-      header.writeUInt32BE(slice.length, 20 + i * 20);
-    }
-    expect(() => parseMachO(Buffer.concat([header, slice, slice]))).toThrow(/Mach-O.*text/);
+    expect(() => parseMachO(fatMachO(slice, 2))).toThrow(/Mach-O.*text/);
   });
 
   it("bounds diagnostics across load names and run paths", () => {
@@ -220,8 +231,9 @@ describe("Mach-O", () => {
     ]);
   });
 
-  it("does not mistake a Java class file for a fat Mach-O", () => {
-    const klass = Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x41, 0, 0, 0, 0]);
+  it.each([45, 65])("recognizes a class file with major version %i", (major) => {
+    const klass = Buffer.from("cafebabe000000000005070002010001410700040100106a6176612f6c616e672f4f626a6563740021000100030000000000000000", "hex");
+    klass.writeUInt16BE(major, 6);
     expect(parseMachO(klass)).toBeNull();
   });
 });

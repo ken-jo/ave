@@ -243,6 +243,16 @@ const LC_RPATH = (0x1c | LC_REQ_DYLD) >>> 0;
 
 interface MachLoad { dylibs: string[]; rpaths: string[] }
 
+/** Class versions overlap fat counts. A complete 32-bit table with an in-file first slice takes precedence. */
+function hasFatSlice(data: Binary, count: number): boolean {
+  const tableEnd = 8 + count * 20;
+  if (tableEnd > data.length) return false;
+  const b = new Bytes(data, false);
+  const offset = b.u32(16);
+  const length = b.u32(20);
+  return offset >= tableEnd && length >= 28 && offset + length <= data.length;
+}
+
 /** Null when the bytes are not a Mach-O file (thin or fat). */
 export function parseMachO(data: Binary): MachLoad[] | null {
   if (data.length < 8) return null;
@@ -250,8 +260,7 @@ export function parseMachO(data: Binary): MachLoad[] | null {
   const be = range(data, 0, 4).readUInt32BE();
   if (be === FAT_MAGIC || be === FAT_MAGIC_64) {
     const count = range(data, 4, 4).readUInt32BE();
-    // Only the 32-bit fat magic overlaps class files. Their low word is a major version.
-    if (be === FAT_MAGIC && data.length >= 10 && (count & 0xffff) >= 45) return null;
+    if (be === FAT_MAGIC && data.length >= 10 && (count & 0xffff) >= 45 && !hasFatSlice(data, count)) return null;
     if (count > MAX_FAT_ARCHES) throw new RangeError("too many Mach-O architectures");
     if (count === 0) return null;
     const b = new Bytes(data, false);
