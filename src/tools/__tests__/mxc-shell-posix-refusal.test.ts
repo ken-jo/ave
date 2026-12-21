@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -131,7 +131,9 @@ it.each(MODES)("refuses a deep linked marker after yielding and before staging (
   for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
   const nested = join(cwd, "one", "two", "three", "four");
   mkdirSync(nested, { recursive: true });
-  symlinkSync(root, join(nested, ".git"), "dir");
+  const marker = join(nested, ".git");
+  symlinkSync(root, marker, host === "win32" ? "junction" : "dir");
+  lifecycle.defer(() => unlinkSync(marker));
   await expect(launchSession(mode).run(() => prepare())).rejects.toThrow("Linked sandbox Git markers are unsupported");
   expect(readdirSync(runtimeRoot)).toEqual([]);
   expect(harness.startSupervisor).not.toHaveBeenCalled();
