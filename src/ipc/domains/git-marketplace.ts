@@ -21,7 +21,7 @@ import { marketplaceEvents, startMarketplaceBackground, whileRunning, type Marke
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
 import { contentInstallRecords, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
-import { MarketplaceService } from "../../marketplace/app/service.js";
+import type { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
@@ -299,6 +299,7 @@ async function createGitMarketplaceService(
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
   });
   const packagesRoot = join(home, "packages");
+  const { MarketplaceService } = await import("../../marketplace/app/service.js");
   const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
   const mcpRecordsPath = join(packagesRoot, HOST_PACKAGE_RECORDS.mcpInstalls);
   const retainedCommits = retainedCommitsFrom([
