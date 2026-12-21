@@ -4,9 +4,9 @@ import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { createInterface } from "node:readline";
-import type { Writable } from "node:stream";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { buildSync } from "esbuild";
+import { helperProcessApi, startHelperProcess } from "../helper-process.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { lockWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
@@ -19,20 +19,16 @@ afterEach(() => {
   for (const stop of cleanup.splice(0)) stop();
 });
 
-function connect() {
+function connect(inspect?: (process: bigint) => void) {
   const locked = lockWindowsExecutable(image);
   cleanup.push(locked.close);
-  const child = spawn(locked.path, [], { windowsHide: true, stdio: ["pipe", "pipe", "pipe", "pipe"] });
-  cleanup.push(() => child.kill());
-  const owner = child.stdio[3] as Writable;
-  if (!child.stdout || !child.stdin) throw new Error("Missing helper stdio");
-  const lines = createInterface({ input: child.stdout });
-  const input = child.stdin;
+  const child = startHelperProcess(locked.path, inspect);
+  cleanup.push(child.abort);
   const send = (key: Buffer) => {
     const auth = createHmac("sha256", key).update(initialize).digest("hex");
-    input.write(`${initialize.slice(0, -2)},"auth":"${auth}"}}\n`);
+    child.send(Buffer.from(`${initialize.slice(0, -2)},"auth":"${auth}"}}\n`));
   };
-  return { send, owner, lines, closed: once(child, "close") };
+  return { ...child, send };
 }
 
 describe.runIf(process.platform === "win32")("private helper transport", () => {
@@ -41,26 +37,103 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
   }, 60_000);
 
   it("refuses a different launch key", async () => {
-    const { send, owner, closed } = connect();
-    owner.write(randomBytes(32));
+    const { send, writeKey, closed } = connect();
+    writeKey(randomBytes(32));
     send(randomBytes(32));
-    expect((await closed)[0]).toBe(1);
+    expect(await closed).toBe(1);
   });
 
   it("refuses a missing launch key", async () => {
-    const { owner, closed } = connect();
-    owner.end();
-    expect((await closed)[0]).toBe(1);
+    const { closeOwner, closed } = connect();
+    closeOwner();
+    expect(await closed).toBe(1);
   });
 
   it("exits on owner EOF even while the request pipe remains open", async () => {
-    const { send, owner, lines, closed } = connect();
+    const { send, writeKey, reply, closeOwner, closed } = connect();
     const key = randomBytes(32);
-    owner.write(key);
+    writeKey(key);
     send(key);
-    expect(JSON.parse((await once(lines, "line"))[0]).result).toMatchObject({ protocolVersion: 1, capabilities: {} });
-    owner.end();
-    expect((await closed)[0]).toBe(0);
+    expect(JSON.parse((await reply()).toString()).result).toMatchObject({ protocolVersion: 1, capabilities: {} });
+    closeOwner();
+    expect(await closed).toBe(0);
+  });
+
+  it("refuses launch when the handle list cannot be installed", () => {
+    const api = helperProcessApi();
+    const update = api.update;
+    const attributes = vi.spyOn(api, "update").mockImplementation((list, flags, kind, ...args) =>
+      kind === 0x20002 ? 0 : update(list, flags, kind, ...args));
+    const resume = vi.spyOn(api, "resume");
+    try {
+      expect(() => connect()).toThrow("Helper process attribute rejected");
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      attributes.mockRestore();
+      resume.mockRestore();
+    }
+  });
+
+  it("inherits exactly the four connected endpoints even with another inheritable handle", async () => {
+    const api = helperProcessApi();
+    const duplicate = api.duplicate;
+    const extra = [0];
+    const copies = vi.spyOn(api, "duplicate").mockImplementationOnce((source, handle, target, ...args) => {
+      // A fifth inheritable handle in the actual inheritance source.
+      expect(duplicate(source, handle, target, extra, 0, 1, 2)).toBe(1);
+      return duplicate(source, handle, target, ...args);
+    });
+    try {
+      const query = api.ffi.load("ntdll.dll").func("int32_t __stdcall NtQueryInformationProcess(intptr_t, int, void *, uint32_t, void *)");
+      const observed: bigint[] = [];
+      const child = connect(processHandle => {
+        // ProcessHandleInformation, before the child runs or clears any flags.
+        const table = Buffer.alloc(65536);
+        expect(query(processHandle, 51, table, table.length, null)).toBe(0);
+        const count = Number(table.readBigUInt64LE());
+        for (let i = 0; i < count; i++) {
+          const offset = 16 + i * 40;
+          if (table.readUInt32LE(offset + 32) & 2) observed.push(table.readBigUInt64LE(offset));
+        }
+      });
+      const expected = copies.mock.calls.map(call => BigInt(call[3][0]));
+      expect(expected).toHaveLength(4);
+      expect(observed.sort()).toEqual(expected.sort());
+      expect(observed).not.toContain(BigInt(extra[0]));
+      child.closeOwner();
+      expect(await child.closed).toBe(1);
+    } finally {
+      copies.mockRestore();
+    }
+  });
+
+  it("exits within the deadline when its authenticated launcher is forcibly terminated", async () => {
+    const bundle = buildSync({
+      entryPoints: ["src/main/helper-daemon.ts"], platform: "node", format: "cjs",
+      bundle: true, write: false, external: ["koffi"], logLevel: "silent",
+    }).outputFiles[0].text;
+    const launcher = spawn(process.execPath, ["-", image, windowsPeImageDigest(readFileSync(image))],
+      { windowsHide: true, stdio: ["pipe", "ignore", "inherit", "ipc"] });
+    cleanup.push(() => launcher.kill());
+    if (!launcher.stdin) throw new Error("Launcher input unavailable");
+    launcher.stdin.end(bundle +
+      "\nmodule.exports.launchHelperDaemon(process.argv[2], process.argv[3]).then(session => process.send(session.pid));");
+    const [pid] = await Promise.race([once(launcher, "message"), once(launcher, "exit").then(() => {
+      throw new Error("Launcher exited before ready");
+    })]);
+    const api = helperProcessApi();
+    const open = api.kernel.func("intptr_t __stdcall OpenProcess(uint32_t, int, uint32_t)");
+    const handle = open(0x100000, 0, pid);
+    expect(handle).toBeTruthy();
+    try {
+      expect(api.wait(handle, 0)).toBe(258);
+      const exited = once(launcher, "exit");
+      expect(launcher.kill("SIGKILL")).toBe(true);
+      await exited;
+      expect(api.wait(handle, 3000)).toBe(0);
+    } finally {
+      api.close(handle);
+    }
   });
 
   it("authenticates both receipts and waits for exit on shutdown", async () => {

@@ -84,7 +84,7 @@ describe("main bundle budget", () => {
       const { outputs, initial } = staticallyLoadedOutputs(result, entry);
       const helper = [...outputs].find(([, output]) => output.entryPoint === "src/main/desktop-helper.ts");
       expect(helper).toBeDefined();
-      for (const input of ["src/main/desktop-helper.ts", "src/main/helper-daemon.ts"]) {
+      for (const input of ["src/main/desktop-helper.ts", "src/main/helper-daemon.ts", "src/main/helper-pipe.ts", "src/main/helper-process.ts"]) {
         const chunks = [...outputs].filter(([, output]) => output.inputs[input]?.bytesInOutput);
         expect(chunks.length).toBeGreaterThan(0);
         for (const [path] of chunks) expect(initial.has(path), input).toBe(false);

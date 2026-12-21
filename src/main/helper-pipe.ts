@@ -38,7 +38,8 @@ function bindHelperPipes() {
 let native: ReturnType<typeof bindHelperPipes> | undefined;
 
 export function helperPipeApi() {
-  return native ??= bindHelperPipes();
+  native ??= bindHelperPipes();
+  return native;
 }
 
 // Only main opens the two ends. The child receives the connected client,

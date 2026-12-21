@@ -30,7 +30,7 @@ describe.runIf(process.platform === "win32")("private helper pipe policy", () =>
 
   it("fails closed if another server already owns the name", () => {
     const api = helperPipeApi();
-    const name = "\\\\.\\pipe\\other-" + randomUUID();
+    const name = `\\\\.\\pipe\\other-${randomUUID()}`;
     const create = api.create;
     const other = create(name, 2, 8, 2, 4096, 4096, 0, null);
     expect(BigInt(other)).not.toBe(-1n);

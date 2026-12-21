@@ -23,6 +23,7 @@ unsafe extern "system" {
     fn GetStartupInfoW(info: *mut StartupInfo);
     fn GetFileType(file: Handle) -> u32;
     fn SetHandleInformation(file: Handle, mask: u32, flags: u32) -> i32;
+    fn SetStdHandle(stream: u32, file: Handle) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -132,20 +133,30 @@ pub fn owner_pipe() -> io::Result<File> {
         return Err(invalid());
     }
     let block = unsafe { std::slice::from_raw_parts(info.extra, info.extra_size.into()) };
-    if block[..4] != 4u32.to_le_bytes() {
+    if block[..8] != [4, 0, 0, 0, 9, 9, 9, 9] {
         return Err(invalid());
     }
-    let owner =
-        usize::from_le_bytes(block[8 + 3 * size_of::<usize>()..].try_into().unwrap()) as Handle;
-    for handle in info.streams.into_iter().chain([owner]) {
-        if unsafe { GetFileType(handle) } != 3 || unsafe { SetHandleInformation(handle, 1, 0) } == 0
+    let mut pipes = [std::ptr::null_mut(); 4];
+    for (index, bytes) in block[8..].chunks_exact(size_of::<usize>()).enumerate() {
+        let handle = usize::from_le_bytes(bytes.try_into().unwrap()) as Handle;
+        if pipes[..index].contains(&handle)
+            || unsafe { GetFileType(handle) } != 3
+            || unsafe { SetHandleInformation(handle, 1, 0) } == 0
         {
+            return Err(invalid());
+        }
+        pipes[index] = handle;
+    }
+    // Install the already inherited descriptors as standard streams. Sending
+    // them a second time via startup standard handles duplicates each pipe.
+    for (stream, handle) in [-10i32, -11, -12].into_iter().zip(pipes) {
+        if unsafe { SetStdHandle(stream as u32, handle) } == 0 {
             return Err(invalid());
         }
     }
     // The CRT owns fd 3 for the process lifetime. The validated pipe is live
     // through duplication here, before any monitor thread can start.
-    monitor_file(unsafe { BorrowedHandle::borrow_raw(owner) })
+    monitor_file(unsafe { BorrowedHandle::borrow_raw(pipes[3]) })
 }
 
 fn monitor_file(descriptor: BorrowedHandle<'_>) -> io::Result<File> {
