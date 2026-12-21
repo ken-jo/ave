@@ -4,9 +4,11 @@ import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
   type ProcessingDisplayLevel,
 } from "../../../shared/processing-display-level.js";
-import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
+import { useTranscriptTurns, type TranscriptTurn } from "./use-transcript-turns.js";
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
 import { matchesShortcut } from "./use-shortcuts.js";
+
+const EMPTY_ENTRIES: ChatEntry[] = [];
 
 interface SearchVisibility {
   processingDisplayLevel?: ProcessingDisplayLevel;
@@ -39,31 +41,36 @@ export function useSearch(
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const matches = useMemo(() => {
-    if (!query) return [] as number[];
+  const turns = useTranscriptTurns(query ? entries : EMPTY_ENTRIES, streaming);
+  const findMatches = useMemo(() => {
     const q = caseSensitive ? query : query.toLowerCase();
-    const hits: number[] = [];
-    const { entryClassMap, entryTurnStartMap, lastTurnStartIdx } = classifyTurnEntries(entries, streaming);
-    entries.forEach((e, i) => {
-      if (e.kind !== "user" && e.kind !== "assistant" && e.kind !== "reasoning") return;
-      if (e.kind === "reasoning" && processingDisplayLevel === "tools") return;
-      // Active reasoning and the transient provider-status row intentionally render only through the WorkGroup header, which has
-      // no entry-index navigation target. Do not offer search results that cannot be focused.
-      if (
-        streaming
-        && entryClassMap.get(i) === "intermediate"
-        && entryTurnStartMap.get(i) === lastTurnStartIdx
-        && (e.kind === "reasoning" || (e.kind === "assistant" && e.phase === "status"))
-      ) return;
-      if (
-        e.kind === "assistant"
-        && !shouldShowAssistantEntry(e, entryClassMap.get(i), processingDisplayLevel)
-      ) return;
-      const t = caseSensitive ? e.text : e.text.toLowerCase();
-      if (t.includes(q)) hits.push(i);
-    });
-    return hits;
-  }, [caseSensitive, entries, processingDisplayLevel, query, streaming]);
+    const cache = new WeakMap<TranscriptTurn, number[]>();
+    return (turn: TranscriptTurn) => {
+      const cached = cache.get(turn);
+      if (cached) return cached;
+      const hits: number[] = [];
+      turn.entries.forEach((e, i) => {
+        if (e.kind !== "user" && e.kind !== "assistant" && e.kind !== "reasoning") return;
+        if (e.kind === "reasoning" && processingDisplayLevel === "tools") return;
+        // Active reasoning and the transient provider-status row intentionally render only through the WorkGroup header, which has
+        // no entry-index navigation target. Do not offer search results that cannot be focused.
+        if (
+          turn.active
+          && turn.classes.get(i) === "intermediate"
+          && (e.kind === "reasoning" || (e.kind === "assistant" && e.phase === "status"))
+        ) return;
+        if (
+          e.kind === "assistant"
+          && !shouldShowAssistantEntry(e, turn.classes.get(i), processingDisplayLevel)
+        ) return;
+        const t = caseSensitive ? e.text : e.text.toLowerCase();
+        if (t.includes(q)) hits.push(turn.start + i);
+      });
+      cache.set(turn, hits);
+      return hits;
+    };
+  }, [caseSensitive, processingDisplayLevel, query]);
+  const matches = useMemo(() => query ? turns.flatMap(findMatches) : [], [findMatches, query, turns]);
 
   // O(1) membership check for per-entry highlight in the big render loop.
   const matchSet = useMemo(() => new Set(matches), [matches]);

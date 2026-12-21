@@ -16,6 +16,68 @@ import type { ChatEntry } from "../../../src/lib/chat-stream-state.js";
 
 
 describe("useChatState", () => {
+  it.each(["reasoning_delta", "text_delta"] as const)("publishes 100 %s chunks once at the same deadline", (type) => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      const initial = result.current.entries;
+      for (let i = 0; i < 100; i++) act(() => emitChatStream({ type, streamId: 1, text: " x " }));
+      act(() => vi.advanceTimersByTime(31));
+      expect(result.current.entries).toBe(initial);
+      act(() => vi.advanceTimersByTime(1));
+      expect(result.current.entries).toEqual([expect.objectContaining({
+        kind: type === "reasoning_delta" ? "reasoning" : "assistant", text: " x ".repeat(100),
+      })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the first and last reasoning arrival times inside a batch", () => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      const start = Date.now();
+      act(() => emitChatStream({ type: "reasoning_delta", text: "first" }));
+      act(() => vi.advanceTimersByTime(17));
+      act(() => emitChatStream({ type: "reasoning_delta", text: " last" }));
+      act(() => vi.advanceTimersByTime(15));
+      act(() => emitChatStream({ type: "done" }));
+      expect(result.current.entries[0]).toMatchObject({
+        text: "first last", createdAt: start, lastDeltaAt: start + 17, durationMs: 17,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes on delta kind changes and before completion, dropping pending reasoning on session replacement", () => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      act(() => {
+        emitChatStream({ type: "reasoning_delta", streamId: 1, text: "idea" });
+        emitChatStream({ type: "text_delta", streamId: 1, text: "answer" });
+      });
+      expect(result.current.entries.map(e => e.kind)).toEqual(["reasoning"]);
+      act(() => emitChatStream({ type: "reasoning_delta", streamId: 1, text: " two" }));
+      expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "answer" });
+      act(() => emitChatStream({ type: "done", streamId: 1 }));
+      expect(result.current.entries[0]).toMatchObject({ kind: "reasoning", text: "idea two", streaming: false });
+      act(() => {
+        emitChatStream({ type: "reasoning_delta", streamId: 2, text: "discard" });
+        result.current.applyLoadedSession([{ kind: "user", text: "new session" }]);
+        vi.advanceTimersByTime(32);
+      });
+      expect(result.current.entries).toEqual([{ kind: "user", text: "new session" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["addImportedTriggerEntry", "insertImportedTriggerEntry"] as const)("flushes text before %s", (insert) => {
     vi.useFakeTimers();
     try {
