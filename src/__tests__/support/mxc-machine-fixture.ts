@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { onTestFinished, vi } from "vitest";
+import { MAIN_ENTRY_POINTS } from "../../../scripts/lib/main-entry-points.mjs";
+import { verifyWindowsPathKindReceipt, windowsPathKindReceiptPath } from "../../../scripts/lib/windows-path-kind-build.mjs";
+import * as runtimePaths from "../../main/runtime-paths.js";
+import { _releaseWindowsHelperPinsForTest, verifyWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { buildMainBoundaryBundle, childBundleDir, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
+import { _retireWindowsRuntimePathFactsForTest, getWindowsPathFactsWorkerEntry } from "../../shared/windows-boot-path-facts.js";
 import { hasUntrustedInstallWriters } from "../../permissions/mxc-install-acl.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { admitWindowsReparse, readWindowsDacls } from "../../shared/windows-path-facts.js";
@@ -71,7 +78,7 @@ function verifyProvisionedFixture(programFiles: string, install: string): string
   return current;
 }
 
-export async function openMxcMachineFixture(prefix: string, executable: string): Promise<MxcMachineFixture> {
+async function acquireMachineInstall(prefix: string, executable: string): Promise<MxcMachineFixture> {
   const programFiles = programFilesDirectory();
   const provisioned = process.env[FIXTURE_ENV];
   if (provisioned !== undefined) {
@@ -101,6 +108,61 @@ export async function openMxcMachineFixture(prefix: string, executable: string):
     return { executable: realpathSync.native(join(install, "node.exe")), resources, dispose };
   } catch (error) {
     dispose();
+    throw error;
+  }
+}
+
+// Source tests run the host outside the installation. Use the producing checkout's
+// pin for both helper locations and build its worker where host dependencies resolve.
+export async function openMxcMachineFixture(prefix: string, executable: string): Promise<MxcMachineFixture> {
+  const root = repositoryRoot();
+  verifyWindowsPathKindReceipt(root, process.arch);
+  const { imageSha256 } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
+  if (typeof imageSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(imageSha256)) {
+    throw new Error("Missing path helper image pin. Run bun run build:windows-path-kind first.");
+  }
+
+  const name = "windows-boot-path-facts-worker";
+  const source = MAIN_ENTRY_POINTS[name];
+  if (!source) throw new Error("Missing path facts worker entry point");
+  const cache = childBundleDir("mxc-path-facts");
+  mkdirSync(cache, { recursive: true });
+  const mainDir = mkdtempSync(join(cache, "main-"));
+  const paths = runtimePaths.getRuntimePaths();
+  const lookup = vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
+  const pin = "__AVE_WINDOWS_PATH_KIND_SHA256__";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, pin);
+  Object.defineProperty(globalThis, pin, { value: imageSha256, configurable: true });
+  let install: MxcMachineFixture | undefined;
+  const retire = async () => {
+    try {
+      await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+    } finally {
+      lookup.mockRestore();
+      if (previous) Object.defineProperty(globalThis, pin, previous);
+      else Reflect.deleteProperty(globalThis, pin);
+      _releaseWindowsHelperPinsForTest();
+      try { rmSync(mainDir, { recursive: true, force: true }); } finally { install?.dispose(); }
+    }
+  };
+  try {
+    verifyWindowsPathKindHelper(join(root, "resources"));
+    await buildMainBoundaryBundle({ entryPoints: { [name]: source }, outdir: mainDir, splitting: false });
+    const entry = join(mainDir, `${name}.js`);
+    renameSync(join(mainDir, `${name}.mjs`), entry);
+    writeFileSync(join(mainDir, "package.json"), '{"type":"module"}');
+    if (getWindowsPathFactsWorkerEntry() !== entry || !statSync(entry).isFile()) throw new Error("Missing path facts worker");
+    install = await acquireMachineInstall(prefix, executable);
+    verifyWindowsPathKindHelper(install.resources);
+    // Begin retirement at disposal. The runner also waits for verified exit if a test fails early.
+    let closing: Promise<void> | undefined;
+    onTestFinished(() => closing ?? retire());
+    return { ...install, dispose() {
+      closing ??= retire();
+      void closing.catch(() => {});
+    } };
+  } catch (error) {
+    await retire();
     throw error;
   }
 }
