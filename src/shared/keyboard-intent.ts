@@ -14,17 +14,18 @@ export interface VerifiedUserKeyboardIntent {
 
 // The in-process channel admits only outstanding sends. The id travels with the
 // message, while the session binding stays on the authenticated side.
-const pending = new Map<string, { sessionId: string; textDigest: string }>();
-const verified = new WeakSet<VerifiedUserKeyboardIntent>();
+let pending: Map<string, { sessionId: string; textDigest: string }> | undefined;
+let verified: WeakSet<VerifiedUserKeyboardIntent> | undefined;
 
 /** Main issues the record after expansion and redaction, immediately before forwarding. */
 export function mintUserKeyboardIntent(payload: unknown, sessionId: string, input: string): KeyboardIntentRecord | undefined {
   if (!hasUserKeyboardIntent(payload)) return undefined;
   const intentId = randomUUID();
   const textDigest = sha256Hex(input);
-  pending.set(intentId, { sessionId, textDigest });
+  const sends = pending ??= new Map();
+  sends.set(intentId, { sessionId, textDigest });
   // The handoff is synchronous. Discard an abandoned send without timing out a pending branch click.
-  queueMicrotask(() => pending.delete(intentId));
+  queueMicrotask(() => sends.delete(intentId));
   return { intentId, origin: payload.inputOrigin, textDigest };
 }
 
@@ -32,18 +33,18 @@ export function mintUserKeyboardIntent(payload: unknown, sessionId: string, inpu
 export function receiveUserKeyboardIntent(value: unknown, sessionId: string, input: string): VerifiedUserKeyboardIntent | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { intentId, origin, textDigest } = value as Partial<KeyboardIntentRecord>;
-  if (typeof intentId !== "string") return undefined;
+  if (typeof intentId !== "string" || !pending) return undefined;
   const issued = pending.get(intentId);
   if (!issued) return undefined;
   pending.delete(intentId);
   if (issued.sessionId !== sessionId || origin !== "user-keyboard"
     || issued.textDigest !== textDigest || textDigest !== sha256Hex(input)) return undefined;
   const intent = Object.freeze({ kind: "verified-user-keyboard-intent" as const });
-  verified.add(intent);
+  (verified ??= new WeakSet()).add(intent);
   return intent;
 }
 
 /** Turn entry spends the core-local proof once. */
 export function spendUserKeyboardIntent(intent: unknown): boolean {
-  return verified.delete(intent as VerifiedUserKeyboardIntent);
+  return verified?.delete(intent as VerifiedUserKeyboardIntent) ?? false;
 }

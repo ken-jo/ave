@@ -54,24 +54,24 @@ function payloadDigest(payload: unknown): string {
  */
 function createSecuritySettingsGestureTracker() {
   const now = () => Date.now();
-  const observed = new WeakSet<WebContents>();
-  const latest = new WeakMap<WebContents, NativeInputReceipt>();
-  const epoch = randomUUID();
-  const pending = new Map<number, NativeInputDecision>();
+  let observed: WeakSet<WebContents> | undefined;
+  let latest: WeakMap<WebContents, NativeInputReceipt> | undefined;
+  let epoch: string | undefined;
+  let pending: Map<number, NativeInputDecision> | undefined;
   const invalidate = (contents: WebContents) => {
-    const receipt = latest.get(contents);
-    if (receipt) pending.delete(receipt.sequence);
-    latest.delete(contents);
+    const receipt = latest?.get(contents);
+    if (receipt) pending?.delete(receipt.sequence);
+    latest?.delete(contents);
   };
   let sequence = 0;
   const record = (contents: WebContents, kind: NativeInputKind) => {
     invalidate(contents);
-    latest.set(contents, { kind, sequence: ++sequence, receivedAt: now(), spent: false });
+    (latest ??= new WeakMap()).set(contents, { kind, sequence: ++sequence, receivedAt: now(), spent: false });
   };
   return {
     observe(contents: WebContents): void {
-      if (observed.has(contents)) return;
-      observed.add(contents);
+      if (observed?.has(contents)) return;
+      (observed ??= new WeakSet()).add(contents);
       contents.on("before-input-event", (_event, input) => {
         if (input.type === "keyDown" && !input.isAutoRepeat) record(contents, "keyboard");
       });
@@ -84,7 +84,7 @@ function createSecuritySettingsGestureTracker() {
     },
     /** Spend the latest native input on `operation` if it is fresh, unspent and of the required kind. */
     consume(contents: WebContents, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): SecuritySettingsGestureProof | null {
-      const receipt = latest.get(contents);
+      const receipt = latest?.get(contents);
       if (!receipt || receipt.spent || (requiredKind !== undefined && receipt.kind !== requiredKind)) return null;
       receipt.spent = true;
       const age = now() - receipt.receivedAt;
@@ -95,13 +95,13 @@ function createSecuritySettingsGestureTracker() {
     },
     matches(contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation): boolean {
       const age = now() - proof.receivedAt;
-      return latest.get(contents)?.proof === proof && age >= 0 && age <= USER_GESTURE_LIFETIME_MS
+      return latest?.get(contents)?.proof === proof && age >= 0 && age <= USER_GESTURE_LIFETIME_MS
         && proof.channel === operation.channel && proof.payloadDigest === payloadDigest(operation.payload);
     },
     redeem(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
       if (!decision) return null;
       const { surface, proof } = decision;
-      const receipt = latest.get(surface);
+      const receipt = latest?.get(surface);
       if (!receipt || receipt.redeemed || (requiredKind !== undefined && proof.kind !== requiredKind) || !this.matches(surface, proof, operation)) return null;
       receipt.redeemed = true;
       return surface;
@@ -110,13 +110,14 @@ function createSecuritySettingsGestureTracker() {
     attest(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation): SecuritySettingsDecision | undefined {
       if (!decision || !this.redeem(decision, operation)) return undefined;
       const { surface, proof } = decision;
-      pending.set(proof.sequence, { surface, proof });
+      epoch ??= randomUUID();
+      (pending ??= new Map()).set(proof.sequence, { surface, proof });
       return { epoch, attestation: { kind: "native-input", inputSeq: proof.sequence, receivedAt: proof.receivedAt } };
     },
     /** The core spends an outstanding (epoch, inputSeq) once. Recovery can outlast the receipt
      * or its surface, so keep the original live operation check at the point of use. */
     redeemAttestation(record: SecuritySettingsDecision | undefined, operation: SecuritySettingsOperation): WebContents | null {
-      if (record?.epoch !== epoch || record.attestation?.kind !== "native-input") return null;
+      if (!pending || !epoch || record?.epoch !== epoch || record.attestation?.kind !== "native-input") return null;
       const { inputSeq, receivedAt } = record.attestation;
       const decision = pending.get(inputSeq);
       if (!decision || decision.proof.receivedAt !== receivedAt) return null;
