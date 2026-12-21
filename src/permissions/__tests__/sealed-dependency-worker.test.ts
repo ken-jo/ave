@@ -3,6 +3,7 @@ import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
+import { isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { resolveDependencyCommand, WindowsDependencyWorker } from "../sealed-dependency-worker.js";
 
@@ -52,6 +53,10 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
     expect(worker.pin).toEqual({ root, image, treeDigest: digest, executables: ["bin/tool.exe"] });
     expect(() => worker.assertBound("other", image)).toThrow();
     expect(() => worker.assertBound("sample", dll)).toThrow();
+    const segments = ["runtime", "plugin-deps", "sample", "tool", sealKey];
+    expect(isAveHomeReadReallowed(segments, "win32", worker)).toBe(true);
+    expect(isAveHomeReadReallowed(segments.with(2, "other"), "win32", worker)).toBe(false);
+    expect(isAveHomeReadReallowed(segments.with(4, "b".repeat(64)), "win32", worker)).toBe(false);
   });
 
   it("refuses a redirected image chain before reading the seal", async () => {

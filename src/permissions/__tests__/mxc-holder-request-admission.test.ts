@@ -242,7 +242,7 @@ function admitAtLaunchBoundary(spec: MxcConfinedChildSpec): never {
         }),
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [win32.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot);
+      }, spec.filesystemOwnership, spec.stagingRoot, spec.dependency);
       return rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" ? () => {} : undefined);
     });
@@ -476,6 +476,8 @@ describe("Windows extension holder request admission", () => {
     const parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
     driveFixture.parent = parent;
     const spec = { pluginId: "sample", workerId: "media", command: path, allowReadPaths: [PLUGIN], control: "output-only-v1" as const };
+    await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker({ ...spec, pluginId: "other" }),
+      undefined, undefined, dependency)).rejects.toBeInstanceOf(MxcImagePathUnverifiedError);
     await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker(spec), undefined, undefined, dependency)).rejects.toBe(STOP_AT_REQUEST);
     expectAdmitted(PLUGIN_MATCH);
     assertMxcExtensionRequest(outcome);
@@ -557,7 +559,7 @@ describe("Windows extension holder request admission", () => {
 });
 
 describe("Windows shell request admission", () => {
-  it.each(["command", "parser", "oversized workspace"] as const)("ranks the production PowerShell filesystem for %s", mode => {
+  it.each(["command", "parser", "oversized workspace", "sealed read", "sealed write"] as const)("ranks the production PowerShell filesystem for %s", mode => {
     const parser = mode === "parser";
     const runtimeRoot = mxcRuntimeRootFloorPath();
     const home = win32.join(runtimeRoot, "homes", "ave-shell-fixture");
@@ -574,6 +576,23 @@ describe("Windows shell request admission", () => {
         cwd: WORKSPACE, sandboxHome: home, filesystem,
         ...(parser ? { rowScope: [WORKSPACE, home] } : {}),
       });
+      if (mode === "sealed read" || mode === "sealed write") {
+        const cwd = win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", "a".repeat(64));
+        mkdirSync(cwd, { recursive: true });
+        const { observation: { grants } } = observeMxcShellFilesystem({
+          cwd, sandboxHome: home, filesystem: {
+            ...filesystem, allowRead: [...filesystem.allowRead, cwd],
+            allowWrite: mode === "sealed write" ? [...filesystem.allowWrite, cwd] : filesystem.allowWrite,
+          },
+        });
+        expect(grants.readonly).not.toContain(cwd);
+        expect(grants.readwrite).not.toContain(cwd);
+        expect(() => buildMxcShellRequest({
+          commandLine: powerShellMxcCommandLine(WINDOWS, "Write-Output fixture", cwd), cwd,
+          grants, env: { SYSTEMROOT: WINDOWS, LOCALAPPDATA: home }, proxyUrl: PROXY, timeoutMs: 1_000,
+        })).toThrow("MXC working directory must lie inside a granted path");
+        return;
+      }
       if (mode === "oversized workspace") {
         oversizedRoot = WORKSPACE;
         expect(rank).toThrow(budgetMessage(WORKSPACE));

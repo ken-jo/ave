@@ -99,7 +99,6 @@ const reallowed = (): string[] => [
   join(aveHome(), "mcp-data", "example-server"),
   join(aveHome(), "runtime", "python-envs", "example"),
   join(aveHome(), "runtime", "uv"),
-  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "a".repeat(64)),
   ...(process.platform === "win32" ? [devHolderCopy()] : []),
 ];
 // A development build's staged holder copy is re-opened on Windows only.
@@ -121,6 +120,8 @@ const withheld = (): string[] => [
   join(aveHome(), "runtime"),
   join(aveHome(), "runtime", "example-tool"),
   join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool"),
+  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "a".repeat(64)),
+  join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "a".repeat(64), "bin"),
   join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "unsealed"),
   join(aveHome(), "future-child", "alice.txt"),
   ...(process.platform === "win32" ? [] : [devHolderCopy()]),
