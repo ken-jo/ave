@@ -6,7 +6,7 @@ import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 import type { ChatStreamEvent } from "../../lib/chat-stream-state.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { deferred } from "./deferred.js";
-import { userKeyboardTurn } from "./user-keyboard-turn.js";
+import { streamedKeyboardTurn } from "./user-keyboard-turn.js";
 
 export function deferStopHookRevision(outcome?: "success" | "error" | "interrupted", reasoningRounds = 0, revisedText = "Revised answer") {
   const entered = deferred<void>();
@@ -69,6 +69,6 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
     run: (emit: (frame: ChatStreamEvent) => void, projection: LegacyChatStreamProjectionOptions, abortSignal?: AbortSignal, suggestionInput?: string) =>
       runStreamedTurn(loop, "Question", createLegacyChatStreamEventSink((_channel, payload) => {
         emit(payload as ChatStreamEvent);
-      }, projection), { ...userKeyboardTurn(), abortSignal, suggestionInput }),
+      }, projection), { ...streamedKeyboardTurn(loop, "Question"), abortSignal, suggestionInput }),
   };
 }

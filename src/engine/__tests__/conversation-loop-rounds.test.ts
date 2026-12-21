@@ -46,7 +46,7 @@ import { t } from "../../i18n/index.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
 import { DEFAULT_LLM_OUTPUT_TOKEN_LIMIT } from "../../shared/model-host-policy.js";
-import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
 class RecordingPromptProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -1649,7 +1649,7 @@ describe("ConversationLoop queryLoop", () => {
     (loop as { provider: LLMProvider | null }).provider = provider;
 
     const events: PlatformConversationEvent[] = [];
-    const result = await runStreamedTurn(loop, "write a long answer", event => { events.push(event); }, userKeyboardTurn());
+    const result = await runStreamedTurn(loop, "write a long answer", event => { events.push(event); }, streamedKeyboardTurn(loop, "write a long answer"));
 
     expect(events.filter(event => event.kind === "assistant.text.delta").map(event => event.text).join("")).toBe(text);
     expect(events.filter(event => event.kind === "assistant.round.completed").map(event => event.round.text)).toEqual([text]);
