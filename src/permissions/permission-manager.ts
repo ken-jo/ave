@@ -68,7 +68,7 @@ import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf 
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
 import { exactShellRuleFor } from "./rules/shell-rule-approval.js";
-import { isHostNetworkSubject } from "./host-network-subject.js";
+import { isHostNetworkSubject, isServerRedirectSubject } from "./host-network-subject.js";
 import { canonicalEgressHost, isValidEgressPort } from "./egress-grants.js";
 import {
   UnavailableRiskClassifier,
@@ -2220,7 +2220,8 @@ export class PermissionManager {
       floor ??= { code: scopedRules.floorCode, reason: scopedRules.floor };
     }
     if (scopedRules?.exfiltration) exfiltration ??= scopedRules.exfiltration;
-    const networkScreen = scopedSubject?.kind === "webfetch" ? screenEgressRequest({ url: scopedSubject.url, allowPrivateNetwork: scopedSubject.privateNetwork }) : undefined;
+    const networkScreen = scopedSubject?.kind === "webfetch" ? screenEgressRequest({ url: scopedSubject.url, allowPrivateNetwork: scopedSubject.privateNetwork },
+      { serverRedirect: isServerRedirectSubject(scopedSubject) }) : undefined;
     if (networkScreen?.outcome === "screened") exfiltration ??= { reason: `Network request carries an exfiltration signal: ${networkScreen.signal}` };
     const subject = context.invocationSubject !== null && typeof context.invocationSubject === "object" && !Array.isArray(context.invocationSubject)
       ? context.invocationSubject as Record<string, unknown>
