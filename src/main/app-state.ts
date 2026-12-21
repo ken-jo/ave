@@ -1,3 +1,4 @@
+import { requireServiceShutdown } from "./service-shutdown.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
@@ -171,6 +172,7 @@ export function getServices(): AppServices | null {
   return services;
 }
 export function setServices(value: AppServices | null): void {
+  if (value !== null) requireServiceShutdown();
   services = value;
 }
 

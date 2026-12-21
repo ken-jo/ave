@@ -144,6 +144,7 @@ vi.mock("../../shared/windows-boot-path-facts.js", async importOriginal => ({
   retireWindowsDesktopPathFacts: retireDesktopFacts,
 }));
 
+await import("../app-shutdown.js");
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
 const { createWindow, getAppWindows, loadInitialMainInterface, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");

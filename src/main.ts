@@ -38,7 +38,7 @@ import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
 import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
-import { createAppBeforeQuitHandler, registerShutdownHook, registerTransportShutdown } from "./main/app-shutdown.js";
+import { createAppBeforeQuitHandler, registerShutdownHook, registerTransportShutdown } from "./main/app-quit.js";
 import type { AppServices } from "./boot/types.js";
 import {
   createWindow,

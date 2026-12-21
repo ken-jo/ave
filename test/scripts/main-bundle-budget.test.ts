@@ -147,6 +147,8 @@ describe("main bundle budget", () => {
       "src/main/local-api-server.ts", "src/main/tailnet-surface-server.ts",
       "src/main/telegram-bridge-server.ts", "src/main/a2a-remote-receiver-server.ts",
       "src/memory/skill-memory-service.ts",
+      "src/tools/shell-tools.ts", "src/tools/invocation-ledger.ts", "src/engine/turn/turn-journal.ts",
+      "src/observation/document-engine-host.ts", "src/main/subscription-runtime-service.ts",
     ];
     const emitted = new Set<string>();
     const eager = new Set<string>();
