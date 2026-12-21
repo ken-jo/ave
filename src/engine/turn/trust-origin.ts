@@ -78,7 +78,18 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
   return origin === "file-content" || origin === "agent-message" || approvalReasonPrefix !== undefined;
 }
 
-const hostRunResults = new WeakSet<ToolResult>();
+const hostRunResults = new WeakMap<ToolResult, { use: ToolUseBlock; origin: ToolTrustOrigin }>();
+
+/** Only host decoration preserves evidence, bound to the same invocation even if ids repeat. */
+export function decorateToolResult(result: ToolResult, changes: Pick<ToolResult, "content" | "is_error">): ToolResult {
+  if (!("trustOriginAfter" in result)) return { ...result, ...changes };
+  const evidence = hostRunResults.get(result);
+  const { trustOriginAfter: _untrusted, ...rest } = result;
+  if (!evidence) return { ...rest, ...changes };
+  const decorated = { ...rest, ...changes, trustOriginAfter: evidence.origin };
+  hostRunResults.set(decorated, evidence);
+  return decorated;
+}
 
 export function nextToolTrustOrigin(
   current: ToolTrustOrigin,
@@ -89,12 +100,13 @@ export function nextToolTrustOrigin(
   const successful = new Set<string>();
   let next = current;
   for (const result of toolResults) {
-    if (result.is_error) continue;
-    successful.add(result.tool_use_id);
-    if (!hostRunResults.has(result) || !toolUses.some(use => use.id === result.tool_use_id)) continue;
+    if (!result.is_error) successful.add(result.tool_use_id);
+    // A failed script can still contain completed reads. Only their host evidence survives the error.
+    const evidence = hostRunResults.get(result);
+    if (!evidence || evidence.use.id !== result.tool_use_id || !toolUses.includes(evidence.use)) continue;
     // Agent messages never qualify for the file-only project read exemption.
-    if (result.trustOriginAfter === "agent-message") return "agent-message";
-    if (result.trustOriginAfter === "file-content") next = "file-content";
+    if (evidence.origin === "agent-message") return "agent-message";
+    if (evidence.origin === "file-content") next = "file-content";
   }
   return toolUses.some(use => successful.has(use.id) && FILE_CONTENT_RESULT_TOOLS.has(use.name))
     ? "file-content"
@@ -127,7 +139,9 @@ export class RunTrustCell {
       permissionContext: {
         ...base,
         trustOrigin,
-        otherPrincipal: base.otherPrincipal === true || otherPrincipalOf(trustOrigin, options.approvalReasonPrefix),
+        // The caller already decided the initial principal. Derive new evidence only after an inner advance.
+        otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||
+          (trustOrigin !== base.trustOrigin && otherPrincipalOf(trustOrigin)),
         ...(base.rationaleProvenance && {
           rationaleProvenance: rationaleProvenanceFor(base.rationaleProvenance.startedFromUserKeyboard, trustOrigin),
         }),
@@ -138,9 +152,9 @@ export class RunTrustCell {
     return result;
   }
 
-  markResult(result: ToolResult): ToolResult {
+  markResult(result: ToolResult, use: ToolUseBlock): ToolResult {
     const marked = { ...result, trustOriginAfter: this.#current };
-    hostRunResults.add(marked);
+    hostRunResults.set(marked, { use, origin: this.#current });
     return marked;
   }
 }

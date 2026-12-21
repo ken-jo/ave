@@ -182,6 +182,8 @@ export interface ExecutionStageContext {
   services: InvocationRunnerServices;
   tool: Tool;
   pluginRuntimeInstance?: RuntimePlugin;
+  /** The batch keeps this object across hook input replacements. */
+  originalToolUse: ToolUseBlock;
   toolUse: ToolUseBlock;
   source: ToolSource;
   trust: TrustLevel;
@@ -503,6 +505,10 @@ export async function executeAuthorizedToolInvocation(
   const runTrust = canonicalBrowser && tool.name === BROWSER_TOOL.execute
     ? new RunTrustCell(invocationPermissionContext.trustOrigin)
     : undefined;
+  const withRunTrust = (result: ToolResult): ToolResult =>
+    runTrust && runTrust.current !== invocationPermissionContext.trustOrigin
+      ? runTrust.markResult(result, context.originalToolUse)
+      : result;
   let content: string;
   let isError = false;
   let handlerRefused = false;
@@ -1610,6 +1616,9 @@ export async function executeAuthorizedToolInvocation(
   };
   const outcome = await executeAdmittedHandler().finally(() => liveOutputRelay?.end());
   if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
+  // Interruption can win the ceiling race while the child is draining its last calls.
+  // Wait for their trust updates without publishing any late output.
+  if (runTrust && outcome.settlement) await outcome.settlement;
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&
@@ -1974,13 +1983,13 @@ export async function executeAuthorizedToolInvocation(
           completePluginAuthFailure(
             new Error(RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT),
           );
-          return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs });
+          return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs }));
         }
         callbacks?.onToolEnd?.(toolUse.name, displayContent, true, meta, undefined, durationMs);
       }
       completePluginAuthFailure(new Error(content));
       outputArtifactDelivered = outputArtifact !== undefined;
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content, is_error: true, durationMs, ...(outputArtifact ? { outputArtifact } : {}) });
+      return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content, is_error: true, durationMs, ...(outputArtifact ? { outputArtifact } : {}) }));
     } catch (error) {
       completePluginAuthFailure(error);
       if (operationExecutionDomain && resolvedPluginOperation) {
@@ -2102,7 +2111,7 @@ export async function executeAuthorizedToolInvocation(
       completePluginAuthFailure(
         new Error(RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT),
       );
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs });
+      return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs }));
     }
   }
   if (pendingReadReceipt) {
@@ -2142,9 +2151,7 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return runTrust && runTrust.current !== invocationPermissionContext.trustOrigin
-    ? runTrust.markResult(completedResult)
-    : completedResult;
+  return withRunTrust(completedResult);
   } catch (error) {
     completePluginAuthFailure(error);
     if (operationExecutionDomain && resolvedPluginOperation) {

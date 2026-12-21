@@ -16,6 +16,7 @@ import {
   type RationaleCoordinatorFactory,
   type RationaleCoordinatorFactoryInput,
 } from "../rationale-conversation-orchestration.js";
+import { RunTrustCell } from "../trust-origin.js";
 import { runRationaleOnlyRound } from "../rationale-round.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 
@@ -43,6 +44,7 @@ function makeLoop(
   const registry = new ToolRegistry();
   for (const [name, category, readOnly] of [
     ["read_file", "read", true],
+    ["browser_execute", "read", true],
     ["bash", "shell", false],
     ["write_file", "write", false],
   ] as const) {
@@ -78,7 +80,7 @@ const tr = (id: string, content: string): ToolResult => ({
 const toolRound = (
   calls: Array<{
     id: string;
-    name: "read_file" | "bash" | "write_file" | "request_plugin";
+    name: "read_file" | "browser_execute" | "bash" | "write_file" | "request_plugin";
     input?: Record<string, unknown>;
   }>,
   usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number;
@@ -350,23 +352,31 @@ describe("ConversationLoop rationale orchestration", () => {
     expect(JSON.stringify(result)).not.toContain("rationale-required");
   });
 
-  it("rebuilds the coordinator per batch from the current monotonic taint", async () => {
+  it.each(["read_file", "browser_execute"] as const)("rebuilds the coordinator with the batch provenance after %s", async source => {
     vi.stubEnv("NODE_ENV", "test");
     const factory = vi.fn((input: RationaleCoordinatorFactoryInput) => runtime(input),
     );
     const fixture = makeLoop([
-      toolRound([{ id: "read", name: "read_file" }]),
+      toolRound([{ id: "read", name: source }]),
       toolRound([{ id: "shell", name: "bash" }]),
       endRound(),
     ], factory, true,
     );
-    const executeConversationBatch = vi.fn(async (toolUses: ToolUseBlock[]) => ({
-      outcome: "completed" as const,
-      results: toolUses.map(({ id, name }) =>
-        tr(id, name === "read_file" ? "untrusted file content" : "shell-ok"),
-        ),
-    }),
-    );
+    const executeConversationBatch = vi.fn(async (toolUses: ToolUseBlock[], options: Parameters<ToolExecutor["executeConversationBatch"]>[1]) => {
+      const results: ToolResult[] = [];
+      for (const use of toolUses) {
+        if (use.name === "browser_execute") {
+          const { permissionContext } = options;
+          if (!permissionContext) throw new Error("Missing batch permission context");
+          const cell = new RunTrustCell(permissionContext.trustOrigin);
+          await cell.replay({ id: "inner", name: "read_file", input: {} }, { permissionContext }, async call => tr(call.id, "bytes"));
+          results.push(cell.markResult({ ...tr(use.id, "script stopped"), is_error: true }, use));
+        } else {
+          results.push(tr(use.id, use.name === "read_file" ? "untrusted file content" : "shell-ok"));
+        }
+      }
+      return { outcome: "completed" as const, results };
+    });
     (
       fixture.loop.toolExecutor as unknown as {
         executeConversationBatch: typeof executeConversationBatch;
@@ -379,7 +389,7 @@ describe("ConversationLoop rationale orchestration", () => {
     });
 
     expect(factory).toHaveBeenCalledTimes(2);
-    expect(factory.mock.calls.map(([input]) => input.rationaleProvenance),
+    expect(executeConversationBatch.mock.calls.map(([, options]) => options.rationaleRuntime?.rationaleProvenance),
     ).toEqual([
       { startedFromUserKeyboard: true, taint: "none" },
       { startedFromUserKeyboard: true, taint: "file-content" },

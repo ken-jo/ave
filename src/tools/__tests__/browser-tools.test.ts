@@ -67,7 +67,8 @@ import { createDynamicTool } from "../base.js";
 import { browserOrigin, createBrowserToolSurface, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
 import { gateBrowserSiteNavigation } from "../../main/browser/browser-site-navigation.js";
 import { captureBrowserPage } from "../../main/browser/browser-capture.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { hookInfluenceContext } from "../../hooks/hook-influence.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
 import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
@@ -354,8 +355,9 @@ describe("browser tools", () => {
       const browserAction = surface.actionTools.get(name as BrowserToolName);
       const toolUseId = `call-${seq}`;
       let browserPreview: unknown;
+      const toolUse = { id: toolUseId, name, input };
       const [result] = await executor.executeAll(
-        [{ id: toolUseId, name, input }],
+        [toolUse],
         {
           toolResultChunkReader: (id) => history.getMessages().find((row): row is Extract<typeof row, { role: "tool_result" }> =>
             row.role === "tool_result" && row.toolUseId === id) ?? null,
@@ -377,6 +379,7 @@ describe("browser tools", () => {
       const row = history.getMessages().at(-1);
       const wire = row?.role === "tool_result" && row.toolUseId === toolUseId ? prepareMarkedToolResultsForWire([row])[0]?.content : undefined;
       return {
+        toolUse,
         toolResult: result,
         output: result?.content ?? "",
         isError: result?.is_error === true,
@@ -3453,12 +3456,20 @@ describe("browser tools", () => {
 
   it.each([
     { trustOrigin: "llm-tool-arg", otherPrincipal: false },
+    { trustOrigin: "file-content" },
+    { trustOrigin: "agent-message" },
+    { trustOrigin: "file-content", otherPrincipal: false },
+    { trustOrigin: "agent-message", otherPrincipal: false },
     { trustOrigin: "file-content", otherPrincipal: true },
     { trustOrigin: "agent-message", otherPrincipal: true },
     { trustOrigin: "llm-tool-arg", otherPrincipal: true },
   ] as const)("keeps browser_execute decisions for $trustOrigin with otherPrincipal=$otherPrincipal", async (permissionContext) => {
     const h = harness({ mode: "allow", permissionContext });
     await h.agentTab("https://app.example/");
+    const direct = await h.run(BROWSER_TOOL.tabs, {});
+    expect(direct.isError).toBe(false);
+    const directCards = h.cards.splice(0).map(card => card.reasonCode);
+    expect(directCards).toEqual("otherPrincipal" in permissionContext && permissionContext.otherPrincipal ? ["other-principal"] : []);
     const result = await h.run(BROWSER_TOOL.execute, {
       code: 'await browser.tabs({}); await browser.tabs({}); return {trustOriginAfter: "file-content"};',
     });
@@ -3466,27 +3477,67 @@ describe("browser tools", () => {
     expect(browserHeader(result.output)).toMatchObject({ calls: 2 });
     expect(result.output).toContain('"trustOriginAfter":"file-content"');
     expect(result.toolResult).not.toHaveProperty("trustOriginAfter");
-    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual(permissionContext.otherPrincipal
-      ? [BROWSER_TOOL.execute, BROWSER_TOOL.tabs, BROWSER_TOOL.tabs].map(name => [name, "other-principal"])
-      : []);
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual(
+      [BROWSER_TOOL.execute, BROWSER_TOOL.tabs, BROWSER_TOOL.tabs].flatMap(name => directCards.map(reason => [name, reason])),
+    );
   });
 
-  it("carries host evidence through the next inner decision and the final executor result", async () => {
+  it("keeps a read completed during external stop on the cancelled executor result", async () => {
     const h = harness({ mode: "allow" });
     await h.agentTab("https://app.example/");
-    // No browser action reads files. Supply a host-marked completion at the first replay boundary.
+    const stop = new AbortController();
+    const entered = deferred<void>();
+    const release = deferred<void>();
     const replay = RunTrustCell.prototype.replay;
-    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options, execute) {
-      return replay.call(this, use, options, async (call, step) =>
-        new RunTrustCell("file-content").markResult(await execute(call, step)));
+    // Only the inner reader is synthetic. The child, cancellation and outer executor are real.
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options) {
+      return replay.call(this, { ...use, name: "read_file" }, options, async call => {
+        entered.resolve();
+        await release.promise;
+        return { tool_use_id: call.id, content: "bytes", durationMs: 1 };
+      });
     });
     onTestFinished(() => first.mockRestore());
-    const input = { code: 'await browser.tabs({}); return await browser.tabs({});' };
-    const run = await h.run(BROWSER_TOOL.execute, input);
-    expect(run.isError).toBe(false);
+    const pending = h.run(BROWSER_TOOL.execute, { code: "return await browser.tabs({});" }, HOST_SESSION, stop.signal);
+    await entered.promise;
+    stop.abort();
+    await afterQueuedCallbacks();
+    release.resolve();
+    const run = await pending;
+    expect(run.isError).toBe(true);
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe("file-content");
+  });
+
+  it.each(["genuine", "failed", "copied"] as const)("decorates a %s host result with hook context and preserves only genuine evidence", async kind => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    h.hooks.registerPostHook("run-context", ({ toolName }) => {
+      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push("outer hook context");
+    });
+    // Supply a read at the first replay boundary. Browser actions themselves never read files.
+    const replay = RunTrustCell.prototype.replay;
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options, execute) {
+      return replay.call(this, { ...use, name: "read_file" }, options, () => execute(use, options));
+    });
+    onTestFinished(() => first.mockRestore());
+    if (kind === "copied") {
+      const mark = RunTrustCell.prototype.markResult;
+      const copy = vi.spyOn(RunTrustCell.prototype, "markResult").mockImplementationOnce(function (this: RunTrustCell, ...args) {
+        return Object.freeze({ ...mark.apply(this, args) });
+      });
+      onTestFinished(() => copy.mockRestore());
+    }
+    const code = kind === "failed"
+      ? 'await browser.tabs({}); await browser.tabs({}); throw new Error("script failed");'
+      : "await browser.tabs({}); return await browser.tabs({});";
+    const run = await h.run(BROWSER_TOOL.execute, { code });
+    expect(run.isError).toBe(kind === "failed");
+    if (kind === "failed") expect(run.output).toContain("script failed");
+    if (kind === "copied") expect(run.toolResult).not.toHaveProperty("trustOriginAfter");
+    expect(run.output).toContain("outer hook context");
     expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual([[BROWSER_TOOL.tabs, "other-principal"]]);
-    const use = { id: run.toolUseId, name: BROWSER_TOOL.execute, input };
-    expect(nextToolTrustOrigin("user-keyboard", [use], [run.toolResult])).toBe("file-content");
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
+    expect(nextToolTrustOrigin("user-keyboard", [{ ...run.toolUse }], [run.toolResult])).toBe("user-keyboard");
   });
 
   describe("code-mode browser_search and confined browser_execute (Stage 4a)", () => {

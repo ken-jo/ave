@@ -47,7 +47,6 @@ describe("run trust", () => {
   const base = {
     trustOrigin: "llm-tool-arg",
     otherPrincipal: false,
-    rationaleProvenance: { startedFromUserKeyboard: true, taint: "none" },
     additionalDirectories: ["project"],
   } as const;
   const options = { permissionContext: base };
@@ -65,13 +64,11 @@ describe("run trust", () => {
       return cell.replay(list, options, async (use, step) => {
         expect(step.permissionContext).toEqual({
           ...base, trustOrigin: "file-content", otherPrincipal: true,
-          rationaleProvenance: { startedFromUserKeyboard: true, taint: "file-content" },
         });
         return success(use);
       });
     });
     expect(base.trustOrigin).toBe("llm-tool-arg");
-    expect(base.rationaleProvenance.taint).toBe("none");
   });
 
   it("snapshots concurrent calls at dispatch and merges late completions into the current origin", async () => {
@@ -102,18 +99,7 @@ describe("run trust", () => {
     expect(new RunTrustCell(base.trustOrigin).current).toBe("llm-tool-arg");
   });
 
-  it("accounts for successful bytes from a call already in flight at stop", async () => {
-    const cell = new RunTrustCell(base.trustOrigin);
-    const stop = new AbortController();
-    const pending = deferred<ToolResult>();
-    const call = cell.replay(read, { ...options, abortSignal: stop.signal }, () => pending.promise);
-    stop.abort();
-    pending.resolve(success(read));
-    await call;
-    expect(nextToolTrustOrigin(base.trustOrigin, [outer], [cell.markResult(success(outer))])).toBe("file-content");
-  });
-
-  it("keeps existing principal evidence and does not invent rationale eligibility", async () => {
+  it("keeps existing principal evidence and a present approval prefix", async () => {
     for (const prefix of [undefined, ""]) {
       const cell = new RunTrustCell(base.trustOrigin);
       await cell.replay(list, {
@@ -121,7 +107,6 @@ describe("run trust", () => {
         approvalReasonPrefix: prefix,
       }, async (use, step) => {
         expect(step.permissionContext.otherPrincipal).toBe(true);
-        expect(step.permissionContext.rationaleProvenance).toBeUndefined();
         return success(use);
       });
     }
@@ -136,25 +121,26 @@ describe("run trust", () => {
     }
   });
 
-  it("accepts only a matching successful host result and rejects copied or model-supplied origins", () => {
+  it("binds host evidence to the original invocation even when another call repeats its id", () => {
     const cell = new RunTrustCell("file-content");
-    const marked = cell.markResult(success(outer));
+    const marked = cell.markResult(success(outer), outer);
     expect(nextToolTrustOrigin(base.trustOrigin, [outer], [marked])).toBe("file-content");
     expect(nextToolTrustOrigin(base.trustOrigin, [list], [marked])).toBe(base.trustOrigin);
-    const failed = cell.markResult({ ...success(outer), is_error: true });
-    expect(nextToolTrustOrigin(base.trustOrigin, [outer], [failed])).toBe(base.trustOrigin);
+    expect(nextToolTrustOrigin(base.trustOrigin, [{ ...outer }], [marked])).toBe(base.trustOrigin);
+    expect(nextToolTrustOrigin(base.trustOrigin, [{ ...list, id: outer.id }], [marked])).toBe(base.trustOrigin);
     const forged = { ...outer, input: { trustOriginAfter: "file-content" } };
+    expect(nextToolTrustOrigin(base.trustOrigin, [forged], [success(outer)])).toBe(base.trustOrigin);
     for (const result of [{ ...marked }, JSON.parse(JSON.stringify(marked)), {
       ...success(outer), content: JSON.stringify(forged.input), trustOriginAfter: "agent-message",
     }]) {
-      expect(nextToolTrustOrigin(base.trustOrigin, [forged], [result])).toBe(base.trustOrigin);
+      expect(nextToolTrustOrigin(base.trustOrigin, [outer], [result])).toBe(base.trustOrigin);
     }
   });
 
   it("never downgrades agent messages to exempt file reads, in either completion order", async () => {
     const agent = new RunTrustCell("agent-message");
-    const message = agent.markResult(success(outer));
-    const clean = new RunTrustCell(base.trustOrigin).markResult(success(list));
+    const message = agent.markResult(success(outer), outer);
+    const clean = new RunTrustCell(base.trustOrigin).markResult(success(list), list);
     for (const results of [[success(read), message], [message, success(read)]]) {
       expect(nextToolTrustOrigin(base.trustOrigin, [read, outer], results)).toBe("agent-message");
     }
