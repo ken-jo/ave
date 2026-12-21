@@ -165,10 +165,13 @@ export class TranscriptStore {
       return { ok: false, error: "resource" };
     }
     const ticket = { handle: binding.handle, version: binding.version, requestId: requestId() };
+    let acknowledging = false;
     const cancel = () => {
       if (!this.requests.delete(ticket.requestId)) return;
       this.cache.finish(ticket);
       void this.api.cancel(ticket).catch(() => {});
+      // A foreground acknowledgement may already have drained the binding's buffered events.
+      if (acknowledging && !speculative) this.invalidate();
     };
     this.requests.set(ticket.requestId, cancel);
     jobs.set(ticket, { cancel, speculative });
@@ -190,6 +193,7 @@ export class TranscriptStore {
         this.invalidate();
         return stale;
       }
+      acknowledging = true;
       const ack = await this.api.ack(ticket);
       if (!ack.ok || !jobs.has(ticket) || this.binding !== binding) {
         if (!ack.ok) this.invalidate();
