@@ -59,6 +59,29 @@ describe("user browser capture boundary", () => {
     expect(parseBrowserWorkspaceCapture(result)).toEqual(result);
   });
 
+  it("returns a valid workspace payload when the screenshot includes agent metadata", async () => {
+    const { capture } = fixture();
+    const screenshot = {
+      data: "AA==", mimeType: "image/png", bytes: 1, width: 1, height: 1,
+      originalWidth: 2, originalHeight: 2, scale: 0.5, truncated: false,
+      imageScaleNote: "Scaled from 2 × 2", annotatedRefs: 1,
+    } as const;
+    const capturePage = vi.fn(async () => screenshot);
+    vi.doMock(import("../browser-capture.js"), async importOriginal => ({
+      ...await importOriginal(),
+      captureBrowserPage: capturePage,
+    }));
+    try {
+      const result = await capture.capture(1, TARGET);
+      expect(capturePage).toHaveBeenCalledOnce();
+      expect(result).not.toHaveProperty("imageScaleNote");
+      expect(result).not.toHaveProperty("annotatedRefs");
+      expect(parseBrowserWorkspaceCapture(result)).toEqual(result);
+    } finally {
+      vi.doUnmock("../browser-capture.js");
+    }
+  });
+
   it("does not turn a user capture's attached debugger into an agent preview session", async () => {
     const { capture, guest, sendCommand, snapshot, rawCopy, attach, detach } = fixture();
     expect(guest.debugger.isAttached()).toBe(true);
