@@ -97,6 +97,7 @@ const fixtureBootstrap = vi.hoisted(() => ({ path: "", verifiedInstall: false })
 vi.mock("../mxc-holder-bootstrap.js", async original => {
   const actual = await original<typeof import("../mxc-holder-bootstrap.js")>();
   return {
+    ...actual,
     resolveMxcHolderBootstrap: () => fixtureBootstrap.verifiedInstall ? actual.resolveMxcHolderBootstrap() : ({
       path: fixtureBootstrap.path || join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"),
       sha256: "a".repeat(64),
