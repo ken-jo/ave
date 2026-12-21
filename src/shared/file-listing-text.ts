@@ -7,8 +7,8 @@
  * - list_files header: `root[\ttruncated][\tskippedUnreadable=<json>]`. Entry: `relativePath\tsize` for a
  *   file, `relativePath/` for a directory, `relativePath\tsymlink` or `relativePath\tother`. With mtime
  *   requested, every entry gains a final mtime field (ISO-8601 UTC) and a directory shows `-` for size.
- * - glob_files header: `root\tpattern[\ttruncated][\tskippedUnreadable=<json>]`. Entry: `relativePath`.
- *   A partial walk reports the scope of the unreadable count even when the count is zero.
+ * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath`.
+ *   A partial local walk reports its scope even when the unreadable count is zero.
  *
  * A path or pattern that contains a tab, a line break or another control character (C0, DEL, C1, U+2028,
  * U+2029), that starts with a double quote, or that starts or ends with whitespace, is written as a JSON
@@ -66,7 +66,8 @@ function readField(field: string): string {
 
 function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined): string {
   const report = skipped && (skipped.count > 0 || skipped.scope !== undefined);
-  return `${truncated ? "\ttruncated" : ""}${report ? `\tskippedUnreadable=${JSON.stringify(skipped)}` : ""}`;
+  const notice = truncated && skipped?.scope ? "\tResults cover the scanned portion only. Later directories were not checked." : "";
+  return `${truncated ? "\ttruncated" : ""}${notice}${report ? `\tskippedUnreadable=${JSON.stringify(skipped)}` : ""}`;
 }
 
 function mtimeField(mtimeMs: number | undefined): string {
