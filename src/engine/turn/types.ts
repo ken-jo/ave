@@ -202,7 +202,7 @@ export interface RunTurnOptions {
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */
-  userKeyboardIntent?: import("../../shared/chat-origin.js").VerifiedUserKeyboardIntent;
+  userKeyboardIntent?: import("../../shared/keyboard-intent.js").VerifiedUserKeyboardIntent;
   requestAnchorRawIntent?: string;
   rolePrompt?: ActiveRolePrompt;
   // Host-resolved plugin of the user-selected plugin prompt; honored only for plugin-prompt-emitted turns.

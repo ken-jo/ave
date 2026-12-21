@@ -237,9 +237,10 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     const captured = decisionTokens.get(e.sender);
     if (!captured || captured.token !== token) return null;
     decisionTokens.delete(e.sender);
-    return captured.frame === e.senderFrame
-      && securitySettingsGestures.matches(e.sender, captured.proof, { channel, payload: workBoardDecisionKey(channel, id, input) })
-      ? { surface: e.sender, proof: captured.proof } : null;
+    if (captured.frame !== e.senderFrame) return null;
+    return securitySettingsGestures.attest({ surface: e.sender, proof: captured.proof }, {
+      channel, payload: workBoardDecisionKey(channel, id, input),
+    }) ?? null;
   }
 
   const spendDecisionIntent = (...args: Parameters<typeof takeDecisionIntent>): boolean => takeDecisionIntent(...args) !== null;

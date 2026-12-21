@@ -423,7 +423,7 @@ it.each(["desktop", "phone"] as const)("refuses %s retry after the previous hand
   const authority = { isCurrent: () => true, refreshCurrent: async () => true };
   const input = { ...binding, outputId: outcome.id };
   const shown = fixture.nextApproval();
-  const retry = caller === "desktop" ? h.engine.retryOutput(itemId, input, { surface, proof: outputRetryGesture(surface, itemId, input) })
+  const retry = caller === "desktop" ? h.engine.retryOutput(itemId, input, outputRetryGesture(surface, itemId, input))
     : h.engine.retryOutput(itemId, input, {
       kind: "tailnet", controller: outputPhoneController(), authority, canDeliver: () => true,
     });
@@ -573,9 +573,12 @@ async function openOutputGate(fixture: OutputExecutorFixture, count = 1, later: 
     outputHash, decision: "approve" } as const;
   securitySettingsGestures.observe(surface);
   (surface as unknown as EventEmitter).emit("before-mouse-event", {}, { type: "mouseUp" });
-  const proof = securitySettingsGestures.consume(surface, { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, itemId, binding) });
+  const operation = { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, itemId, binding) };
+  const proof = securitySettingsGestures.consume(surface, operation);
   if (!proof) throw new Error("Missing approval gesture");
-  const decision = h.engine.decideStageGate(itemId, binding, { kind: "local-desktop", receipt: { surface, proof } });
+  const receipt = securitySettingsGestures.attest({ surface, proof }, operation);
+  if (!receipt) throw new Error("Missing approval attestation");
+  const decision = h.engine.decideStageGate(itemId, binding, { kind: "local-desktop", receipt });
   const card = await Promise.race([fixture.shown, decision.then(() => undefined)]);
   if (!card) throw new Error("The output did not reach its approval card");
   expect(fixture.handler).not.toHaveBeenCalled();
@@ -675,9 +678,12 @@ it("refuses Allow after deletion commits while both removal subscribers are pend
 
 function outputRetryGesture(surface: WebContents, itemId: number, input: Parameters<OutputExecutorFixture["h"]["engine"]["retryOutput"]>[1]) {
   (surface as unknown as EventEmitter).emit("before-mouse-event", {}, { type: "mouseUp" });
-  const proof = securitySettingsGestures.consume(surface, { channel: WORK_BOARD.retryOutput, payload: workBoardDecisionKey(WORK_BOARD.retryOutput, itemId, input) });
+  const operation = { channel: WORK_BOARD.retryOutput, payload: workBoardDecisionKey(WORK_BOARD.retryOutput, itemId, input) };
+  const proof = securitySettingsGestures.consume(surface, operation);
   if (!proof) throw new Error("Missing retry gesture");
-  return proof;
+  const receipt = securitySettingsGestures.attest({ surface, proof }, operation);
+  if (!receipt) throw new Error("Missing retry attestation");
+  return receipt;
 }
 
 /** Retry the output `outputId` of the gated stage with a fresh gesture, up to its approval card. */
@@ -687,7 +693,7 @@ async function openRetryCard(fixture: OutputExecutorFixture, itemId: number, bin
   const input = { runId, stageId, attempt, outputHash, outputId };
   const proof = outputRetryGesture(surface, itemId, input);
   const shown = fixture.nextApproval();
-  const retry = h.engine.retryOutput(itemId, input, { surface, proof });
+  const retry = h.engine.retryOutput(itemId, input, proof);
   const retryCard = await Promise.race([shown, retry.then(() => undefined)]);
   if (!retryCard) throw new Error("The retry did not reach its approval card");
   return { retry, retryCard };

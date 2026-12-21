@@ -36,7 +36,8 @@ import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.j
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
 import { approveSkillMemoryEvidence } from "../../memory/skill-memory-policy.js";
 import { claimScheduledSkillEvidence, isDirectSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
-import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin, spendUserKeyboardIntent } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
+import { spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { consumeUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import {
@@ -51,7 +52,6 @@ import { isAveHomeMemoryNoteReadmissionDue } from "../../shared/ave-home-trust.j
 import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
-import { expandCustomCommand, loadCustomCommand } from "../../core/custom-commands.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -80,6 +80,12 @@ function toolSpanEndAttributes(
     "ave.tool.result_chars": result.length,
     "ave.tool.duration_ms": durationMs,
   };
+}
+
+async function expandKeyboardCommand(command: string, args: string, projectRoot: string | undefined): Promise<string | null> {
+  const { loadCustomCommand, expandCustomCommand } = await import("../../core/custom-commands.js");
+  const definition = await loadCustomCommand(command, projectRoot);
+  return definition ? expandCustomCommand(definition.body, args) : null;
 }
 
 function commitsHostInjectedMessages(stopReason: TurnStopReason | undefined,
@@ -161,7 +167,7 @@ async function runTurnInSpan(
     ) {
       throw new Error("ConversationLoop.runTurn received an unattended authority this host did not issue for this turn");
     }
-    // A user-keyboard turn is one main verified a gesture for (a spent, main-minted intent), or a command-line turn whose owner proof is the
+    // A user-keyboard turn is one main verified a gesture for (a spent core proof of the main-minted intent), or a command-line turn whose owner proof is the
     // spent unattended authority just above; an origin string alone never makes one (fail clearly, never downgrade).
     const userKeyboardVerified = options.userKeyboardIntent !== undefined && spendUserKeyboardIntent(options.userKeyboardIntent);
     if (options.userKeyboardIntent !== undefined && !userKeyboardVerified) {
@@ -325,12 +331,12 @@ async function runTurnInSpan(
 
     if (routeResult.route === "command") {
       // Builtins precede keyboard-only command files; expansion retains typed-input trust and permission intent.
-      const customCommand = isUserKeyboardOrigin(inputOrigin) && !BUILTIN_SLASH_COMMANDS.has(routeResult.command)
-        ? await loadCustomCommand(routeResult.command, self.getSessionProjectContext().projectRoot)
+      const expandedCommand = isUserKeyboardOrigin(inputOrigin) && !BUILTIN_SLASH_COMMANDS.has(routeResult.command)
+        ? await expandKeyboardCommand(routeResult.command, routeResult.args, self.getSessionProjectContext().projectRoot)
         : null;
-      if (customCommand) {
+      if (expandedCommand !== null) {
         customCommandDisplayText = turnInput;
-        turnInput = expandCustomCommand(customCommand.body, routeResult.args);
+        turnInput = expandedCommand;
         routeResult = { route: "llm", input: turnInput };
       } else if (
         !BUILTIN_SLASH_COMMANDS.has(routeResult.command) &&
