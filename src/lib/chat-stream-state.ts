@@ -497,9 +497,15 @@ export function appendImportedTriggerEntry(
   ];
 }
 
+interface ReasoningArrival {
+  createdAt: number;
+  lastDeltaAt: number;
+}
+
 export function upsertStreamingReasoning(
   entries: ChatEntry[],
   text: string,
+  arrival?: ReasoningArrival,
 ): ChatEntry[] {
   if (!text) {
     return entries;
@@ -507,13 +513,13 @@ export function upsertStreamingReasoning(
 
   const next = [...entries];
   const reasoningIdx = streamingEntryIdx(next, "reasoning");
+  const lastDeltaAt = arrival?.lastDeltaAt ?? Date.now();
 
   if (reasoningIdx >= 0) {
-    next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt: Date.now() };
+    next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt };
     return next;
   }
-  const now = Date.now();
-  const reasoning = { kind: "reasoning" as const, text, streaming: true, createdAt: now, lastDeltaAt: now };
+  const reasoning = { kind: "reasoning" as const, text, streaming: true, createdAt: arrival?.createdAt ?? lastDeltaAt, lastDeltaAt };
 
   insertReasoning(next, reasoning);
   return next;
@@ -1098,8 +1104,8 @@ export function dropPendingLlmStatusAssistant(entries: ChatEntry[]): ChatEntry[]
   return [...entries.slice(0, idx), ...entries.slice(idx + 1)];
 }
 
-export function applyReasoningDelta(entries: ChatEntry[], thought: string): ChatEntry[] {
-  return upsertStreamingReasoning(dropPendingLlmStatusAssistant(entries), thought);
+export function applyReasoningDelta(entries: ChatEntry[], thought: string, arrival?: ReasoningArrival): ChatEntry[] {
+  return upsertStreamingReasoning(dropPendingLlmStatusAssistant(entries), thought, arrival);
 }
 
 function isFiniteNonNegative(value: unknown): value is number {
