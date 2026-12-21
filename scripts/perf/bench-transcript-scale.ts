@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
-import { runChild, withBenchmarkCleanup } from "./transcript-scale/cleanup.js";
+import { createBenchmarkRoot, runChild, withBenchmarkCleanup } from "./transcript-scale/cleanup.js";
 import { MIB, STRIDE } from "./transcript-scale/fixture.js";
 import { compareTable, ITERATIONS, parseOptions, type SizeRow, type Stage } from "./transcript-scale/results.js";
 import type { Job } from "./transcript-scale/worker.js";
@@ -15,7 +15,7 @@ const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { 
 const revision = (ref: string) => git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
 const headSha = revision("HEAD");
 const baseSha = options.compare && revision(options.compare);
-const root = mkdtempSync(join(tmpdir(), "transcript-scale-"));
+const root = createBenchmarkRoot(tmpdir());
 const checkout = join(root, "base");
 
 function failure(error: unknown, operation: string): Stage {

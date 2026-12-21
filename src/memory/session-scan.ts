@@ -79,8 +79,7 @@ export function scanCheckpointUser(path: string, sessionId: string) {
   let latest: unknown;
   scanJsonlFile(path, {
     onRecord(row) {
-      if (isScheduleRunRecord(row)) return;
-      checkMessage(row);
+      // Snapshot recovery selects only the last renderable user, just like loadSession.
       if (isRenderableUserRecord(row)) latest = row;
     },
     onMalformedLine: () => log.warn({ sessionId }, "skipping malformed checkpoint snapshot line"),

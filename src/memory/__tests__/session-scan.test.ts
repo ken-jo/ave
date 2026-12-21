@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, mkdirSync, openSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
 import { SessionRepository } from "../session-repository.js";
+import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
@@ -186,6 +187,26 @@ describe("sequential session scan", () => {
     },
   );
 
+  it("matches the full loader when a file occupies the checkpoint directory", () => {
+    const answer = { role: "assistant", content: "after compaction" };
+    write([boundary, answer]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    rmdirSync(dirname(snapshot));
+    writeFileSync(dirname(snapshot), "not a directory");
+    expect(sessions.loadSession(ID)).toMatchObject([boundary, answer]);
+    expect(compare().messageCount).toBe(2);
+  });
+
+  it("matches the full loader when a checkpoint contains parseable non-message rows", () => {
+    write([boundary]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    const user = { role: "user", content: "recovered question" };
+    writeFileSync(snapshot, [null, user, {}, boundary].map(row => JSON.stringify(row)).join("\n"));
+    expect(sessions.loadSession(ID)).toMatchObject([boundary, user]);
+    expect(compare().messageCount).toBe(2);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("never stats or opens an unused checkpoint, even for the final version check", () => {
     write([{ role: "user", content: "present" }]);
     const [{ snapshot }] = prepareCheckpoints(1);
@@ -230,16 +251,63 @@ describe("sequential session scan", () => {
     } })).toThrow(/changed/i);
   });
 
-  it("isolates a checkpoint read failure after a successful stat", async () => {
+  it.each([
+    { store: "standard", open: () => new SessionRepository({ aveDir: dirname(dir) }) },
+    { store: "policy-aware", open: () => new WindowsSessionRepository({ aveDir: dirname(dir) }) },
+    { store: "recovery-enabled", open: () => new WindowsSessionRepository({
+      aveDir: dirname(dir), getSearchIndexPolicy: () => "enabled-with-recovery",
+    }) },
+  ])("repairs a failed checkpoint on reopen in the $store store", async ({ open }) => {
+    sessions = open();
     write([boundary, { role: "assistant", content: "unrecovered" }]);
     const [{ snapshot }] = prepareCheckpoints(1);
     mkdirSync(snapshot);
     writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
-    expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(/checkpoint/i);
+    expect(() => sessions.loadSession(ID)).toThrow();
+    const onMessage = vi.fn();
+    expect(() => sessions.scanSession(ID, { onMessage })).toThrow(/checkpoint/i);
+    expect(onMessage).not.toHaveBeenCalled();
+    const initialScan = vi.spyOn(sessions, "scanSession");
     await sessions.verifyOrRebuildSearchIndex();
     expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
     expect(sessions.searchSessions("unrecovered")).toEqual([]);
+    expect(initialScan).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
+    sessions.closeSearchIndex();
+
+    rmdirSync(snapshot);
+    const user = { role: "user", content: "restored question" };
+    writeFileSync(snapshot, JSON.stringify(user));
+    sessions = open();
+    expect(sessions.loadSession(ID)).toMatchObject([boundary, user, { content: "unrecovered" }]);
+    expect(compare().messageCount).toBe(3);
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(sessions.searchSessions(user.content)).toMatchObject([{ sessionId: ID }]);
+    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
+    const scan = vi.spyOn(sessions, "scanSession");
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it("keeps healthy rows and pending repairs when a retry rolls back", async () => {
+    write([boundary]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    mkdirSync(snapshot);
+    const other = join(dir, `${OTHER_ID}.jsonl`);
+    const healthy = JSON.stringify({ role: "user", content: "healthy" });
+    writeFileSync(other, healthy);
+    await sessions.verifyOrRebuildSearchIndex();
+
+    rmdirSync(snapshot);
+    writeFileSync(snapshot, JSON.stringify({ role: "user", content: "restored question" }));
+    writeFileSync(other, JSON.stringify({ role: "user" }));
+    await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toThrow(/missing/i);
+    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
+    expect(sessions.searchSessions("restored question")).toEqual([]);
+
+    writeFileSync(other, healthy);
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(sessions.searchSessions("restored question")).toMatchObject([{ sessionId: ID }]);
   });
 
   it("preserves exact duplicate ownership after spilling a large id table", () => {

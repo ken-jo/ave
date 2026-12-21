@@ -45,7 +45,7 @@ import {
 } from "../shared/tool-result-stub.js";
 import { countLines } from "../shared/tool-result-trim.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
+import { SessionSearchIndex, type IndexedSessionInput, type SessionRebuildInput } from "./session-search-index.js";
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -1262,7 +1262,7 @@ export class SessionRepository {
     return this.searchInput(sessionId, metadata, parts.join("\n"), title);
   }
 
-  protected *sessionSearchInputs(files = this.listSessionJsonlFiles().sort()): Iterable<IndexedSessionInput> {
+  protected *sessionSearchInputs(files = this.listSessionJsonlFiles().sort()): Iterable<SessionRebuildInput> {
     for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
@@ -1271,7 +1271,8 @@ export class SessionRepository {
         input = this.rebuildSearchInput(sessionId);
       } catch (error) {
         if (!(error instanceof CheckpointRecoveryError)) throw error;
-        log.warn({ sessionId, error }, "skipping session after checkpoint recovery failed");
+        log.warn({ sessionId, error }, "scheduling search repair after checkpoint recovery failed");
+        yield { failedSessionId: sessionId };
         continue;
       }
       if (input) yield input;
@@ -1308,14 +1309,18 @@ export class SessionRepository {
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
     this.closeSearchIndex();
-    const rows = this.withOpenIndex(index => index.rowCount());
+    const status = this.withOpenIndex(index => {
+      const rows = index.rowCount();
+      return { rows, incomplete: rows >= 0 && index.hasPendingRepairs() };
+    });
     // Skip transcript enumeration for healthy populated indexes.
-    if (rows !== undefined && rows > 0) return;
+    if (status && status.rows > 0 && !status.incomplete) return;
     const sessionFiles = this.listSessionJsonlFiles();
-    if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
-    if (rows === 0 && !sessionFiles.length) return;
+    if (status && this.reuseIndex) this.searchIndex.close();
+    if (status?.rows === 0 && !status.incomplete && !sessionFiles.length) return;
     log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+    // Retry incomplete projections in place so rollback preserves the healthy rows and repair intent.
+    if (!status?.incomplete) await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
     if (!this.searchIndex.open()) {
       log.warn("search index rebuild failed: could not reopen index after reset");
       return;
@@ -1324,7 +1329,7 @@ export class SessionRepository {
       // Keep the boot store's plain-id filter and publish the rebuilt rows together.
       const files = sessionFiles.filter(file => /^[0-9a-f-]{8,}\.jsonl$/i.test(file));
       this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs(files));
-      log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
+      log.info("search index rebuild committed (%d row(s))", this.searchIndex.rowCount());
     } finally {
       this.searchIndex.close();
     }

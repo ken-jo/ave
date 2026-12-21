@@ -1,6 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+
+export function createBenchmarkRoot(tempDir: string) {
+  return mkdtempSync(resolve(tempDir, "transcript-scale-"));
+}
 
 // Wait for the writer to close before deleting its fixture or checkout.
 export async function runChild(signal: AbortSignal, cwd: string, command: string, args: string[], env = process.env) {
