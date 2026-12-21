@@ -40,8 +40,8 @@ async function observeUnix(target, file, version, directory, env, cleanups, stat
     await run("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, file]);
     cleanups.push(() => run("hdiutil", ["detach", mount]));
     await run("ditto", [join(mount, "Ave.app"), app]);
-    await run(process.execPath, ["scripts/verify-macos-package-arch.mjs", app, "--skip-code-sign"]);
     await verifyRehearsalAppVersion(join(app, "Contents", "Resources", "app.asar"), version);
+    await run(process.execPath, ["scripts/verify-macos-package-arch.mjs", app, "--skip-code-sign", "--package-contract", version]);
     state.feedConfig = await readFile(join(app, "Contents", "Resources", "app-update.yml"), "utf8");
     macSignatureInfo = readMacAppSignatureInfo(app);
     console.log(`Prior app keychain mode: ${macKeychainArgs(macSignatureInfo).length === 0 ? "real" : "mock"}`);

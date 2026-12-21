@@ -6,4 +6,4 @@ export function assertPackagedMacosDirOps(appOutDir: string, resourcesDir: strin
 export function assertSignedMacosDirOps(appOutDir: string, resourcesDir: string, app: string, options?: {
   verifyAppSeal?: boolean; run?: typeof import("node:child_process").spawnSync;
 }): void;
-export function verifyReleasedMacosDirOps(resourcesDir: string): string;
+export function verifyReleasedMacosDirOps(resourcesDir: string, packageContract?: string): string;

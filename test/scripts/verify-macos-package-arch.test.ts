@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { daemonPolicyPin } from "../../scripts/lib/daemon-signature.mjs";
+import { verifyReleasedMacosDirOps } from "../../scripts/lib/macos-dir-ops-package.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
 import { verifyMacosPackage } from "../../scripts/verify-macos-package-arch.mjs";
 import { machoFixture } from "./fixtures/macho-fixture.js";
@@ -20,6 +21,37 @@ const TEAM = "ABCDE12345";
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.clearAllMocks();
+});
+
+function withoutDaemon() {
+  const app = mkdtempSync(join(tmpdir(), "ave-mac-package-"));
+  const resources = join(app, "Contents", "Resources");
+  const uv = join(resources, "uv", "darwin-arm64");
+  mkdirSync(uv, { recursive: true });
+  writeFileSync(join(uv, "uv.gz"), gzipSync(machoFixture()));
+  return { app, resources };
+}
+
+it("checks the published 0.16.0 helper and compressed binary without requiring a daemon", ({ onTestFinished }) => {
+  const { app, resources } = withoutDaemon();
+  onTestFinished(() => rmSync(app, { force: true, recursive: true }));
+  const args = [app, "--skip-code-sign", "--package-contract", "0.16.0"];
+  expect(verifyMacosPackage(args)).toEqual({ app, binaries: 2 });
+  expect(verifyReleasedMacosDirOps).toHaveBeenCalledWith(resources, "0.16.0");
+  rmSync(join(resources, "uv", "darwin-arm64", "uv.gz"));
+  expect(() => verifyMacosPackage(args)).toThrow(/uv\.gz/u);
+});
+
+it("requires the daemon in new unsigned packages even when they become prior clients", ({ onTestFinished }) => {
+  const { app } = withoutDaemon();
+  onTestFinished(() => rmSync(app, { force: true, recursive: true }));
+  const args = [app, "--skip-code-sign"];
+  expect(() => verifyMacosPackage(args)).toThrow(/ave-core/u);
+  expect(() => verifyMacosPackage([...args, "--package-contract", "0.17.0"])).toThrow(/ave-core/u);
+  expect(() => verifyMacosPackage([...args, "--package-contract", "prior"])).toThrow(/must be X.Y.Z/u);
+  expect(() => verifyMacosPackage([app, "--package-contract", "0.16.0"])).toThrow(/--skip-code-sign/u);
+  expect(() => verifyMacosPackage(["--skip-code-sign", "--package-contract", "0.16.0"])).toThrow(/explicit app path/u);
 });
 
 it("checks the unsigned build pin even with a signing team in the environment", () => {
