@@ -1,6 +1,4 @@
-import { testSurface } from "../../__tests__/support/approval-surface.js";
-import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance } from "../browser-code-reference.js";
-import { searchBrowserCodeCatalog } from "../browser-code-catalog.js";
+import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -8,6 +6,7 @@ import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/co
 import { makeConversationLoopLongHistory, makeConversationLoopMemoryManager } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../../engine/structured-compact.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../engine/llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";

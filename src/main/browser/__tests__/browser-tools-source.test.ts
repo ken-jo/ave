@@ -264,7 +264,7 @@ describe("browser tool CDP surface", () => {
   });
 
   it("bans host VM modules, dynamic Function constructors, and direct eval across browser modules", () => {
-    const codeModules = [...new Set([...MODULES, "src/tools/browser-code-catalog.ts", "src/tools/browser-code-reference.ts", "src/shared/browser-code-signatures.ts"])];
+    const codeModules = [...new Set([...MODULES, "src/tools/browser-code-catalog.ts", "src/shared/browser-code-signatures.ts"])];
     const bans = [
       /["']node:vm["']/,
       /\bnew\s+Function\b/,
