@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::BorrowedHandle;
 
 type Handle = *mut c_void;
 
@@ -143,8 +143,13 @@ pub fn owner_pipe() -> io::Result<File> {
             return Err(invalid());
         }
     }
-    // This descriptor is used exclusively by the owner monitor.
-    Ok(unsafe { File::from_raw_handle(owner) })
+    // The CRT owns fd 3 for the process lifetime. The validated pipe is live
+    // through duplication here, before any monitor thread can start.
+    monitor_file(unsafe { BorrowedHandle::borrow_raw(owner) })
+}
+
+fn monitor_file(descriptor: BorrowedHandle<'_>) -> io::Result<File> {
+    descriptor.try_clone_to_owned().map(File::from)
 }
 
 pub fn hold_image() -> io::Result<Vec<File>> {
@@ -184,4 +189,19 @@ pub fn hold_image() -> io::Result<Vec<File>> {
         held.push(file);
     }
     Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+
+    #[test]
+    fn dropping_monitor_does_not_close_descriptor() {
+        let original = File::open("NUL").unwrap();
+        let monitor = monitor_file(original.as_handle()).unwrap();
+        assert_ne!(original.as_raw_handle(), monitor.as_raw_handle());
+        drop(monitor);
+        original.try_clone().unwrap();
+    }
 }
