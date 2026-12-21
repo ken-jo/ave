@@ -2223,6 +2223,12 @@ export class SubAgentRunner {
     return meta?.sessionKind === "subagent" && meta.originSessionId === originSessionId;
   }
 
+  /** Bind the isolated display reader to the host's persisted spawn relationship. */
+  childTranscriptRepository(originSessionId: string, childSessionId: string) {
+    return this.isPersistedSpawnOfOrigin(originSessionId, childSessionId)
+      ? this.deps.subAgentMemoryManager.sessions : undefined;
+  }
+
   getPersistedTranscript(
     request: PersistedSubAgentTranscriptRequest,
   ): PersistedSubAgentTranscriptResult {

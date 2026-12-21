@@ -1,0 +1,210 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { serialize } from "node:v8";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
+import { projectPage, pageEnvelope } from "../../memory/transcript-page-reader.js";
+import { randomId } from "../../memory/transcript-index-format.js";
+import { initPiiRedactionPolicy } from "../../shared/dlp.js";
+import { PAGE_BYTES, pageBinding, pageSchema, type PageRequests } from "../../shared/transcript-pages.js";
+import { type PageOwner, TranscriptPageService } from "../transcript-page-service.js";
+
+const fixture = transcriptFixture();
+const latest = { direction: "latest" } as const;
+const readRange = vi.fn(projectPage);
+let service: TranscriptPageService;
+beforeEach(() => {
+  vi.stubEnv("AVE_TRANSCRIPT_PAGES", "1");
+  service = new TranscriptPageService(readRange.mockClear());
+});
+afterEach(() => {
+  service.invalidate();
+  initPiiRedactionPolicy(() => false);
+});
+
+function client(document = new AbortController(), group = "main") {
+  const { sessions } = fixture();
+  const notify = vi.fn();
+  const owner: PageOwner = {
+    document: document.signal, group, current: () => !document.signal.aborted, notify,
+    admit: () => ({ repository: sessions, active: false }),
+  };
+  const invoke = (action: keyof PageRequests, data: unknown) => service.dispatch(owner, action, data);
+  const open = async () => {
+    const { handle, version } = pageBinding.parse(await invoke("open", {
+      sessionId: SESSION_ID, requestId: randomId(), surface: { kind: "saved" },
+    }));
+    return { handle, version };
+  };
+  return { invoke, open, owner, document, notify };
+}
+
+function decode(value: unknown) {
+  expect(value).toBeInstanceOf(Uint8Array);
+  if (!(value instanceof Uint8Array)) throw new Error("Missing page");
+  expect(value.byteLength).toBe(value.buffer.byteLength);
+  expect(serialize(value).length).toBeLessThanOrEqual(PAGE_BYTES);
+  return pageSchema.parse(JSON.parse(new TextDecoder().decode(value)));
+}
+
+it("isolates document, group, cursor direction and request identity, including cached hits", async () => {
+  fixture().write(Array.from({ length: 20 }, (_, i) => question(`m${i}`)));
+  const view = client(), other = client(view.document, "other");
+  const binding = await view.open();
+  const req = { ...binding, range: latest, requestId: randomId() };
+  for (const peer of [client(), other]) expect(await peer.invoke("read", req)).toMatchObject({ error: "stale" });
+  const page = decode(await view.invoke("read", req));
+  expect(page).toMatchObject({ start: 4, end: 20, preceding: { users: 4, entries: 4 } });
+  expect(await view.invoke("read", req)).toMatchObject({ error: "cursor" });
+  const range = { direction: "before", cursor: page.before };
+  expect(await other.invoke("read", { ...await other.open(), range, requestId: randomId() })).toMatchObject({ error: "cursor" });
+  expect(await view.invoke("read", { ...binding, range: { ...range, direction: "after" }, requestId: randomId() })).toMatchObject({ error: "cursor" });
+  const prev = decode(await view.invoke("read", { ...binding, range, requestId: randomId() }));
+  expect([prev.start, prev.end]).toEqual([0, 4]);
+  expect(await view.invoke("read", { ...req, requestId: randomId() })).toMatchObject({ error: "resource" });
+  expect(await view.invoke("ack", { ...binding, requestId: req.requestId })).toEqual({ ok: true });
+  decode(await view.invoke("read", { ...req, requestId: randomId() }));
+  expect(readRange).toHaveBeenCalledTimes(2);
+  view.document.abort();
+  expect(await client().invoke("read", req)).toMatchObject({ error: "stale" });
+});
+
+it("keeps the shared read alive for three waiters after cancellation and bounds speculative credit", async () => {
+  fixture().write([question("one")]);
+  const views = [client(), client(), client(), client()];
+  const leases = await Promise.all(views.map(view => view.open()));
+  const requests = leases.map(binding => ({ ...binding, requestId: randomId() }));
+  const work = views.map((view, i) => view.invoke("read", { ...requests[i], range: latest }));
+  await views[0].invoke("cancel", requests[0]);
+  const [first, ...pages] = await Promise.all(work);
+  expect(first).toMatchObject({ error: "cancelled" });
+  for (const reply of pages) expect(decode(reply).entries).toHaveLength(1);
+  expect(readRange).toHaveBeenCalledTimes(1);
+  const prefetch = () => views[0].invoke("read", { ...leases[0], requestId: randomId(), range: latest, speculative: true });
+  decode(await prefetch());
+  expect(await prefetch()).toMatchObject({ error: "resource" });
+});
+
+it("retires deliveries on revocation, policy change, replacement and document loss", async () => {
+  fixture().write([question("one")]);
+  for (const change of ["revoke", "privacy", "replace", "navigate"]) {
+    const view = client();
+    const binding = await view.open();
+    const req = { ...binding, range: latest, requestId: randomId() };
+    const work = view.invoke("read", req);
+    if (change === "revoke") view.owner.admit = () => undefined;
+    if (change === "privacy") initPiiRedactionPolicy(() => true);
+    if (change === "replace") fixture().write([question("different")]);
+    if (change === "navigate") view.document.abort();
+    expect(await work).toMatchObject({ ok: false });
+    if (change !== "navigate") expect(view.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "invalidated", ...binding }));
+    expect(await view.invoke("close", binding)).toMatchObject(change === "navigate" ? { ok: false } : { ok: true });
+  }
+});
+
+it("joins verdict-first, duplicate calls, late verdict and no-start fallback across pages in original order", async () => {
+  const review = (messageId: string, status: string, toolUseId = "tool") => ({
+    role: "tool_result", toolUseId, content: "done", meta: { messageId, permissionReview: { status } },
+  });
+  const call = (messageId: string) => ({ role: "assistant", content: "", meta: { messageId },
+    toolCalls: [{ name: "read", id: "tool", input: {} }] });
+  const gap = (prefix: string) => Array.from({ length: 18 }, (_, i) => question(prefix + i));
+  fixture().write([question("q"), review("first", "reviewing"), ...gap("a"), call("start"),
+    ...gap("b"), call("again"), ...gap("c"), review("last", "failed"), review("fallback", "needs_approval", "other")]);
+  const view = client(), binding = await view.open();
+  for (const messageId of ["first", "start", "again", "last", "fallback"]) {
+    const position = await view.invoke("locate", { ...binding, requestId: randomId(), target: { kind: "message", messageId } });
+    if (!("cursor" in position)) throw new Error("Missing address");
+    const requestId = randomId();
+    const page = decode(await view.invoke("read", { ...binding, requestId, range: { direction: "around", cursor: position.cursor } }));
+    const entry = page.entries[position.ordinal - page.start];
+    expect(entry).toMatchObject({ kind: "message", dependencies: [messageId === "fallback"
+      ? { toolUseId: "other", hasRow: true, verdict: { status: "needs_approval" } }
+      : { toolUseId: "tool", hasRow: true, firstReview: 1, lastReview: 58, verdict: { status: "failed" } }] });
+    await view.invoke("ack", { ...binding, requestId });
+  }
+});
+
+it("masks whole secrets across source blocks, round-trips Unicode and describes oversized metadata", async () => {
+  initPiiRedactionPolicy(() => true);
+  const secret = "abcdef0123456789";
+  const result = { role: "tool_result", toolUseId: "x", content: "", meta: { messageId: "result" } };
+  const lead = JSON.stringify(question("q")).length + 2 + JSON.stringify(result).indexOf('"content":""') + 11;
+  result.content = `${" ".repeat(65536 - lead - 10)}Bearer ${secret} 한😀 user@example.org`;
+  fixture().write([question("q"), result, { ...question("big"), meta: { messageId: "big", displayText: "a".repeat(PAGE_BYTES) } }]);
+  const view = client(), binding = await view.open();
+  const page = decode(await view.invoke("read", { ...binding, range: latest, requestId: randomId() }));
+  expect(page.entries).toMatchObject([{ kind: "large-block" }]);
+  const earlier = decode(await view.invoke("read", { ...binding, requestId: randomId(), range: { direction: "before", cursor: page.before } }));
+  const text = JSON.stringify(earlier);
+  expect(text).toContain("한😀");
+  expect(text).not.toContain(secret);
+  expect(text).not.toContain("user@example.org");
+});
+
+it("traverses a single oversized turn without skipping an ordinal or losing its display offset", async () => {
+  const messages = Array.from({ length: 600 }, (_, i) => ({ role: "assistant", content: "a", meta: { messageId: `a${i}` } }));
+  fixture().write([question("first"), ...messages]);
+  const view = client(), binding = await view.open();
+  let range: PageRequests["read"]["range"] = latest;
+  let end = 601;
+  do {
+    const ticket = { ...binding, requestId: randomId() };
+    const page = decode(await view.invoke("read", { ...ticket, range }));
+    expect(page.end).toBe(end);
+    expect(page.start).toBe(page.preceding.entries);
+    expect(page.entries.length).toBeLessThanOrEqual(256);
+    expect(page.continuesTurn).toBe(page.start > 0);
+    end = page.start;
+    await view.invoke("ack", ticket);
+    if (!page.before) break;
+    range = { direction: "before", cursor: page.before };
+  } while (end);
+  expect(end).toBe(0);
+});
+
+it("verifies child artifacts before masking and hides unavailable stubs after removal", async () => {
+  const { write, dir } = fixture();
+  const toolUseId = "child-call";
+  write([question("q"), { role: "tool_result", toolUseId, content: "[tool_result stripped: sample]",
+    meta: { messageId: "child-result" } }]);
+  const folder = join(dir, "sessions", SESSION_ID, "tool-results");
+  mkdirSync(folder, { recursive: true });
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  const key = join(folder, hash(toolUseId).slice(0, 32));
+  const content = "sample Bearer abcdef0123456789";
+  writeFileSync(`${key}.txt`, content);
+  writeFileSync(`${key}.json`, JSON.stringify({ toolUseId, sha256: hash(content),
+    truncated: { originalLines: 1, originalTokens: 10, originalBytes: content.length } }));
+  const view = client();
+  const { handle, version } = pageBinding.parse(await view.invoke("open", { sessionId: SESSION_ID, requestId: randomId(),
+    surface: { kind: "child", originSessionId: "aaaaaaaa-1111-4222-8333-555555555555", scope: "sidebar" } }));
+  const read = async () => decode(await view.invoke("read", { handle, version, requestId: randomId(), range: latest }));
+  const page = await read();
+  expect(page.entries[1]).toMatchObject({ message: { content: expect.stringContaining("sample") } });
+  expect(JSON.stringify(page)).not.toContain("abcdef0123456789");
+  unlinkSync(`${key}.txt`);
+  expect((await read()).entries[1]).toMatchObject({ message: { content: "" } });
+});
+
+it("rejects a cached delivery credit after policy changes and closes idempotently", async () => {
+  fixture().write([question("q")]);
+  const view = client(), binding = await view.open();
+  const ticket = { ...binding, requestId: randomId() };
+  decode(await view.invoke("read", { ...ticket, range: latest }));
+  initPiiRedactionPolicy(() => true);
+  expect(await view.invoke("ack", ticket)).toMatchObject({ error: "stale" });
+  for (let i = 0; i < 2; i++) expect(await view.invoke("close", binding)).toEqual({ ok: true });
+});
+
+it("measures the exact byte carrier at the transport limit and one byte on either side", () => {
+  const header = { start: 0, end: 0, preceding: { entries: 0, stars: 0, users: 0, answers: 0, schedules: 0 },
+    previousAnswer: false, continuesTurn: false, continuesAfter: false };
+  const request = { handle: randomId(), version: randomId(), requestId: randomId(), range: latest };
+  const carrier = (n: number) => pageEnvelope({ header, cacheable: true,
+    payload: Buffer.from(`,"entries":[],"schedules":[]}${" ".repeat(n)}`) }, request, false);
+  const limit = PAGE_BYTES - (serialize(carrier(32000)).length - 32000);
+  for (const n of [limit - 1, limit]) expect(serialize(carrier(n)).length).toBe(PAGE_BYTES + n - limit);
+  expect(() => carrier(limit + 1)).toThrow();
+});
