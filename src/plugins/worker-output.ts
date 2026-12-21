@@ -1,12 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
-import { fstatSync, linkSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { currentEffectGateContext, verifyStorageEffectTargets } from "../permissions/effect-enforcement.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { openSealedReadTarget, sealReadTargets } from "../permissions/target-seal.js";
-import { bindAveHomeAuthority, bindAveHomeFiles, bindAveHomeFilesSync, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
+import { bindAveHomeFiles, bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { isOrdinaryFileHandle, verifiedFileIdentity, windowsHandleMetadata } from "../shared/verified-file-identity.js";
 import { PLUGIN_WORKER_STATE_DIR_NAME, resolvePluginWritableRoot, withPluginRuntimeDirQueue } from "./plugin-storage-layout.js";
 import { resolvePluginStoragePath } from "./plugin-storage-containment.js";
@@ -33,30 +33,6 @@ function checkDirectory(path: string): void {
 
 function checkFile(path: string, expected: BigIntStats): void {
   if (verifiedFileIdentity(ordinaryEntry(path)) !== verifiedFileIdentity(expected)) throw new Error("Output file changed");
-}
-
-// Renaming into the workers parent takes the entry out of the worker's grant.
-// Rename changes ctime, so capture the post-claim identity through the original handle.
-async function checkClaim(claimed: string, input: FileHandle, opened: BigIntStats, digest: string): Promise<BigIntStats> {
-  const entry = ordinaryEntry(claimed);
-  if (entry.dev !== opened.dev || entry.ino !== opened.ino || entry.size !== opened.size
-    || entry.mtimeNs !== opened.mtimeNs || entry.nlink !== 1n) {
-    throw new Error("Worker output replaced during cleanup");
-  }
-  const current = fstatSync(input.fd, { bigint: true });
-  checkFile(claimed, current);
-  // A producer can rewrite the same inode and restore its mtime before the rename.
-  const hash = createHash("sha256");
-  const chunk = Buffer.alloc(256 * 1024);
-  for (let offset = 0; offset < opened.size;) {
-    const { bytesRead } = await input.read(chunk, 0, chunk.length, offset);
-    if (!bytesRead) throw new Error("Worker output truncated during cleanup");
-    hash.update(chunk.subarray(0, bytesRead));
-    offset += bytesRead;
-  }
-  if (hash.digest("hex") !== digest) throw new Error("Worker output changed during cleanup");
-  checkFile(claimed, current);
-  return current;
 }
 
 async function holdDestination(path: string) {
@@ -93,7 +69,6 @@ function checkTarget(path: string): void {
 
 async function copyOutput(input: FileHandle, opened: BigIntStats,
   output: { write(bytes: Uint8Array): Promise<void>; stat(): Promise<BigIntStats>; close(): Promise<void> }) {
-  const hash = createHash("sha256");
   let written: BigIntStats;
   try {
     const chunk = Buffer.alloc(256 * 1024);
@@ -102,10 +77,8 @@ async function copyOutput(input: FileHandle, opened: BigIntStats,
       const { bytesRead } = await input.read(chunk);
       if (!bytesRead) break;
       total += bytesRead;
-      if (total > opened.size) throw new Error("Worker output grew during transfer");
-      const bytes = chunk.subarray(0, bytesRead);
-      hash.update(bytes);
-      await output.write(bytes);
+      if (total > opened.size) throw new Error("Worker output grew during copy");
+      await output.write(chunk.subarray(0, bytesRead));
     }
     written = await output.stat();
     if (written.size !== opened.size || written.nlink !== 1n) throw new Error("Incomplete worker output");
@@ -114,23 +87,17 @@ async function copyOutput(input: FileHandle, opened: BigIntStats,
   }
   const final = await input.stat({ bigint: true });
   if (!isOrdinaryFileHandle(input.fd, final) || verifiedFileIdentity(final) !== verifiedFileIdentity(opened)) {
-    throw new Error("Worker output changed during transfer");
+    throw new Error("Worker output changed during copy");
   }
-  return { written, digest: hash.digest("hex") };
+  return written;
 }
 
-/** Only the host names the plugin and its roots. No transfer is a grant to a worker. */
-export async function moveWorkerOutput(pluginId: string, data: string, relPath: string, workerId: string, fileName: string,
+/** Only the host names the plugin and its roots. The worker retains its source and gains no write access to data. */
+export async function publishWorkerOutput(pluginId: string, data: string, relPath: string, workerId: string, fileName: string,
   assertActive: () => void): Promise<void> {
   const context = currentEffectGateContext();
   const controller = context?.permissionContext?.remoteControllerAuthority;
   const session = context?.sessionId;
-  const commit = async (effect: () => void) => {
-    if (!await refreshRemoteControllerBoundToSession(controller, session)) throw new Error("remote-controller-revoked");
-    assertActive();
-    if (!isRemoteControllerBoundToSession(controller, session)) throw new Error("remote-controller-revoked");
-    effect();
-  };
   const root = dirname(data);
   let outcome = "refused";
   try {
@@ -141,11 +108,8 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
     const state = join(workers, workerId);
     const source = join(state, fileName);
     const target = resolvePluginStoragePath(pluginId, data, [relPath]);
-    const checkSourceRoots = () => {
-      for (const path of [dirname(root), root, workers, state]) checkDirectory(path);
-    };
     const checkRoots = () => {
-      checkSourceRoots();
+      for (const path of [dirname(root), root, workers, state]) checkDirectory(path);
       checkDirectory(data);
       let parent = data;
       for (const part of relPath.split("/").slice(0, -1)) {
@@ -172,39 +136,19 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
           verifyStorageEffectTargets();
           const output = await bindAveHomeFiles(temp).createExclusive(temp, 0o600);
           staged = true;
-          const { written, digest } = await copyOutput(input, opened, output);
-          const claimed = join(workers, `.worker-${randomUUID()}.retired`);
-          const claim = bindAveHomeFilesSync(claimed);
-          await commit(() => {
-            verifyStorageEffectTargets();
-            checkRoots();
-            checkFile(source, opened);
-            claim.rename(source, claimed);
-          });
-          try {
-            const current = await checkClaim(claimed, input, opened, digest);
-            await commit(() => {
-              verifyStorageEffectTargets();
-              checkRoots();
-              checkFile(claimed, current);
-              checkFile(temp, written);
-              checkTarget(target);
-              // Publication and retirement share one synchronous authority decision.
-              destination.publish(temp);
-              staged = false;
-              outcome = "published";
-              checkFile(claimed, current);
-              claim.unlink(claimed);
-              outcome = "moved";
-            });
-          } finally {
-            if (staged && ordinaryEntry(claimed).isFile()) {
-              // Never overwrite a subsequent delivery. Keep the private copy if the name is occupied.
-              checkSourceRoots();
-              publishAveHomeAuthority(bindAveHomeAuthority(source), () => linkSync(claimed, source));
-              claim.unlink(claimed);
-            }
-          }
+          const written = await copyOutput(input, opened, output);
+          if (!await refreshRemoteControllerBoundToSession(controller, session)) throw new Error("remote-controller-revoked");
+          assertActive();
+          if (!isRemoteControllerBoundToSession(controller, session)) throw new Error("remote-controller-revoked");
+          verifyStorageEffectTargets();
+          checkRoots();
+          checkFile(source, opened);
+          checkFile(temp, written);
+          checkTarget(target);
+          // The sole commit is an atomic rename, replacing an existing regular destination.
+          destination.publish(temp);
+          staged = false;
+          outcome = "published";
         } finally {
           try {
             if (staged) writer.unlink(temp);
@@ -217,9 +161,9 @@ export async function moveWorkerOutput(pluginId: string, data: string, relPath: 
       }
     });
   } catch {
-    // Rename commits the move. Never report a failed move after a successful publication.
-    if (outcome === "refused") throw new PluginStorageError("Worker output transfer refused", pluginId, relPath);
+    // A handle release error cannot undo a committed publication.
+    if (outcome === "refused") throw new PluginStorageError("Worker output publication refused", pluginId, relPath);
   } finally {
-    logPermissionEvent("plugin_worker_output_transfer", { pluginId: permissionLogId(pluginId), outcome }, outcome === "moved" ? "info" : "warn");
+    logPermissionEvent("plugin_worker_output_publication", { pluginId: permissionLogId(pluginId), outcome }, outcome === "published" ? "info" : "warn");
   }
 }

@@ -197,7 +197,7 @@ const HOSTAPI_MARSHALLING: Record<string, MarshallingDecision> = {
     returns: "Promise<Response> — a class instance with a streaming body",
   },
 
-  moveWorkerOutput: {
+  publishWorkerOutput: {
     jsonRepresentable: true,
     args: "relPath, workerId and fileName are strings",
     returns: "Promise<void>",

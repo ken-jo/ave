@@ -141,7 +141,7 @@ export function createValidationHost(overrides: ValidationHostOverrides = {}): V
     callLlm: async () => "the host answered",
     hostFetch: async () =>
       new Response("pong", { status: 200, headers: { "content-type": "text/plain" } }),
-    moveWorkerOutput: async () => {},
+    publishWorkerOutput: async () => {},
     spawnWorker: async (spec: { workerId: string; control: PluginWorkerControl }) => scriptedWorker(spec),
     openAuthWindow: async (options: { returnFinalUrl?: boolean }) => {
       const cookies = [{ name: "session", value: "cookie-value", domain: "login.example.com" }];

@@ -282,7 +282,7 @@ export const HOSTAPI_DISPATCH_TABLE: Record<HostApiPath, HostApiPathHandler> = {
   "authDeviceCode.fetch": unimplementedHostApiPath("authDeviceCode.fetch"),
   "authDeviceCode.clear": unimplementedHostApiPath("authDeviceCode.clear"),
   spawnWorker: unimplementedHostApiPath("spawnWorker"),
-  moveWorkerOutput: unimplementedHostApiPath("moveWorkerOutput"),
+  publishWorkerOutput: unimplementedHostApiPath("publishWorkerOutput"),
   resolveMappedDriveRoot: unimplementedHostApiPath("resolveMappedDriveRoot"),
   listAudioInputDevices: unimplementedHostApiPath("listAudioInputDevices"),
   startAudioCapture: unimplementedHostApiPath("startAudioCapture"),
@@ -375,7 +375,7 @@ export type ServiceHostApi = Pick<
   | "hostFetch"
   | "authDeviceCode"
   | "spawnWorker"
-  | "moveWorkerOutput"
+  | "publishWorkerOutput"
   | "resolveMappedDriveRoot"
   | "listAudioInputDevices"
   | "startAudioCapture"
@@ -1023,10 +1023,10 @@ export function createServiceHostApiPaths(
         { ...call.args[0] as import("../public-contract.js").DeviceCodeFetchOptions, signal: call.signal }), `${call.path}(result)`)),
     "authDeviceCode.clear": defineHostApiPath("authDeviceCode.clear", async call =>
       hostApi.authDeviceCode.clear(call.args[0] as { handle: string })),
-    moveWorkerOutput: bindOptional("moveWorkerOutput", hostApi.moveWorkerOutput, () =>
-      defineHostApiPath("moveWorkerOutput", call => {
-        if (!hostApi.moveWorkerOutput) throw new Error("Worker output transfer unavailable");
-        return hostApi.moveWorkerOutput(stringArg(call, 0), stringArg(call, 1), stringArg(call, 2));
+    publishWorkerOutput: bindOptional("publishWorkerOutput", hostApi.publishWorkerOutput, () =>
+      defineHostApiPath("publishWorkerOutput", call => {
+        if (!hostApi.publishWorkerOutput) throw new Error("Worker output publication unavailable");
+        return hostApi.publishWorkerOutput(stringArg(call, 0), stringArg(call, 1), stringArg(call, 2));
       })),
     spawnWorker: bindOptional("spawnWorker", hostApi.spawnWorker, () =>
       spawnWorkerPath(hostApi, confinement)),

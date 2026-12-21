@@ -384,7 +384,7 @@ function fakeHostApi(): PluginHostApi & {
     callLlm: vi.fn(async () => "the host answered"),
     hostFetch: vi.fn(),
     spawnWorker: vi.fn(),
-    moveWorkerOutput: vi.fn(),
+    publishWorkerOutput: vi.fn(),
     openExternalUrl: vi.fn(),
     openAuthWindow: vi.fn(),
     openAuthPartitionViewer: vi.fn(),

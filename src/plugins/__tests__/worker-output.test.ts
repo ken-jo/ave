@@ -1,7 +1,6 @@
-import { existsSync, linkSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, readdirSync, symlinkSync, truncateSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import * as moves from "../../lib/transient-fs-lock-retry.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { enforceMutatingEffects, runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -11,14 +10,14 @@ import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__
 import * as authority from "../../shared/ave-home-authority.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { resolvePluginWritableRoot } from "../plugin-storage-layout.js";
-import { moveWorkerOutput } from "../worker-output.js";
+import { publishWorkerOutput } from "../worker-output.js";
 
 const audit = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/permission-log.js", async original => ({
   ...await original<typeof import("../../lib/permission-log.js")>(), logPermissionEvent: audit,
 }));
 
-describe("moving worker output to plugin data", () => {
+describe("publishing worker output to plugin data", () => {
   beforeAll(async () => {
     protectAveHomeFixture(aveHome());
     await initializeAveHomeFixture(aveHome());
@@ -34,8 +33,8 @@ describe("moving worker output to plugin data", () => {
     const link = join(state, name);
     publishAveHomeAuthority(bindAveHomeAuthority(link), () => linkSync(source, link));
   };
-  const move = (rel = destination, file = "one", worker = "encoder", active = () => {}) =>
-    moveWorkerOutput(plugin, data, rel, worker, file, active);
+  const publish = (rel = destination, file = "one", worker = "encoder", active = () => {}) =>
+    publishWorkerOutput(plugin, data, rel, worker, file, active);
 
   beforeEach(() => {
     plugin = `output-test-${++sequence}`;
@@ -49,79 +48,30 @@ describe("moving worker output to plugin data", () => {
     audit.mockClear();
   });
 
-  it("atomically replaces a file and audits the completed move", async () => {
+  it.each(["new", "existing"])("publishes a copy to a %s destination and audits it", async destinationKind => {
+    if (destinationKind === "new") bindAveHomeFilesSync(target).unlink(target);
     const payload = Buffer.alloc(300_000, 0xab);
     bindAveHomeFilesSync(source).write(source, payload);
     const manager = new PermissionManager(join(aveHome(), "worker-policy.json"));
     manager.setMode("strict");
-    const gated = enforceMutatingEffects({ moveWorkerOutput: move }, {
+    const gated = enforceMutatingEffects({ publishWorkerOutput: publish }, {
       pluginId: plugin,
       approvalGate: new ApprovalGate(null),
       permissionManager: manager,
       resolveWorkerOutputPath: relative => join(data, relative),
       assertActive: () => {},
     });
-    await runWithEffectGateContext({ headless: false, standalone: true, toolName: "moveWorkerOutput" },
-      () => gated.moveWorkerOutput(destination, "one", "encoder"));
+    await runWithEffectGateContext({ headless: false, standalone: true, toolName: "publishWorkerOutput" },
+      () => gated.publishWorkerOutput(destination, "one", "encoder"));
     expect(readFileSync(target).equals(payload)).toBe(true);
-    expect(existsSync(source)).toBe(false);
-    expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "moved" }), "info");
+    expect(readFileSync(source).equals(payload)).toBe(true);
+    expect(audit).toHaveBeenCalledWith("plugin_worker_output_publication", expect.objectContaining({ outcome: "published" }), "info");
   });
 
-  it("restores a newer output delivered at the cleanup rename", async () => {
-    const next = join(state, "next");
-    bindAveHomeFilesSync(next).write(next, "new output");
-    const rename = moves.renameFileOnceSync;
-    const replace = vi.spyOn(moves, "renameFileOnceSync").mockImplementation((from, to) => {
-      if (from === source) {
-        rename(source, join(state, "previous"));
-        rename(next, source);
-      }
-      rename(from, to);
-    });
-    try {
-      await expect(move()).rejects.toThrow(/refused/);
-      expect(readFileSync(target, "utf8")).toBe("previous");
-      expect(readFileSync(source, "utf8")).toBe("new output");
-      expect(readdirSync(dirname(state))).toEqual(["encoder"]);
-      expect(readdirSync(data)).toEqual(["segments"]);
-      expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "refused" }), "warn");
-    } finally {
-      replace.mockRestore();
-    }
-  });
-
-  it("restores an in-place rewrite with the same size and modification time at claim", async () => {
-    const stamp = new Date(1_700_000_000_000);
-    publishAveHomeAuthority(bindAveHomeAuthority(source), () => utimesSync(source, stamp, stamp));
-    const original = statSync(source, { bigint: true });
-    const rename = moves.renameFileOnceSync;
-    const replace = vi.spyOn(moves, "renameFileOnceSync").mockImplementation((from, to) => {
-      if (from === source) {
-        writeFileSync(source, "second");
-        utimesSync(source, stamp, stamp);
-      }
-      rename(from, to);
-    });
-    try {
-      await expect(move()).rejects.toThrow(/refused/);
-      expect(statSync(source, { bigint: true })).toMatchObject({
-        ino: original.ino, size: original.size, mtimeNs: original.mtimeNs,
-      });
-      expect(readFileSync(source, "utf8")).toBe("second");
-      expect(readFileSync(target, "utf8")).toBe("previous");
-      expect(readdirSync(dirname(state))).toEqual(["encoder"]);
-      expect(readdirSync(data)).toEqual(["segments"]);
-    } finally {
-      replace.mockRestore();
-    }
-  });
-
-  it("discards a partially written staging file on a write error", async () => {
-    bindAveHomeFilesSync(source).write(source, Buffer.alloc(300_000));
+  function interceptCopy(onWrite: (chunk: number) => void) {
     const bind = authority.bindAveHomeFiles;
     let chunks = 0;
-    const fault = vi.spyOn(authority, "bindAveHomeFiles").mockImplementationOnce(path => {
+    return vi.spyOn(authority, "bindAveHomeFiles").mockImplementationOnce(path => {
       const writer = bind(path);
       return {
         ...writer,
@@ -130,76 +80,87 @@ describe("moving worker output to plugin data", () => {
           return {
             ...output,
             async write(bytes) {
-              if (++chunks === 2) throw new Error("Disk full");
+              onWrite(++chunks);
               await output.write(bytes);
             },
           };
         },
       };
     });
+  }
+
+  it.each(["replacement", "write failure"])("discards staging on %s during the copy", async fault => {
+    const payload = Buffer.alloc(300_000, 0xab);
+    bindAveHomeFilesSync(source).write(source, payload);
+    const next = join(state, "next");
+    const replace = fault === "replacement";
+    if (replace) bindAveHomeFilesSync(next).write(next, "next output");
+    const write = vi.fn((chunk: number) => {
+      if (chunk !== 2) return;
+      if (!replace) throw new Error("Disk full");
+      const original = join(state, "original");
+      bindAveHomeFilesSync(original).rename(source, original);
+      bindAveHomeFilesSync(source).rename(next, source);
+    });
+    const spy = interceptCopy(write);
     try {
-      await expect(move()).rejects.toThrow(/refused/);
-      expect(chunks).toBe(2);
+      await expect(publish()).rejects.toThrow(/refused/);
+      expect(write).toHaveBeenCalledTimes(2);
       expect(readFileSync(target, "utf8")).toBe("previous");
-      expect(readFileSync(source).length).toBe(300_000);
+      expect(readFileSync(source).equals(replace ? Buffer.from("next output") : payload)).toBe(true);
       expect(readdirSync(data)).toEqual(["segments"]);
     } finally {
-      fault.mockRestore();
+      spy.mockRestore();
     }
   });
 
-  it.each(["claim", "publication"])("rechecks the controller before %s", async boundary => {
-    const sourcePresent: boolean[] = [];
-    const refreshCurrent = vi.fn(async () => {
-      sourcePresent.push(existsSync(source));
-      return boundary === "publication" && sourcePresent.length === 1;
-    });
-    const sessionId = "transfer";
+  it.each(["controller", "incarnation"])("preserves both files on final %s revocation", async revoked => {
+    const observations: string[] = [];
+    const observe = () => {
+      const staged = readdirSync(data).find(name => name.startsWith(".worker-"));
+      if (staged) observations.push(readFileSync(join(data, staged), "utf8"), readFileSync(source, "utf8"));
+    };
+    const refreshCurrent = async () => {
+      if (revoked === "controller") observe();
+      return revoked !== "controller";
+    };
+    const active = () => {
+      if (revoked === "incarnation") {
+        observe();
+        throw new Error("Inactive");
+      }
+    };
+    const sessionId = "publication";
     const remoteControllerAuthority = bindRemoteControllerToSession({
       kind: "tailnet-controller", actorId: "tailnet:owner",
       pairedShare: { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" },
       pairedShareGuard: { isCurrent: () => true, refreshCurrent },
     }, sessionId);
-    const transfer = runWithEffectGateContext({
-      headless: false, toolName: "moveWorkerOutput", sessionId, permissionContext: { remoteControllerAuthority },
-    }, () => move());
-    await expect(transfer).rejects.toThrow(/refused/);
-    expect(sourcePresent).toEqual(boundary === "claim" ? [true] : [true, false]);
+    const result = runWithEffectGateContext({
+      headless: false, toolName: "publishWorkerOutput", sessionId, permissionContext: { remoteControllerAuthority },
+    }, () => publish(destination, "one", "encoder", active));
+    await expect(result).rejects.toThrow(/refused/);
+    expect(observations).toEqual(["output", "output"]);
     expect(readFileSync(target, "utf8")).toBe("previous");
     expect(readFileSync(source, "utf8")).toBe("output");
-    expect(readdirSync(dirname(state))).toEqual(["encoder"]);
     expect(readdirSync(data)).toEqual(["segments"]);
-    expect(audit).toHaveBeenCalledWith("plugin_worker_output_transfer", expect.objectContaining({ outcome: "refused" }), "warn");
-  });
-
-  it.each(["claim", "publication"])("refuses an expired plugin incarnation before %s", async boundary => {
-    const observations: boolean[] = [];
-    const active = () => {
-      observations.push(existsSync(source));
-      if (boundary === "claim" || observations.length === 2) throw new Error("Inactive");
-    };
-    await expect(move(destination, "one", "encoder", active)).rejects.toThrow(/refused/);
-    expect(observations).toEqual(boundary === "claim" ? [true] : [true, false]);
-    expect(readFileSync(target, "utf8")).toBe("previous");
-    expect(readFileSync(source, "utf8")).toBe("output");
-    expect(readdirSync(dirname(state))).toEqual(["encoder"]);
-    expect(readdirSync(data)).toEqual(["segments"]);
+    expect(audit).toHaveBeenCalledWith("plugin_worker_output_publication", expect.objectContaining({ outcome: "refused" }), "warn");
   });
 
   it.each(["../other", "/abs", "C:/abs", "out:stream", "..\\other", "dir/../one"])("rejects destination %s", async rel => {
-    await expect(move(rel)).rejects.toThrow(/refused/);
+    await expect(publish(rel)).rejects.toThrow(/refused/);
   });
 
   it("rejects a nested file and another plugin's state or data", async () => {
-    await expect(move(destination, "sub/one")).rejects.toThrow(/refused/);
-    await expect(move(destination, "one", "../../peer/workers/encoder")).rejects.toThrow(/refused/);
-    await expect(moveWorkerOutput("peer", data, destination, "encoder", "one", () => {})).rejects.toThrow(/refused/);
+    await expect(publish(destination, "sub/one")).rejects.toThrow(/refused/);
+    await expect(publish(destination, "one", "../../peer/workers/encoder")).rejects.toThrow(/refused/);
+    await expect(publishWorkerOutput("peer", data, destination, "encoder", "one", () => {})).rejects.toThrow(/refused/);
     expect(readFileSync(target, "utf8")).toBe("previous");
   });
 
   it("rejects a hard link added after the copy and removes the temporary file", async () => {
     const addLink = vi.fn(() => linkOutput("second"));
-    await expect(move(destination, "one", "encoder", addLink)).rejects.toThrow(/refused/);
+    await expect(publish(destination, "one", "encoder", addLink)).rejects.toThrow(/refused/);
     expect(addLink).toHaveBeenCalledOnce();
     expect(readFileSync(target, "utf8")).toBe("previous");
     expect(readdirSync(data)).toEqual(["segments"]);
@@ -207,13 +168,13 @@ describe("moving worker output to plugin data", () => {
 
   it("rejects multiple names for the same opened file", async () => {
     linkOutput("two");
-    await expect(move()).rejects.toThrow(/refused/);
+    await expect(publish()).rejects.toThrow(/refused/);
   });
 
   it("rejects a symbolic link to another output", async () => {
     const link = join(state, "link");
     publishAveHomeAuthority(bindAveHomeAuthority(link), () => symlinkSync(source, link, "file"));
-    await expect(move(destination, "link")).rejects.toThrow(/refused/);
+    await expect(publish(destination, "link")).rejects.toThrow(/refused/);
   });
 
   it("rejects redirected state and destination directories", async () => {
@@ -221,14 +182,14 @@ describe("moving worker output to plugin data", () => {
     for (const link of [join(dirname(state), "alias"), join(data, "alias")]) {
       publishAveHomeAuthority(bindAveHomeAuthority(link), () => symlinkSync(state, link, type));
     }
-    await expect(move(destination, "one", "alias")).rejects.toThrow(/refused/);
-    await expect(move("alias/two")).rejects.toThrow(/refused/);
+    await expect(publish(destination, "one", "alias")).rejects.toThrow(/refused/);
+    await expect(publish("alias/two")).rejects.toThrow(/refused/);
     expect(existsSync(join(state, "two"))).toBe(false);
   });
 
   it("rejects a source over 64 MiB before staging", async () => {
     publishAveHomeAuthority(bindAveHomeAuthority(source), () => truncateSync(source, 64 * 1024 * 1024 + 1));
-    await expect(move()).rejects.toThrow(/refused/);
+    await expect(publish()).rejects.toThrow(/refused/);
     expect(readFileSync(target, "utf8")).toBe("previous");
   });
 });

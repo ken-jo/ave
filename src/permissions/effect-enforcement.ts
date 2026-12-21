@@ -254,7 +254,7 @@ function descriptorKey(pluginId: string, methodPath: string, identity: unknown):
 type EffectPath = { lexical: string; canonical: string; effect: "read" | "write" };
 
 function isOwnStorageMethod(path: string): boolean {
-  return path.startsWith("storage.") || path === "moveWorkerOutput";
+  return path.startsWith("storage.") || path === "publishWorkerOutput";
 }
 
 function effectPaths(methodPath: string, effect: Effect, args: readonly unknown[], resolveStoragePath?: (relativePath: string) => string,
@@ -702,7 +702,7 @@ export function enforceMutatingEffects<T extends object>(
           // Seal data once before awaiting policy; target, reviewer identity and execution share this snapshot.
           const snapshot = snapshotMethodArguments(path, callArgs);
           const targetSnapshot = spec?.targetFromArgs?.(snapshot.args);
-          const resolveStoragePath = path === "moveWorkerOutput" ? deps.resolveWorkerOutputPath : deps.resolveStoragePath;
+          const resolveStoragePath = path === "publishWorkerOutput" ? deps.resolveWorkerOutputPath : deps.resolveStoragePath;
           const targets = process.platform === "win32" ? sealEffectTargets(path, effect, snapshot.args, resolveStoragePath) : undefined;
           const paths = targets?.paths ?? effectPaths(path, effect, snapshot.args, resolveStoragePath);
           await gateMutatingEffect({

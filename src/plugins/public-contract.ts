@@ -1695,13 +1695,13 @@ export interface PluginHostApi {
   spawnWorker?(spec: PluginWorkerSpec): Promise<SpawnedPluginWorker>;
 
   /**
-   * Explicitly move one finished regular file (at most 64 MiB) from this
+   * Publish a copy of one finished regular file (at most 64 MiB) from this
    * plugin's workers/<workerId>/ into its data/ directory. fileName is one
    * name. relPath uses forward slashes and its parent must already exist.
    * Close the output before calling. Publication replaces the destination
-   * atomically. A cleanup failure after publication can leave the source.
+   * atomically. The source stays in the worker state directory.
    */
-  moveWorkerOutput?(relPath: string, workerId: string, fileName: string): Promise<void>;
+  publishWorkerOutput?(relPath: string, workerId: string, fileName: string): Promise<void>;
   // ─── 외부 포털 interactive 인증 (쿠키 수집) ──────────────────────────
   /**
    * Electron BrowserWindow로 외부 포털 로그인 페이지를 띄우고,

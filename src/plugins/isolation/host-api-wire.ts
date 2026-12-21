@@ -1047,7 +1047,7 @@ export const HOSTAPI_PATH_CONTRACTS = {
     lifetime: "none",
     errors: ["effect-boundary-denied", "lease-unavailable", "lease-audience-denied", "credential-conflict"],
   },
-  moveWorkerOutput: {
+  publishWorkerOutput: {
     params: ["relPath", "workerId", "fileName"],
     arguments: "plain-json",
     result: "void",
@@ -1305,7 +1305,7 @@ export const SERVICE_HOSTAPI_PATHS = [
   "authDeviceCode.fetch",
   "authDeviceCode.clear",
   "spawnWorker",
-  "moveWorkerOutput",
+  "publishWorkerOutput",
   "resolveMappedDriveRoot",
   "listAudioInputDevices",
   "startAudioCapture",

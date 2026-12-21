@@ -2,7 +2,7 @@
   "request": {
     "id": 40,
     "jsonrpc": "2.0",
-    "method": "ai.agent-connector.ave/host/moveWorkerOutput",
+    "method": "ai.agent-connector.ave/host/publishWorkerOutput",
     "params": {
       "_meta": {
         "ai.agent-connector.ave/invocation": "<uuid-1>"

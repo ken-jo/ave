@@ -21,12 +21,12 @@
           "ai.agent-connector.ave/host/hostFetch",
           "ai.agent-connector.ave/host/listApprovedDirectoryReads",
           "ai.agent-connector.ave/host/listAudioInputDevices",
-          "ai.agent-connector.ave/host/moveWorkerOutput",
           "ai.agent-connector.ave/host/openAuthPartitionViewer",
           "ai.agent-connector.ave/host/openAuthWindow",
           "ai.agent-connector.ave/host/openExternalUrl",
           "ai.agent-connector.ave/host/pickFolders",
           "ai.agent-connector.ave/host/probePrivateHost",
+          "ai.agent-connector.ave/host/publishWorkerOutput",
           "ai.agent-connector.ave/host/raiseAlert",
           "ai.agent-connector.ave/host/resolveApiKey",
           "ai.agent-connector.ave/host/resolveMappedDriveRoot",
@@ -2278,128 +2278,6 @@
           "type": "array"
         }
       },
-      "ai.agent-connector.ave/host/moveWorkerOutput": {
-        "description": "Explicitly move one finished regular file (at most 64 MiB) from this plugin's workers/<workerId>/ into its data/ directory. fileName is one name. relPath uses forward slashes and its parent must already exist. Close the output before calling. Publication replaces the destination atomically. A cleanup failure after publication can leave the source.",
-        "errors": {
-          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises plugin-storage, effect-boundary-denied.",
-          "properties": {
-            "code": {
-              "type": "integer"
-            },
-            "data": {
-              "allOf": [
-                {
-                  "if": {
-                    "properties": {
-                      "code": {
-                        "const": "rate-limited"
-                      }
-                    },
-                    "required": [
-                      "code"
-                    ]
-                  },
-                  "then": {
-                    "properties": {
-                      "retryAfterMs": {
-                        "maximum": 5000,
-                        "minimum": 0,
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "retryAfterMs"
-                    ]
-                  }
-                }
-              ],
-              "properties": {
-                "code": {
-                  "enum": [
-                    "plugin-inactive",
-                    "path-unknown",
-                    "path-not-dispatchable",
-                    "path-not-implemented",
-                    "argument-marshalling-rejected",
-                    "result-marshalling-rejected",
-                    "payload-too-large",
-                    "subscription-unknown",
-                    "rate-limited",
-                    "effect-boundary-denied",
-                    "manifest-integrity-violation",
-                    "detached-operation",
-                    "plugin-storage",
-                    "plugin-storage-encryption-unavailable",
-                    "lease-unavailable",
-                    "lease-audience-denied",
-                    "credential-conflict",
-                    "worker-transport-unsupported",
-                    "managed-python-unverified",
-                    "plugin-directory-read-refused",
-                    "worker-control-failed",
-                    "worker-already-running",
-                    "oauth-device-human-required",
-                    "oauth-device-encrypted-storage-unavailable",
-                    "oauth-device-denied",
-                    "oauth-device-expired",
-                    "oauth-device-canceled",
-                    "oauth-device-unsupported",
-                    "oauth-device-failed",
-                    "host-internal"
-                  ]
-                },
-                "detail": {
-                  "type": "object"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "retryAfterMs": {
-                  "maximum": 5000,
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "code",
-                "name"
-              ],
-              "type": "object"
-            },
-            "message": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "code",
-            "message",
-            "data"
-          ],
-          "type": "object"
-        },
-        "params": {
-          "properties": {
-            "fileName": {
-              "type": "string"
-            },
-            "relPath": {
-              "type": "string"
-            },
-            "workerId": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "relPath",
-            "workerId",
-            "fileName"
-          ],
-          "type": "object"
-        },
-        "result": {
-          "type": "null"
-        }
-      },
       "ai.agent-connector.ave/host/openAuthPartitionViewer": {
         "description": "Open a hardened viewer BrowserWindow that loads `url` inside the caller plugin's `persist:plugin-auth:<pluginId>` partition. The existing cookies in that partition (typically deposited by an earlier `openAuthWindow` IdP flow) make the load silent-SSO — no re-login.",
         "errors": {
@@ -3114,6 +2992,128 @@
         },
         "result": {
           "type": "boolean"
+        }
+      },
+      "ai.agent-connector.ave/host/publishWorkerOutput": {
+        "description": "Publish a copy of one finished regular file (at most 64 MiB) from this plugin's workers/<workerId>/ into its data/ directory. fileName is one name. relPath uses forward slashes and its parent must already exist. Close the output before calling. Publication replaces the destination atomically. The source stays in the worker state directory.",
+        "errors": {
+          "description": "The boundary's own refusals (plugin-inactive, path-unknown, path-not-dispatchable, path-not-implemented, argument-marshalling-rejected, result-marshalling-rejected, payload-too-large, rate-limited, host-internal) can reply to any call; this member's implementation raises plugin-storage, effect-boundary-denied.",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "data": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "code": {
+                        "const": "rate-limited"
+                      }
+                    },
+                    "required": [
+                      "code"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "retryAfterMs": {
+                        "maximum": 5000,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "retryAfterMs"
+                    ]
+                  }
+                }
+              ],
+              "properties": {
+                "code": {
+                  "enum": [
+                    "plugin-inactive",
+                    "path-unknown",
+                    "path-not-dispatchable",
+                    "path-not-implemented",
+                    "argument-marshalling-rejected",
+                    "result-marshalling-rejected",
+                    "payload-too-large",
+                    "subscription-unknown",
+                    "rate-limited",
+                    "effect-boundary-denied",
+                    "manifest-integrity-violation",
+                    "detached-operation",
+                    "plugin-storage",
+                    "plugin-storage-encryption-unavailable",
+                    "lease-unavailable",
+                    "lease-audience-denied",
+                    "credential-conflict",
+                    "worker-transport-unsupported",
+                    "managed-python-unverified",
+                    "plugin-directory-read-refused",
+                    "worker-control-failed",
+                    "worker-already-running",
+                    "oauth-device-human-required",
+                    "oauth-device-encrypted-storage-unavailable",
+                    "oauth-device-denied",
+                    "oauth-device-expired",
+                    "oauth-device-canceled",
+                    "oauth-device-unsupported",
+                    "oauth-device-failed",
+                    "host-internal"
+                  ]
+                },
+                "detail": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "retryAfterMs": {
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "code",
+                "name"
+              ],
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "data"
+          ],
+          "type": "object"
+        },
+        "params": {
+          "properties": {
+            "fileName": {
+              "type": "string"
+            },
+            "relPath": {
+              "type": "string"
+            },
+            "workerId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "relPath",
+            "workerId",
+            "fileName"
+          ],
+          "type": "object"
+        },
+        "result": {
+          "type": "null"
         }
       },
       "ai.agent-connector.ave/host/raiseAlert": {

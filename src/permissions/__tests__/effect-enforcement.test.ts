@@ -185,15 +185,15 @@ describe("standalone frames run only the approved background scope", () => {
 
   it("judges worker output against the caller's data root and refuses a destination outside it", async () => {
     const { gate, requests } = makeGate("deny-once");
-    const moveWorkerOutput = vi.fn(async (_relPath: string) => {});
-    const api = enforceMutatingEffects({ moveWorkerOutput }, {
+    const publishWorkerOutput = vi.fn(async (_relPath: string) => {});
+    const api = enforceMutatingEffects({ publishWorkerOutput }, {
       ...deps(gate), standaloneScope: () => false,
       resolveWorkerOutputPath: relative => join(tmpdir(), "caller-data", relative),
     });
-    await runWithEffectGateContext(standalone, () => api.moveWorkerOutput("out"));
-    await expect(runWithEffectGateContext(standalone, () => api.moveWorkerOutput("../peer/out")))
+    await runWithEffectGateContext(standalone, () => api.publishWorkerOutput("out"));
+    await expect(runWithEffectGateContext(standalone, () => api.publishWorkerOutput("../peer/out")))
       .rejects.toBeInstanceOf(EffectBoundaryDeniedError);
-    expect(moveWorkerOutput).toHaveBeenCalledTimes(1);
+    expect(publishWorkerOutput).toHaveBeenCalledTimes(1);
     expect(requests).toHaveLength(0);
   });
 

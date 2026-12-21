@@ -279,10 +279,11 @@ to that root. An unavailable seal or unknown key fails the call without a progra
 
 To collect a finished output, request `stateDirectory: true` and have the worker write a single
 regular file directly there. After the worker closes it, call
-`await api.moveWorkerOutput("segments/part.bin", "indexer", "part.bin")`.
+`await api.publishWorkerOutput("segments/part.bin", "indexer", "part.bin")`.
 This publishes up to 64 MiB into the existing `data/segments/` directory by atomic replacement.
-The worker gains no access to that destination. The host removes the source after publication
-and logs a cleanup warning if it remains. Use the protocol capability list to check availability.
+The host copies from the verified file handle and leaves the source in worker state.
+The worker retains read-only access to data and writes only to its state directory.
+Use the protocol capability list to check availability.
 
 `spawnWorker` resolves only after the hello. A worker that writes anything else
 first, answers wrongly or never answers is stopped and the call rejects with
