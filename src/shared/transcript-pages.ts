@@ -104,14 +104,18 @@ export const pageEntry = z.discriminatedUnion("kind", [
   z.strictObject({ ...position, kind: z.literal("large-block"), reason: z.enum(["content", "metadata", "dependencies"]),
     dependencies: z.array(dependency).max(PAGE_ENTRIES).optional() }),
 ]);
+export const pageSchedule = z.union([
+  z.strictObject({ ordinal: count, recordedAt: z.number(), id, title: z.string(),
+    status: z.enum(["done", "failed", "skipped"]) }),
+  z.strictObject({ ordinal: count, recordedAt: z.number(), kind: z.literal("large-block") }),
+]);
 export const pageSchema = z.strictObject({
   ...binding, requestId: token, start: count, end: count, before: token.optional(), after: token.optional(),
   preceding: z.strictObject({ entries: count, stars: count, users: count, answers: count, schedules: count }),
   active: z.boolean(), continuesTurn: z.boolean(), continuesAfter: z.boolean(), previousAnswer: z.boolean(),
   checkpointTime: z.number().optional(), scheduleTime: z.number().optional(),
   entries: z.array(pageEntry).max(PAGE_ENTRIES),
-  schedules: z.array(z.strictObject({ ordinal: count, recordedAt: z.number(), id, title: z.string(),
-    status: z.enum(["done", "failed", "skipped"]) })).max(PAGE_ENTRIES),
+  schedules: z.array(pageSchedule).max(PAGE_ENTRIES),
 }).refine(p => p.end === p.start + p.entries.length && p.entries.length + p.schedules.length <= PAGE_ENTRIES
   && p.entries.every((e, i) => e.ordinal === p.start + i && (e.kind !== "message" || e.message.index === e.ordinal))
   && p.schedules.every(s => s.ordinal >= p.start && s.ordinal <= p.end));

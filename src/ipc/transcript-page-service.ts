@@ -270,8 +270,12 @@ export class TranscriptPageService {
       const { start, end } = body.header;
       waiter.delivered = true;
       return pageEnvelope(body, request, lease.admitted.active,
-        start ? this.issue(lease, { direction: "before", boundary: start, limit }) : undefined,
-        end < limit ? this.issue(lease, { direction: "after", boundary: end, limit }) : undefined);
+        start || body.header.preceding.schedules ? this.issue(lease, {
+          direction: "before", boundary: start, limit, scheduleBoundary: body.header.preceding.schedules,
+        }) : undefined,
+        end < limit || body.scheduleEnd < body.scheduleLimit ? this.issue(lease, {
+          direction: "after", boundary: end, limit, scheduleBoundary: body.scheduleEnd,
+        }) : undefined);
     } catch (error) {
       this.end(waiter);
       throw error;

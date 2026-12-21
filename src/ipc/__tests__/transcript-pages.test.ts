@@ -8,6 +8,7 @@ import { createPlatformConversationTimeline } from "../../engine/conversation-pl
 import { projectPage, pageEnvelope } from "../../memory/transcript-page-reader.js";
 import { randomId } from "../../memory/transcript-index-format.js";
 import { initPiiRedactionPolicy } from "../../shared/dlp.js";
+import { scheduleRunKey } from "../../shared/routines-types.js";
 import { PAGE_BYTES, pageBinding, pageSchema, type PageRequests } from "../../shared/transcript-pages.js";
 import { type PageOwner, TranscriptPageService } from "../transcript-page-service.js";
 
@@ -221,6 +222,56 @@ it("traverses a single oversized turn without skipping an ordinal or losing its 
   expect(end).toBe(0);
 });
 
+function schedule(title: string) {
+  const run = { routineId: "daily", firedAt: "2026-01-01T00:00:00Z", status: "done" };
+  return { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), recordedAt: 5, title, run };
+}
+
+it("budgets a trailing schedule with a full message range and traverses both ways", async () => {
+  const messages = Array.from({ length: 255 }, (_, i) => ({ role: "assistant", content: "a", meta: { messageId: `a${i}` } }));
+  fixture().write([question("q"), ...messages, schedule("last")]);
+  const view = client(), binding = await view.open();
+  const read = async (range: unknown) => {
+    const ticket = { ...binding, requestId: randomId() };
+    const page = decode(await view.invoke("read", { ...ticket, range }));
+    expect(await view.invoke("ack", ticket)).toEqual({ ok: true });
+    return page;
+  };
+  const tail = await read(latest);
+  expect(tail).toMatchObject({ start: 1, end: 256, schedules: [{ ordinal: 256, title: "last" }] });
+  const first = await read({ direction: "before", cursor: tail.before });
+  expect(first).toMatchObject({ start: 0, end: 1, schedules: [] });
+  const again = await read({ direction: "after", cursor: first.after });
+  expect(again.schedules).toEqual(tail.schedules);
+  expect(again.entries).toEqual(tail.entries);
+});
+
+it("continues through an indivisible schedule and tied schedule-only pages without skipping the locate target", async () => {
+  fixture().write([...Array.from({ length: 257 }, (_, i) => schedule(String(i))), schedule("x".repeat(PAGE_BYTES)),
+    { ...question("target"), meta: { messageId: "target", createdAt: 10 } }]);
+  const view = client(), binding = await view.open();
+  const address = await view.invoke("locate", { ...binding, requestId: randomId(), target: { kind: "message", messageId: "target" } });
+  if (!("cursor" in address)) throw new Error("Missing address");
+  const read = async (direction: string, cursor?: string) => {
+    const ticket = { ...binding, requestId: randomId() };
+    const page = decode(await view.invoke("read", { ...ticket, range: { direction, cursor } }));
+    await view.invoke("ack", ticket);
+    return page;
+  };
+  const target = await read("around", address.cursor);
+  expect(target).toMatchObject({ start: 0, end: 1, preceding: { schedules: 258 } });
+  const large = await read("before", target.before);
+  expect(large).toMatchObject({ start: 0, end: 0, schedules: [{ kind: "large-block", ordinal: 0 }] });
+  const middle = await read("before", large.before);
+  expect(middle.schedules).toHaveLength(256);
+  expect(middle.preceding.schedules).toBe(1);
+  const first = await read("before", middle.before);
+  expect(first.schedules).toMatchObject([{ title: "0" }]);
+  expect((await read("after", first.after)).schedules).toEqual(middle.schedules);
+  expect((await read("after", middle.after)).schedules).toEqual(large.schedules);
+  expect((await read("after", large.after)).entries).toEqual(target.entries);
+});
+
 it("verifies child artifacts before masking and hides unavailable stubs after removal", async () => {
   const { write, dir } = fixture();
   const toolUseId = "child-call";
@@ -259,7 +310,7 @@ it("measures the exact byte carrier at the transport limit and one byte on eithe
   const header = { start: 0, end: 0, preceding: { entries: 0, stars: 0, users: 0, answers: 0, schedules: 0 },
     previousAnswer: false, continuesTurn: false, continuesAfter: false };
   const request = { handle: randomId(), version: randomId(), requestId: randomId(), range: latest };
-  const carrier = (n: number) => pageEnvelope({ header, cacheable: true,
+  const carrier = (n: number) => pageEnvelope({ header, cacheable: true, scheduleEnd: 0, scheduleLimit: 0,
     payload: Buffer.from(`,"entries":[],"schedules":[]}${" ".repeat(n)}`) }, request, false);
   const limit = PAGE_BYTES - (serialize(carrier(32000)).length - 32000);
   for (const n of [limit - 1, limit]) expect(serialize(carrier(n)).length).toBe(PAGE_BYTES + n - limit);

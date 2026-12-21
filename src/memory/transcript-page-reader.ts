@@ -4,7 +4,7 @@ import { serialize } from "node:v8";
 import type { GenericMessage } from "../engine/llm/types.js";
 import { serializeHistoryMessage } from "../shared/chat-history.js";
 import { isPlainRecord } from "../shared/is-record.js";
-import { PAGE_BYTES, PAGE_ENTRIES, pageEntry, type DisplayPage, type PageRequests } from "../shared/transcript-pages.js";
+import { PAGE_BYTES, PAGE_ENTRIES, pageEntry, pageSchedule, type DisplayPage, type PageRequests } from "../shared/transcript-pages.js";
 import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import type { SessionRepository } from "./session-repository.js";
 import { type RangeReader, ROW_FLAGS, toolIds } from "./transcript-cursor.js";
@@ -21,14 +21,17 @@ export interface PageBody {
   header: Header;
   payload: Uint8Array;
   cacheable: boolean;
+  scheduleEnd: number;
+  scheduleLimit: number;
 }
 export interface PageRange {
   direction: PageRequests["read"]["range"]["direction"];
   boundary: number;
+  scheduleBoundary?: number;
   limit: number;
 }
 
-function prefix(reader: RangeReader, first: number, turn: number) {
+function prefix(reader: RangeReader, first: number, turn: number, schedules: number) {
   const { dir } = reader;
   const counts = [0, 0, 0, 0, 0];
   let node = dir.trees.get("turns");
@@ -54,8 +57,18 @@ function prefix(reader: RangeReader, first: number, turn: number) {
     counts[3] += Number(user);
     counts[4] += Number(!!(flags & ROW_FLAGS.answer));
   }
+  const time = start?.readDoubleLE(88);
+  return {
+    preceding: { entries: counts[1], stars: counts[2], users: counts[3], answers: counts[4], schedules },
+    continuesTurn: origin < first, previousAnswer: !!start?.[81],
+    ...(start?.[80] ? { checkpointTime: start.readDoubleLE(72) } : {}),
+    ...(Number.isFinite(time) ? { scheduleTime: time } : {}),
+  };
+}
+
+function schedulesBefore({ dir }: RangeReader, first: number) {
   let schedules = 0;
-  node = dir.trees.get("schedules");
+  let node = dir.trees.get("schedules");
   while (node?.level) {
     node = dir.children(node).find(child => {
       if (child.last >= first) return true;
@@ -67,51 +80,82 @@ function prefix(reader: RangeReader, first: number, turn: number) {
     if (get(row, 0) >= first) break;
     schedules++;
   }
-  const time = start?.readDoubleLE(88);
-  return {
-    preceding: { entries: counts[1], stars: counts[2], users: counts[3], answers: counts[4], schedules },
-    continuesTurn: origin < first, previousAnswer: !!start?.[81],
-    ...(start?.[80] ? { checkpointTime: start.readDoubleLE(72) } : {}),
-    ...(Number.isFinite(time) ? { scheduleTime: time } : {}),
-  };
+  return schedules;
 }
 
-function select(reader: RangeReader, { boundary, direction, limit }: PageRange) {
+// Schedules at a single ordinal can span several pages. Seek by absolute rank
+// using subtree counts, so resuming a tied batch never rescans its prefix.
+function scheduleAt({ dir }: RangeReader, rank: number) {
+  const tree = dir.trees.get("schedules");
+  check(tree && rank >= 0 && rank < tree.count, "cursor");
+  let node = tree;
+  while (node.level) {
+    const next = dir.children(node).find(child => {
+      if (rank < child.count) return true;
+      rank -= child.count;
+      return false;
+    });
+    check(next);
+    node = next;
+  }
+  return dir.leaf(node)[rank];
+}
+
+function select(reader: RangeReader, { boundary, direction, limit, scheduleBoundary }: PageRange) {
   const reverse = direction === "latest" || direction === "before";
   const { dir } = reader;
   check(boundary >= 0 && boundary <= limit && limit <= reader.root.rows, "cursor");
-  let pos = boundary;
+  let first = boundary;
   if (direction === "around") {
-    const owner = get(dir.at("turns", get(dir.at("rows", pos), 32)), 8);
-    if (pos - owner < PAGE_ENTRIES) pos = owner;
+    const owner = get(dir.at("turns", get(dir.at("rows", first), 32)), 8);
+    if (first - owner < PAGE_ENTRIES) first = owner;
   }
-  const rows: Buffer[] = [];
+  const scheduleLimit = limit === reader.root.rows ? dir.trees.get("schedules")?.count ?? 0 : schedulesBefore(reader, limit);
+  const initial = scheduleBoundary ?? (reverse ? scheduleLimit : schedulesBefore(reader, first));
+  check(initial >= 0 && initial <= scheduleLimit, "cursor");
+  let pos = first, rank = initial;
+  const items: { row: Buffer; schedule: boolean }[] = [];
   let bytes = 0, turns = 0, previous = -1, complete = 0, units = 0;
-  while ((reverse ? pos > 0 : pos < limit) && rows.length < PAGE_ENTRIES) {
-    const row = dir.at("rows", reverse ? pos - 1 : pos);
-    const turn = get(row, 32);
-    if (turn !== previous) {
-      complete = rows.length;
+  let candidate: Buffer | undefined;
+  while (units < PAGE_ENTRIES) {
+    if (!candidate && (reverse ? rank > 0 : rank < scheduleLimit)) candidate = scheduleAt(reader, reverse ? rank - 1 : rank);
+    const schedule = !!candidate && get(candidate, 0) === pos;
+    if (!schedule && (reverse ? pos === 0 : pos === limit)) break;
+    const row = schedule ? candidate : dir.at("rows", reverse ? pos - 1 : pos);
+    if (!schedule && get(row, 32) !== previous) {
+      complete = items.length;
       if (turns === 16 || bytes >= TARGET) break;
       turns++;
-      previous = turn;
+      previous = get(row, 32);
     }
-    const size = get(row, 16) - get(row, 8);
-    const weight = Math.max(1, row.readUInt16LE(66));
-    if (rows.length && (units + weight > PAGE_ENTRIES || bytes + size > MAX_ROW)) {
-      if (complete) rows.length = complete;
+    const size = schedule ? get(row, 24) - get(row, 16) : get(row, 16) - get(row, 8);
+    const weight = schedule ? 1 : Math.max(1, row.readUInt16LE(66));
+    if (items.length && (units + weight > PAGE_ENTRIES || bytes + size > MAX_ROW)) {
+      if (complete) items.length = complete;
       break;
     }
     units += weight;
     bytes += size;
-    rows.push(row);
-    pos += reverse ? -1 : 1;
+    items.push({ row, schedule });
+    if (schedule) {
+      rank += reverse ? -1 : 1;
+      candidate = undefined;
+    } else pos += reverse ? -1 : 1;
   }
-  if (reverse) rows.reverse();
-  if (direction === "around" && !rows.some(row => get(row, 0) === boundary)) {
-    return select(reader, { boundary, limit, direction: "after" });
+  return { items, first, initial, scheduleLimit, reverse };
+}
+
+function encodeSchedule(reader: RangeReader, row: Buffer) {
+  const ordinal = get(row, 0), recordedAt = row.readDoubleLE(32);
+  const start = get(row, 16), end = get(row, 24);
+  if (end - start <= MAX_ROW) {
+    const raw = JSON.parse(reader.span(start, end));
+    const valid = isScheduleRunRecord(raw) && storedSchedule(raw);
+    check(valid && valid.recordedAt === recordedAt);
+    const item = { ordinal, recordedAt, id: valid.id, title: valid.title, status: valid.run.status };
+    if (fits(item, MAX_ROW) && pageSchedule.safeParse(item).success) return JSON.stringify(item);
   }
-  return rows;
+  return JSON.stringify({ ordinal, recordedAt, kind: "large-block" });
 }
 
 function displayMessage(raw: unknown, ordinal: number) {
@@ -221,11 +265,11 @@ function fits(value: unknown, available: number) {
 
 export function projectPage(snapshot: Snapshot, range: PageRange, child?: SessionRepository): PageBody {
   return accessTranscript(snapshot, reader => {
-    const rows = select(reader, range);
-    const reverse = range.direction === "latest" || range.direction === "before";
+    const { items, first, initial, scheduleLimit, reverse } = select(reader, range);
     const dependency = dependencies(reader, range.limit);
     let left = Infinity, right = 0, artifactBudget = MAX_ROW;
-    for (const b of rows) {
+    for (const { row: b, schedule } of items) {
+      if (schedule) continue;
       if (b.readUInt16LE(64) & (ROW_FLAGS.journal | ROW_FLAGS.checkpoint)) continue;
       left = Math.min(left, get(b, 8));
       right = Math.max(right, get(b, 16));
@@ -271,40 +315,33 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
       const parsed = pageEntry.safeParse(value);
       return parsed.success ? JSON.stringify(parsed.data) : large("metadata", links);
     }
-    const entries: string[] = [];
+    const entries: string[] = [], schedules: string[] = [];
     let size = 0;
-    for (const row of reverse ? [...rows].reverse() : rows) {
-      const text = encode(row);
-      const bytes = Buffer.byteLength(text) + Number(entries.length > 0);
+    for (const { row, schedule } of items) {
+      const text = schedule ? encodeSchedule(reader, row) : encode(row);
+      const target = schedule ? schedules : entries;
+      const bytes = Buffer.byteLength(text) + Number(target.length > 0);
       if (size + bytes > MAX_ROW) break;
-      entries.push(text);
+      target.push(text);
       size += bytes;
     }
-    if (reverse) entries.reverse();
-    const offset = reverse ? rows.length - entries.length : 0;
-    const start = rows.length ? get(rows[offset], 0) : range.boundary;
+    if (reverse) {
+      entries.reverse();
+      schedules.reverse();
+    }
+    const start = reverse ? first - entries.length : first;
     const end = start + entries.length;
-    check(!rows.length || entries.length > 0, "resource");
+    const scheduleStart = reverse ? initial - schedules.length : initial;
     if (range.direction === "around" && end <= range.boundary) {
-      return projectPage(snapshot, { ...range, direction: "after" }, child);
+      // Start immediately at the target. Its preceding schedules remain reachable via before.
+      return projectPage(snapshot, { ...range, direction: "after",
+        scheduleBoundary: schedulesBefore(reader, range.boundary + 1) }, child);
     }
     const turn = start < snapshot.rows ? get(reader.dir.at("rows", start), 32) : snapshot.turns;
-    const header = { start, end, ...prefix(reader, start, turn),
+    const header = { start, end, ...prefix(reader, start, turn, scheduleStart),
       continuesAfter: end > start && end < range.limit && get(reader.dir.at("rows", end), 32) === get(reader.dir.at("rows", end - 1), 32) };
-    const schedules: string[] = [];
-    for (const b of reader.dir.range("schedules", start, end === snapshot.rows ? end : end - 1)) {
-      check(entries.length + schedules.length < PAGE_ENTRIES && get(b, 24) - get(b, 16) <= MAX_ROW, "resource");
-      const row = JSON.parse(reader.span(get(b, 16), get(b, 24)));
-      const valid = isScheduleRunRecord(row) && storedSchedule(row);
-      check(valid && valid.recordedAt === b.readDoubleLE(32));
-      const item = { ordinal: get(b, 0), recordedAt: valid.recordedAt, id: valid.id, title: valid.title, status: valid.run.status };
-      check(fits(item, MAX_ROW - size - 1), "resource");
-      const text = JSON.stringify(item);
-      schedules.push(text);
-      size += Buffer.byteLength(text) + 1;
-    }
     const payload = Buffer.from(`,"entries":[${entries.join(",")}],"schedules":[${schedules.join(",")}]}`);
-    return { header, payload, cacheable };
+    return { header, payload, cacheable, scheduleEnd: scheduleStart + schedules.length, scheduleLimit };
   });
 }
 
