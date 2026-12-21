@@ -215,17 +215,19 @@ export async function setupWorkflowStores(
           const surface = browserTabRegistry.conversationSurface(windowId, sessionId);
           return surface?.kind === "terminal" && surface.tabId === tabId ? sessionId : undefined;
         }));
+        const boundSurface = (windowId: number, hostSessionId: string) =>
+          browserTabRegistry.conversationSurface(windowId, hostSessionId);
         return {
           terminalRead: {
             windowIdForHostedSession,
             liveOriginSessionId,
             hostDisclosure: hostTerminalDisclosure,
+            boundSurface,
           },
           terminalRun: {
             windowIdForHostedSession,
             liveOriginSessionId,
-            boundSurface: (windowId: number, hostSessionId: string) =>
-              browserTabRegistry.conversationSurface(windowId, hostSessionId),
+            boundSurface,
             host: {
               session: hostTerminalSession,
               placement: (windowId: number, tabId: string) => browserTabRegistry.surfacePlacement(windowId, tabId),

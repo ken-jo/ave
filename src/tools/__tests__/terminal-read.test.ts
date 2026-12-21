@@ -16,6 +16,7 @@ const deps: TerminalReadToolDeps = {
   windowIdForHostedSession: (sessionId) => (sessionId === "main" ? WINDOW : null),
   liveOriginSessionId: (sessionId) => ({ child: "main", grandchild: "child" } as Record<string, string>)[sessionId],
   hostDisclosure: () => undefined,
+  boundSurface: (windowId, sessionId) => (windowId === WINDOW && sessionId === "main" ? { kind: "terminal", tabId: "terminal:1" } : undefined),
 };
 const ctxFor = (sessionId?: string) =>
   ({ metadata: sessionId === undefined ? {} : { sessionId } }) as unknown as ToolExecutionContext;
@@ -40,6 +41,15 @@ function bodyOf(output: string): Record<string, unknown> {
 }
 
 afterEach(() => { __resetTerminalBlocksForTest(); });
+
+it("waits in the deferred catalogue until the chat is bound to a host terminal pane", () => {
+  const tool = createTerminalReadTool(deps);
+  expect(tool.deferredInSession?.("main")).toBe(false);
+  // Unhosted, or hosted and bound to a browser pane or to nothing.
+  expect(tool.deferredInSession?.("elsewhere")).toBe(true);
+  expect(createTerminalReadTool({ ...deps, boundSurface: () => ({ kind: "browser", tabId: "b-1" }) }).deferredInSession?.("main")).toBe(true);
+  expect(createTerminalReadTool({ ...deps, boundSurface: () => undefined }).deferredInSession?.("main")).toBe(true);
+});
 
 it("refuses host output and stale incarnations, including continuation-shaped requests", async () => {
   const manual = trackerWith([{ command: "human", output: "HOST-SECRET", exit: 0 }]);
