@@ -3202,7 +3202,8 @@ The seal key hashes the whole artifact entry. Files are read-only, and a
 plugin's dependency receipt names the committed roots and the roots an install
 announced. A root is deleted only when no row names it, under that root's own
 lock. Staging under `runtime/.staging` is removed at boot. The first resolution
-of a root in each boot recomputes its tree digest; a mismatch is
+of a root in each boot recomputes its tree digest. On Windows each resolution
+rechecks file protection and the digest because files can be replaced. A mismatch is
 `dependency-seal-mismatch`. Uninstall removes the roots and the receipt and keeps
 the plugin's `data/`.
 

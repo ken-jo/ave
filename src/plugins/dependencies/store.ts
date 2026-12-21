@@ -366,7 +366,7 @@ export class PluginDependencyStore {
         await rm(staging, { recursive: true, force: true });
         throw error;
       }
-      this.verifiedThisBoot.add(root);
+      if (process.platform !== "win32") this.verifiedThisBoot.add(root);
       return record;
     });
   }
@@ -390,11 +390,18 @@ export class PluginDependencyStore {
     const mirror = `${JSON.stringify(record, null, 2)}\n`;
     await this.requireSpace(Buffer.byteLength(mirror));
     await writeFile(join(staging, SEAL_MIRROR_FILE), mirror, { flag: "wx", mode: 0o444 });
-    if (process.platform === "win32") return;
-    // Read-only after sealing: 0555 executables, 0444 other files, 0755 folders under the owner-only runtime root.
+    // File creation modes alone do not set the read-only attribute on every filesystem.
+    const protect = async (path: string, mode: number) => {
+      await chmod(path, mode);
+      if (((await lstat(path)).mode & 0o222) !== 0) {
+        throw new PluginDependencyError("dependency-seal-mismatch", "could not protect a sealed file");
+      }
+    };
+    await protect(join(staging, SEAL_MIRROR_FILE), 0o444);
     for (const entry of ordered) {
-      if (entry.kind === "file") await chmod(target(entry.path), declared.has(entry.path) ? 0o555 : 0o444);
+      if (entry.kind === "file") await protect(target(entry.path), declared.has(entry.path) ? 0o555 : 0o444);
     }
+    if (process.platform === "win32") return;
     for (const entry of ordered) if (entry.kind === "directory") await chmod(target(entry.path), 0o755);
     await chmod(staging, 0o755);
   }
@@ -432,9 +439,10 @@ export class PluginDependencyStore {
     const walk = async (dir: string, prefix: string): Promise<void> => {
       for (const name of await readdir(dir)) {
         const relPath = prefix ? `${prefix}/${name}` : name;
-        if (relPath === SEAL_MIRROR_FILE) continue;
         const abs = join(dir, name);
         const info = await lstat(abs);
+        if (info.isFile() && (info.mode & 0o222) !== 0) throw new PluginDependencyError("dependency-seal-mismatch", "a sealed file is writable");
+        if (relPath === SEAL_MIRROR_FILE && info.isFile() && info.nlink === 1) continue;
         if (info.isDirectory()) await walk(abs, relPath);
         else if (info.isSymbolicLink()) lines.push({ path: relPath, data: Buffer.from(await readlink(abs), "utf8"), executable: false, symlink: true });
         else if (info.isFile() && info.nlink === 1) lines.push({ path: relPath, data: await readFile(abs), executable: declared.has(relPath) });
@@ -464,6 +472,7 @@ export class PluginDependencyStore {
   private async verifyRoot(pluginId: string, record: DependencySealRecord, root: string): Promise<void> {
     await this.mutex.run([this.rootKey(pluginId, record.dependencyId, record.sealKey)], async () => {
       if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
+      // A writable directory allows replacement even when the file's read-only attribute was set.
       if (this.verifiedThisBoot.has(root)) return;
       const mirror = await this.readSealMirror(root);
       if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
@@ -477,7 +486,7 @@ export class PluginDependencyStore {
         this.mismatched.add(root);
         throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" no longer matches the digest recorded at sealing`);
       }
-      this.verifiedThisBoot.add(root);
+      if (process.platform !== "win32") this.verifiedThisBoot.add(root);
     });
   }
 

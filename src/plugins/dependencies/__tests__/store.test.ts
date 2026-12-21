@@ -122,6 +122,9 @@ describe("PluginDependencyStore", () => {
     expect(root).toBe(join(runtime, "plugin-deps", "demo", "tool", pin.sealKey));
     expect(await readFile(join(root, "bin", "tool"), "utf8")).toContain("echo tool");
     expect(JSON.parse(await readFile(join(root, ".ave-seal.json"), "utf8"))).toEqual(record);
+    for (const file of ["bin/tool", "lib/libtool.so", ".ave-seal.json"]) {
+      expect((await stat(join(root, file))).mode & 0o222).toBe(0);
+    }
     if (process.platform !== "win32") {
       expect((await stat(join(root, "bin", "tool"))).mode & 0o777).toBe(0o555);
       expect((await stat(join(root, "lib", "libtool.so"))).mode & 0o777).toBe(0o444);
@@ -221,6 +224,9 @@ describe("PluginDependencyStore", () => {
     const lib = join(store.rootOf("demo", "tool", pin.sealKey), "lib", "libtool.so");
     await chmod(lib, 0o644);
     await writeFile(lib, "swapped");
+    if (process.platform === "win32") {
+      await expect(fresh.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+    }
     const later = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: true });
     await expect(later.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
     expect(later.isMismatched("demo", "tool", pin.sealKey)).toBe(true);
