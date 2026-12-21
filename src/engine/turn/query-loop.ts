@@ -1,5 +1,6 @@
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
+import { execTurnRequested } from "../../main/exec-mode.js";
 import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { observeRoutineTurnUsage } from "../routine-run-metrics.js";
@@ -9,7 +10,7 @@ import {
   subscriptionRuntimeDescriptor,
 } from "../../shared/subscription-runtime.js";
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
-import { hostContextBaseline, hostPartsPatch, SKILL_MEMORY_KEY, turnContextBaseline } from "./host-parts.js";
+import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
@@ -52,6 +53,7 @@ import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-
 import { nextToolTrustOrigin, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
+import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
@@ -425,6 +427,15 @@ export async function queryLoop(
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
+    // Turn context is rendered for the scope, role preset and session the system prompt is built for.
+    const turnContextView = { scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId };
+    // An interactive main chat asks the Claude route for one-hour cache entries on every breakpoint but the newest: the
+    // older message entry covers the conversation up to the last assistant message, so the next turn still reads it after
+    // a pause longer than five minutes. Headless and exec runs, unattended stages, routines and sub-agents keep five
+    // minutes: nobody comes back to them after a pause.
+    const extendedPromptCache = self.deps.settingsService.get("chat").promptCacheExtendedTtl
+      && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
+      && bounds.unattendedAuthority === undefined && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
     // this only records which committed row was the round's first browser result.
@@ -588,12 +599,41 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged);
+        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row);
+        // that round's thinking must go back with its results.
+        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: true });
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }
+    // The system prompt keeps its bytes for the whole conversation (volatile context travels in turn context), so it
+    // changes only on a resident change. That changes the prefix of every replayed thinking block, which the provider
+    // then rejects or drops: stop sending them, as for any other rewrite of what earlier requests carried.
+    const withholdThinkingOnSystemChange = (branch: "turn-start" | "compaction") => {
+      if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === systemPromptSha256(systemPrompt)) return;
+      const first = self.history.getMessages()[0];
+      // An open tool round's thinking must go back with its results, as compaction itself keeps it; only closed rounds'
+      // blocks are withheld. A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
+      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: true }) : 0;
+      decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
+    };
+    withholdThinkingOnSystemChange("turn-start");
+    // Record the round's system prompt by hash on the newest row, before that row is first sent, whenever it differs from
+    // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back. A row
+    // this process already sent (a turn re-run on an existing user row) is left alone, since changing its metadata would
+    // cost compaction's cached prefix; the hash then lands on the next unsent row, and until it does a resume can at worst
+    // withhold replayed thinking once more than needed. A row read back from disk is not known as sent, so a re-run right
+    // after a resume may stamp it: metadata only, never on the wire, costing at most that one cached-prefix reuse.
+    const stampSystemPrompt = () => {
+      const rows = self.history.getMessages();
+      const newest = rows[rows.length - 1];
+      const sha = systemPromptSha256(systemPrompt);
+      if (newest && !self.history.wasSent(newest) && latestSystemPromptSha256(rows) !== sha) {
+        self.history.updateRowMeta(newest, { systemPromptSha256: sha });
+      }
+    };
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -699,12 +739,8 @@ export async function queryLoop(
               systemPrompt,
               toolSchemas,
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.pendingTurnContext(bounds.memoryQuery, stagedOrigin),
-                systemPrompt: self.buildSystemPromptForScope(
-                  scope,
-                  bounds.rolePrompt,
-                  bounds.sessionIdOverride ?? self.sessionId,
-                ),
+                turnContext: self.pendingTurnContext(turnContextView, bounds.memoryQuery, stagedOrigin),
+                systemPrompt: self.buildSystemPromptForScope(scope, effectiveSessionId),
                 toolSchemas,
               }),
             },
@@ -712,11 +748,8 @@ export async function queryLoop(
             callbacks,
           );
           if (compacted) {
-            systemPrompt = self.buildSystemPromptForScope(
-              scope,
-              bounds.rolePrompt,
-              bounds.sessionIdOverride ?? self.sessionId,
-            );
+            systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+            withholdThinkingOnSystemChange("compaction");
           }
         }
         // Split display roles at this same boundary, after computing permission provenance for the entire batch.
@@ -813,7 +846,7 @@ export async function queryLoop(
         guidanceInjectedThisRound = false;
         if (lastRow?.role === "user" && carriesInput) {
           const rendered = renderTurnContext(
-            self.turnContextItems(bounds.memoryQuery, stagedOrigin, turnMemoryUse),
+            self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin, turnMemoryUse),
             turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
@@ -828,6 +861,7 @@ export async function queryLoop(
         }
         const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
         if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+        stampSystemPrompt();
       }
       // Assembly is pure over history so compaction can rebuild without consuming state.
       const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
@@ -876,11 +910,7 @@ export async function queryLoop(
                 // Both preflight measurements must include stored host text, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
                   assembleRoundRequest().messages,
-                  self.buildSystemPromptForScope(
-                    scope,
-                    bounds.rolePrompt,
-                    bounds.sessionIdOverride ?? self.sessionId,
-                  ),
+                  self.buildSystemPromptForScope(scope, effectiveSessionId),
                 ),
               },
               abortSignal,
@@ -894,17 +924,35 @@ export async function queryLoop(
               data: { threshold: runtimeContextBudget.preflight, projected, ...(imageBound ? { images: projectedImages } : {}) },
             });
             if (compacted) {
-              systemPrompt = self.buildSystemPromptForScope(
-                scope,
-                bounds.rolePrompt,
-                bounds.sessionIdOverride ?? self.sessionId,
-              );
+              systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+              withholdThinkingOnSystemChange("compaction");
               // Repair pairs again after compaction can cut between a call and its result.
               const repairedAfterCompact = self.history.repairToolPairInvariant();
               if (repairedAfterCompact.removedMessages > 0 || repairedAfterCompact.removedToolCalls > 0) {
                 log.warn(
                   `queryLoop: repaired invalid tool history after round-loop compaction (removedMessages=${repairedAfterCompact.removedMessages}, removedToolCalls=${repairedAfterCompact.removedToolCalls})`,
                 );
+              }
+              // The summary can replace the rows that carried the turn context (role, catalogs, app context, memory) and
+              // skill memory; write what the remaining rows no longer hold onto the newest row, before it is first sent.
+              const rows = self.history.getMessages();
+              const lastRow = rows[rows.length - 1];
+              if (lastRow) {
+                const baseline = hostContextBaseline(rows);
+                const rendered = renderTurnContext(
+                  self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin),
+                  turnContextBaseline(baseline),
+                );
+                const texts = rendered.text === undefined ? [] : [rendered.text];
+                let emitted = rendered.emitted;
+                const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
+                if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
+                  texts.push(skillMemory);
+                  emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
+                }
+                const patch = hostPartsPatch(lastRow, texts, emitted);
+                if (patch) self.history.updateRowMeta(lastRow, patch);
+                stampSystemPrompt();
               }
             }
             requestForRound = assembleRoundRequest();
@@ -1006,6 +1054,7 @@ export async function queryLoop(
           abortSignal,
           continuationPrefill: continuationPrefillText !== undefined,
           promptCacheKey: effectiveSessionId,
+          ...(extendedPromptCache ? { promptCacheTtl: "1h" as const } : {}),
           functionId: self.sessionKind === "subagent" ? MODEL_CALL_FUNCTION_IDS.subagent : MODEL_CALL_FUNCTION_IDS.turn,
           usageContext: {
             sessionId: effectiveSessionId,
@@ -1028,6 +1077,7 @@ export async function queryLoop(
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
             self.history.noteRequestSent(requestRows);
+            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
             roundFellBack = false;
             self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
             // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
@@ -1075,7 +1125,12 @@ export async function queryLoop(
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
       // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
-      if (cacheReported && !roundFellBack && sentRequest) self.lastPromptCacheWriteAt = sentRequest.sentAt;
+      if (cacheReported && !roundFellBack && sentRequest) {
+        // Judged by the lifetime the provider reports writing, not the one asked for.
+        const writtenCacheTtl = writtenPromptCacheTtl(sentRequest.params.promptCacheTtl, stream.kind === "ok" ? stream.usage : undefined);
+        if (writtenCacheTtl !== undefined) sentRequest = { ...sentRequest, writtenCacheTtl };
+        self.promptCacheWarmUntil = Math.max(self.promptCacheWarmUntil ?? 0, sentRequest.sentAt + promptCacheLifetimeMs(writtenCacheTtl));
+      }
       self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.

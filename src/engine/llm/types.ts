@@ -191,6 +191,11 @@ export interface MessageMeta {
    * still in history, so a compacted-away copy is emitted again.
    */
   hostContextState?: Record<string, string>;
+  /**
+   * SHA-256 of the system prompt a request ending on this row was sent with, written when it differs from the latest
+   * one in history. A resumed session compares its first system prompt against it.
+   */
+  systemPromptSha256?: string;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
   /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */
@@ -550,6 +555,11 @@ export interface TokenUsage {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   /**
+   * The part of `cacheWriteTokens` written with a one-hour lifetime, when the provider splits the write by lifetime
+   * (Anthropic `cache_creation.ephemeral_1h_input_tokens`). It is what proves a requested one-hour entry was written.
+   */
+  cacheWrite1hTokens?: number;
+  /**
    * The reasoning part of `outputTokens` (AI SDK
    * `outputTokenDetails.reasoningTokens`), when the provider reported it.
    * Priced apart only where the model's rates state a reasoning price.
@@ -657,6 +667,14 @@ export type StreamSmoothing = "none" | "word" | "char";
  * transports map it to their native total output limit. Background callers
  * additionally enforce their own returned-text bound.
  */
+/** A prompt-cache entry lifetime the provider accepts. */
+export type PromptCacheLifetime = "5m" | "1h";
+/**
+ * "1h": the tools, system and older message breakpoints ask for one hour; the newest message breakpoint keeps five
+ * minutes. The newest moves every round and is read within seconds, and the provider requires 1h entries before 5m ones.
+ */
+export type PromptCacheTtl = "1h";
+
 export interface StreamTurnParams {
   model: string;
   systemPrompt: string;
@@ -715,6 +733,11 @@ export interface StreamTurnParams {
    * prefixes by a caller key forward it; the rest ignore it.
    */
   promptCacheKey?: string;
+  /**
+   * Cache lifetimes the explicit breakpoints ask for, on the route that places them (the Claude slot). Absent: the
+   * provider's default 5 minutes on every breakpoint. See PromptCacheTtl.
+   */
+  promptCacheTtl?: PromptCacheTtl;
   /**
    * The call class this request belongs to (chat round, reviewer, compaction...). It names the
    * SDK telemetry span and the per-request usage record. Absent is recorded as `ave.unclassified`,

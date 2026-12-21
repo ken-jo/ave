@@ -75,12 +75,13 @@ describe("SystemPromptBuilder — getSourceSizeBreakdown", () => {
     }
   });
 
-  it("includes the expected representative source labels (tools + memory)", () => {
+  it("includes the expected representative source labels (resident sections only)", () => {
     const builder = makeBuilderWithMemory();
     const labels = builder.getSourceSizeBreakdown().sources.map((s) => s.label);
     expect(labels).toContain("Secret Exposure Guidance");
     expect(labels).toContain("Tool Schemas");
-    expect(labels).toContain("Memory & Knowledge");
+    // Memory changes between turns, so it is turn context, not a system prompt source.
+    expect(labels).not.toContain("Memory & Knowledge");
   });
 
   it("is pure — repeated calls return identical totals and do not mutate state", () => {

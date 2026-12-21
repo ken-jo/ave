@@ -9,6 +9,7 @@
  * machinery boundary.
  */
 import { reasoningEffortForBudget } from "../../../shared/reasoning-effort.js";
+import { allowsImplicitModelLimits } from "../../../shared/model-catalog/resolve.js";
 import { customProviderWire, type CustomProviderWire } from "../../../shared/custom-provider.js";
 import {
   generateText,
@@ -484,6 +485,9 @@ export class VercelUnifiedProvider implements LLMProvider {
       // `openai` / `azure-foundry` slots cache automatically, keyed by
       // `promptCacheKey` below.
       const markCacheBreakpoints = slot === "claude";
+      // The one-hour lifetime goes only to Anthropic's own endpoint. A custom base URL (a gateway or proxy) may reject the
+      // ttl field, failing every request, or drop it silently; it keeps the default five minutes.
+      const promptCacheTtl = markCacheBreakpoints && allowsImplicitModelLimits(slot, baseUrl) ? params.promptCacheTtl : undefined;
       const toModelMessages = (rows: GenericMessage[]): ModelMessage[] => genericToModelMessages(
         useOpenAIResponsesAliases
           ? remapGenericMessagesForOpenAIResponses(rows)
@@ -498,7 +502,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       );
       let messages: ModelMessage[];
       if (markCacheBreakpoints) {
-        messages = withCachedConversationPrefix(toModelMessages(requestMessages));
+        messages = withCachedConversationPrefix(toModelMessages(requestMessages), promptCacheTtl);
       } else {
         messages = toModelMessages(requestMessages);
       }
@@ -508,7 +512,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         ? remapToolSchemasForOpenAIResponses(toolSchemas)
         : toolSchemas;
       const builtTools = buildTools(sentToolSchemas);
-      const tools = markCacheBreakpoints ? withCachedToolList(builtTools) : builtTools;
+      const tools = markCacheBreakpoints ? withCachedToolList(builtTools, promptCacheTtl) : builtTools;
       const hasTools = Boolean(tools && Object.keys(tools).length > 0);
 
       // The model's own ceiling bounds every request, whoever asked. A chat
@@ -774,7 +778,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           // through this top-level option.
           // An empty block cannot carry a breakpoint; the provider rejects it.
           instructions: markCacheBreakpoints && !useOpenAIResponsesAliases && sentSystemPrompt.length > 0
-            ? cachedSystemPrompt(sentSystemPrompt)
+            ? cachedSystemPrompt(sentSystemPrompt, promptCacheTtl)
             : sentSystemPrompt,
           messages,
           ...(tools ? { tools } : {}),
@@ -1400,6 +1404,8 @@ export async function* fullStreamToStreamEvent(
   const reasoningBuffers = new Map<string, string>();
   // Completed thinking blocks (signature verified) across the whole turn.
   const thinkingBlocks: ThinkingBlock[] = [];
+  // One-hour cache writes the steps reported; only a step's provider metadata carries the Messages API usage split.
+  let cacheWrite1hTokens: number | undefined;
 
   for await (const part of stream) {
     switch (part.type) {
@@ -1507,6 +1513,7 @@ export async function* fullStreamToStreamEvent(
                 usageRaw.outputTokens ?? usageRaw.completionTokens ?? 0,
               ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
               ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+              ...(cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens } : {}),
               ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
             }
           : undefined;
@@ -1569,9 +1576,20 @@ export async function* fullStreamToStreamEvent(
         }));
         return;
       }
+      case "finish-step": {
+        // The Messages API usage as returned; cache_creation splits the cache write by lifetime.
+        const usage = (part as { providerMetadata?: { anthropic?: { usage?: unknown } } }).providerMetadata?.anthropic?.usage;
+        const creation = usage !== null && typeof usage === "object" ? (usage as { cache_creation?: unknown }).cache_creation : undefined;
+        const written1h = creation !== null && typeof creation === "object"
+          ? (creation as { ephemeral_1h_input_tokens?: unknown }).ephemeral_1h_input_tokens : undefined;
+        if (typeof written1h === "number" && Number.isSafeInteger(written1h) && written1h >= 0) {
+          cacheWrite1hTokens = (cacheWrite1hTokens ?? 0) + written1h;
+        }
+        break;
+      }
       default:
-        // Ignore non-essential parts (start, start-step, finish-step,
-        // text-start/end, tool-input-*, raw, etc.)
+        // Ignore non-essential parts (start, start-step, text-start/end,
+        // tool-input-*, raw, etc.)
         break;
     }
   }

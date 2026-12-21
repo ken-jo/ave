@@ -54,6 +54,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     // Assistant rounds between host progress notifications inside one turn. Ten is short enough that a run which stopped converging is told so
     // while it still has budget to change approach, and long enough that a normal three-or-four-round turn never sees one. `0` turns them off.
     progressNudgeRounds: 10,
+    // One-hour prompt-cache lifetime on Anthropic's own endpoint for interactive chats, so a pause between turns longer
+    // than five minutes still reads the conversation from cache. A custom base URL, headless and exec runs, routines and
+    // sub-agents keep five minutes, and the hour counts only when the provider reports a one-hour write.
+    promptCacheExtendedTtl: true,
   },
   a2aRemote: {
     routeControlBaseUrl: "",

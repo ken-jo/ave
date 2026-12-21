@@ -11,6 +11,7 @@ import {
 } from "../memory-consolidation-service.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { viewContextText } from "../../prompts/__tests__/test-helpers.js";
 import { createMemoryReviewer } from "./memory-reviewer-test-helpers.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -59,6 +60,7 @@ describe("default project long-term overview wiring", () => {
 
     const builder = new SystemPromptBuilder({ memoryManager, toolRegistry: new ToolRegistry() });
     builder.setProjectContext({ projectRoot: DEFAULT_ROOT, projectName: "default", isDefault: true });
-    expect(builder.build()).toContain("DEFAULT-PROJECT-OVERVIEW");
+    // The overview changes as memory grows, so it travels in turn context rather than the system prompt.
+    expect(viewContextText(builder, {})).toContain("DEFAULT-PROJECT-OVERVIEW");
   });
 });

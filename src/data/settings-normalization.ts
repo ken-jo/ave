@@ -1166,6 +1166,7 @@ export function normalizeChat(input: unknown): ChatSettings {
   ) {
     result.progressNudgeRounds = Math.max(0, Math.floor(chat.progressNudgeRounds));
   }
+  if (typeof chat.promptCacheExtendedTtl === "boolean") result.promptCacheExtendedTtl = chat.promptCacheExtendedTtl;
   return result;
 }
 
