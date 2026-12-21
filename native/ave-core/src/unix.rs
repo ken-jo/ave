@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io;
-use std::os::fd::FromRawFd;
+use std::os::fd::{BorrowedFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 
 unsafe extern "C" {
@@ -12,6 +12,44 @@ unsafe extern "C" {
 const F_GETFD: i32 = 1;
 const F_SETFD: i32 = 2;
 const FD_CLOEXEC: i32 = 1;
+
+fn validate_endpoint(fd: BorrowedFd<'_>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn getsockopt(fd: i32, level: i32, name: i32, value: *mut i32, size: *mut u32) -> i32;
+    }
+    #[cfg(target_os = "linux")]
+    const SOCKET_TYPE: (i32, i32) = (1, 3);
+    #[cfg(target_os = "macos")]
+    const SOCKET_TYPE: (i32, i32) = (0xffff, 0x1008);
+    const SOCK_STREAM: i32 = 1;
+
+    let mut kind = 0;
+    let mut size = size_of::<i32>() as u32;
+    // SO_TYPE writes one int. Both targets use a 32-bit socklen_t.
+    if unsafe {
+        getsockopt(
+            fd.as_raw_fd(),
+            SOCKET_TYPE.0,
+            SOCKET_TYPE.1,
+            &mut kind,
+            &mut size,
+        )
+    } != 0
+        || size != size_of::<i32>() as u32
+        || kind != SOCK_STREAM
+    {
+        return Err(io::Error::other("Invalid helper descriptor type"));
+    }
+    // Address decoding checks the family. Check both ends since a client
+    // connecting to a pathname can itself have an unnamed address.
+    let stream = UnixStream::from(fd.try_clone_to_owned()?);
+    if !stream.local_addr()?.is_unnamed() || !stream.peer_addr()?.is_unnamed() {
+        return Err(io::Error::other("Invalid helper descriptor address"));
+    }
+    Ok(())
+}
 
 // Do this before opening the image or starting any threads. Drop the directory
 // iterator before testing the entries so its own descriptor is excluded.
@@ -34,6 +72,8 @@ fn check_descriptors() -> io::Result<()> {
         if unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) } < 0 {
             return Err(io::Error::other("Missing inherited descriptor"));
         }
+        // The successful flag update confirms this inherited fd is open.
+        validate_endpoint(unsafe { BorrowedFd::borrow_raw(fd) })?;
     }
     Ok(())
 }
@@ -54,9 +94,7 @@ pub fn owner_pipe() -> io::Result<UnixStream> {
         return Err(io::Error::other("Helper parent changed"));
     }
     // Main passed a dedicated socketpair endpoint at 3. No other object owns it.
-    let owner = unsafe { UnixStream::from_raw_fd(3) };
-    owner.peer_addr()?;
-    Ok(owner)
+    Ok(unsafe { UnixStream::from_raw_fd(3) })
 }
 
 pub fn hold_image() -> io::Result<File> {
@@ -246,4 +284,38 @@ pub fn authenticate(key: &[u8; 32], data: &[u8]) -> io::Result<[u8; 32]> {
         return Err(io::Error::other("HMAC failed"));
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::{UnixDatagram, UnixListener};
+
+    #[test]
+    fn accepts_connected_unnamed_streams_only() -> io::Result<()> {
+        let (left, right) = UnixStream::pair()?;
+        validate_endpoint(left.as_fd())?;
+        validate_endpoint(right.as_fd())?;
+        let (datagram, _peer) = UnixDatagram::pair()?;
+        assert!(validate_endpoint(datagram.as_fd()).is_err());
+        assert!(validate_endpoint(File::open("/dev/null")?.as_fd()).is_err());
+        let (reader, writer) = std::io::pipe()?;
+        assert!(validate_endpoint(reader.as_fd()).is_err());
+        assert!(validate_endpoint(writer.as_fd()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_both_ends_of_a_named_connection() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("ave-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path)?;
+        let client = UnixStream::connect(&path)?;
+        let (server, _) = listener.accept()?;
+        std::fs::remove_file(path)?;
+        assert!(validate_endpoint(listener.as_fd()).is_err());
+        assert!(validate_endpoint(client.as_fd()).is_err());
+        assert!(validate_endpoint(server.as_fd()).is_err());
+        Ok(())
+    }
 }

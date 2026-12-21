@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -78,6 +78,20 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     await once(child.output, "data");
     child.owner.end();
     expect(await child.closed).toBe(0);
+  });
+
+  it.each([0, 1, 2, 3])("rejects a regular file on fd %i before reading the key", async index => {
+    const fd = openSync(image, "r");
+    try {
+      const stdio: ("pipe" | number)[] = ["pipe", "pipe", "pipe", "pipe"];
+      stdio[index] = fd;
+      const child = spawn(image, [String(process.pid)], { env: {}, detached: true, stdio });
+      cleanup.push(() => child.kill("SIGKILL"));
+      const [code] = await once(child, "close");
+      expect(code).toBe(1);
+    } finally {
+      closeSync(fd);
+    }
   });
 
   it("rejects a fifth inherited fd before reading the key", async () => {
