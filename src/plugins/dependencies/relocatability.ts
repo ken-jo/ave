@@ -206,6 +206,26 @@ function elfProblems(tree: DependencyTree, executables: ReadonlySet<string>): Re
 
 // ── Mach-O ──────────────────────────────────────────────────────────
 
+// All slices or import directories of one image share both limits. A
+// descriptor can point at the same long string as every other descriptor.
+class LoadTableBudget {
+  private records = 0;
+  private chars = 0;
+
+  constructor(private readonly format: "Mach-O" | "PE") {}
+
+  count(records: number): void {
+    this.records += records;
+    if (this.records > 16_384) throw new RangeError(`too many ${this.format} load records`);
+  }
+
+  retain(names: string[], name: string): void {
+    this.chars += name.length;
+    if (this.chars > 1024 * 1024) throw new RangeError(`${this.format} load text is too large`);
+    names.push(name);
+  }
+}
+
 const MH_MAGIC = 0xfeedface;
 const MH_MAGIC_64 = 0xfeedfacf;
 const FAT_MAGIC = 0xcafebabe;
@@ -226,11 +246,14 @@ interface MachLoad { dylibs: string[]; rpaths: string[] }
 /** Null when the bytes are not a Mach-O file (thin or fat). */
 export function parseMachO(data: Binary): MachLoad[] | null {
   if (data.length < 8) return null;
+  const budget = new LoadTableBudget("Mach-O");
   const be = range(data, 0, 4).readUInt32BE();
   if (be === FAT_MAGIC || be === FAT_MAGIC_64) {
     const count = range(data, 4, 4).readUInt32BE();
-    // Java class files share the fat magic; their "count" is a version number far above any real arch count.
-    if (count === 0 || count > MAX_FAT_ARCHES) return null;
+    // Only the 32-bit fat magic overlaps class files. Their low word is a major version.
+    if (be === FAT_MAGIC && data.length >= 10 && (count & 0xffff) >= 45) return null;
+    if (count > MAX_FAT_ARCHES) throw new RangeError("too many Mach-O architectures");
+    if (count === 0) return null;
     const b = new Bytes(data, false);
     const size = be === FAT_MAGIC_64 ? 32 : 20;
     const slices: MachLoad[] = [];
@@ -239,17 +262,17 @@ export function parseMachO(data: Binary): MachLoad[] | null {
       const offset = be === FAT_MAGIC_64 ? b.u64(at + 8) : b.u32(at + 8);
       const length = be === FAT_MAGIC_64 ? b.u64(at + 16) : b.u32(at + 12);
       if (offset + length > data.length) throw new RangeError("fat slice outside the file");
-      const slice = parseThinMachO(data instanceof FileRange ? data.slice(offset, length) : data.subarray(offset, offset + length));
+      const slice = parseThinMachO(data instanceof FileRange ? data.slice(offset, length) : data.subarray(offset, offset + length), budget);
       if (slice === null) throw new RangeError("fat slice is not a Mach-O image");
       slices.push(slice);
     }
     return slices;
   }
-  const thin = parseThinMachO(data);
+  const thin = parseThinMachO(data, budget);
   return thin === null ? null : [thin];
 }
 
-function parseThinMachO(data: Binary): MachLoad | null {
+function parseThinMachO(data: Binary, budget: LoadTableBudget): MachLoad | null {
   if (data.length < 28) return null;
   const le = range(data, 0, 4).readUInt32LE();
   const little = le === MH_MAGIC || le === MH_MAGIC_64;
@@ -258,14 +281,15 @@ function parseThinMachO(data: Binary): MachLoad | null {
   const b = new Bytes(data, little);
   const is64 = b.u32(0) === MH_MAGIC_64;
   const ncmds = b.u32(16);
+  budget.count(ncmds);
   let at = is64 ? 32 : 28;
   const load: MachLoad = { dylibs: [], rpaths: [] };
   for (let i = 0; i < ncmds; i += 1) {
     const cmd = b.u32(at);
     const cmdsize = b.u32(at + 4);
     if (cmdsize < 8 || at + cmdsize > data.length) throw new RangeError("load command outside the file");
-    if (DYLIB_COMMANDS.has(cmd)) load.dylibs.push(b.cstring(at + b.u32(at + 8), at + cmdsize));
-    if (cmd === LC_RPATH) load.rpaths.push(b.cstring(at + b.u32(at + 8), at + cmdsize));
+    if (DYLIB_COMMANDS.has(cmd)) budget.retain(load.dylibs, b.cstring(at + b.u32(at + 8), at + cmdsize));
+    if (cmd === LC_RPATH) budget.retain(load.rpaths, b.cstring(at + b.u32(at + 8), at + cmdsize));
     at += cmdsize;
   }
   return load;
@@ -280,6 +304,7 @@ function machOProblems(tree: DependencyTree): RelocatabilityProblem[] {
       loads = inspectBinary(entry.data, parseMachO);
     } catch (error) {
       problems.push({ file: entry.path, entry: "Mach-O header", why: `cannot be parsed (${(error as Error).message})` });
+      if (problems.length >= MAX_LISTED_PROBLEMS) return problems;
       continue;
     }
     for (const load of loads ?? []) {
@@ -287,10 +312,12 @@ function machOProblems(tree: DependencyTree): RelocatabilityProblem[] {
         if (MACHO_RELATIVE_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
         if (MACHO_SYSTEM_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
         problems.push({ file: entry.path, entry: `LC_LOAD_DYLIB ${name}`, why: "is neither loader-relative nor a system path" });
+        if (problems.length >= MAX_LISTED_PROBLEMS) return problems;
       }
       for (const rpath of load.rpaths) {
         if (MACHO_RPATH_PREFIXES.some((prefix) => rpath === prefix || rpath.startsWith(`${prefix}/`))) continue;
         problems.push({ file: entry.path, entry: `LC_RPATH ${rpath}`, why: "is not @loader_path or @executable_path relative" });
+        if (problems.length >= MAX_LISTED_PROBLEMS) return problems;
       }
     }
   }
@@ -325,13 +352,18 @@ export function parsePeImports(data: Binary): string[] | null {
     throw new RangeError(`RVA ${rva} is outside every section`);
   };
   const names: string[] = [];
+  const budget = new LoadTableBudget("PE");
+  const addImport = (rva: number) => {
+    budget.count(1);
+    budget.retain(names, b.cstring(toOffset(rva)));
+  };
   if (directoryCount > 1) {
     const rva = b.u32(directories + 8);
     if (rva !== 0) {
       for (let at = toOffset(rva); ; at += 20) {
         const nameRva = b.u32(at + 12);
         if (nameRva === 0 && b.u32(at) === 0) break;
-        names.push(b.cstring(toOffset(nameRva)));
+        addImport(nameRva);
       }
     }
   }
@@ -341,7 +373,7 @@ export function parsePeImports(data: Binary): string[] | null {
       for (let at = toOffset(rva); ; at += 32) {
         const nameRva = b.u32(at + 4);
         if (nameRva === 0) break;
-        names.push(b.cstring(toOffset(nameRva)));
+        addImport(nameRva);
       }
     }
   }
@@ -354,15 +386,15 @@ function peProblems(tree: DependencyTree, executables: readonly string[]): Reloc
   for (const entry of tree.entries.values()) {
     if (entry.kind !== "file") continue;
     const name = posix.basename(entry.path).toLowerCase();
-    dllsByName.set(name, [...(dllsByName.get(name) ?? []), entry.path]);
+    const paths = dllsByName.get(name);
+    if (paths) paths.push(entry.path);
+    else dllsByName.set(name, [entry.path]);
   }
   for (const executable of executables) {
     const appDir = posix.dirname(executable);
-    const seen = new Set<string>();
-    const queue = [executable];
-    for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-      if (seen.has(file)) continue;
-      seen.add(file);
+    // Set iteration visits appended paths once, even for cycles and repeated imports.
+    const queue = new Set([executable]);
+    for (const file of queue) {
       const entry = tree.entries.get(file) as Extract<DependencyTreeEntry, { kind: "file" }> | undefined;
       if (entry === undefined) continue;
       let imports: string[] | null;
@@ -370,6 +402,7 @@ function peProblems(tree: DependencyTree, executables: readonly string[]): Reloc
         imports = inspectBinary(entry.data, parsePeImports);
       } catch (error) {
         problems.push({ file, entry: "PE header", why: `cannot be parsed (${(error as Error).message})` });
+        if (problems.length >= MAX_LISTED_PROBLEMS) return problems;
         continue;
       }
       for (const imported of imports ?? []) {
@@ -378,16 +411,17 @@ function peProblems(tree: DependencyTree, executables: readonly string[]): Reloc
         const beside = shipped.find((candidate) => posix.dirname(candidate) === appDir);
         if (beside === undefined) {
           problems.push({ file, entry: `import ${imported}`, why: `ships at ${shipped[0]}, not beside ${executable}` });
+          if (problems.length >= MAX_LISTED_PROBLEMS) return problems;
           continue;
         }
-        queue.push(beside);
+        queue.add(beside);
       }
     }
   }
   return problems;
 }
 
-/** Every problem for the platform's binary format; empty when the artifact is relocatable. */
+/** A bounded sample of problems for the platform's binary format; empty when the artifact is relocatable. */
 export function relocatabilityProblems(
   tree: DependencyTree,
   platform: PluginDependencyPlatform,
@@ -407,9 +441,9 @@ export function assertRelocatable(
 ): void {
   const problems = relocatabilityProblems(tree, platform, executables);
   if (problems.length === 0) return;
-  const listed = problems.slice(0, MAX_LISTED_PROBLEMS).map((problem) => `${problem.file}: ${problem.entry} ${problem.why}`).join("; ");
+  const listed = problems.map((problem) => `${problem.file}: ${problem.entry} ${problem.why}`).join("; ");
   throw new PluginDependencyError(
     "dependency-not-relocatable",
-    `dependency "${dependencyId}" for ${platform}: ${listed}${problems.length > MAX_LISTED_PROBLEMS ? `; and ${problems.length - MAX_LISTED_PROBLEMS} more` : ""}`,
+    `dependency "${dependencyId}" for ${platform}: ${listed}`,
   );
 }

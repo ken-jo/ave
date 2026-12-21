@@ -68,8 +68,11 @@ function machO64(input: { dylibs?: string[]; rpaths?: string[] }): Buffer {
   return Buffer.concat([header, ...commands]);
 }
 
-function pe64(imports: string[]): Buffer {
-  const out = Buffer.alloc(0x400);
+function pe64(imports: string[], delayed: string[] = []): Buffer {
+  const normalSize = 20 * (imports.length + 1);
+  const delaySize = 32 * (delayed.length + 1);
+  const size = normalSize + delaySize + [...imports, ...delayed].reduce((total, name) => total + name.length + 1, 0);
+  const out = Buffer.alloc(0x200 + size);
   out.write("MZ", 0, "latin1");
   const pe = 0x40;
   out.writeUInt32LE(pe, 0x3c);
@@ -82,18 +85,22 @@ function pe64(imports: string[]): Buffer {
   out.writeUInt32LE(16, optional + 108);
   const directories = optional + 112;
   out.writeUInt32LE(0x1000, directories + 8);
-  out.writeUInt32LE(20 * (imports.length + 1), directories + 12);
+  out.writeUInt32LE(normalSize, directories + 12);
+  out.writeUInt32LE(0x1000 + normalSize, directories + 13 * 8);
+  out.writeUInt32LE(delaySize, directories + 13 * 8 + 4);
   const section = optional + optionalSize;
-  out.writeUInt32LE(0x200, section + 8);
+  out.writeUInt32LE(size, section + 8);
   out.writeUInt32LE(0x1000, section + 12);
-  out.writeUInt32LE(0x200, section + 16);
+  out.writeUInt32LE(size, section + 16);
   out.writeUInt32LE(0x200, section + 20);
-  let nameRva = 0x1000 + 20 * (imports.length + 1);
-  imports.forEach((name, index) => {
-    out.writeUInt32LE(nameRva, 0x200 + index * 20 + 12);
+  let nameRva = 0x1000 + normalSize + delaySize;
+  function writeName(name: string, at: number) {
+    out.writeUInt32LE(nameRva, at);
     out.write(`${name}\0`, 0x200 + (nameRva - 0x1000), "latin1");
     nameRva += name.length + 1;
-  });
+  }
+  imports.forEach((name, index) => { writeName(name, 0x200 + index * 20 + 12); });
+  delayed.forEach((name, index) => { writeName(name, 0x200 + normalSize + index * 32 + 4); });
   return out;
 }
 
@@ -163,6 +170,38 @@ describe("ELF", () => {
 });
 
 describe("Mach-O", () => {
+  it.each([0xcafebabe, 0xcafebabf])("refuses excess architecture records for magic %i", (magic) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(magic);
+    header.writeUInt32BE(17, 4);
+    expect(() => parseMachO(header)).toThrow(/too many Mach-O architectures/);
+  });
+
+  it("limits the load command count", () => {
+    const many = machO64({ dylibs: Array<string>(16385).fill("@rpath/a") });
+    expect(() => assertRelocatable("tool", tree({ tool: many }), "darwin-arm64", { tool: "tool" })).toThrow(/too many Mach-O/);
+  });
+
+  it("limits combined load text across fat slices", () => {
+    const slice = machO64({
+      dylibs: Array<string>(5).fill(`@rpath/${"a".repeat(60000)}`),
+      rpaths: Array<string>(5).fill(`@loader_path/${"b".repeat(60000)}`),
+    });
+    const header = Buffer.alloc(48);
+    header.writeUInt32BE(0xcafebabe);
+    header.writeUInt32BE(2, 4);
+    for (const i of [0, 1]) {
+      header.writeUInt32BE(header.length + i * slice.length, 16 + i * 20);
+      header.writeUInt32BE(slice.length, 20 + i * 20);
+    }
+    expect(() => parseMachO(Buffer.concat([header, slice, slice]))).toThrow(/Mach-O.*text/);
+  });
+
+  it("bounds diagnostics across load names and run paths", () => {
+    const tool = machO64({ dylibs: ["/a", "/b"], rpaths: ["/c", "/d", "/e", "/f"] });
+    expect(relocatabilityProblems(tree({ tool }), "darwin-arm64", { tool: "tool" })).toHaveLength(5);
+  });
+
   it("parses load names and run paths", () => {
     expect(parseMachO(machO64({ dylibs: ["@rpath/libavcodec.61.dylib"], rpaths: ["@loader_path/../lib"] })))
       .toEqual([{ dylibs: ["@rpath/libavcodec.61.dylib"], rpaths: ["@loader_path/../lib"] }]);
@@ -188,6 +227,32 @@ describe("Mach-O", () => {
 });
 
 describe("PE", () => {
+  it("shares the descriptor limit between normal and delayed imports", () => {
+    const tool = pe64(Array<string>(16384).fill("a.dll"), ["late.dll"]);
+    expect(() => assertRelocatable("tool", tree({ tool }), "win32-x64", { tool: "tool" })).toThrow(/too many PE/);
+  });
+
+  it("shares the text limit between normal and delayed imports", () => {
+    const names = Array<string>(9).fill("a".repeat(60000));
+    expect(() => parsePeImports(pe64(names, names))).toThrow(/PE.*text/);
+  });
+
+  it("visits repeated and cyclic imports once and checks delayed dependencies", () => {
+    const t = tree({
+      tool: pe64(["a.dll", "A.dll"], ["a.dll"]),
+      "a.dll": pe64(["a.dll"], ["missing.dll"]),
+      "lib/missing.dll": pe64([]),
+    });
+    expect(relocatabilityProblems(t, "win32-x64", { tool: "tool" })).toEqual([
+      expect.objectContaining({ file: "a.dll", entry: "import missing.dll" }),
+    ]);
+  });
+
+  it("bounds diagnostics across import descriptors", () => {
+    const t = tree({ tool: pe64(Array<string>(10).fill("a.dll")), "lib/a.dll": pe64([]) });
+    expect(relocatabilityProblems(t, "win32-x64", { tool: "tool" })).toHaveLength(5);
+  });
+
   it("parses the import table", () => {
     expect(parsePeImports(pe64(["avcodec-61.dll", "KERNEL32.dll"]))).toEqual(["avcodec-61.dll", "KERNEL32.dll"]);
   });
