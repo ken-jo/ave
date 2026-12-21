@@ -21,7 +21,7 @@ async function showMainPage(fixture: UiLayerFixture, width: number) {
   await settleOverlayLayout(fixture);
 }
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`main browser tooltip and keyboard reload preserve the native page at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {

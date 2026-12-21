@@ -226,6 +226,19 @@ describe("useWorkflowTools", () => {
     expect(result.current.askQuestions.map((q) => q.id)).toEqual(["stranded", "live"]);
   });
 
+  it("honors hand-off during replay and accepts a later return of the same question", async () => {
+    const card = ask("pending", "routine");
+    let retire: Parameters<NonNullable<AveApi["onAskUserQuestionTimeout"]>>[0] | undefined;
+    const { result, onAsk } = renderWorkflowTools({}, {
+      onAskUserQuestionTimeout: (handler) => { retire = handler; return () => undefined; },
+      listPendingAskUserQuestions: async () => [card],
+    });
+    await act(async () => { retire?.({ requestId: card.id }); });
+    expect(result.current.askQuestions).toEqual([]);
+    act(() => onAsk(card));
+    expect(result.current.askQuestions).toEqual([card]);
+  });
+
   it("sounds the approval-needed signal once for a question this tile draws", () => {
     const play = vi.fn(async () => {});
     setAccessibilitySignalEngineForTest(new AccessibilitySignalEngine({ isWindowFocused: () => false, play }));

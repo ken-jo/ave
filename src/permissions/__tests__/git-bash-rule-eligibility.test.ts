@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +39,7 @@ async function gitBashCard(command: string, environment: Record<string, string>)
   const id = `git-bash-${command.replace(/\W+/g, "-")}`;
   const send = vi.fn<(channel: string, payload: unknown) => void>();
   const contents = { isDestroyed: () => false, send };
-  const gate = new ApprovalGate(contents as never);
+  const gate = new ApprovalGate(testSurface(contents));
   const binding = buildHostShellExecutionPermitBinding({
     plan: GIT_BASH_PLAN, toolName: "bash", toolUseId: id, rawInput: { command }, executionCwd: project, extraAllowedDirectories: [],
   });
@@ -53,7 +54,7 @@ async function gitBashCard(command: string, environment: Record<string, string>)
       allowedDirectories: [project], pathFields: [], targetFilePaths: [], sensitivePathsAdjacent: [] }),
   }, project);
   try {
-    expect(gate.hasConversationInputHold(contents as never, sessionId => sessionId === "git-bash-session")).toBe(true);
+    expect(gate.hasConversationInputHold(testSurface(contents), sessionId => sessionId === "git-bash-session")).toBe(true);
     return (send.mock.calls.find(call => call[0] === "ave:approval:request")?.[1] as ApprovalRequest | undefined)?.shellRule;
   } finally { controller.abort(); gate.disposeAll(); await pending.catch(() => undefined); }
 }

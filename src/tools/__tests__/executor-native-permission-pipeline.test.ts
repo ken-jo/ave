@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 useConfigurationOwner();
@@ -136,7 +137,7 @@ describe("native invocation permission evidence", () => {
     const grant = vi.fn();
     const execute = vi.spyOn(writeTool, "execute");
     const cardSeen = vi.fn();
-    const gate = new ApprovalGate({ isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
+    const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;
       cardSeen(card.kind);
       queueMicrotask(() => {
@@ -145,7 +146,7 @@ describe("native invocation permission evidence", () => {
         expect(cancelScope()).toBe(order !== "stop-before-scope");
         if (order === "scope-before-stop") turn.abort();
       });
-    } } as never);
+    } }));
     const subject = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const path = join(root, "cancelled-folder.txt");
     const [result] = await subject.executeAll([
@@ -1078,7 +1079,7 @@ describe("native invocation permission evidence", () => {
     const contents = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
       if (channel === IPC_APPROVAL_REQUEST) cards.push(card);
     } };
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const coordinator = new RationaleHostCoordinator({
       requestAnchor: createTestRequestAnchor({ sessionId }), userRoleTexts: ["Perform the requested operation."],
       rationaleProvenance: { startedFromUserKeyboard: true, taint: "none" },
@@ -1124,7 +1125,7 @@ describe("native invocation permission evidence", () => {
       if (kind === "denied") {
         expect(gate.resolveFromDesktopRenderer(card.id, {
           requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac,
-        }, contents as never)).toMatchObject({ choice: "deny-once" });
+        }, testSurface(contents))).toMatchObject({ choice: "deny-once" });
         settledDenialReason = card.reason;
       }
       if (scopeFirst) expect(gate.cancelPendingRequest(card.id, sessionId, "project-scope-changed")).toBe(true);
@@ -1167,7 +1168,7 @@ describe("native invocation permission evidence", () => {
     const path = join(outside, "result.txt");
     const cards: ApprovalRequest[] = [];
     const contents = { isDestroyed: () => false, send: (channel: string, request: ApprovalRequest) => { if (channel === IPC_APPROVAL_REQUEST) cards.push(request); } };
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const hookRunner = new HookRunner();
     const hooks = new ScriptHookManager();
     let directories: string[] = [];
@@ -1213,7 +1214,7 @@ describe("native invocation permission evidence", () => {
     await vi.waitFor(() => expect(cards).toHaveLength(1));
     const card = cards[0]!;
     expect(card).toMatchObject({ kind: "out-of-allowed-dir", outOfAllowedDir: { candidatePath: path, suggestedParent: outside } });
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: scope === "session" ? "allow-session" : "allow-always", rememberPattern: outside, nonce: card.nonce, hmac: card.hmac }, contents as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: scope === "session" ? "allow-session" : "allow-always", rememberPattern: outside, nonce: card.nonce, hmac: card.hmac }, testSurface(contents));
     const approval = await pending;
     expect(approval, JSON.stringify({ outcome: approval?.outcome, reason: approval !== null && "reason" in approval ? approval.reason : undefined, directorySaveFailure })).toMatchObject({ outcome: "allowed-once" });
     expect(directories).toEqual([scope === "always" ? foldCanonicalPathSeparators(outside) : outside]);

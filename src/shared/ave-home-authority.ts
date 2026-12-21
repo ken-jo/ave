@@ -1,5 +1,5 @@
-import { chmodSync, constants, copyFileSync, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, open, rename, rm, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
@@ -63,6 +63,19 @@ export function openReadOnlyFile(path: string) {
   return open(path, constants.O_RDONLY | noFollow);
 }
 
+export function streamReadOnlyFile(path: string) {
+  return createReadStream(path);
+}
+
+export function openReadOnlyDirectory(path: string) {
+  return opendir(path);
+}
+
+export async function availableFileSystemBytes(path: string): Promise<number> {
+  const { bavail, bsize } = await statfs(path);
+  return bavail * bsize;
+}
+
 export interface AveHomeMoveRoots {
   readonly sourceHome: string;
   readonly destinationHome: string;
@@ -112,6 +125,21 @@ export function bindAveHomeFiles(destination: string, home?: string) {
     unlink: (path: string) => {
       admit();
       return unlink(path);
+    },
+    symlink: (target: string, path: string) => {
+      admit();
+      return symlink(target, path);
+    },
+    createExclusive: async (path: string, mode: number) => {
+      admit();
+      const handle = await open(path, "wx", mode);
+      return {
+        write: (bytes: Uint8Array) => {
+          admit();
+          return handle.writeFile(bytes);
+        },
+        close: () => handle.close(),
+      };
     },
     write: (path: string, bytes: Uint8Array, options?: Parameters<typeof writeFile>[2]) => {
       admit();

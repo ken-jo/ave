@@ -15,6 +15,7 @@ import {
   type AnsweredRecord,
   approvalFailureKind,
   type ApprovalGate,
+  type ApprovalPort,
   isHostApprovalControllerRevoked,
 } from "./approval-gate.js";
 import type { EgressApprovalAnswer, EgressApprovalRequester, ShellNetworkPermissionEvaluator } from "./egress-ask.js";
@@ -68,7 +69,7 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
 }
 
 export function createApprovalGateEgressRequester(
-  gate: Pick<ApprovalGate, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves">>,
+  gate: Pick<ApprovalPort, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves">>,
   permissionManager?: PermissionManager,
 ): EgressApprovalRequester {
   const evaluateShellPermission = createShellNetworkPermissionEvaluator(permissionManager);

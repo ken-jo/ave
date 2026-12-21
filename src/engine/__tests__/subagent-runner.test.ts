@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { trace } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
@@ -158,7 +159,7 @@ describe("SubAgentRunner approval-owner setup", () => {
 describe("SubAgentRunner pending approval status", () => {
   it.each(["allow", "deny", "cancel"] as const)("reports a child's user approval until %s settles it", async (answer) => {
     const contents = makeMockWebContents();
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const registry = new ToolRegistry();
     const runner = new SubAgentRunner({ parentDeps: buildLoopDeps(registry, { approvalGate: gate }), toolRegistry: registry, subAgentMemoryManager: fakeSubAgentMemoryManager() });
     const parentId = "approval-parent";
@@ -189,7 +190,7 @@ describe("SubAgentRunner pending approval status", () => {
       expect(card).toBeDefined();
       const request = card?.[1] as ApprovalRequest;
       if (answer === "cancel") gate.cancelPendingRequest(request.id, childId, "caller-abort");
-      else gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: answer === "allow" ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac, ...(answer === "allow" ? { browserSiteChoice: "this-site" as const } : {}) }, contents as never);
+      else gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: answer === "allow" ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac, ...(answer === "allow" ? { browserSiteChoice: "this-site" as const } : {}) }, testSurface(contents));
       await vi.waitFor(() => expect(resumed).toBe(true));
       expect(gate.pendingCount).toBe(0);
       expect(runner.getRunStatus(childId, parentId)).toMatchObject({ status: "running" });
@@ -462,7 +463,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
   manager.setMode("strict");
   const check = vi.spyOn(manager, "checkDetailed");
   const contents = makeMockWebContents();
-  const gate = new ApprovalGate(contents as never);
+  const gate = new ApprovalGate(testSurface(contents));
   const originSessionId = workBoardOriginSessionId(97);
   const cards: ApprovalRequest[] = [];
   contents.send.mockImplementation((channel, value) => {
@@ -472,7 +473,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
     const path = (request.args as { path?: string }).path;
     queueMicrotask(() => gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice: path?.endsWith("output.txt") ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac,
-    }, contents as never));
+    }, testSurface(contents)));
   });
   const registry = new ToolRegistry();
   registry.register(new ReadFileTool());
@@ -495,7 +496,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
   const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
   let sessionId: string | undefined;
   try {
-    updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: contents as never });
+    updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: testSurface(contents) });
     await runner.spawn({
       title: "Gather stage", instructions: "Read the input", toolScope: exactToolScope(["read_file", "write_file"]),
       originSessionId, projectRoot: stage,
@@ -602,7 +603,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
   it("a scheduled stage denies a secret read without a card when its work item has an open local surface", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-unattended-stage-"));
     const contents = makeMockWebContents();
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode("allow");
     const check = vi.spyOn(manager, "checkDetailed");
@@ -620,7 +621,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
     try {
       await writeFile(join(dir, ".env"), "FIXTURE_VALUE=fixture-private-value");
-      updateApprovalSurface({ kind: "attach", sessionId: origin, surface: contents as never });
+      updateApprovalSurface({ kind: "attach", sessionId: origin, surface: testSurface(contents) });
       const result = await runner.spawn({
         title: "Scheduled report", instructions: "Read report input", toolScope: exactToolScope(["read_file"]),
         projectRoot: dir, originSessionId: origin, unattendedStage: { runKey: "report-run", stageId: "read" },
@@ -2006,13 +2007,13 @@ describe("SubAgentRunner — sourceTools allowlist", () => {
     ]);
     const permissionDirectory = mkdtempSync(join(tmpdir(), "ave-plugin-scope-permissions-"));
     const contents = makeMockWebContents();
-    const approvalGate = new ApprovalGate(contents as never);
+    const approvalGate = new ApprovalGate(testSurface(contents));
     const requestAndWait = vi.spyOn(approvalGate, "requestAndWait");
     contents.send.mockImplementation((channel: string, request: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;
       queueMicrotask(() => approvalGate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac,
-      }, contents as never));
+      }, testSurface(contents)));
     });
     const parentDeps = buildLoopDeps(toolRegistry, {
       approvalGate,

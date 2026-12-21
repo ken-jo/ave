@@ -6,7 +6,7 @@ import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
 import { createBrowserToolSurface } from "../../tools/browser-tools.js";
-import { BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
+import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { BROWSER_READ_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";

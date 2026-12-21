@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { captureWorkBoardTestGesture, workBoardTestSender } from "../../../__tests__/support/work-board-ipc.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
@@ -100,10 +101,10 @@ describe("work-board project authorization", () => {
     } as unknown as IpcDeps);
     const event = { sender: owner, senderFrame: owner.mainFrame };
     await registeredHandler(WORK_BOARD.setProjectScope)(event, workspace);
-    await registeredHandler(WORK_BOARD.run)(event, 7, { agentName: "writer", approvalSurface: other });
+    await registeredHandler(WORK_BOARD.run)(event, 7, { agentName: "writer", approvalSurface: testSurface(other) });
     await registeredHandler(WORK_BOARD.runBriefing)(event, "daily", workspace);
-    expect(runItem).toHaveBeenCalledWith(7, { agentName: "writer", approvalSurface: owner });
-    expect(runBriefing).toHaveBeenCalledWith("daily", { projectRoot: workspace, includeUnscoped: true, approvalSurface: owner });
+    expect(runItem).toHaveBeenCalledWith(7, { agentName: "writer", approvalSurface: testSurface(owner) });
+    expect(runBriefing).toHaveBeenCalledWith("daily", { projectRoot: workspace, includeUnscoped: true, approvalSurface: testSurface(owner) });
   });
 
   it.each(["subframe", "unregistered", "destroyed"] as const)("rejects a %s initiating frame before it can register a board approval owner", async (kind) => {

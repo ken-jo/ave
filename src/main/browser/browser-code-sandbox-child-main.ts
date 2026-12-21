@@ -1,13 +1,14 @@
 import "../bare-program-lookup.js";
+import { isCodeSandboxApi } from "./code-sandbox-api.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isRecord } from "../../shared/is-record.js";
 import {
   BrowserCodeHostRefusalAbort,
   BrowserCodeSandboxError,
-  runBrowserCodeInSandbox,
+  runCodeInSandbox,
 } from "./browser-code-sandbox.js";
 import {
-  BROWSER_CODE_LIMITS,
+  CODE_SANDBOX_LIMITS,
   decodeCodeSandboxFrames,
   encodeCodeSandboxFrame,
   type CodeSandboxChildMessage,
@@ -78,12 +79,12 @@ process.stdin.on("data", decodeCodeSandboxFrames((rawMessage) => {
     return;
   }
   if (rawMessage.type === "run") {
-    if (started || typeof rawMessage.code !== "string" || rawMessage.code.length > BROWSER_CODE_LIMITS.maxCodeChars) {
+    if (started || !isCodeSandboxApi(rawMessage) || typeof rawMessage.code !== "string" || rawMessage.code.length > CODE_SANDBOX_LIMITS.maxCodeChars) {
       exitCleanly({ type: "error", code: "sandbox-protocol", message: "Invalid run payload" }, 1);
       return;
     }
     started = true;
-    void runBrowserCodeInSandbox(rawMessage.code, (method, args) => dispatchHostCall(method, args)).then(
+    void runCodeInSandbox(rawMessage, rawMessage.code, dispatchHostCall).then(
       ({ value, logs }) => exitCleanly({ type: "done", value, logs }, 0),
       (err: unknown) => {
         if (err instanceof BrowserCodeHostRefusalAbort) {

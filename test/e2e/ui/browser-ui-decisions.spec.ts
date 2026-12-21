@@ -38,7 +38,7 @@ async function takeOverPendingNavigation(fixture: Awaited<ReturnType<typeof laun
     .toMatchObject({ id: fixture.targetId, attached: true, ownerFocused: false });
 }
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`ordinary work-panel site approval preserves page input and invalidates stale navigation at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {

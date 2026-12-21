@@ -1135,7 +1135,8 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
   readonly description =
     "Find files by glob pattern under the workspace (paths, not contents). Line 1 is the absolute root " +
     "and the pattern; each other line is a match relative to the root (JSON string if it holds a tab, line " +
-    "break or leading quote). Line 1 ends with `<TAB>truncated` when limit or the scan cap was hit.";
+    "break or leading quote). Line 1 includes `<TAB>truncated` for more matches or a scan cap. " +
+    "The skippedUnreadable count covers only the scanned portion.";
   readonly inputSchema = GlobFilesInputSchema;
   override readonly category: ToolCategory = "read";
   readonly pathFieldDefaults = { path: "." };
@@ -1165,20 +1166,18 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const regex = globToRegExp(input.pattern);
-    const listed = await collectFiles(root, MAX_SCAN_FILES, ctx.fileTargetSeal);
+    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal);
     if (!listed.ok) return listed.error;
-    const allMatches = listed.value.files.filter((entry) => regex.test(entry.relativePath));
-    const matches = allMatches.slice(0, input.limit);
-    // A file root lists itself by name, so its parent folder is the root the names are relative to.
-    const base = listed.value.files.length === 1 && listed.value.files[0].path === root ? dirname(root) : root;
+    const matches = listed.value.files.slice(0, input.limit);
     return {
       output: renderGlobFilesText({
-        root: base,
+        root: listed.value.base,
         pattern: input.pattern,
         relativePaths: matches.map((entry) => entry.relativePath),
-        truncated: listed.value.truncated || allMatches.length > input.limit,
-        skippedUnreadable: listed.value.skippedUnreadable,
+        truncated: listed.value.truncated,
+        skippedUnreadable: listed.value.truncated
+          ? { ...listed.value.skippedUnreadable, scope: "scanned portion only" }
+          : listed.value.skippedUnreadable,
       }),
       isError: false,
       metadata: { path: root, pattern: input.pattern, matchCount: matches.length },
@@ -2154,10 +2153,12 @@ async function listEntries(
 
 export async function collectFiles(
   root: string,
-  limit: number,
+  request: number | { pattern: string; limit: number },
   seal?: TargetSeal,
   withDrive = createWindowsDriveOperation(),
-): Promise<Result<{ files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+  const limit = typeof request === "number" ? request : request.limit;
+  const glob = typeof request === "number" ? undefined : globToRegExp(request.pattern);
   try {
     seal?.verify();
     const rootStat = await stat(root);
@@ -2165,24 +2166,27 @@ export async function collectFiles(
     const files: ListedEntry[] = [];
     const state = newWalkState(withDrive);
     if (withDrive(() => admissionDeniedFilePattern(root))) {
-      return { ok: true, value: { files, truncated: false, skippedUnreadable: state.skipped } };
+      return { ok: true, value: { base: root, files, truncated: false, skippedUnreadable: state.skipped } };
     }
     if (rootStat.isFile()) {
-      files.push({
+      const relativePath = root.split(sep).pop() ?? root;
+      if (!glob || glob.test(relativePath)) files.push({
         path: root,
-        relativePath: root.split(sep).pop() ?? root,
+        relativePath,
         type: "file",
         size: rootStat.size,
         mtimeMs: rootStat.mtimeMs,
       });
     } else if (rootStat.isDirectory()) {
       const secretRoot = process.platform === "win32" ? undefined : sensitiveFilePattern(root) !== null;
-      await walk(root, root, MAX_LIST_DEPTH, limit, files, { filesOnly: true, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
+      await walk(root, root, MAX_LIST_DEPTH, limit, files, { filesOnly: true, glob, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
     } else {
       return { ok: false, error: toolError(`file search requires a file or directory: ${root}`) };
     }
     seal?.verify();
-    return { ok: true, value: { files, truncated: files.length >= limit || state.truncated, skippedUnreadable: state.skipped } };
+    // A file root is relative to its parent even when the pattern excludes the file.
+    const base = rootStat.isFile() ? dirname(root) : root;
+    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, skippedUnreadable: state.skipped } };
   } catch (err) {
     return { ok: false, error: toolError(`file search failed: ${(err as Error).message}`) };
   }
@@ -2198,12 +2202,13 @@ interface SkippedUnreadable {
 interface WalkState {
   withDrive: ReturnType<typeof createWindowsDriveOperation>;
   visited: number;
+  scannedFiles: number;
   truncated: boolean;
   skipped: SkippedUnreadable;
 }
 
 function newWalkState(withDrive = createWindowsDriveOperation()): WalkState {
-  return { withDrive, visited: 0, truncated: false, skipped: { count: 0, paths: [] } };
+  return { withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] } };
 }
 
 /**
@@ -2284,7 +2289,7 @@ async function walk(
   remainingDepth: number,
   limit: number,
   output: ListedEntry[],
-  opts: { filesOnly: boolean; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
+  opts: { filesOnly: boolean; glob?: RegExp; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
   state: WalkState,
 ): Promise<void> {
   if (output.length >= limit || remainingDepth < 1 || state.truncated) return;
@@ -2306,10 +2311,18 @@ async function walk(
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
   while (start < dirents.length) {
+    if (opts.glob && (output.length >= limit || state.truncated)) return;
     // A chunk ends at the first folder the walk enters, so a verdict is never used after that walk's awaits.
     const limitEnd = Math.min(dirents.length, start + WALK_JUDGE_CHUNK);
-    const entered = dirents.slice(start, limitEnd).findIndex(enters);
-    const end = entered < 0 ? limitEnd : start + entered + 1;
+    // Bound the batch by possible matches. Only readable files passing both judgments count below.
+    let remaining = limit - output.length;
+    const boundary = dirents.slice(start, limitEnd).findIndex(dirent => {
+      if (enters(dirent)) return true;
+      if (!opts.glob || remaining >= limitEnd - start || !dirent.isFile()) return false;
+      if (opts.glob.test(normalizeRelativePath(relative(root, join(current, dirent.name))))) remaining--;
+      return remaining === 0;
+    });
+    const end = boundary < 0 ? limitEnd : start + boundary + 1;
     const chunk = dirents.slice(start, end);
     const paths = chunk.map(dirent => join(current, dirent.name));
     const statted = judge(paths);
@@ -2343,9 +2356,16 @@ async function walk(
           if (skipUnreadable(entryStat.error, root, full, state)) continue;
           throw entryStat.error;
         }
+        const relativePath = normalizeRelativePath(relative(root, full));
+        if (opts.glob) {
+          // The scan cap counts readable files, including nonmatches.
+          state.scannedFiles++;
+          if (state.scannedFiles >= MAX_SCAN_FILES) state.truncated = true;
+          if (!opts.glob.test(relativePath)) continue;
+        }
         output.push({
           path: full,
-          relativePath: normalizeRelativePath(relative(root, full)),
+          relativePath,
           type,
           ...(entryStat ? { size: entryStat.value.size, mtimeMs: entryStat.value.mtimeMs } : {}),
         });

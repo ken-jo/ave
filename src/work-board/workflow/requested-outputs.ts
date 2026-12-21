@@ -1,6 +1,6 @@
 import type { OutputExecution } from "./shipped-shapes.js";
 import { randomUUID } from "node:crypto";
-import type { WebContents } from "electron";
+import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { approvalArgsAreDisplayable, MAX_REQUESTED_OUTPUT_ARGS_BYTES, requestedOutputArgsError } from "../../shared/approval-args-display.js";
 import type { TailnetControllerAuthority } from "../../shared/chat-origin.js";
 import type { RequestedOutputGateBinding } from "../../shared/requested-output-card.js";
@@ -18,7 +18,7 @@ export type OutputRefusal = "output-not-declared" | "remote-not-configured" | "t
 const MAX_REQUESTED_OUTPUTS = 10;
 
 export interface OutputApprovalSurface {
-  readonly desktop: WebContents | null;
+  readonly desktop: SurfaceRef | null;
   readonly controller?: TailnetControllerAuthority;
 }
 
@@ -35,7 +35,7 @@ interface OutputIntake {
 
 export interface RequestedOutputHooks {
   accept(input: OutputIntake): Promise<Accepted>;
-  execute(input: { run: RunRef; stageId: string; output: RequestedOutput; approvalSurface: WebContents | null;
+  execute(input: { run: RunRef; stageId: string; output: RequestedOutput; approvalSurface: SurfaceRef | null;
     binding?: RequestedOutputGateBinding; controller?: TailnetControllerAuthority;
     workspace: OutputWorkspace; canExecute: () => boolean; signal: AbortSignal;
     /** The run's effect authority (WorkBoardStore.runAuthority), checked by the push at process launch. */
@@ -103,7 +103,7 @@ export function stageOutputIntake(hooks: RequestedOutputHooks, scope: Omit<Outpu
 
 export interface GovernedOutputAdapter {
   invoke(input: {
-    output: RequestedOutput; surface: WebContents | null; cwd: string; signal: AbortSignal; canExecute: () => boolean;
+    output: RequestedOutput; surface: SurfaceRef | null; cwd: string; signal: AbortSignal; canExecute: () => boolean;
     binding: RequestedOutputGateBinding; projectRoot?: string; controller?: TailnetControllerAuthority;
   }): Promise<OutputExecution["status"] | "output-args-not-displayable" | "output-execution-not-dispatched">;
 }

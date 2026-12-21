@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { planApprovalCardRule } from "../../permissions/approval-rule-save.js";
@@ -211,10 +212,10 @@ function manualGate() {
     })]);
     expect(cards).toHaveLength(count);
   };
-  const gate = new ApprovalGate(nativeWebContents as never);
+  const gate = new ApprovalGate(testSurface(nativeWebContents));
   const answer = (card: ApprovalRequest, choice: "allow-once" | "allow-always" | "deny-once") => gate.resolveFromDesktopRenderer(card.id, {
     requestId: card.id, choice, nonce: card.nonce, hmac: card.hmac,
-  }, nativeWebContents as never);
+  }, testSurface(nativeWebContents));
   const approve = (card: ApprovalRequest) => answer(card, "allow-once");
   const deny = (card: ApprovalRequest) => answer(card, "deny-once");
   return { gate, cards, cardsReached, answer, approve, deny, parkedAt, nativeWebContents };
@@ -266,10 +267,10 @@ function denyingGate() {
       cards.push(request);
       queueMicrotask(() => gate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-      }, nativeWebContents as never));
+      }, testSurface(nativeWebContents)));
     },
   };
-  const gate = new ApprovalGate(nativeWebContents as never);
+  const gate = new ApprovalGate(testSurface(nativeWebContents));
   return { gate, cards };
 }
 
@@ -353,7 +354,7 @@ describe("executor automated approval pause", () => {
       const [card] = cards;
       expect(gate.resolveFromDesktopRenderer(card.id, {
         requestId: card.id, choice: "allow-once", nonce: "invalid", hmac: card.hmac,
-      }, nativeWebContents as never)?.choice).toBe("deny-once");
+      }, testSurface(nativeWebContents))?.choice).toBe("deny-once");
     }
     const cancelScope = () => gate.cancelPendingRequest(cards[0].id, SESSION_ID, "project-scope-changed");
     const scopeSettles = by === "project-scope-changed" || by === "scope-before-stop";

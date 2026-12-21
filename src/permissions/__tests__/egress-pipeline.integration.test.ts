@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // @vitest-environment jsdom
 import "../../../test/renderer/setup.js";
 import { createElement } from "react";
@@ -39,7 +40,7 @@ function fixture(options: { headless?: boolean; forced?: boolean; askEnabled?: b
   } };
   const grants = new EgressGrantStore(join(directory, "egress.json"));
   const wc = { send: vi.fn(), isDestroyed: () => false };
-  const gate = new ApprovalGate(wc as never, undefined, 5_000);
+  const gate = new ApprovalGate(testSurface(wc), undefined, 5_000);
   const evaluate = vi.fn(createShellNetworkPermissionEvaluator(manager));
   const requester = createApprovalGateEgressRequester(gate, manager);
   const audit = vi.fn<(entry: SandboxEgressDecisionAuditEntry) => void>();
@@ -65,7 +66,7 @@ function fixture(options: { headless?: boolean; forced?: boolean; askEnabled?: b
   const answer = (request: ApprovalRequest, allow: boolean, scope: EgressGrantScope = "once") => gate.resolveFromDesktopRenderer(request.id, {
     requestId: request.id, nonce: request.nonce, hmac: request.hmac, choice: allow ? "allow-once" : "deny-once",
     ...(allow ? { egressScope: scope } : {}),
-  }, wc as never);
+  }, testSurface(wc));
   return { manager, owner, grants, wc, gate, evaluate, subject, callback, connection, card, answer, onNoApprover, audit };
 }
 
@@ -149,9 +150,9 @@ describe("actual shell network pipeline authority", () => {
     if (order !== "revocation before delivery") {
       const request = await f.card(1);
       if (order === "revocation first") current = false;
-      const decision = await f.gate.resolveFromDesktopRendererWithFreshIdentity(request.id, {
+      const decision = await f.gate.resolveWithFreshIdentity(request.id, {
         requestId: request.id, nonce: request.nonce, hmac: request.hmac, choice: "deny-once",
-      }, f.wc as never);
+      }, { surface: testSurface(f.wc), frame: "main" });
       expect(decision?.choice).toBe("deny-once");
       expect(isHostApprovalRejectedDecision(decision)).toBe(order === "revocation first");
     }

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 vi.mock("../../shared/windows-path-facts.js", async (original) =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
@@ -120,7 +121,7 @@ async function authorizedContext(cwd: string, command = "touch marker", rulePatt
   if (background) recordHostShellPolicyAuthorization(binding, undefined);
   else if (decision.decision !== "allow") {
     const webContents = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-    const gate = new ApprovalGate(webContents as never);
+    const gate = new ApprovalGate(testSurface(webContents));
     const directory = createShellApprovalDirectory(binding);
     try {
     const pending = gate.requestAndWait({
@@ -131,7 +132,7 @@ async function authorizedContext(cwd: string, command = "touch marker", rulePatt
     });
     const request = webContents.send.mock.calls[0]?.[1] as ApprovalRequest | undefined;
     if (!request?.nonce || !request.hmac) throw new Error("ApprovalGate did not publish a sealed request");
-    gate.resolveFromDesktopRenderer("cwd-spawn-approval", { requestId: "cwd-spawn-approval", choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+    gate.resolveFromDesktopRenderer("cwd-spawn-approval", { requestId: "cwd-spawn-approval", choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
     approvalDecision = await pending;
     } finally {
       directory.dispose();
@@ -158,7 +159,7 @@ describe("host cwd approval", () => {
     mkdirSync(second);
     symlinkSync(first, alias, "junction");
     const webContents = { isDestroyed: () => false, send: vi.fn() };
-    const gate = new ApprovalGate(webContents as never);
+    const gate = new ApprovalGate(testSurface(webContents));
     const registry = new ToolRegistry();
     const tool = new BashTool();
     const launch = vi.spyOn(tool, "execute").mockResolvedValue({ output: "mock launch", isError: false });
@@ -186,7 +187,7 @@ describe("host cwd approval", () => {
       expect(card.executionCwd).toBe(first);
       unlinkSync(alias);
       symlinkSync(second, alias, "junction");
-      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, webContents as never);
+      gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(webContents));
       const [result] = await pending;
       expect.soft(launch).not.toHaveBeenCalled();
       expect(result?.is_error).toBe(true);
@@ -197,7 +198,7 @@ describe("host cwd approval", () => {
       const fresh = await awaitCard(retry);
       expect(fresh.id).not.toBe(card.id);
       expect(fresh.executionCwd).toBe(second);
-      gate.resolveFromDesktopRenderer(fresh.id, { requestId: fresh.id, choice: "allow-once", nonce: fresh.nonce, hmac: fresh.hmac }, webContents as never);
+      gate.resolveFromDesktopRenderer(fresh.id, { requestId: fresh.id, choice: "allow-once", nonce: fresh.nonce, hmac: fresh.hmac }, testSurface(webContents));
       const [completed] = await retry;
       expect(completed?.content).toContain("mock launch");
       expect(completed?.is_error).not.toBe(true);

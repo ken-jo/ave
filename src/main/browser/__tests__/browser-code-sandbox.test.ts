@@ -6,7 +6,7 @@ import {
   validateSafeRegex,
   type BrowserCodeDispatcher,
 } from "../browser-code-sandbox.js";
-import { BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
+import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { browserCodeArgumentError } from "../../../shared/browser-code-signatures.js";
 

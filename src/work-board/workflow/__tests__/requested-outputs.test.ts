@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -107,6 +108,7 @@ it("outputHash changes when an output changes and resultHash does not", async ()
 function gesture(channel: typeof WORK_BOARD.decideStage | typeof WORK_BOARD.retryOutput, id: number, input: unknown) {
   const events = new EventEmitter();
   const surface = Object.assign(events, { isDestroyed: () => false }) as unknown as WebContents;
+  const recipient = testSurface(surface);
   securitySettingsGestures.observe(surface);
   events.emit("before-mouse-event", {}, { type: "mouseUp" });
   const operation = { channel, payload: workBoardDecisionKey(channel, id, input) };
@@ -114,7 +116,7 @@ function gesture(channel: typeof WORK_BOARD.decideStage | typeof WORK_BOARD.retr
   if (!proof) throw new Error("Missing native gesture receipt");
   const receipt = securitySettingsGestures.attest({ surface, proof }, operation);
   if (!receipt) throw new Error("Missing native input attestation");
-  return { receipt, surface };
+  return { receipt, surface: recipient };
 }
 
 async function parked(body: (fixture: Awaited<ReturnType<typeof stageRunHarness>>, id: number, binding: {

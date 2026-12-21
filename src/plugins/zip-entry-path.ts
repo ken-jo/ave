@@ -18,7 +18,8 @@ function assertPortableSegment(slug: string, entryName: string, segment: string)
   }
 }
 
-export function sanitizeZipEntryPath(slug: string, entryName: string): string | null {
+/** Portable, in-root archive member path without the plugin-root reserved-name rule; runtime-dependency roots share it. */
+export function sanitizeArchiveEntryPath(slug: string, entryName: string): string | null {
   if (!entryName) return null;
   if (/[\u0000-\u001f\u007f]/.test(entryName)) {
     throw new Error(`"${slug}" zip entry contains a control character`);
@@ -41,6 +42,13 @@ export function sanitizeZipEntryPath(slug: string, entryName: string): string | 
     throw new Error(`"${slug}" zip entry uses ambiguous or traversal syntax: ${entryName}`);
   }
   for (const segment of segments) assertPortableSegment(slug, entryName, segment);
+  return path;
+}
+
+export function sanitizeZipEntryPath(slug: string, entryName: string): string | null {
+  const path = sanitizeArchiveEntryPath(slug, entryName);
+  if (path === null) return null;
+  const segments = path.split("/");
   // Refuse top-level runtime directories; silently dropping declared state would misrepresent the installed payload.
   if (isPluginRuntimeDirName(segments[0]!)) {
     throw new Error(

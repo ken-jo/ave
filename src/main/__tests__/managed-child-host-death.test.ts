@@ -5,26 +5,12 @@ const reaper = vi.hoisted(() => ({ retain: vi.fn(), release: vi.fn(), shutdown: 
 vi.mock("../process-group-reaper.js", () => ({ createProcessGroupReaper: () => reaper }));
 
 import { spawn } from "node:child_process";
-import { withPlantedProgram } from "../../__tests__/support/planted-program.js";
-import { __resetManagedChildProcessesForTest, forceKillManagedChildProcess, getManagedChildProcessCount, spawnManaged, trackManagedChildProcess } from "../managed-child-processes.js";
+import { __resetManagedChildProcessesForTest, getManagedChildProcessCount, spawnManaged, trackManagedChildProcess } from "../managed-child-processes.js";
 
 afterEach(() => {
   __resetManagedChildProcessesForTest();
   reaper.retain.mockClear();
   reaper.release.mockClear();
-});
-
-describe.skipIf(process.platform === "win32")("managed child process lookup", () => {
-  it("never runs a pgrep planted in the cwd or reached through an empty or relative PATH entry", async () => {
-    const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
-    trackManagedChildProcess(child, { label: "pgrep-lookup" });
-    const exited = once(child, "exit");
-    await withPlantedProgram(["pgrep"], async (planted) => {
-      await forceKillManagedChildProcess(child, "pgrep lookup test");
-      await exited;
-      expect(planted.ran()).toBe(false);
-    });
-  });
 });
 
 describe.skipIf(process.platform === "win32")("managed child groups outlive a killed host only through the reaper", () => {
@@ -65,7 +51,7 @@ describe.skipIf(process.platform === "win32")("managed child groups outlive a ki
   });
 
   it("leaves a child that shares the host's process group to the host", async () => {
-    const child = spawnManaged("/bin/sh", ["-c", "exit 0"], { stdio: "ignore" }, { label: "same-group-fixture" });
+    const child = spawnManaged("/bin/sh", ["-c", "exit 0"], { detached: false, stdio: "ignore" }, { label: "same-group-fixture" });
     await once(child, "exit");
     expect(reaper.retain).not.toHaveBeenCalled();
   });

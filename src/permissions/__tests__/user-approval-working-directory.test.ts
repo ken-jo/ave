@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
 import { randomUUID } from "node:crypto";
@@ -110,7 +111,7 @@ describe("exact decisions scoped to the captured working directory", () => {
     const nativeWebContents = { isDestroyed: () => false, send: (channel: string, request: ApprovalRequest) => {
       if (channel === "ave:approval:request") displayed = request;
     } };
-    const gate = new ApprovalGate(nativeWebContents as never);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const pending = requestBoundShellCard(gate, {
       id: "alias-pending", category: "tool", toolName: "bash", toolCategory: "shell", source: "builtin",
       args, reason: "assessment unavailable", createdAt: Date.now(), trustOrigin: "user-keyboard",
@@ -130,7 +131,7 @@ describe("exact decisions scoped to the captured working directory", () => {
       trustOrigin: snapshot.trustOrigin, workingDirectoryIdentity: snapshot.workingDirectoryIdentity,
       riskCeilingAtApproval: snapshot.riskCeilingAtApproval,
     });
-    gate.resolveFromDesktopRenderer("alias-pending", { requestId: "alias-pending", choice: "allow-always", nonce: displayed!.nonce, hmac: displayed!.hmac }, nativeWebContents as never);
+    gate.resolveFromDesktopRenderer("alias-pending", { requestId: "alias-pending", choice: "allow-always", nonce: displayed!.nonce, hmac: displayed!.hmac }, testSurface(nativeWebContents));
     await pending;
     expect(await lookupApproval("bash", JSON.stringify(args), "builtin", "user-keyboard", undefined, first)).not.toBeNull();
     expect(await lookupApproval("bash", JSON.stringify(args), "builtin", "user-keyboard", undefined, alias)).toBeNull();
@@ -149,7 +150,7 @@ describe("exact decisions scoped to the captured working directory", () => {
     const nativeWebContents = { isDestroyed: () => false, send: (channel: string, request: ApprovalRequest) => {
       if (channel === "ave:approval:request") displayed = request;
     } };
-    const gate = new ApprovalGate(nativeWebContents as never);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const pending = requestBoundShellCard(gate, {
       id: "ineligible", category: "tool", toolName: "bash", toolCategory: "shell", source: "builtin",
       args: caseName === "changed-input" ? { command: "rm -rf file" } : args,
@@ -167,7 +168,7 @@ describe("exact decisions scoped to the captured working directory", () => {
     const snapshot = gate.getRequestSnapshot("ineligible")!;
     expect(snapshot.riskCeilingAtApproval).toBe(caseName === "high" ? "high" : undefined);
     if (caseName === "high") expect(snapshot.verdictAtApproval).toBe("high");
-    gate.resolveFromDesktopRenderer("ineligible", { requestId: "ineligible", choice: "deny-once", nonce: displayed!.nonce, hmac: displayed!.hmac }, nativeWebContents as never);
+    gate.resolveFromDesktopRenderer("ineligible", { requestId: "ineligible", choice: "deny-once", nonce: displayed!.nonce, hmac: displayed!.hmac }, testSurface(nativeWebContents));
     await pending;
   });
 

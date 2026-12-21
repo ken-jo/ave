@@ -1,8 +1,8 @@
 import { errorMessage } from "../../shared/error-message.js";
-import { BROWSER_CODE_METHODS, type BrowserCodeMethod } from "../../shared/browser-tools.js";
+import { BROWSER_CODE_API, type CodeSandboxApi, type CodeSandboxMethod } from "./code-sandbox-api.js";
 import { browserCodeArgumentError } from "../../shared/browser-code-signatures.js";
 import {
-  BROWSER_CODE_LIMITS,
+  CODE_SANDBOX_LIMITS,
   type BrowserCodeCallPayload,
 } from "./browser-code-sandbox-protocol.js";
 
@@ -54,7 +54,7 @@ const MAX_REGEX_PATTERN_CHARS = 256;
 const MAX_REGEX_QUANTIFIER_BOUND = 1000;
 
 export type BrowserCodeDispatcher = (
-  method: BrowserCodeMethod,
+  method: CodeSandboxMethod,
   args: Record<string, unknown>,
 ) => Promise<{ readonly ok: true; readonly result: BrowserCodeCallPayload } | { readonly ok: false; readonly error: string; readonly hostRefused?: true }>;
 
@@ -91,7 +91,7 @@ function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Clone plain JSON-like values at evaluator ingress/egress while stripping prototype chains and restricted keys. */
-function toSafeJsonValue(value: unknown, depth = 0, maxItems = BROWSER_CODE_LIMITS.maxCollectionSize): unknown {
+function toSafeJsonValue(value: unknown, depth = 0, maxItems = CODE_SANDBOX_LIMITS.maxCollectionSize): unknown {
   if (depth > 32) throw new BrowserCodeSandboxError("sandbox-limit", "Object nesting limit exceeded");
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -1379,8 +1379,9 @@ class Interpreter {
   readonly logs: string[] = [];
 
   constructor(
+    private readonly api: CodeSandboxApi,
     private readonly dispatch: BrowserCodeDispatcher,
-    private readonly limits: typeof BROWSER_CODE_LIMITS,
+    private readonly limits: typeof CODE_SANDBOX_LIMITS,
   ) {}
 
   private step(): void {
@@ -1411,9 +1412,9 @@ class Interpreter {
     const root = new Env(null, true);
     const markFn = (fn: (...args: unknown[]) => unknown): SandboxFn => Object.assign(fn, { __sandboxFn: true as const });
 
-    const browserSdk = makeSandboxRecord();
-    for (const methodName of Object.keys(BROWSER_CODE_METHODS) as BrowserCodeMethod[]) {
-      browserSdk[methodName] = markFn((rawArgs?: unknown) => new SandboxPromise((async () => {
+    const sdk = makeSandboxRecord();
+    for (const methodName of this.api.methods) {
+      sdk[methodName] = markFn((rawArgs?: unknown) => new SandboxPromise((async () => {
         if (++this.browserCalls > this.limits.maxBrowserCalls) {
           throw new BrowserCodeSandboxError("sandbox-limit", `Exceeded ${this.limits.maxBrowserCalls} browser calls per execution`);
         }
@@ -1439,7 +1440,7 @@ class Interpreter {
         return toSafeJsonValue(reply.result, 0, this.limits.maxCollectionSize);
       })()));
     }
-    Object.freeze(browserSdk);
+    Object.freeze(sdk);
 
     const logFn = markFn((...args: unknown[]) => {
       this.recordLog(args);
@@ -1566,7 +1567,7 @@ class Interpreter {
       ["reject", markFn((r?: unknown) => new SandboxPromise(Promise.reject(r instanceof Error ? r : new SandboxThrownError(r))))],
     ]));
 
-    root.declare("browser", browserSdk, true);
+    root.declare(this.api.namespace, sdk, true);
     root.declare("print", logFn, true);
     root.declare("console", Object.freeze(makeSandboxRecord([["log", logFn], ["info", logFn], ["warn", logFn], ["error", logFn]])), true);
     root.declare("JSON", jsonNs, true);
@@ -2556,19 +2557,22 @@ class Interpreter {
 }
 
 /** Parse and run code inside the air-gapped pure-TS AST evaluator with deterministic resource caps. */
-export async function runBrowserCodeInSandbox(
+export async function runCodeInSandbox(
+  api: CodeSandboxApi,
   code: string,
   dispatch: BrowserCodeDispatcher,
-  overrides: Partial<typeof BROWSER_CODE_LIMITS> = {},
+  overrides: Partial<typeof CODE_SANDBOX_LIMITS> = {},
 ): Promise<{ readonly value: unknown; readonly logs: string[] }> {
-  const limits = { ...BROWSER_CODE_LIMITS, ...overrides };
+  const limits = { ...CODE_SANDBOX_LIMITS, ...overrides };
   if (typeof code !== "string" || code.trim().length === 0 || code.length > limits.maxCodeChars) {
     throw new BrowserCodeSandboxError("sandbox-invalid-code", `Code must be a non-empty string of at most ${limits.maxCodeChars} characters`);
   }
   const lexer = new Lexer(code);
   const parser = new Parser(lexer);
   const stmts = parser.parseProgram();
-  const interpreter = new Interpreter(dispatch, limits);
+  const interpreter = new Interpreter(api, dispatch, limits);
   const value = await interpreter.runProgram(stmts);
   return { value, logs: [...interpreter.logs] };
 }
+
+export const runBrowserCodeInSandbox = runCodeInSandbox.bind(null, BROWSER_CODE_API);

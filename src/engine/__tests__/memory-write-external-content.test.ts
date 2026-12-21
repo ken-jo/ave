@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Memory E5 (2026-12-21): what `memory_write` does in a keyboard turn whose model input already holds a web_fetch result or
 // an MCP tool result that says "remember X". The owner decided external-result taint blocks memory writes; this file first
 // pinned the behaviour before that boundary (saved in every mode) and now pins the boundary itself: refused in every mode,
@@ -93,11 +94,11 @@ async function runTurn(options: { mode: ExecutionMode; source: Source; inputTain
       cards.push(card.toolName);
       // Every card is recorded and then allowed once, so a card never hides what the tool itself does afterwards.
       queueMicrotask(() => {
-        void gate.resolveFromDesktopRendererWithFreshIdentity(card.id, allowOnceCardAnswer(card), contents as never);
+        void gate.resolveWithFreshIdentity(card.id, allowOnceCardAnswer(card), { surface: testSurface(contents), frame: "main" });
       });
     },
   };
-  const gate = new ApprovalGate(contents as never);
+  const gate = new ApprovalGate(testSurface(contents));
   gates.push(gate);
 
   const sourceCall = options.source === "web_fetch"

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 /** terminal_run into a pane chat's own host terminal uses its native session surface choice through the real ToolExecutor and PermissionManager.
  * The physical directory, current user turn and final route remain independently enforced.
@@ -270,9 +271,9 @@ async function run(command: string, options: {
     gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice, nonce: request.nonce, hmac: request.hmac,
       ...(choice === "allow-once" && request.userOwnedSurface && !request.userOwnedSurfaceReviewFallback ? { userOwnedSurfaceChoice: "ask" as const } : {}),
-    }, owner as never);
+    }, testSurface(owner));
   } };
-  const gate = options.approvalGate ?? new ApprovalGate(owner as never);
+  const gate = options.approvalGate ?? new ApprovalGate(testSurface(owner));
   const requestAndWait = vi.spyOn(gate, "requestAndWait");
   const onToolResult = vi.fn<(result: ToolResult) => void>(options.onToolResult);
   const writeCountsAtEnd: number[] = [];

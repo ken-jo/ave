@@ -160,7 +160,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const compose = process.platform === "darwin"
       ? vi.spyOn(sandboxWritePolicy, "buildSeatbeltSandboxWritePolicy")
-      : vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicy");
+      : vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicyAsync");
     const command = [
       'test -n "$TMPDIR"',
       "printf workspace-written > workspace-result",
@@ -179,7 +179,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const composition = compose.mock.results[0]!;
     expect(composition.type).toBe("return");
     if (composition.type !== "return") throw new Error("Sandbox write policy did not return");
-    const policy = composition.value;
+    const policy = await composition.value;
     expect(policy.allowWrite).toContain(cwd);
     expect(policy.allowWrite).not.toContain(root);
     const privateTemporary = result.output.match(/private-temp:([^\r\n]+)/)?.[1];

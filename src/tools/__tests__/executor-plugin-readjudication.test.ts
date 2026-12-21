@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -86,7 +87,7 @@ describe("executor human re-adjudication card production", () => {
     const cards: ApprovalRequest[] = [];
     const snapshots: Array<ReturnType<ApprovalGate["getRequestSnapshot"]>> = [];
     const surface = { send: vi.fn(), isDestroyed: () => false };
-    const approvalGate = new ApprovalGate(() => surface as never, undefined, undefined);
+    const approvalGate = new ApprovalGate(() => testSurface(surface), undefined, undefined);
     gate = approvalGate;
     surface.send.mockImplementation((channel: string, request: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;

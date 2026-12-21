@@ -35,7 +35,8 @@ import { isBootstrapSplashUrl, loadBootstrapSplash } from "./bootstrap-splash.js
 import { requestNativeChromeRefresh } from "./native-window-coordinator.js";
 import { killTerminalsOwnedBy } from "./terminal/pty-manager.js";
 import { preloadPreferences } from "./preload-bundles.js";
-import { clearApprovalRendererUnresponsive } from "../permissions/approval-surface-registry.js";
+import { surfaceForContents } from "./approval-surfaces.js";
+import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY } from "../shared/main-window-role.js";
 import {
   getLastRendererReloadAt,
@@ -255,7 +256,8 @@ export function createWindow(
   // Recovery: if the renderer crashes (e.g. GPU-lost after GPU utility failure), reload index.html. IPC handlers are registered on the main-process side
   // and survive a renderer restart — the reloaded renderer reconnects automatically.
   win.webContents.on("render-process-gone", (_e, details) => {
-    clearApprovalRendererUnresponsive(win.webContents);
+    const surface = surfaceForContents(win.webContents);
+    if (surface) updateApprovalSurface({ kind: "surface/responsive", surface });
     log.error({ details }, "main window renderer process gone");
     if (!isRendererReloadReady()) {
       setPendingRendererReload(true);

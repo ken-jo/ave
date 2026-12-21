@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
 // Global shortcuts must release before any shutdown step can fail; the log sink must close last on every exit path.
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -243,11 +244,12 @@ describe("OS sandbox release at quit", () => {
     vi.resetModules();
     await import("../../__tests__/vitest-approval-presentation.js");
     const { ApprovalGate } = await import("../../permissions/approval-gate.js");
+    const hostSurfaces = await import("../../main/approval-surfaces.js");
     const { makeMockWebContents } = await import("../../__tests__/test-helpers.js");
     const root = mkdtempSync(join(tmpdir(), "ave-shutdown-fallback-"));
     let parkedGate: { disposeAll(): void } | undefined;
     try {
-      const gate = new ApprovalGate(makeMockWebContents() as never, undefined, undefined);
+      const gate = new ApprovalGate(testSurface(makeMockWebContents(), hostSurfaces), undefined, undefined);
       parkedGate = gate;
       const decision = gate.requestAndWait({
         id: "parked-card", category: "tool", toolName: "write_file", toolCategory: "write", args: {},
@@ -328,6 +330,7 @@ describe("OS sandbox release at quit", () => {
     vi.resetModules();
     await import("../../__tests__/vitest-approval-presentation.js");
     const { ApprovalGate, IPC_APPROVAL_REQUEST } = await import("../../permissions/approval-gate.js");
+    const hostSurfaces = await import("../../main/approval-surfaces.js");
     const { PermissionManager } = await import("../../permissions/permission-manager.js");
     const { RULE_PROVENANCE } = await import("../../permissions/decision-provenance.js");
     const { ToolExecutor } = await import("../../tools/executor.js");
@@ -337,9 +340,9 @@ describe("OS sandbox release at quit", () => {
     try {
 
       const cards: string[] = [];
-      const gate = new ApprovalGate({ isDestroyed: () => false, send: (channel: string, card: { id: string }) => {
+      const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: (channel: string, card: { id: string }) => {
         if (channel === IPC_APPROVAL_REQUEST) cards.push(card.id);
-      } } as never);
+      } }, hostSurfaces));
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.checkDetailed = () => ({ decision: "ask", reason: "parked probe", provenance: RULE_PROVENANCE });
       const execute = vi.fn(async () => "must-not-run");

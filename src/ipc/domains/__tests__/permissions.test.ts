@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 
 useConfigurationOwner();
@@ -168,7 +169,7 @@ function makeDeps(options: {
     approvalGate: {
       requestAndWait: answeringRequestAndWait(() => ({ choice: options.approvalChoice ?? "allow-once" })),
       resolve: vi.fn((_requestId: string, decision: unknown) => decision),
-      resolveFromDesktopRendererWithFreshIdentity: vi.fn((_requestId: string, decision: unknown) => decision),
+      resolveWithFreshIdentity: vi.fn((_requestId: string, decision: unknown) => decision),
       hasRecentRequestedOutputResolution: vi.fn((_requestId: string) => false),
       defersAllowSaves: vi.fn(() => false),
       capturePendingRequestAuthority: vi.fn(() => ({
@@ -228,6 +229,7 @@ async function setup(options: Parameters<typeof makeDeps>[0] = {}) {
   registerPermissionsHandlers(deps as never);
   const capture = collectPermissionEvents();
   onTestFinished(capture.restore);
+  for (const window of appWindows) testSurface(window.webContents);
   nativeApprovalEvent = { sender: appWindows[0].webContents, senderFrame: appWindows[0].webContents.mainFrame } as unknown as ReturnType<typeof hostFrameEvent>;
   return { deps, permissionManager, appWindows, workspaceRootLifecycle, askUserQuestionGate, events: capture.events };
 }
@@ -367,7 +369,7 @@ describe("permissions IPC handlers", () => {
 
   it("reports an already settled requested-output card to the desktop", async () => {
     const { deps } = await setup();
-    deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockResolvedValueOnce(null);
+    deps.approvalGate.resolveWithFreshIdentity.mockResolvedValueOnce(null);
     deps.approvalGate.hasRecentRequestedOutputResolution.mockReturnValueOnce(true);
 
     expect(await invoke(PERMISSIONS.approvalRespond, { requestId: "output-card", choice: "allow-once" })).toEqual({
@@ -382,7 +384,7 @@ describe("permissions IPC handlers", () => {
       mode: "strict",
       hasReviewer: false,
     });
-    deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockImplementation((_id, decision) =>
+    deps.approvalGate.resolveWithFreshIdentity.mockImplementation((_id, decision) =>
       answeredApprovalDecision(decision as Parameters<typeof answeredApprovalDecision>[0], "desk", "bash_run"));
 
     await invoke(PERMISSIONS.approvalRespond, { requestId: "approval-1", choice: "allow-once" });
@@ -408,21 +410,24 @@ describe("permissions IPC handlers", () => {
     Object.assign(sender, { mainFrame: frame });
     const decision = { requestId: "host-approval", choice: "allow-once" };
     await fn({ sender, senderFrame: frame }, decision);
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).toHaveBeenCalledWith("host-approval", decision, sender);
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("host-approval", decision, { surface: testSurface(sender), frame: "main" });
     expect(deps.approvalGate.resolve).not.toHaveBeenCalled();
-    deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockClear();
+    deps.approvalGate.resolveWithFreshIdentity.mockClear();
     expect(await fn({ sender, senderFrame: { url: frame.url } }, decision)).toEqual(UNAUTHORIZED_FRAME);
     expect(await fn({ sender: { ...sender, mainFrame: frame }, senderFrame: frame }, decision)).toEqual(UNAUTHORIZED_FRAME);
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).not.toHaveBeenCalled();
+    const unattached = { ...sender, mainFrame: frame };
+    appWindows.push({ ...appWindows[0], webContents: unattached });
+    expect(await fn({ sender: unattached, senderFrame: frame }, decision)).toEqual(UNAUTHORIZED_FRAME);
+    expect(deps.approvalGate.resolveWithFreshIdentity).not.toHaveBeenCalled();
     expect(deps.approvalGate.resolve).not.toHaveBeenCalled();
-    expect(events.filter(({ event }) => event === "ipc_sender_refused")).toHaveLength(2);
+    expect(events.filter(({ event }) => event === "ipc_sender_refused")).toHaveLength(3);
   });
 
   it.each(["allow", "auto", "ask"])("passes the literal surface choice %s only through the native gate", async (userOwnedSurfaceChoice) => {
     const { deps, appWindows } = await setup();
     const answer = { requestId: "surface-card", choice: "allow-once", userOwnedSurfaceChoice, nonce: "signed-nonce", hmac: "signed-hmac" };
     expect(await invoke(PERMISSIONS.approvalRespond, answer)).toEqual({ ok: true });
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).toHaveBeenCalledWith("surface-card", answer, appWindows[0].webContents);
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("surface-card", answer, { surface: testSurface(appWindows[0].webContents), frame: "main" });
   });
 
   it.each([null, {}, { requestId: "surface-card", choice: "invalid" },
@@ -432,13 +437,13 @@ describe("permissions IPC handlers", () => {
   ])("rejects malformed or host-only surface response fields %j", async (answer) => {
     const { deps } = await setup();
     expect(await invoke(PERMISSIONS.approvalRespond, answer)).toMatchObject({ ok: false, error: "invalid-payload" });
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).not.toHaveBeenCalled();
+    expect(deps.approvalGate.resolveWithFreshIdentity).not.toHaveBeenCalled();
   });
 
   it("passes a registered main-frame recipient to pending-card filtering", async () => {
     const { deps, appWindows, events } = await setup();
     expect(await invoke(PERMISSIONS.approvalPending)).toEqual([]);
-    expect(deps.approvalGate.listPendingRendererRequests).toHaveBeenCalledWith(appWindows[0].webContents);
+    expect(deps.approvalGate.listPendingRendererRequests).toHaveBeenCalledWith(testSurface(appWindows[0].webContents));
     deps.approvalGate.listPendingRendererRequests.mockClear();
     const handler = handlers.get(PERMISSIONS.approvalPending)!;
     const sender = appWindows[0].webContents;
@@ -453,7 +458,7 @@ describe("permissions IPC handlers", () => {
       mode: "strict",
       hasReviewer: false,
     });
-    deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockResolvedValueOnce(
+    deps.approvalGate.resolveWithFreshIdentity.mockResolvedValueOnce(
       await answeredApprovalDecision({ requestId: "approval-always", choice: "allow-always" }, "desk", "bash_run"));
 
     await invoke(PERMISSIONS.approvalRespond, { requestId: "approval-always", choice: "allow-always" });
@@ -474,7 +479,7 @@ describe("permissions IPC handlers", () => {
       mode: "strict",
       hasReviewer: false,
     });
-    deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity.mockReturnValueOnce({
+    deps.approvalGate.resolveWithFreshIdentity.mockReturnValueOnce({
       requestId: "approval-forced-deny",
       choice: "deny-once",
       rememberPattern: "approval integrity check failed",
@@ -1644,7 +1649,7 @@ describe("shell egress grants in Settings", () => {
     const decision = { requestId: "egress-1", choice: "allow-once", egressScope: "workspace", nonce: "n", hmac: "h" };
     await handlers.get(PERMISSIONS.approvalRespond)!({ sender, senderFrame: frame }, decision);
     // The answering window goes to the gate: a terminal tab's ask is answered only from the window that owns the tab.
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).toHaveBeenCalledWith("egress-1", decision, sender);
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("egress-1", decision, { surface: testSurface(sender), frame: "main" });
   });
 
   it("passes an extension-start card's per-start answers through to the gate, and refuses a malformed set before it", async () => {
@@ -1655,14 +1660,14 @@ describe("shell egress grants in Settings", () => {
     const decision = { requestId: "starts-1", choice: "allow-once", extensionStartChoices: { "row-1": "yes", "row-2": "no" }, nonce: "n", hmac: "h" };
     const respond = handlers.get(PERMISSIONS.approvalRespond);
     await respond?.({ sender, senderFrame: frame }, decision);
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).toHaveBeenCalledExactlyOnceWith("starts-1", decision, sender);
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledExactlyOnceWith("starts-1", decision, { surface: testSurface(sender), frame: "main" });
     for (const extensionStartChoices of [["yes"], "yes", { "row-1": "always" }, { "row-1": true }, null]) {
       expect(await respond?.({ sender, senderFrame: frame }, { ...decision, extensionStartChoices }))
         .toMatchObject({ ok: false, error: "invalid-payload" });
     }
     // One start's answer on its own is the remote surface's form; the desktop card answers every start at once.
     expect(await respond?.({ sender, senderFrame: frame }, { ...decision, extensionStartRow: "row-1" })).toMatchObject({ ok: false, error: "invalid-payload" });
-    expect(deps.approvalGate.resolveFromDesktopRendererWithFreshIdentity).toHaveBeenCalledTimes(1);
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledTimes(1);
   });
 
   it("lists persistent grants, and reports an unreadable store as an error", async () => {

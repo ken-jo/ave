@@ -1,5 +1,7 @@
 // Lazy-loaded browser actions re-resolve tabs within the caller's window and recheck approved page scope at execution.
 // Frame every page read as untrusted web data.
+import { BROWSER_CODE_API } from "../main/browser/code-sandbox-api.js";
+import { RunStop } from "./run-stop.js";
 import { BrowserCodeCaptures } from "./browser-code-captures.js";
 import { browserApprovalErrorOf } from "./pipeline/approval-outcome.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "./types.js";
@@ -211,77 +213,27 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
  * it through the child. A call's refusal stops the run when the host decides it, before the refused call returns, so a
  * sibling approved meanwhile never acts.
  */
-export function watchRunStop(windowId: number): {
-  readonly signal: AbortSignal;
-  watch(tab: BrowserTabRecord<BrowserGuest> | undefined): void;
-  /**
-   * Around each browser call: its signal aborts when the run stops before the call reports it is acting. `refused`
-   * stops the run for the host's refusal of this call as the host decides it; the call itself is not aborted, and
-   * `settled` gives the run its refusal text once the call returns.
-   */
-  begin(): { readonly signal: AbortSignal; acting(): void; refused(): void; settled(content: string): void; end(): void };
-  /** Stop the run for a host refusal of one of its calls, reported by the call's result. */
-  refused(reason: string): void;
-  /** Why the run stopped, if it did: the refused call's own text, once it returned, or the dialog stop. */
-  stopped(): Promise<string> | undefined;
-  opened(): { type: string; message: string } | undefined;
-  stop(): void;
-} {
-  type Call = { acting: boolean; abort: AbortController; refusal?: (content: string) => void };
+export function watchRunStop(windowId: number) {
   const abort = new AbortController();
   const stops = new Map<number, () => void>();
-  const inFlight = new Set<Call>();
   let opened: { type: string; message: string } | undefined;
-  let stoppedBy: Promise<string> | undefined;
-  const endAfterDialog = () => {
-    if (opened && inFlight.size === 0 && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
-  };
-  // The one stop path for both triggers. A refused call is not aborted by its own refusal.
-  const stopRun = (reason: Promise<string>, cause: Error, refusedCall?: Call) => {
-    if (stoppedBy !== undefined) return false;
-    stoppedBy = reason;
-    for (const call of inFlight) {
-      if (!call.acting && call !== refusedCall) call.abort.abort(cause);
-    }
-    return true;
-  };
+  const run = new RunStop("Browser action refused by host", () => {
+    if (opened && !abort.signal.aborted) abort.abort(new DialogOpenError(opened.type, opened.message));
+  });
   return {
     signal: abort.signal,
-    watch(tab) {
+    watch(tab: BrowserTabRecord<BrowserGuest> | undefined) {
       const guestId = tab?.windowId === windowId ? tab.guest?.id : undefined;
       if (guestId === undefined || stops.has(guestId) || abort.signal.aborted) return;
       stops.set(guestId, dismissedPageDialogs.onDialogNoted(guestId, (dialog) => {
         if (opened) return;
         opened = dialog;
-        stopRun(Promise.resolve("a page dialog stopped this script"), new DialogOpenError(dialog.type, dialog.message));
-        endAfterDialog();
+        run.interrupt("a page dialog stopped this script", new DialogOpenError(dialog.type, dialog.message));
       }));
     },
-    begin() {
-      const call: Call = { acting: false, abort: new AbortController() };
-      // A call that begins after the run stopped never acts.
-      if (stoppedBy !== undefined) call.abort.abort(new Error("this script was stopped"));
-      inFlight.add(call);
-      return {
-        signal: call.abort.signal,
-        acting() { if (!call.abort.signal.aborted) call.acting = true; },
-        refused() {
-          if (call.refusal !== undefined) return;
-          let settle!: (content: string) => void;
-          const reason = new Promise<string>((resolve) => { settle = resolve; });
-          if (stopRun(reason, new Error("a host refusal stopped this script"), call)) call.refusal = settle;
-        },
-        settled(content) { call.refusal?.(content || "Browser action refused by host"); },
-        end() {
-          // A refused call that ended without a result still releases the calls waiting on its text.
-          call.refusal?.("Browser action refused by host");
-          inFlight.delete(call);
-          endAfterDialog();
-        },
-      };
-    },
-    refused(reason) { stopRun(Promise.resolve(reason), new Error(reason)); },
-    stopped: () => stoppedBy,
+    begin: () => run.begin(),
+    refused: (reason: string) => run.refused(reason),
+    stopped: () => run.stopped(),
     opened: () => opened,
     stop() {
       for (const stop of stops.values()) stop();
@@ -1123,7 +1075,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return failure("Missing browser code runner");
       }
       const runBrowserCodeCall = ctx.runBrowserCodeCall;
-      const { BrowserCodeHostRefusalError, runBrowserCodeInChild } = await import("../main/browser/browser-code-sandbox-process.js");
+      const { BrowserCodeHostRefusalError, runCodeInChild } = await import("../main/browser/browser-code-sandbox-process.js");
       const captures = new BrowserCodeCaptures();
       // A host refusal or a page dialog during the run stops the whole script: later calls would act on a page the model
       // has not seen, or under a refusal the script cannot catch.
@@ -1143,7 +1095,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return previewOf(await deps.loadActions(), { tab, signal: ctx.abortSignal ?? new AbortController().signal });
       };
       try {
-        const outcome = await runBrowserCodeInChild({
+        const outcome = await runCodeInChild({
+          ...BROWSER_CODE_API,
           code: input.code,
           // This conversation's next script can start in a child launched while this one runs.
           ...(sessionId ? { standbyKey: sessionId } : {}),

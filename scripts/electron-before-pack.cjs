@@ -48,6 +48,8 @@ module.exports = async function beforePack(context) {
   if (!arch) throw new Error(`Unsupported Windows job launcher architecture: ${context.arch}`);
   const bundleDir = join(context.packager.projectDir, "dist", "src", "main");
   const { buildWindowsPathKind } = await import("./build-windows-path-kind.mjs");
+  const { buildHelperDaemon } = await import("./build-helper-daemon.mjs");
+  const daemon = buildHelperDaemon(projectRoot, arch);
   const pathKind = buildWindowsPathKind({ root: projectRoot, arch, gitArch });
   if (gitArch) gitArchPackage.stageWindowsGitArchPackage(projectRoot, arch, pathKind.receiptSha256, gitArchDirectory);
   // The later hooks check the packaged and signed copies against this build.
@@ -55,7 +57,7 @@ module.exports = async function beforePack(context) {
   recordWindowsPathKindPackageBuild({
     appOutDir: context.appOutDir, arch, build: pathKind, bundleDir,
     receiptPath: process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT,
-    jobRoot: projectRoot,
+    jobRoot: projectRoot, daemon,
   });
   const { stageMxcSdkAddon, stageMxcLauncher } = await import(pathToFileURL(join(context.packager.projectDir, "scripts", "fetch-mxc.mjs")).href);
   await stageMxcSdkAddon({ arch, projectRoot: context.packager.projectDir });
