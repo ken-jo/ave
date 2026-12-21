@@ -912,10 +912,30 @@ export class SessionRepository {
   }
 
   protected lastProjection?: string;
+  private indexVerificationPending = false;
   // An open database prevents removing or replacing the store on Windows.
   protected readonly reuseIndex = process.platform !== "win32";
 
   protected withOpenIndex<T>(work: (index: SessionSearchIndex) => T): T | undefined {
+    // Check before writes too. A new row could make a freshly created table look healthy.
+    if (this.indexVerificationPending) {
+      try {
+        const sessionFiles = this.sessionsForIndexRebuild();
+        if (sessionFiles) {
+          this.searchIndex.discard();
+          this.rebuildSearchIndex(sessionFiles);
+        }
+      } catch (error) {
+        this.indexVerificationPending = true;
+        log.warn({ error }, "could not resume search index verification");
+        return;
+      }
+      if (this.indexVerificationPending) return;
+    }
+    return this.withIndexHandle(work);
+  }
+
+  private withIndexHandle<T>(work: (index: SessionSearchIndex) => T): T | undefined {
     if (!this.searchIndex.open()) return;
     try {
       return work(this.searchIndex);
@@ -1271,17 +1291,28 @@ export class SessionRepository {
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
     this.closeSearchIndex();
-    const rows = this.withOpenIndex(index => index.rowCount());
-    // A concurrent migration can outlast the busy timeout. Leave the database for the next open.
-    if (rows === undefined && this.searchIndex.lastOpenBusy) return;
+    const sessionFiles = this.sessionsForIndexRebuild();
+    if (!sessionFiles) return;
+    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+    this.rebuildSearchIndex(sessionFiles);
+  }
+
+  private sessionsForIndexRebuild(): string[] | undefined {
+    const rows = this.withIndexHandle(index => index.rowCount());
+    this.indexVerificationPending = rows === undefined && this.searchIndex.lastOpenBusy;
+    if (this.indexVerificationPending) return;
     // Skip transcript enumeration for healthy populated indexes.
     if (rows !== undefined && rows > 0) return;
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
     if (rows === 0 && !sessionFiles.length) return;
     log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+    return sessionFiles;
+  }
+
+  private rebuildSearchIndex(sessionFiles: string[]): void {
     if (!this.searchIndex.open()) {
+      this.indexVerificationPending = this.searchIndex.lastOpenBusy;
       log.warn("search index rebuild failed: could not reopen index after reset");
       return;
     }

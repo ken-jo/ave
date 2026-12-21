@@ -5,6 +5,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import * as journal from "../session-turn-journal.js";
+import { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-search-index.js";
 import { join } from "node:path";
@@ -23,32 +24,66 @@ describe("MemoryManager boot index verification", () => {
     await cleanupTmpDir(aveDir);
   });
 
-  it.each(["ordinary", "policy-aware", "recovery"])("preserves a populated index when the migration lock times out during %s boot", async (mode) => {
-    const index = new SessionSearchIndex(aveDir);
-    expect(index.open()).toBe(true);
-    index.upsertSession({ sessionId: "kept", content: "original", timestamp: "2026-01-01", sessionKind: "main" });
-    index.close();
-    const sessions = mode === "ordinary" ? new MemoryManager({ aveDir }).sessions : new WindowsSessionRepository({
-      aveDir, getSearchIndexPolicy: () => mode === "recovery" ? "enabled-with-recovery" : "enabled",
-    });
-    const writer = new Database(index.getDbPath());
+  async function bootWithWriter(sessions: SessionRepository, setup: string): Promise<void> {
+    const writer = new Database(join(aveDir, "search", "index.db"), { fileMustExist: true });
+    const busy = vi.spyOn(SessionSearchIndex.prototype, "lastOpenBusy", "get");
     const exec = Database.prototype.exec;
     const timeout = vi.spyOn(Database.prototype, "exec").mockImplementation(function(this: Database.Database, sql: string) {
       this.pragma("busy_timeout = 0");
       return exec.call(this, sql);
     });
     try {
-      writer.exec(`DROP TABLE session_search_times;
-        CREATE TABLE session_search_times (sessionId TEXT PRIMARY KEY, modifiedAt TEXT NOT NULL);
-        BEGIN IMMEDIATE`);
+      writer.unsafeMode().exec(`${setup}; BEGIN IMMEDIATE`);
       await sessions.verifyOrRebuildSearchIndex();
+      expect(busy).toHaveReturnedWith(true);
       writer.exec("COMMIT");
-      expect(sessions.searchSessions("original").map(hit => hit.sessionId)).toEqual(["kept"]);
     } finally {
+      busy.mockRestore();
       timeout.mockRestore();
       writer.close();
+    }
+  }
+
+  it.each(["ordinary", "policy-aware", "recovery"])("preserves a populated index when the migration lock times out during %s boot", async (mode) => {
+    const index = new SessionSearchIndex(aveDir);
+    expect(index.open()).toBe(true);
+    index.upsertSession({ sessionId: "kept", content: "original", timestamp: "2026-01-01", sessionKind: "main" });
+    index.close();
+    const sessions = mode === "ordinary" ? new SessionRepository({ aveDir }) : new WindowsSessionRepository({
+      aveDir, getSearchIndexPolicy: () => mode === "recovery" ? "enabled-with-recovery" : "enabled",
+    });
+    try {
+      await bootWithWriter(sessions, `DROP TABLE session_search_times;
+        CREATE TABLE session_search_times (sessionId TEXT PRIMARY KEY, modifiedAt TEXT NOT NULL)`);
+      expect(sessions.searchSessions("original").map(hit => hit.sessionId)).toEqual(["kept"]);
+    } finally {
       sessions.closeSearchIndex();
     }
+  });
+
+  describe.each([
+    { store: "ordinary", Repository: SessionRepository },
+    { store: "policy-aware", Repository: WindowsSessionRepository },
+  ])("$store store", ({ Repository }) => {
+    it.each([
+      ["missing tables", "DROP TABLE sessions_fts", false],
+      ["a dropped shadow table", "DROP TABLE sessions_fts_data", false],
+      ["missing tables before another save", "DROP TABLE sessions_fts", true],
+    ] as const)("repairs %s on the next access after a boot lock timeout", async (_fixture, damage, saveFirst) => {
+      const sessions = new Repository({ aveDir });
+      const id = "aaaaaaaa-1111-4222-8333-444444444444";
+      try {
+        await sessions.saveSession(id, [{ role: "user", content: "intact transcript" }]);
+        sessions.closeSearchIndex();
+        await bootWithWriter(sessions, `${damage}; DROP TABLE session_search_times`);
+        if (saveFirst) {
+          await sessions.saveSession("bbbbbbbb-1111-4222-8333-444444444444", [{ role: "user", content: "later save" }]);
+        }
+        expect(sessions.searchSessions("intact").map(hit => hit.sessionId)).toEqual([id]);
+      } finally {
+        sessions.closeSearchIndex();
+      }
+    });
   });
 
   it("restores searchable transcripts when the index opens but its row count fails", async () => {
