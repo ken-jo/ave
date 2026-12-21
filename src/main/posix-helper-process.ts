@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { Socket } from "node:net";
+import type { Readable, Writable } from "node:stream";
 import type * as Ffi from "koffi";
 import { type DaemonSigningPolicy, verifyDaemonHost, verifyDaemonSignature } from "../../scripts/lib/daemon-signature.mjs";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
@@ -9,10 +11,18 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
 const DEADLINE_MS = TOOL_TIMEOUT_POLICY.helperDaemonHandshakeMs;
 
-function checkRunningSignature(pid: number, expected: string) {
+function nativeBinding() {
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
-  const ffi: typeof Ffi = requireNative("koffi");
-  const csops = ffi.load("/usr/lib/libSystem.B.dylib").func("int csops(int, unsigned int, void *, size_t)");
+  return requireNative("koffi") as typeof Ffi;
+}
+
+function systemLibrary() {
+  const ffi = nativeBinding();
+  return ffi.load(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
+}
+
+function checkRunningSignature(pid: number, expected: string) {
+  const csops = systemLibrary().func("int csops(int, unsigned int, void *, size_t)");
   const hash = Buffer.alloc(20);
   const CS_OPS_CDHASH = 5;
   if (csops(pid, CS_OPS_CDHASH, hash, hash.length) !== 0 || hash.toString("hex") !== expected) {
@@ -27,6 +37,34 @@ function macDaemonHash(image: string, packaged: boolean) {
     ? JSON.parse(Buffer.from(__AVE_MAC_DAEMON_POLICY__, "base64").toString()) : { profile: "development" };
   if (packaged) checkRunningSignature(process.pid, verifyDaemonHost(process.execPath, policy, DEADLINE_MS));
   return verifyDaemonSignature(image, policy, DEADLINE_MS);
+}
+
+function sealedImage(bytes: Buffer, digest: string) {
+  const libc = systemLibrary();
+  const create = libc.func("int memfd_create(const char *, unsigned int)");
+  const fcntl = libc.func("int fcntl(int, int, ...)");
+  const MFD_CLOEXEC = 1;
+  const MFD_ALLOW_SEALING = 2;
+  const F_ADD_SEALS = 1033;
+  const F_GET_SEALS = 1034;
+  const seals = 1 | 2 | 4 | 8; // seal, shrink, grow, write
+  const fd: number = create("ave-core", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  if (fd < 0) throw new Error("Cannot create helper image");
+  const path = `/proc/self/fd/${fd}`;
+  try {
+    if (fd <= 3) throw new Error("Invalid helper image descriptor");
+    writeFileSync(fd, bytes);
+    if (fcntl(fd, F_ADD_SEALS, "int", seals) !== 0 || fcntl(fd, F_GET_SEALS, "int", 0) !== seals) {
+      throw new Error("Cannot seal helper image");
+    }
+    if (createHash("sha256").update(readFileSync(path)).digest("hex") !== digest) {
+      throw new Error("Sealed helper digest mismatch");
+    }
+    return { path, close: () => closeSync(fd) };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }
 
 export function holdPosixHelper(image: string, digest: string, packaged: boolean) {
@@ -49,16 +87,114 @@ export function holdPosixHelper(image: string, digest: string, packaged: boolean
       if (hash && pid !== undefined) checkRunningSignature(pid, hash);
     };
     check();
-    // On Linux exec resolves the held descriptor before close-on-exec. On macOS
-    // the kernel's live code directory must match before we release the key.
-    return { close, start: () => startPosixHelper(mac ? path : `/proc/self/fd/${fd}`, check) };
+    if (mac) return { close, start: () => startMacHelper(path, check) };
+    accessSync(path, constants.X_OK);
+    const sealed = sealedImage(bytes, digest);
+    return {
+      close() { try { sealed.close(); } finally { close(); } },
+      start: () => startLinuxHelper(sealed.path, check),
+    };
   } catch (error) {
     close();
     throw error;
   }
 }
 
-function startPosixHelper(path: string, check: (pid: number) => void) {
+function startMacHelper(path: string, check: (pid: number) => void) {
+  const lib = systemLibrary();
+  const spawnSuspended = lib.func("int posix_spawn(int *, const char *, void *, void *, const char **, const char **)");
+  const pair = lib.func("int socketpair(int, int, int, int *)");
+  const setFlags = lib.func("int posix_spawnattr_setflags(void *, short)");
+  const dup = lib.func("int posix_spawn_file_actions_adddup2(void *, int, int)");
+  const chdir = lib.func("int posix_spawn_file_actions_addchdir_np(void *, const char *)");
+  const wait = lib.func("int waitpid(int, int *, int)");
+  const destroyActions = lib.func("int posix_spawn_file_actions_destroy(void *)");
+  const destroyAttributes = lib.func("int posix_spawnattr_destroy(void *)");
+  const POSIX_SPAWN_START_SUSPENDED = 0x0080;
+  const POSIX_SPAWN_SETSID = 0x0400;
+  const POSIX_SPAWN_CLOEXEC_DEFAULT = 0x4000;
+  const requireSuccess = (status: number) => {
+    if (status !== 0) throw new Error("Cannot prepare suspended helper");
+  };
+  const attributes = Buffer.alloc(8);
+  const actions = Buffer.alloc(8);
+  const endpoints: Socket[] = [];
+  const childFds: number[] = [];
+  const result = new Int32Array(1);
+  let pid = 0;
+  let closed: Promise<number>;
+  const abort = () => {
+    if (pid > 0) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ }
+    }
+  };
+  // Wait only when the diagnostic socket closes, so an idle daemon never
+  // occupies a worker thread. Clear the pid in the same turn as reaping it.
+  function observeExit(socket: Socket) {
+    return new Promise<number>(resolve => {
+      const status = new Int32Array(1);
+      const WNOHANG = 1;
+      const reap = () => {
+        if (pid <= 0) return resolve(1);
+        const waited = wait(pid, status, WNOHANG);
+        const EINTR = 4;
+        if (waited === 0 || (waited === -1 && nativeBinding().errno() === EINTR)) {
+          setTimeout(reap, 10);
+          return;
+        }
+        const success = waited === pid && status[0] === 0;
+        pid = 0;
+        for (const endpoint of endpoints) endpoint.destroy();
+        resolve(success ? 0 : 1);
+      };
+      socket.once("close", reap);
+    });
+  }
+  function openPair(index: number) {
+    const fds = new Int32Array(2);
+    requireSuccess(pair(1, 1, 0, fds)); // AF_UNIX, SOCK_STREAM
+    childFds.push(fds[1]);
+    try {
+      if (fds[0] <= 3 || fds[1] <= 3) throw new Error("Invalid helper socket");
+      endpoints.push(new Socket({ fd: fds[0], readable: true, writable: true }).on("error", abort));
+    } catch (error) {
+      closeSync(fds[0]);
+      throw error;
+    }
+    requireSuccess(dup(actions, fds[1], index));
+  }
+  try {
+    requireSuccess(lib.func("int posix_spawnattr_init(void *)")(attributes));
+    try {
+      requireSuccess(setFlags(attributes, POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT));
+      requireSuccess(lib.func("int posix_spawn_file_actions_init(void *)")(actions));
+      try {
+        requireSuccess(chdir(actions, "/"));
+        for (let index = 0; index < 4; index++) openPair(index);
+        closed = observeExit(endpoints[2]);
+        requireSuccess(spawnSuspended(result, path, actions, attributes, [path, String(process.pid), null], [null]));
+        pid = result[0];
+      } finally {
+        destroyActions(actions);
+      }
+    } finally {
+      destroyAttributes(attributes);
+    }
+    if (pid <= 0) throw new Error("Missing suspended helper");
+    check(pid);
+    process.kill(pid, "SIGCONT");
+    endpoints[2].resume();
+    return helperChannels(pid, closed, abort, endpoints[0], endpoints[1], endpoints[3], check);
+  } catch (error) {
+    abort();
+    for (const socket of endpoints) socket.destroy();
+    throw error;
+  } finally {
+    for (const fd of childFds) closeSync(fd);
+  }
+}
+
+function startLinuxHelper(path: string, check: (pid: number) => void) {
   const child = spawn(path, [String(process.pid)], {
     detached: true, env: {}, cwd: "/", stdio: ["pipe", "pipe", "pipe", "pipe"],
   });
@@ -75,14 +211,20 @@ function startPosixHelper(path: string, check: (pid: number) => void) {
   const pid = child.pid;
   for (const stream of child.stdio) stream?.on("error", abort);
   child.stderr.resume();
-  const output = child.stdout;
+  return helperChannels(pid, closed, abort, child.stdin, child.stdout, owner, check);
+}
+
+function helperChannels(
+  pid: number, closed: Promise<number>, abort: () => void,
+  input: Writable, output: Readable, owner: Writable, check: (pid: number) => void,
+) {
   return {
     pid, closed, abort,
     writeKey(key: Buffer) {
       check(pid);
       owner.write(key);
     },
-    send(frame: Buffer) { child.stdin.write(frame); },
+    send(frame: Buffer) { input.write(frame); },
     closeOwner() { owner.end(); },
     async reply() {
       const bytes = await new Promise<Buffer>((resolve, reject) => {

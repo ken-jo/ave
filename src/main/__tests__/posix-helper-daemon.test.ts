@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildSync } from "esbuild";
-import { afterEach, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { verifyDaemonSignature } from "../../../scripts/lib/daemon-signature.mjs";
 import { machoImageDigest } from "../../../scripts/lib/macho-image-digest.mjs";
 import { launchHelperDaemon } from "../helper-daemon.js";
+import { holdPosixHelper } from "../posix-helper-process.js";
 
 const image = resolve("resources/ave-core", process.arch, "ave-core");
 const mac = process.platform === "darwin";
@@ -90,6 +91,45 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     const session = await launchHelperDaemon(image, digest);
     await session.shutdown();
     expect(await session.closed).toBe(0);
+  });
+
+  it.runIf(process.platform === "linux")("executes the sealed bytes even if the source changes after verification", async () => {
+    const root = mkdtempSync(join(tmpdir(), "daemon-seal-"));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, "ave-core");
+    copyFileSync(image, source);
+    const held = holdPosixHelper(source, digest, false);
+    try {
+      writeFileSync(source, "changed");
+      const child = held.start();
+      try {
+        const selected = readFileSync(`/proc/${child.pid}/exe`);
+        expect(createHash("sha256").update(selected).digest("hex")).toBe(digest);
+      } finally {
+        child.abort();
+        await child.closed;
+      }
+    } finally {
+      held.close();
+    }
+  });
+
+  it.runIf(mac)("kills a suspended child when the verified image changes", () => {
+    const root = mkdtempSync(join(tmpdir(), "daemon-suspended-"));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, "ave-core");
+    copyFileSync(image, source);
+    const held = holdPosixHelper(source, digest, false);
+    const signal = vi.spyOn(process, "kill");
+    try {
+      rmSync(source);
+      copyFileSync(image, source);
+      expect(() => held.start()).toThrow(/image changed/);
+      expect(signal.mock.calls.map(([, name]) => name)).toEqual(["SIGKILL"]);
+    } finally {
+      signal.mockRestore();
+      held.close();
+    }
   });
 
   it("refuses an incorrect image pin", async () => {
