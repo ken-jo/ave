@@ -156,8 +156,43 @@ export function estimateMessageTokensForWire(message: GenericMessage, route: Wir
   return total;
 }
 
-export function estimateMessagesTokens(messages: GenericMessage[], route?: WireEstimateRoute): number {
-  return messages.reduce((total, message) => total + estimateMessageTokensForWire(message, route), 0);
+// Only plain rows have a route-independent estimate and a fixed set of scalar wire inputs.
+// History exposes live rows, so compare those values on every hit. Recount nested inputs.
+interface PlainWireEstimate {
+  role: GenericMessage["role"];
+  content: string;
+  toolUseId?: string;
+  toolName?: string;
+  isError?: boolean;
+  tokens: number;
+}
+
+const wireEstimates = new WeakMap<GenericMessage, PlainWireEstimate>();
+
+function estimateRowTokens(message: GenericMessage, route: WireEstimateRoute): number {
+  if (typeof message.content !== "string" ||
+      (message.role === "assistant" && (message.thinkingBlocks?.length || message.toolCalls?.length)) ||
+      (message.role === "tool_result" && (message.image !== undefined || message.meta?.truncated !== undefined ||
+        message.meta?.compactedAt !== undefined))) {
+    return estimateMessageTokensForWire(message, route);
+  }
+  const tool = message.role === "tool_result" ? message : undefined;
+  const cached = wireEstimates.get(message);
+  if (cached && cached.role === message.role && cached.content === message.content &&
+      cached.toolUseId === tool?.toolUseId && cached.toolName === tool?.toolName && cached.isError === tool?.isError) {
+    return cached.tokens;
+  }
+  const tokens = estimateMessageTokensForWire(message, route);
+  wireEstimates.set(message, {
+    role: message.role, content: message.content, toolUseId: tool?.toolUseId, toolName: tool?.toolName, isError: tool?.isError, tokens,
+  });
+  return tokens;
+}
+
+export function estimateMessagesTokens(messages: GenericMessage[], route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE): number {
+  let total = 0;
+  for (const message of messages) total += estimateRowTokens(message, route);
+  return total;
 }
 
 function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVendor): string {
