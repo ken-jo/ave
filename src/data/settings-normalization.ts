@@ -127,6 +127,7 @@ import { isRecord } from "../shared/is-record.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isAddressSearchEngine } from "../shared/browser-address.js";
 import { compactionModelSelection, isCompactionModelSelection } from "../shared/compaction-model.js";
+import { isMemoryManagerModelSelection } from "../shared/memory-manager-model.js";
 
 const log = createLogger("settings");
 
@@ -549,6 +550,23 @@ export function mergeLlmPatch(
   };
   acceptField(normalized, "streamSmoothing", partial.streamSmoothing,
     (value) => value === "none" || value === "word" || value === "char", "llm", PATCHED_FIELD);
+  const memoryManagerSelection = "memoryManagerModelSelection" in partial
+    ? partial.memoryManagerModelSelection
+    : base.memoryManagerModelSelection;
+  // A well-formed choice is kept even when its destination is disconnected (the runtime then refuses it, never substituting chat).
+  // A malformed value in the settings file cannot name a destination; it is logged and reads as unset.
+  if (memoryManagerSelection === undefined || memoryManagerSelection === null) {
+    normalized.memoryManagerModelSelection = null;
+  } else if (isMemoryManagerModelSelection(memoryManagerSelection) && memoryManagerSelection.route) {
+    normalized.memoryManagerModelSelection = {
+      vendor: memoryManagerSelection.vendor,
+      model: memoryManagerSelection.model.trim(),
+      route: { ...memoryManagerSelection.route },
+    };
+  } else {
+    log.warn("Invalid memory manager model selection; following the chat model");
+    normalized.memoryManagerModelSelection = null;
+  }
   const selection = "compactionModelSelection" in partial
     ? partial.compactionModelSelection
     : "compactionModel" in partial ? undefined : base.compactionModelSelection;

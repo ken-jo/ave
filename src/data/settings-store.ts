@@ -37,6 +37,7 @@ import type { PricingOverride } from "../shared/pricing-overrides.js";
 import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 import type { JudgeModelRef } from "../permissions/judge/judge-settings.js";
 import { isCompactionModelSelection } from "../shared/compaction-model.js";
+import { isMemoryManagerModelSelection } from "../shared/memory-manager-model.js";
 import {
   sanitizePluginConfig,
   sanitizePluginConfigKey,
@@ -371,6 +372,8 @@ interface LlmFallbackEntry {
 export interface LLMSettings {
   /** Saved summarizer destination and model. Null follows the current chat model. */
   compactionModelSelection?: JudgeModelRef | null;
+  /** Saved memory manager destination and model (write decisions, retirement, pre-compaction harvest). Null follows the current chat model. */
+  memoryManagerModelSelection?: JudgeModelRef | null;
   /** Legacy model id retained only when its stored route cannot be migrated. */
   compactionModel?: string;
   /** Legacy authentication route used only to migrate compactionModel. */
@@ -412,6 +415,7 @@ export interface LLMSettings {
 /** Patch shape for `SettingsService.patch()`. Vendor blocks are partial so a UI save touching a single vendor doesn't have to send every default or marketplace provider block. */
 export interface LLMSettingsPatch {
   compactionModelSelection?: JudgeModelRef | null;
+  memoryManagerModelSelection?: JudgeModelRef | null;
   compactionModel?: string;
   compactionModelRoute?: string;
   activeChatRuntime?: ActiveChatRuntime;
@@ -1403,6 +1407,11 @@ export class SettingsService {
         && (!isCompactionModelSelection(partial.llm.compactionModelSelection)
           || (partial.llm.compactionModelSelection !== null && !partial.llm.compactionModelSelection?.route))) {
         throw new Error("Invalid compaction model selection");
+      }
+      if (Object.hasOwn(partial.llm, "memoryManagerModelSelection")
+        && (!isMemoryManagerModelSelection(partial.llm.memoryManagerModelSelection)
+          || (partial.llm.memoryManagerModelSelection !== null && !partial.llm.memoryManagerModelSelection?.route))) {
+        throw new Error("Invalid memory manager model selection");
       }
       const nextLlm = mergeLlmPatch(
         this.settings.llm,

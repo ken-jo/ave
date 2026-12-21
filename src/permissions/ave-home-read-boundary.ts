@@ -41,6 +41,7 @@ export const AVE_HOME_READ_REALLOWS: readonly AveHomeReadReallow[] = Object.free
   { segments: ["runtime", "python-envs"], why: "host-managed Python environments, granted the same way" },
   { segments: ["runtime", "venv"], why: "the default host-managed venv, granted to a program inside it" },
   { segments: ["runtime", "python"], why: "the base interpreter that venv was created from, granted with it" },
+  { segments: ["runtime", "mxc-dev-holder"], why: "a development build's staged Electron image for Windows holders, granted to the holder it runs", platforms: ["win32"] },
   { segments: ["certs"], why: "corporate CA bundle; still floor-protected, opened only by a declared hostDirectory pierce" },
   { segments: ["sessions"], why: "saved sessions; still floor-protected, opened only by the builtin shell's session pierce" },
   { segments: ["worktrees", workspaceSlug, workspaceSlug, stageDirectory], why: "one workflow stage's own workspace; the run root, `_join` and `_out` beside it stay closed" },

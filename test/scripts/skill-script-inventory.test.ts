@@ -42,7 +42,7 @@ function fixture() {
   writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest));
   const main = join(root, "dist", "src", "main");
   mkdirSync(main, { recursive: true });
-  writeFileSync(join(main, "bundle-manifest.json"), JSON.stringify({ mxcVerificationBuild: false, files: [] }));
+  writeFileSync(join(main, "bundle-manifest.json"), JSON.stringify({ mxcVerificationBuild: false, mxcDevHolder: false, files: [] }));
   return { root, directory, manifest };
 }
 

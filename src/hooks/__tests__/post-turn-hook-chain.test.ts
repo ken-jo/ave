@@ -305,6 +305,37 @@ describe("PostTurnHookChain", () => {
     expect(scheduleFallbackDrain).toHaveBeenCalledOnce();
   });
 
+  it("hands capture the question a short reply answers, with the row that opened the question's turn", async () => {
+    const enqueueAutomatic = vi.fn();
+    const memoryManager = { sessions: { saveSession: vi.fn() }, saveMemory: vi.fn() } as unknown as MemoryManager;
+    const settingsService = {
+      get: vi.fn((key: string) => (key === "llm" ? fakeLlmSettings() : { systemPrompt: "", autoCompact: false })),
+    } as unknown as SettingsService;
+    const chain = new PostTurnHookChain({ memoryManager, settingsService, memoryCaptureService: { enqueueAutomatic, scheduleFallbackDrain: vi.fn() } });
+    const question = "pnpm 을 계속 쓸까요, bun 으로 바꿀까요?";
+    await chain.run({
+      sessionId: "session-pair",
+      turnMessageId: "turn-row-2",
+      messages: [
+        { role: "user", content: "저장소 설정해줘", meta: { messageId: "turn-row-1" } },
+        { role: "assistant", content: question },
+        { role: "user", content: "bun", meta: { messageId: "turn-row-2" } },
+        { role: "assistant", content: "바꿨어요." },
+      ],
+      findTool: () => ({ source: "builtin" }) as never,
+      input: "bun",
+      inputOrigin: "user-keyboard",
+      output: "바꿨어요.",
+      toolCalls: [],
+      route: "chat",
+      stopReason: "end_turn",
+    });
+    expect(enqueueAutomatic).toHaveBeenCalledWith(expect.objectContaining({
+      precedingAssistantText: question,
+      precedingTurnMessageId: "turn-row-1",
+    }));
+  });
+
   it("forwards untrusted-turn taint to the reviewer queue without a raw memory write", async () => {
     const enqueueAutomatic = vi.fn();
     const scheduleFallbackDrain = vi.fn();

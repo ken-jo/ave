@@ -826,6 +826,7 @@ async function runTurnInSpan(
         input: turnInput,
         inputOrigin,
         memoryCaptureTaint: [...memoryCaptureTaint],
+        findTool: (name) => self.deps.toolRegistry.findByName(name),
         output: result.text,
         stopReason: result.stopReason,
         toolCalls: result.toolCalls.map((tc) => ({

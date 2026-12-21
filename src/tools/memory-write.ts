@@ -3,6 +3,7 @@ import type { MemoryManager, MemoryOriginV1 } from "../memory/memory-manager.js"
 import { t } from "../i18n/index.js";
 import { modelBoundCredentialKind } from "../shared/dlp.js";
 import { toolNoticeTarget, type MemorySaveNotices, type MemorySaveSkipReason } from "../memory/memory-save-notices.js";
+import type { ManagedMemoryWriter } from "../memory/managed-memory-writer.js";
 
 export const MEMORY_WRITE_MAX_TITLE_CHARS = 120;
 export const MEMORY_WRITE_MAX_CONTENT_CHARS = 8_000;
@@ -56,6 +57,9 @@ export interface MemoryWriteToolDeps {
   memoryManager: MemoryWriteStore;
   /** The user sees every save, and every refusal for a secret or outside input, as a live notice. */
   notices: Pick<MemorySaveNotices, "saved" | "skipped">;
+  /** The memory manager's decision step for a new memory (add, update, merge, retire, already stored). It runs only
+   * after every check above has passed; an explicit `id` update is the model's own choice and goes to the store directly. */
+  memoryWriter?: Pick<ManagedMemoryWriter, "write">;
 }
 
 // Saves an active memory at once (owner decision 2026-11-04); the user is notified and can undo.
@@ -167,6 +171,38 @@ export function createMemoryWriteTool(deps: MemoryWriteToolDeps): Tool {
       }
 
       try {
+        if (id === undefined && deps.memoryWriter) {
+          const outcome = await deps.memoryWriter.write({ title, content }, {
+            ...(global ? {} : memoryWriteProjectScope(ctx)),
+            source: "assistant",
+            ...memoryWriteOrigin(ctx),
+          }, "assistant", requestedIn(ctx));
+          if (outcome.status === "unchanged") {
+            deps.notices.skipped(target, "already-stored");
+            return {
+              output: JSON.stringify({
+                saved: false, op: "unchanged", id: outcome.entry.id, title: outcome.entry.title, reason: outcome.decision.reason,
+              }),
+              isError: false,
+            };
+          }
+          deps.notices.saved(target, outcome.saved, {
+            retired: outcome.retired,
+            ...(outcome.decision.managerUnavailable ? { managerUnavailable: true as const } : {}),
+          });
+          return {
+            output: JSON.stringify({
+              saved: true,
+              op: outcome.saved.op,
+              id: outcome.saved.entry.id,
+              title: outcome.saved.entry.title,
+              scope: outcome.saved.entry.projectRoot ? "project" : "global",
+              decision: outcome.decision.action,
+              ...(outcome.retired.length > 0 ? { retired: outcome.retired.map(({ entry }) => entry.id) } : {}),
+            }),
+            isError: false,
+          };
+        }
         const saved = id !== undefined
           ? await deps.memoryManager.updateMemoryById(id, title, content, {
               ...memoryWriteProjectScope(ctx),

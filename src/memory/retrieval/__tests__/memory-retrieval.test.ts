@@ -135,6 +135,18 @@ describe("memory retrieval — index lifecycle", () => {
     expect(memory.searchModelVisibleMemories("warn")).toEqual([]);
   });
 
+  it("follows a retire, a restore and an expiry at once", async () => {
+    const memory = manager();
+    const entry = await save(memory, "Log level", "Use debug in development.");
+    expect(titles(memory.selectRelevantMemories("debug"))).toEqual(["Log level"]);
+    const { retiredFile } = await memory.retireMemoryById(String(entry.id), {}, { reason: "superseded", decidedBy: "memory-manager" }, "user");
+    expect(titles(memory.selectRelevantMemories("debug"))).toEqual([]);
+    await memory.restoreRetiredMemory(retiredFile, {}, "user");
+    expect(titles(memory.selectRelevantMemories("debug"))).toEqual(["Log level"]);
+    await memory.setMemoryExpiresAt(String(entry.id), "2000-01-01T00:00:00.000Z", {});
+    expect(titles(memory.selectRelevantMemories("debug"))).toEqual([]);
+  });
+
   it("leaves no trace of a deleted note's text in the index file", async () => {
     const memory = manager();
     const entry = await save(memory, "Secret plan", "zebracodeword7 is the launch name.");
