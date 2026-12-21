@@ -14,6 +14,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { heldFileOperations } from "../browser/browser-download-files.js";
 import { helperRequests } from "../helper-requests.js";
 import { configureHostResources } from "../host-resources.js";
+import * as managed from "../managed-child-processes.js";
 import { WindowsAclHost } from "../windows-acl-host.js";
 import * as launcher from "../windows-path-kind-launcher.js";
 import {
@@ -45,9 +46,9 @@ function helperPipes() {
   });
 }
 
-function refusal() {
+function receipt(kind: string, data: string) {
   const header = { jsonrpc: "2.0", id: 2 };
-  const result = { seq: 1, kind: "exit", data: "01" };
+  const result = { seq: 1, kind, data };
   const auth = createHmac("sha256", Buffer.alloc(32)).update(JSON.stringify({ ...header, result })).digest("hex");
   return Buffer.from(`${JSON.stringify({ ...header, result: { ...result, auth } })}\n`);
 }
@@ -131,11 +132,42 @@ describe.runIf(process.platform === "win32")("read recovery after dispatch", () 
   });
 
   it.each(["sync", "async"])("honors an authenticated %s refusal", async mode => {
-    const child = connect(refusal);
+    const child = connect(() => receipt("exit", "01"));
     if (mode === "sync") expect(queryDriveIdentity(drive)).toMatchObject({ local: false, absent: true });
     else await expect(queryDosDevice(drive)).resolves.toBeNull();
     expect(child.push).toHaveBeenCalledOnce();
     child.abort();
+  });
+
+  it("renews the one-shot idle limit per phase after losing the directory helper past ready", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const stall = TOOL_TIMEOUT_POLICY.browserDownloadHelperStallMs;
+    const child = connect(vi.fn()
+      .mockImplementationOnce(() => {
+        vi.advanceTimersByTime(stall * 0.4);
+        return receipt("out", Buffer.from("ready\n").toString("hex"));
+      })
+      .mockImplementationOnce(() => {
+        vi.advanceTimersByTime(stall * 14 / 30);
+        throw new Error("Pipe closed");
+      }));
+    const retry = helperPipes();
+    vi.spyOn(managed, "spawnManaged").mockImplementation(() => {
+      setTimeout(() => retry.stdout.write("ready\n"), stall * 8 / 30);
+      retry.stdin.once("data", () => setTimeout(() => {
+        retry.stdout.write("absent\n");
+        retry.emit("close", 0, null);
+      }, stall * 0.8));
+      return retry as unknown as ChildProcess;
+    });
+    vi.spyOn(managed, "forceKillManagedChildProcess").mockImplementation(() => {
+      retry.emit("close", null, "SIGKILL");
+    });
+    const { dev, ino } = statSync(resources, { bigint: true });
+    const stamp = heldFileOperations(resources).stamp({ path: resources, dev, ino }, "missing.txt");
+    await Promise.all([vi.advanceTimersByTimeAsync(stall * 2), expect(stamp).resolves.toBeNull()]);
+    expect(child.abort).toHaveBeenCalledOnce();
+    expect(managed.spawnManaged).toHaveBeenCalledOnce();
   });
 
   it("leaves mutation recovery to the caller after a broken exchange", async () => {

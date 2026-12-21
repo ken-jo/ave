@@ -1047,7 +1047,7 @@ function statusOf(last: string): number {
  * when the platform's kill request does not finish. A valid outcome before a confirmed kill is retained only if the protocol stayed valid.
  */
 function runHelper(useDaemon: boolean, helper: string, args: readonly string[], proceed: Proceed, stop: AbortSignal, bounds: HelperBounds, parseInode: typeof parseUnsigned, onWriting?: (file: FileIdentity) => void, journal?: DownloadTargetJournal, onRecord?: (bytes: Buffer, file: FileIdentity) => boolean,
-  retry?: (remaining: () => number) => Promise<string>): Promise<string> {
+  retry?: () => Promise<string>): Promise<string> {
   return new Promise((resolve, reject) => {
     const operation = useDaemon && windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT
       ? windowsHelper.stream(args) : undefined;
@@ -1137,7 +1137,7 @@ function runHelper(useDaemon: boolean, helper: string, args: readonly string[], 
         return;
       }
       if (status === null && read && retry && !stop.aborted && !stillRunning) {
-        resolve(retry(read.remaining));
+        resolve(retry());
         return;
       }
       if (killed !== null) {
@@ -1182,7 +1182,8 @@ function runHelper(useDaemon: boolean, helper: string, args: readonly string[], 
     const awaitLine = (phase: string): void => {
       if (stopping || killed !== null) return;
       clearTimeout(timer);
-      timer = setTimeout(() => kill(`said nothing for ${bounds.stallMs} ms ${phase}`), read?.attemptMs ?? bounds.stallMs);
+      const stallMs = read?.attemptMs ?? bounds.stallMs;
+      timer = setTimeout(() => kill(`said nothing for ${stallMs} ms ${phase}`), stallMs);
     };
     // Once stopped, the deadline to end is fixed: progress the helper still writes does not extend it.
     const beginStopping = (): void => {
@@ -1431,8 +1432,7 @@ function helperFileOperations(withHelper: <T>(launch: (helper: string) => T) => 
   const run = async (args: readonly string[], proceed: Proceed, stop: AbortSignal, onWriting?: (file: FileIdentity) => void,
     journal?: DownloadTargetJournal): Promise<string> => {
     const retry = useDaemon && ["--dir-list-records", "--dir-stamp", "--dir-read"].includes(args[0] ?? "")
-      ? async (remaining: () => number) => withHelper(path =>
-        runHelper(false, path, args, proceed, stop, { ...bounds, stallMs: remaining() }, parseInode)) : undefined;
+      ? async () => withHelper(path => runHelper(false, path, args, proceed, stop, bounds, parseInode)) : undefined;
     return withHelper(path => runHelper(useDaemon, path, args, proceed, stop, bounds, parseInode, onWriting, journal, undefined, retry));
   };
   const go = (): boolean => true;
