@@ -489,8 +489,11 @@ describe("native governed XLSX command", () => {
       if (linuxRuntime !== undefined) rmSync(linuxRuntime, { recursive: true, force: true });
       for (const supervisor of supervisors) supervisor.dispose();
       if (windowsBuild) {
-        await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
-        _releaseWindowsHelperPinsForTest();
+        try {
+          await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
+        } finally {
+          _releaseWindowsHelperPinsForTest();
+        }
         rmSync(windowsBuild, { recursive: true, force: true });
       }
       rmSync(directory, { recursive: true, force: true });
