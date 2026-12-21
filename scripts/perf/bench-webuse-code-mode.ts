@@ -140,7 +140,7 @@ await buildBrowserCodeSandboxChild(mainDir);
 const { runBrowserCodeInChild } = await import("../../src/main/browser/browser-code-sandbox-process.js");
 const { createBrowserTools } = await import("../../src/tools/browser-tools.js");
 const { fenceBrowserReadContent } = await import("../../src/tools/browser-tools-execute.js");
-const { browserWorkflowGuidance } = await import("../../src/tools/browser-code-catalog.js");
+const { browserWorkflowGuidance } = await import("../../src/tools/browser-code-reference.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
 const { setLocale, getLocale } = await import("../../src/i18n/index.js");
 const { loadLocaleMessages } = await import("../../src/i18n/messages/index.js");

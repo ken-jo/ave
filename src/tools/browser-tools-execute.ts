@@ -9,7 +9,6 @@ import type { BrowserObservationAction, BrowserObservationElement } from "../sha
 import { toolSessionId } from "./base.js";
 import { BrowserCaptureTimeout } from "../main/browser/browser-capture-operation.js";
 import { markHostRefusal } from "./host-refusal.js";
-import { searchBrowserCodeCatalog } from "./browser-code-catalog.js";
 import type { BrowserCodeCallPayload } from "../main/browser/browser-code-sandbox-protocol.js";
 import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { validateExternalUrl } from "../shared/external-url.js";
@@ -1093,6 +1092,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       if (input.method !== undefined && (typeof input.method !== "string" || input.method.length > 100)) {
         return failure("method must be a string of at most 100 characters");
       }
+      const { searchBrowserCodeCatalog } = await import("./browser-code-catalog.js");
       const catalog = searchBrowserCodeCatalog({
         ...(typeof input.query === "string" ? { query: input.query } : {}),
         ...(typeof input.method === "string" ? { method: input.method } : {}),

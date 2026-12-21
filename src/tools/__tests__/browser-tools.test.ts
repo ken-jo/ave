@@ -1,5 +1,6 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
-import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
+import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance } from "../browser-code-reference.js";
+import { searchBrowserCodeCatalog } from "../browser-code-catalog.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
