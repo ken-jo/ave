@@ -5,7 +5,7 @@ import {
   type ReconcileOptions,
   type RemovalTransactionReconciliationResult,
 } from "./plugin-removal-transaction.js";
-import { migratePluginRegistry } from "./registry.js";
+import { migratePluginRegistry, readPluginRegistry } from "./registry.js";
 
 export interface PluginBootRecoveryResult {
   recovered: string[];
@@ -25,5 +25,16 @@ export async function preparePluginRegistryForBoot(
     return { recovered: [], unresolved: [], removals, pendingRecoverySkipped: true };
   }
   const pending = await recoverPendingPluginUpdates(paths);
+  // Resolve the artifact journal first. A held row cannot vouch for either set of roots.
+  const registry = await readPluginRegistry(paths.registryPath);
+  for (const entry of registry.plugins) {
+    if (!entry.manifestSha256 || entry.pendingUpdate || pending.unresolved.includes(entry.id)) continue;
+    const { pluginDependencyStore } = await import("./dependencies/host.js");
+    try {
+      await pluginDependencyStore().reconcileGeneration(entry.id, entry.manifestSha256);
+    } catch {
+      pending.unresolved.push(entry.id);
+    }
+  }
   return { ...pending, removals, pendingRecoverySkipped: false };
 }

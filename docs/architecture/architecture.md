@@ -3200,7 +3200,9 @@ A sealed root lives at `runtime/plugin-deps/<plugin>/<dependency>/<seal key>`.
 The seal key hashes the whole artifact entry. Files are read-only, and a
 `.ave-seal.json` mirror records the archive digest and the tree digest. Each
 plugin's dependency receipt names the committed roots and the roots an install
-announced. A root is deleted only when no row names it, under that root's own
+announced. Before promotion the complete pending set is bound to the registry
+manifest digest. Recovery compares that digest after artifact rollback or commit,
+even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
 lock. Staging under `runtime/.staging` is removed at boot. The first resolution
 of a root in each boot recomputes its tree digest. On Windows each resolution
 rechecks file protection and the digest because files can be replaced. A mismatch is

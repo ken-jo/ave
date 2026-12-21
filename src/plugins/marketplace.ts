@@ -586,6 +586,16 @@ export class PluginMarketplaceService {
       let stagedManifest: PluginManifest | null = null;
       let dependencyRecords: DependencySealRecord[] | null = null;
       let dependenciesAnnounced = false;
+      const { pluginDependencyStore } = await import("./dependencies/host.js");
+      const deps = pluginDependencyStore();
+      await deps.retryDeferredCommit(pluginId);
+      let targetDigest = "";
+      const finishDependencies = async () => {
+        if (!dependenciesAnnounced || dependencyRecords === null) return;
+        await deps.commitGeneration(pluginId, targetDigest, dependencyRecords).catch((error: unknown) => {
+          log.warn({ pluginId, err: error }, "plugin dependency receipt commit deferred to recovery");
+        });
+      };
       const installTransaction = this.installZipTransaction(pluginId, staged.zipBuffer, {
         // Check the extracted manifest, not only its archive entry.
         assertManifest: async (manifestFile) => {
@@ -596,7 +606,9 @@ export class PluginMarketplaceService {
         },
         prepareReceipt: async (pluginRoot, files, verifiedPayload) => {
           // Future updates compare against the exact bytes installed now.
-          const consent = pluginConsent(JSON.parse(await readFile(resolve(pluginRoot, "plugin.json"), "utf-8")) as unknown, await readPayloadFiles(pluginRoot, files));
+          const document = JSON.parse(await readFile(resolve(pluginRoot, "plugin.json"), "utf-8")) as unknown;
+          targetDigest = shaOfManifest(document);
+          const consent = pluginConsent(document, await readPayloadFiles(pluginRoot, files));
           options.assertConsent?.(consent);
           installedConsent = consent;
           if (!stagedManifest) throw new Error(`git plugin install of ${pluginId}: the manifest was not checked before its receipt`);
@@ -604,6 +616,10 @@ export class PluginMarketplaceService {
           dependencyRecords = await sealGitInstallDependencies(pluginId, stagedManifest, options.unattended === true, options.signal, () => {
             dependenciesAnnounced = true;
           });
+          if (dependencyRecords.length || (await deps.readReceipt(pluginId)).committed.length) {
+            await deps.prepareGeneration(pluginId, targetDigest, dependencyRecords);
+            dependenciesAnnounced = true;
+          }
           return this.prepareGitInstallReceipt(pluginId, pluginRoot, staged, files, verifiedPayload, consent, options.reviewedAppVersion);
         },
         approvedPluginAccess: plan.authority.pluginAccess as PluginAccessSpec | undefined,
@@ -617,16 +633,20 @@ export class PluginMarketplaceService {
         },
         commit: async (manifestPath, manifestAbsPath) => {
           const manifestSha256 = await this.readManifestSha256(manifestAbsPath);
+          if (manifestSha256 !== targetDigest) throw new Error("Prepared plugin manifest changed before commit");
           await this.commitGitRegistryEntry(staged, origin, manifestPath, manifestSha256, existingEntry);
         },
       });
       const installOutcome = await installTransaction
         .catch((err) => this.restoreMarketplaceRegistryEntryAfterFailure(pendingEntry, existingEntry, err))
         .catch(async (err: unknown) => {
-          if (dependenciesAnnounced) await abandonGitInstallDependencies(pluginId);
+          if (isCommittedPluginGenerationPublicationError(err)) await finishDependencies();
+          else if (dependenciesAnnounced && !(err instanceof ArtifactRollbackError) && !(err instanceof WindowsAveHomeDaclRefusedError)) {
+            await abandonGitInstallDependencies(pluginId);
+          }
           throw err;
         });
-      if (dependencyRecords !== null) await commitGitInstallDependencies(pluginId, dependencyRecords);
+      await finishDependencies();
       const manifestAbsPath = isAbsolute(installOutcome.manifestPath)
         ? installOutcome.manifestPath
         : resolve(dirname(this.registryPath), installOutcome.manifestPath);
@@ -978,14 +998,5 @@ async function abandonGitInstallDependencies(pluginId: string): Promise<void> {
   const { pluginDependencyStore } = await import("./dependencies/host.js");
   await pluginDependencyStore().abandon(pluginId).catch((error: unknown) => {
     log.warn({ pluginId, err: error }, "announced plugin dependency roots kept until the next retirement");
-  });
-}
-
-/** The generation is committed: its sealed records become the live set and the previous roots retire. */
-async function commitGitInstallDependencies(pluginId: string, records: readonly DependencySealRecord[]): Promise<void> {
-  const { pluginDependencyStore } = await import("./dependencies/host.js");
-  // Not fatal: the records stay announced and sealed, so first start resolves them and commits.
-  await pluginDependencyStore().commit(pluginId, records).catch((error: unknown) => {
-    log.warn({ pluginId, err: error }, "plugin dependency receipt commit deferred to first start");
   });
 }

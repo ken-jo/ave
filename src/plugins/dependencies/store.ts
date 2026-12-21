@@ -54,6 +54,8 @@ export interface DependencyReceipt {
   pluginId: string;
   committed: DependencySealRecord[];
   pending: PendingDependencySeal[];
+  /** Target registry manifest digest, set only after all seals are ready, including an empty set. */
+  pendingManifestSha256?: string;
 }
 
 export interface PluginDependencyStoreOptions {
@@ -97,6 +99,10 @@ function parseReceipt(pluginId: string, text: string): DependencyReceipt {
   if (!isRecord(value) || value.schemaVersion !== 1 || value.pluginId !== pluginId || !Array.isArray(value.committed) || !Array.isArray(value.pending)) {
     throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" has an unknown shape`);
   }
+  const target = value.pendingManifestSha256;
+  if (target !== undefined && (typeof target !== "string" || !SHA256_HEX.test(target))) {
+    throw new PluginDependencyError("dependency-seal-mismatch", "invalid pending manifest digest");
+  }
   const committed = value.committed.map(parseRecord);
   const pending = value.pending.map((item): PendingDependencySeal | null => {
     if (!isRecord(item) || typeof item.dependencyId !== "string" || typeof item.sealKey !== "string" || !SHA256_HEX.test(item.sealKey)) return null;
@@ -108,7 +114,7 @@ function parseReceipt(pluginId: string, text: string): DependencyReceipt {
   if (committed.includes(null) || pending.includes(null)) {
     throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" has a malformed row`);
   }
-  return { schemaVersion: 1, pluginId, committed: committed as DependencySealRecord[], pending: pending as PendingDependencySeal[] };
+  return { schemaVersion: 1, pluginId, committed: committed as DependencySealRecord[], pending: pending as PendingDependencySeal[], ...(target ? { pendingManifestSha256: target } : {}) };
 }
 
 /** Digest lines for the tree as sealed: files, executables (by declaration, not file mode) and links. */
@@ -123,6 +129,7 @@ function digestOfTree(tree: DependencyTree, executables: Readonly<Record<string,
 }
 
 export class PluginDependencyStore {
+  private readonly deferred = new Map<string, string>();
   private readonly mutex = new KeyedMutex();
   private readonly verifiedThisBoot = new Set<string>();
   private readonly mismatched = new Set<string>();
@@ -182,7 +189,7 @@ export class PluginDependencyStore {
 
   private async writeReceipt(receipt: DependencyReceipt): Promise<void> {
     const path = this.receiptPath(receipt.pluginId);
-    if (receipt.committed.length === 0 && receipt.pending.length === 0) {
+    if (!receipt.pendingManifestSha256 && receipt.committed.length === 0 && receipt.pending.length === 0) {
       await rm(path, { force: true });
       return;
     }
@@ -227,15 +234,49 @@ export class PluginDependencyStore {
       ?? receipt.pending.find((row) => row.dependencyId === dependencyId && row.sealKey === sealKey)?.record;
   }
 
+  /** Persist the complete candidate before promotion. Reused roots and removals belong to the transaction too. */
+  async prepareGeneration(pluginId: string, manifestSha256: string, records: readonly DependencySealRecord[]): Promise<void> {
+    await this.updateReceipt(pluginId, (receipt) => ({
+      ...receipt, pendingManifestSha256: manifestSha256,
+      pending: records.map((record) => ({ dependencyId: record.dependencyId, sealKey: record.sealKey, record })),
+    }));
+  }
+
+  /** Only a durable registry generation can finish the transaction. A rollback keeps its predecessor. */
+  async reconcileGeneration(pluginId: string, manifestSha256: string): Promise<void> {
+    const receipt = await this.readReceipt(pluginId);
+    if (receipt.pendingManifestSha256 !== manifestSha256) {
+      if (receipt.pendingManifestSha256 || receipt.pending.length) await this.abandon(pluginId);
+      return;
+    }
+    const records = receipt.pending.map(({ record }) => {
+      if (!record) throw new PluginDependencyError("dependency-seal-mismatch", "incomplete pending generation");
+      return record;
+    });
+    await this.commitGeneration(pluginId, manifestSha256, records);
+  }
+
+  async commitGeneration(pluginId: string, manifestSha256: string, records: readonly DependencySealRecord[]): Promise<void> {
+    this.deferred.set(pluginId, manifestSha256);
+    await this.commit(pluginId, records);
+  }
+
+  async retryDeferredCommit(pluginId: string): Promise<void> {
+    const digest = this.deferred.get(pluginId);
+    if (digest) await this.reconcileGeneration(pluginId, digest);
+  }
+
   /** Activation: the new seals become the committed set, the announcement ends, and unreferenced roots retire. */
   async commit(pluginId: string, records: readonly DependencySealRecord[]): Promise<void> {
-    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, committed: [...records], pending: [] }));
+    await this.updateReceipt(pluginId, () => ({ schemaVersion: 1, pluginId, committed: [...records], pending: [] }));
+    this.deferred.delete(pluginId);
     await this.retire(pluginId);
   }
 
   /** A failed or rolled-back install or update: the announcement ends; committed roots stay. */
   async abandon(pluginId: string): Promise<void> {
-    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, pending: [] }));
+    await this.updateReceipt(pluginId, (receipt) => ({ schemaVersion: 1, pluginId, committed: receipt.committed, pending: [] }));
+    this.deferred.delete(pluginId);
     await this.retire(pluginId);
   }
 
@@ -244,7 +285,8 @@ export class PluginDependencyStore {
     assertPluginId(pluginId);
     // Nothing was ever installed for this plugin: write no receipt and create no folder.
     if ((await readdir(join(this.dependencyRoot, pluginId)).catch(() => null)) === null) return;
-    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, committed: [], pending: [] }));
+    await this.updateReceipt(pluginId, () => ({ schemaVersion: 1, pluginId, committed: [], pending: [] }));
+    this.deferred.delete(pluginId);
     await this.retire(pluginId);
     const left = await readdir(join(this.dependencyRoot, pluginId)).catch(() => null);
     if (left !== null && left.length === 0) await rm(join(this.dependencyRoot, pluginId), { recursive: true, force: true });

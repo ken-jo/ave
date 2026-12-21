@@ -144,6 +144,7 @@ export async function ensurePluginDependenciesForStart(
   manifest: PluginManifestFields & { id: string },
   reportProgress?: (done: number, total: number) => void,
 ): Promise<void> {
+  await pluginDependencyStore().retryDeferredCommit(manifest.id);
   const { records, sealedNow } = await sealPluginDependencies(manifest, { originAuthority: "committed-or-installed", ...(reportProgress ? { reportProgress } : {}) });
   // A repair or a first start seals and commits. When everything was already sealed (an install in progress activates its new
   // generation before its own commit), the installer owns the commit or the abandon, so a rollback keeps the old roots live.
