@@ -120,7 +120,10 @@ export function withWindowsOwnerClaimHelper<T>(launch: (helper: string) => T): T
   return withPinnedWindowsHelper(binary, __AVE_WINDOWS_OWNER_CLAIM_SHA256__, launch);
 }
 
-type HelperPin = Omit<ReturnType<typeof lockWindowsExecutable>, "bytes"> & { binary: string; digest: string | null };
+type HelperPin = Pick<ReturnType<typeof lockWindowsExecutable>, "path" | "identity" | "close"> & {
+  binary: string;
+  digest: string | null;
+};
 let pathKindPin: HelperPin | undefined;
 
 export function _releaseWindowsHelperPinsForTest(): void {
@@ -130,45 +133,40 @@ export function _releaseWindowsHelperPinsForTest(): void {
 }
 
 function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T, retain = false): T {
-  // Keep the verified image and all its directory locks together. Resolve the original
-  // name again in case a drive mapping or a link above the resolved path changed.
-  const pin = pathKindPin;
-  if (retain && pin?.binary === binary && pin.digest === digest) {
-    let current: boolean;
-    try {
-      current = pin.matchesSource();
-    } catch (error) {
-      throw helperOpenFailure(error);
-    }
-    if (current) return launch(pin.path, pin.identity);
-  }
+  const pin = retain ? pathKindPin : undefined;
+  const previous = pin?.binary === binary && pin.digest === digest ? pin : undefined;
   let executable: ReturnType<typeof lockWindowsExecutable>;
   try {
-    executable = lockWindowsExecutable(binary);
+    // Overlap the two image locks so a verified file is never writable during handoff.
+    executable = previous ? lockWindowsExecutable(binary, previous) : lockWindowsExecutable(binary);
   } catch (error) {
     throw helperOpenFailure(error);
   }
-  let retained = false;
+  if (pin) {
+    pin.close();
+    pathKindPin = undefined;
+  }
   try {
-    assertBuiltHelper(executable.bytes, digest);
-    if (retain && !pathKindPin) {
-      const { path, matchesSource, close, identity } = executable;
-      pathKindPin = { binary, digest, path, matchesSource, close, identity };
-      retained = true;
+    const { path, identity, close, bytes } = executable;
+    if (bytes !== undefined || !previous) assertBuiltHelper(bytes, digest);
+    if (retain) {
+      pathKindPin = { binary, digest, path, identity, close };
     }
-    return launch(executable.path, executable.identity);
+    return launch(path, identity);
   } finally {
-    if (!retained) executable.close();
+    // Holding a directory without write sharing blocks unrelated atomic renames inside it.
+    if (pathKindPin?.close === executable.close) executable.releaseParents();
+    else executable.close();
   }
 }
 
 // Unbundled source modules under unit tests carry no pin.
 const pinned = (): boolean => typeof __AVE_WINDOWS_PATH_KIND_SHA256__ !== "undefined";
 
-function assertBuiltHelper(bytes: Buffer, expected = __AVE_WINDOWS_PATH_KIND_SHA256__): void {
+function assertBuiltHelper(bytes: Buffer | undefined, expected = __AVE_WINDOWS_PATH_KIND_SHA256__): void {
   let digest: string | undefined;
   try {
-    digest = windowsPeImageDigest(bytes);
+    digest = bytes && windowsPeImageDigest(bytes);
   } catch {
     digest = undefined;
   }

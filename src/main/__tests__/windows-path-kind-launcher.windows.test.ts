@@ -161,6 +161,12 @@ it.skipIf(process.platform !== "win32" || !existsSync(windowsPathKindHelperIn(re
       vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", windowsPeImageDigest(bytes));
       digests.count = 0;
       hold();
+      // A classifier parent can also be a workspace. Atomic publication there must remain possible.
+      const sibling = join(resources, "settings.json");
+      writeFileSync(sibling, "one");
+      writeFileSync(`${sibling}.tmp`, "two");
+      renameSync(`${sibling}.tmp`, sibling);
+      expect(readFileSync(sibling, "utf8")).toBe("two");
       hold();
       expect(digests.count).toBe(1);
       expect(() => writeFileSync(candidate, altered)).toThrow();

@@ -11,7 +11,7 @@ vi.mock("node:fs", () => ({ accessSync: mocks.accessSync, readFileSync: mocks.re
 vi.mock("node:fs/promises", () => ({ access: mocks.access }));
 vi.mock("../../../scripts/lib/windows-locked-executable.mjs", async original => ({
   ...await original<typeof import("../../../scripts/lib/windows-locked-executable.mjs")>(),
-  lockWindowsExecutable: (path: string) => ({ path, bytes: mocks.readFileSync(path), close: vi.fn() }),
+  lockWindowsExecutable: (path: string) => ({ path, bytes: mocks.readFileSync(path), identity: () => path, releaseParents: vi.fn(), close: vi.fn() }),
   lockWindowsExecutableAsync: mocks.lockWindowsExecutableAsync,
 }));
 vi.mock("../../shared/tool-timeout-policy.js", async original => {

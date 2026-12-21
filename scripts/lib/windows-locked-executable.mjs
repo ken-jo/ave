@@ -70,13 +70,20 @@ function* checkedOpen(api, path, access, sharing, flags) {
   return yield [api.open, path, access, sharing, null, OPEN_EXISTING, flags, null];
 }
 
-function* volumePath(api, executable) {
+function imageIdentity(api, handle) {
+  const id = Buffer.alloc(24);
+  // FileIdInfo includes the volume serial and the entire file ID.
+  if (!api.attributes(handle, 18, id, id.length)) throw new WindowsExecutableError("Could not identify the Windows executable");
+  return id.toString("hex");
+}
+
+function* volumePath(api, executable, identify) {
   const handle = yield* checkedOpen(api, executable, 0, FILE_SHARE_ALL, 0);
   try {
     const buffer = Buffer.alloc(MAX_PATH_CHARS * 2);
     const length = yield [api.finalPath, handle, buffer, MAX_PATH_CHARS, VOLUME_NAME_NT];
     if (length === 0 || length >= MAX_PATH_CHARS) throw new WindowsExecutableError("Could not resolve the Windows executable volume");
-    return GLOBAL_ROOT + buffer.toString("utf16le", 0, length * 2);
+    return { path: GLOBAL_ROOT + buffer.toString("utf16le", 0, length * 2), sourceId: identify && imageIdentity(api, handle) };
   } finally {
     yield [api.close, handle];
   }
@@ -95,8 +102,18 @@ function* readImage(api, handle) {
   return bytes;
 }
 
-function* holdExecutable(api, executable) {
-  const path = yield* volumePath(api, executable);
+function* checkEntry(api, handle, directory, info) {
+  if (!(yield [api.attributes, handle, FILE_ATTRIBUTE_TAG_INFO, info, info.length])) {
+    throw new WindowsExecutableError("Could not inspect the Windows executable path");
+  }
+  const attributes = info.readUInt32LE();
+  if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || ((attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) !== directory) {
+    throw new WindowsExecutableError("The Windows executable path changed while opening it");
+  }
+}
+
+function* holdExecutable(api, executable, previous) {
+  const { path, sourceId } = yield* volumePath(api, executable, previous);
   const volume = /^\\Device\\HarddiskVolume[0-9]+\\/iu.exec(path.slice(GLOBAL_ROOT.length))?.[0];
   const root = volume === undefined ? undefined : GLOBAL_ROOT + volume;
   if (!root || path === root) throw new WindowsExecutableError("Expected an executable on a local Windows volume");
@@ -117,24 +134,17 @@ function* holdExecutable(api, executable) {
       const handle = yield* checkedOpen(api, entry, directory ? FILE_LIST_DIRECTORY : GENERIC_READ,
         FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
       handles.push(handle);
-      if (!(yield [api.attributes, handle, FILE_ATTRIBUTE_TAG_INFO, info, info.length])) {
-        throw new WindowsExecutableError("Could not inspect the Windows executable path");
-      }
-      const attributes = info.readUInt32LE();
-      if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || ((attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) !== directory) {
-        throw new WindowsExecutableError("The Windows executable path changed while opening it");
-      }
+      yield* checkEntry(api, handle, directory, info);
       entry += "\\";
     }
     const image = handles.at(-1);
+    // Only skip reading bytes when the resolved source, freshly locked leaf and still-held image agree.
+    const reused = previous && previous.path === path && sourceId === previous.identity() && sourceId === imageIdentity(api, image);
     return {
-      path, bytes: yield* readImage(api, image), close,
-      matchesSource: () => handles.length > 0 && runSync(volumePath(api, executable)) === path,
-      identity() {
-        const id = Buffer.alloc(24);
-        // FileIdInfo includes the volume serial and the entire file ID.
-        if (!api.attributes(image, 18, id, id.length)) throw new WindowsExecutableError("Could not identify the Windows executable");
-        return id.toString("hex");
+      path, bytes: reused ? undefined : yield* readImage(api, image), close,
+      identity: () => imageIdentity(api, image),
+      releaseParents() {
+        for (const parent of handles.splice(0, handles.length - 1).reverse()) api.close(parent);
       },
     };
   } catch (error) {
@@ -144,9 +154,9 @@ function* holdExecutable(api, executable) {
 }
 
 /** Hold the resolved image and directory entries across the synchronous process creation call. */
-export function lockWindowsExecutable(executable) {
+export function lockWindowsExecutable(executable, previous) {
   if (process.platform !== "win32") throw new Error("Executable locking requires Windows");
-  return runSync(holdExecutable(windowsFiles(), executable));
+  return runSync(holdExecutable(windowsFiles(), executable, previous));
 }
 
 function runSync(operations) {
