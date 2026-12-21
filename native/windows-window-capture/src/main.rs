@@ -12,7 +12,7 @@
 
 use std::ffi::c_void;
 use std::process::exit;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -47,7 +47,6 @@ use windows::core::{HSTRING, Interface, factory};
 /// The first frame normally arrives within a few compositor ticks; a window that never produces one is reported, not awaited forever.
 const FRAME_WAIT: Duration = Duration::from_secs(5);
 
-static TARGET_PID: AtomicU32 = AtomicU32::new(0);
 static TARGET_ACTIVATED: AtomicBool = AtomicBool::new(false);
 
 fn fail(code: i32, error: &str) -> ! {
@@ -66,10 +65,16 @@ fn foreground_pid() -> i64 {
     if hwnd.is_invalid() { -1 } else { i64::from(window_pid(hwnd)) }
 }
 
-unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
-    if !hwnd.is_invalid() && window_pid(hwnd) == TARGET_PID.load(Ordering::SeqCst) {
-        TARGET_ACTIVATED.store(true, Ordering::SeqCst);
-    }
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    TARGET_ACTIVATED.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn owner_foreground_event_survives_popup_destruction() {
+    TARGET_ACTIVATED.store(false, Ordering::SeqCst);
+    // Simulate a queued notification whose window is already unavailable at delivery.
+    unsafe { on_foreground(HWINEVENTHOOK::default(), EVENT_SYSTEM_FOREGROUND, HWND::default(), 0, 0, 0, 0) };
+    assert!(TARGET_ACTIVATED.load(Ordering::SeqCst));
 }
 
 fn pump_messages() {
@@ -215,9 +220,9 @@ fn check_target(hwnd: HWND, owner_pid: u32) {
 }
 
 fn observe_foreground(owner_pid: u32) -> HWINEVENTHOOK {
-    TARGET_PID.store(owner_pid, Ordering::SeqCst);
+    // Filter at event generation. A queued event's HWND can be destroyed or reused before delivery.
     let hook = unsafe {
-        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0,
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), owner_pid, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
     };
     if hook.is_invalid() {
@@ -316,12 +321,12 @@ fn main() {
     let client = RECT { left: origin.x, top: origin.y, right: origin.x + client.right, bottom: origin.y + client.bottom };
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let on_screen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } && cloaked == 0;
-    pump_messages();
-    let _ = unsafe { UnhookWinEvent(hook) };
-    let frontmost_after = foreground_pid();
     if let Err(error) = write_png(&args[5], &bitmap) {
         fail(5, &format!("native-capture-png-failed:{:#010x}", error.code().0));
     }
+    pump_messages();
+    let _ = unsafe { UnhookWinEvent(hook) };
+    let frontmost_after = foreground_pid();
     println!(
         "{{\"windowId\":{window_id},\"ownerPid\":{owner_pid},\"width\":{},\"height\":{},\"requestedDip\":{{\"width\":{width},\"height\":{height}}},\
 \"dpi\":{dpi},\"scale\":{},\"frame\":{},\"client\":{},\"frontmostBefore\":{frontmost_before},\"frontmostAfter\":{frontmost_after},\
