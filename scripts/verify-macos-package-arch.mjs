@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
+import { assertPosixDaemon } from "./lib/posix-daemon-package.mjs";
 import { verifyReleasedMacosDirOps } from "./lib/macos-dir-ops-package.mjs";
 
 const MACH_O_MAGICS = new Set([
@@ -32,6 +33,7 @@ function verifyMacosPackageArch(app, executable) {
   // Validate the main executable even when the rest of the app contains no Mach-O files.
   requireArm64(main);
   verifyReleasedMacosDirOps(path.join(contents, "Resources"));
+  assertPosixDaemon(path.join(contents, "Resources"), "arm64", undefined, app);
   const header = Buffer.alloc(4);
   let binaries = 1;
   for (const entry of readdirSync(contents, { recursive: true, withFileTypes: true })) {

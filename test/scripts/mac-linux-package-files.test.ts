@@ -19,6 +19,13 @@ describe.each([
   const destination = join(outputDirectory, unpacked);
   const expand = (value: string) => value.replace(/\$\{arch\}/g, arch);
 
+  it("ships the executable helper outside the archive", async () => {
+    const config = await getConfig(root);
+    expect(config[target].extraResources.map(({ from, to }: { from: string; to: string }) => ({ from: expand(from), to: expand(to) }))).toContainEqual({
+      from: `resources/ave-core/${arch}/ave-core`, to: `ave-core/${arch}/ave-core`,
+    });
+  });
+
   it("keeps app files within the shared package inputs", async () => {
     const config = await getConfig(root);
     const packager = { projectDir: root, buildResourcesDir: "build", config, debugLogger: { isEnabled: false } };

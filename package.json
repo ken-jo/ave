@@ -475,6 +475,7 @@
         { "target": "dmg", "arch": ["arm64"] },
         { "target": "zip", "arch": ["arm64"] }
       ],
+      "sign": "scripts/sign-mac.cjs",
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "minimumSystemVersion": "15.0",
@@ -485,6 +486,10 @@
           "from": "node_modules/@microsoft/mxc-sdk/node_modules/semver",
           "to": "app.asar.unpacked/node_modules/@microsoft/mxc-sdk/node_modules/semver",
           "filter": ["**/*"]
+        },
+        {
+          "from": "resources/ave-core/${arch}/ave-core",
+          "to": "ave-core/${arch}/ave-core"
         },
         {
           "from": "resources/macos-dir-ops/${arch}/ave-dir-ops",
@@ -533,6 +538,10 @@
         "rpm"
       ],
       "extraResources": [
+        {
+          "from": "resources/ave-core/${arch}/ave-core",
+          "to": "ave-core/${arch}/ave-core"
+        },
         {
           "from": "resources/mxc/${arch}/lxc-exec",
           "to": "mxc/${arch}/lxc-exec"

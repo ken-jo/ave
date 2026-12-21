@@ -16,6 +16,10 @@ module.exports = async function beforePack(context) {
   assertNoMxcDevHolderPayload(join(context.packager.projectDir, "dist", "src", "main"));
   const { assertSkillScriptInventory } = await import("./lib/skill-script-inventory.mjs");
   assertSkillScriptInventory(join(context.packager.projectDir, "dist", "skill-scripts"));
+  if (platform === "darwin" || platform === "linux") {
+    const { assertPosixDaemon } = await import("./lib/posix-daemon-package.mjs");
+    assertPosixDaemon(join(projectRoot, "resources"), { 1: "x64", 3: "arm64" }[context.arch], join(projectRoot, "dist", "src", "main"));
+  }
   if (platform === "darwin") {
     // The helper that publishes staged browser downloads through held directories (native/macos-dir-ops), built for the packaged arch.
     if (process.platform !== "darwin") throw new Error("The macOS download file helper requires a native macOS build");

@@ -472,7 +472,7 @@ async function main() {
     }
     if (!skipBuild) {
       run("bun", ["run", "build"], {
-        env: { ...process.env, AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT: env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT },
+        env: { ...process.env, AVE_LINUX_PACKAGE_ARCH: arch, AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT: env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT },
       });
     }
     if (crossBuild) retargetLinuxNativeModules(arch);

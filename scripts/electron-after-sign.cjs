@@ -5,6 +5,8 @@ module.exports = async function afterSign(context) {
     const { assertPackagedMxcMacLibrary } = await import("./lib/mxc-sdk-packaging.mjs");
     assertPackagedMxcMacLibrary(join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources"));
     const app = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+    const { assertPosixDaemon } = await import("./lib/posix-daemon-package.mjs");
+    assertPosixDaemon(join(app, "Contents", "Resources"), "arm64", undefined, app);
     const { assertSignedMacosDirOps } = await import("./lib/macos-dir-ops-package.mjs");
     // The packager also emits afterSign for its explicit unsigned profile.
     const verifyAppSeal = process.env.CSC_IDENTITY_AUTO_DISCOVERY !== "false" &&

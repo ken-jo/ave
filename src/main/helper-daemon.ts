@@ -1,3 +1,4 @@
+import { holdPosixHelper } from "./posix-helper-process.js";
 import { startHelperProcess } from "./helper-process.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { encodeFrame } from "../core-protocol/framing.js";
@@ -19,7 +20,7 @@ function frame(key: Buffer, id: number, payload: object, method?: string): Buffe
   return Buffer.from(`${encode({ ...payload, auth })}\n`);
 }
 
-export async function launchHelperDaemon(image: string, digest: string, verifyLocation?: () => void): Promise<HelperSession & { pid: number }> {
+function holdWindowsHelper(image: string, digest: string, verifyLocation?: () => void) {
   let held: ReturnType<typeof lockWindowsExecutable>;
   try {
     held = lockWindowsExecutable(image);
@@ -29,8 +30,20 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
   try {
     if (windowsPeImageDigest(held.bytes) !== digest) throw new Error("Helper daemon digest mismatch");
     verifyLocation?.();
+    return { close: held.close, start: () => startHelperProcess(held.path) };
+  } catch (error) {
+    held.close();
+    throw error;
+  }
+}
+
+export async function launchHelperDaemon(
+  image: string, digest: string, { verifyLocation, packaged = false }: { verifyLocation?: () => void; packaged?: boolean } = {},
+): Promise<HelperSession & { pid: number }> {
+  const held = process.platform === "win32" ? holdWindowsHelper(image, digest, verifyLocation) : holdPosixHelper(image, digest, packaged);
+  try {
     const key = randomBytes(32);
-    const child = startHelperProcess(held.path);
+    const child = held.start();
     const { closed, abort } = child;
     const exchange = async (id: number, method: string, params: object, result: object) => {
       try {

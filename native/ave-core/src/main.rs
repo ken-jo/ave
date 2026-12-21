@@ -2,6 +2,12 @@
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+use windows as platform;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as platform;
 
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
@@ -11,10 +17,9 @@ const READY: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"ca
 const SHUTDOWN: &str = r#"{"jsonrpc":"2.0","id":2,"method":"core/shutdown","params":{}}"#;
 const STOPPED: &str = r#"{"jsonrpc":"2.0","id":2,"result":{"receipt":{"drained":true}}}"#;
 
-#[cfg(windows)]
 fn frame(key: &[u8; 32], body: &str) -> io::Result<String> {
     use std::fmt::Write;
-    let tag = windows::authenticate(key, body.as_bytes())?;
+    let tag = platform::authenticate(key, body.as_bytes())?;
     let mut output = String::from(&body[..body.len() - 2]);
     if !output.ends_with('{') {
         output.push(',');
@@ -45,11 +50,11 @@ fn receive(input: impl BufRead, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 fn serve() -> io::Result<()> {
+    #[cfg(windows)]
     windows::require_host_token()?;
-    let _held_image = windows::hold_image()?;
-    let mut owner = windows::owner_pipe()?;
+    let mut owner = platform::owner_pipe()?;
+    let _held_image = platform::hold_image()?;
     let mut key = [0u8; 32];
     owner.read_exact(&mut key)?;
     // Owner death must interrupt even a blocked protocol read or write.
@@ -72,7 +77,6 @@ fn serve() -> io::Result<()> {
         .map_err(|_| io::Error::other("Owner monitor failed"))
 }
 
-#[cfg(windows)]
 fn main() -> ExitCode {
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
@@ -81,12 +85,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-#[cfg(not(windows))]
-fn main() -> ExitCode {
-    eprintln!("Helper daemon requires Windows");
-    ExitCode::FAILURE
 }
 
 #[cfg(test)]
@@ -101,7 +99,6 @@ mod tests {
         receive(&b"abc\n"[..], "abc\n").unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
     fn binds_key_version_and_method() {
         let init = frame(&[1; 32], INITIALIZE).unwrap();

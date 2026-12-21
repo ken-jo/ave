@@ -1,3 +1,4 @@
+import { writePosixDaemonPackage } from "../../src/__tests__/support/posix-daemon-package.js";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -100,6 +101,7 @@ describe("packaged skill script inventory", () => {
     vi.stubEnv("AVE_MXC_VERIFICATION_BUILD", "0");
     const { root, directory } = fixture();
     const context = { electronPlatformName: platform, arch: platform === "darwin" ? 3 : HOST_ARCH, packager: { projectDir: root } };
+    writePosixDaemonPackage(join(root, "resources"), platform === "darwin" ? "arm64" : process.arch, join(root, "dist", "src", "main"));
     if (platform === "darwin") {
       vi.stubEnv("RUSTUP_HOME", process.env.RUSTUP_HOME ?? join(inject("realAccountHome"), ".rustup"));
       // The macOS package also builds its download file helper, from the fixture's copy of its sources.

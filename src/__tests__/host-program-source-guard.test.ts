@@ -52,6 +52,7 @@ const LAUNCH_FILES = [
   "main/managed-child-processes.ts",
   // Starts the app's own runtime on a fixed absolute entry for unconfined local inference; no program is looked up.
   "main/memory-map/inference-child-win32.ts",
+  "main/posix-helper-process.ts", // Pinned image by absolute path or held descriptor, empty environment.
   "main/process-group-reaper.ts",
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",

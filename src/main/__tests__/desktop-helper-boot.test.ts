@@ -25,7 +25,15 @@ it.each([
   ["win32", "interactive", "0", 0],
   ["win32", "interactive", "1", 1],
   ["win32", "headless", "1", 0],
-  ["linux", "interactive", "1", 0],
+  ["linux", "interactive", undefined, 0],
+  ["linux", "interactive", "0", 0],
+  ["linux", "interactive", "1", 1],
+  ["linux", "headless", "1", 0],
+  ["darwin", "interactive", undefined, 0],
+  ["darwin", "interactive", "0", 0],
+  ["darwin", "interactive", "1", 1],
+  ["darwin", "headless", "1", 0],
+  ["freebsd", "interactive", "1", 0],
 ] as const)("gates the desktop helper on %s %s with opt-in %s", async (platform, launch, value, calls) => {
   Object.defineProperty(process, "platform", { value: platform });
   vi.stubEnv("AVE_HELPER_DAEMON", value);

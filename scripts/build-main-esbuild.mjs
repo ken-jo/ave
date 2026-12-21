@@ -53,7 +53,8 @@ const pathKind = process.platform === "win32" ? buildWindowsPathKind({ root: rep
 const pathKindSha256 = pathKind?.imageSha256 ?? null;
 const ownerClaimSha256 = pathKind?.ownerClaimImageSha256 ?? null;
 const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null;
-const daemonSha256 = process.platform === "win32" ? buildHelperDaemon(repoRoot).imageSha256 : null;
+const daemonBuild = buildHelperDaemon(repoRoot, process.platform === "linux" ? process.env.AVE_LINUX_PACKAGE_ARCH ?? process.arch : process.arch);
+const daemonSha256 = daemonBuild.imageSha256;
 const jobSha256 = windowsJob?.sha256 ?? null;
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
@@ -64,7 +65,7 @@ const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
   { platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration },
   { platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration },
   { platform: "win32", sha256: jobSha256, declaration: windowsJobBundlePinDeclaration },
-  { platform: "win32", sha256: daemonSha256, inline: "desktop-helper", declaration: helperDaemonBundlePinDeclaration },
+  { platform: process.platform, sha256: daemonSha256, inline: "desktop-helper", declaration: helperDaemonBundlePinDeclaration },
   { platform: "darwin", sha256: holderSweepSha256, declaration: macosHolderSweepBundlePinDeclaration },
   { platform: "darwin", sha256: dirOpsSha256, declaration: macosDirOpsBundlePinDeclaration },
 ]);
@@ -219,6 +220,9 @@ if (watchMode) {
     outdir,
     absWorkingDir: repoRoot,
   });
+  if (process.platform !== "win32") {
+    bundleManifest.daemon = { arch: daemonBuild.arch, imageSha256: daemonSha256, binarySha256: daemonBuild.binarySha256 };
+  }
   bundleManifest.mxcVerificationBuild = mxcVerificationBuild();
   bundleManifest.mxcDevHolder = devHolder;
   writeDevHolderPins(result.metafile);
