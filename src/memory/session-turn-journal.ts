@@ -87,7 +87,11 @@ export interface AppendReceipt {
 }
 
 // Only verified resident indexes subscribe. The observer cannot participate in write admission.
-export const appendObservers = new Map<string, (receipt: AppendReceipt) => void>();
+let observers: Map<string, (receipt: AppendReceipt) => void> | undefined;
+export function appendObservers(): Map<string, (receipt: AppendReceipt) => void> {
+  observers ??= new Map();
+  return observers;
+}
 
 export interface AppendedTranscriptState {
   size: number;

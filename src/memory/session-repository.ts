@@ -1071,7 +1071,7 @@ export class SessionRepository {
       });
       // Read history after acquiring the lock so a waiting writer cannot undo a newer saved snapshot.
       const messages = typeof readMessages === "function" ? readMessages() : readMessages;
-      const observe = process.env.AVE_TRANSCRIPT_INDEX === "1" ? appendObservers.get(targetPath) : undefined;
+      const observe = process.env.AVE_TRANSCRIPT_INDEX === "1" ? appendObservers().get(targetPath) : undefined;
       const started = observe ? performance.now() : 0;
       const ids = rowIdsOf(messages);
       const known = transcriptWriteStates.get(targetPath);
@@ -1085,11 +1085,14 @@ export class SessionRepository {
         && rows !== null
       ) {
         if (rows.length === 0) return "unchanged";
-        if (observe) this.validationMs.set(targetPath, performance.now() - started);
+        if (observe) {
+          this.validationMs ??= new Map();
+          this.validationMs.set(targetPath, performance.now() - started);
+        }
         try {
           await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
         } finally {
-          if (observe) this.validationMs.delete(targetPath);
+          if (observe) this.validationMs?.delete(targetPath);
         }
         return "appended";
       }
@@ -1098,7 +1101,7 @@ export class SessionRepository {
     }, { createTarget: false });
   }
 
-  private readonly validationMs = new Map<string, number>();
+  declare private validationMs?: Map<string, number>;
 
   protected async appendSessionProgressLocked(
     sessionId: string,
@@ -1109,9 +1112,9 @@ export class SessionRepository {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
     const extend = cached && cached.version === fileVersion(targetPath);
-    const observe = this.validationMs.has(targetPath) ? appendObservers.get(targetPath) : undefined;
+    const observe = this.validationMs?.has(targetPath) ? appendObservers().get(targetPath) : undefined;
     const after = await appendJsonlRecords(targetPath, prepared.messages, observe
-      ? { existingOnly: false, observe, idValidationMs: this.validationMs.get(targetPath) } : undefined);
+      ? { existingOnly: false, observe, idValidationMs: this.validationMs?.get(targetPath) } : undefined);
     transcriptWriteStates.set(targetPath, { ids, ...after });
     // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
     if (extend) {

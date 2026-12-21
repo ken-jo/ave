@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 import lockfile from "proper-lockfile";
 import { syncDirectorySync } from "../lib/atomic-file.js";
 import { withFileLock } from "../lib/with-file-lock.js";
-import { mainDir } from "../main/main-paths.js";
+import { getRuntimePaths } from "../main/runtime-paths.js";
 import { openFeatureNamespace, replaceNamespaceFile, writeNewNamespaceFile, type FeatureNamespaceHandle } from "../main/storage/feature-namespace.js";
 import { isPiiRedactionEnabled } from "../shared/dlp.js";
 import { isRecord } from "../shared/is-record.js";
@@ -60,7 +60,7 @@ function tuple(...values: string[]) {
 }
 function enabled() {
   if (process.env.AVE_TRANSCRIPT_INDEX === "1") return;
-  for (const item of trusted.values()) appendObservers.delete(item.source.path);
+  for (const item of trusted.values()) appendObservers().delete(item.source.path);
   trusted.clear();
   for (const snapshot of pins.keys()) release(snapshot);
   throw new TranscriptIndexError("disabled");
@@ -115,14 +115,14 @@ function remember(entry: Resident) {
     const oldest = trusted.values().next().value;
     check(oldest);
     trusted.delete(oldest.root.key);
-    appendObservers.delete(oldest.source.path);
+    appendObservers().delete(oldest.source.path);
   }
   let expected = root.sources[0];
-  appendObservers.set(source.path, receipt => {
+  appendObservers().set(source.path, receipt => {
     const before = version(receipt.before), after = version(receipt.after);
     if (!same(before, expected) || before.dev !== after.dev || before.ino !== after.ino || entry.receipts.length >= 256) {
       entry.receipts.length = 0;
-      appendObservers.delete(source.path);
+      appendObservers().delete(source.path);
       return;
     }
     expected = after;
@@ -208,7 +208,7 @@ type Reply = { kind: "result" } & Result | { kind: "progress"; bytes: number }
 async function generate(job: BuildJob, ns: FeatureNamespaceHandle, signal: AbortSignal,
   progress: (bytes: number) => void, staged: Set<string>, scratch: Set<string>, available: number) {
   const state = new Int32Array(new SharedArrayBuffer(8));
-  const entry = join(mainDir, `transcript-index-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`);
+  const entry = join(getRuntimePaths().mainDir, `transcript-index-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`);
   const worker = new Worker(entry, { workerData: { state, job },
     ...(entry.endsWith(".ts") ? { execArgv: ["--import", "tsx"] } : {}),
   });
@@ -433,7 +433,7 @@ function access<T>(snapshot: Snapshot, work: (reader: RangeReader, cursors: Curs
     if (error instanceof TranscriptIndexError && ["stale", "corrupt"].includes(error.code)
       && trusted.get(entry.root.key)?.stamp === entry.stamp && !entry.receipts.length) {
       trusted.delete(entry.root.key);
-      appendObservers.delete(entry.source.path);
+      appendObservers().delete(entry.source.path);
     }
     throw errorFor(error);
   }
