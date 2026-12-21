@@ -279,7 +279,7 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
     const { configureHostResources } = await import("../host-resources.js");
     const nativeHost = await import("../../shared/windows-native-host.js");
     const { heldFileOperations } = await import("../browser/browser-download-files.js");
-    const { holdWindowsFolderSelection, statWindowsFolderEntry } = await import("../windows-path-kind-launcher.js");
+    const { holdWindowsFolderSelection, statWindowsFolderEntry } = await import("../windows-folder-capture.js");
     const { pinWindowsPaths } = await import("../../shared/windows-path-facts.js");
     const root = realpathSync(mkdtempSync(resolve(tmpdir(), "held-native-")));
     const path = resolve(root, "entry.txt");

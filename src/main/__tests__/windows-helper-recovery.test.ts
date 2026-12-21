@@ -17,8 +17,9 @@ import { configureHostResources } from "../host-resources.js";
 import * as managed from "../managed-child-processes.js";
 import { WindowsAclHost } from "../windows-acl-host.js";
 import * as launcher from "../windows-path-kind-launcher.js";
+import { holdWindowsFolderSelection } from "../windows-folder-capture.js";
 import {
-  holdWindowsFolderSelection, queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectorySync,
+  queryDosDevice, queryWindowsDocumentsDirectory, queryWindowsSystemDirectorySync,
 } from "../windows-path-kind-launcher.js";
 
 vi.unmock("../../shared/windows-drive-locality.js");
