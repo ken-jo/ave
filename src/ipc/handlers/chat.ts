@@ -10,8 +10,8 @@ import {
   isChatSendRequestId,
   isRemoteControllerAuthorityCurrent,
   isUserKeyboardOrigin,
-  mintUserKeyboardIntent,
 } from "../../shared/chat-origin.js";
+import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { normalizeLocalUserContentParts } from "../../main/subscription-attachment-input.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { PERSONA_PROMPT_ID_ALLOWLIST } from "../../main/persona-prompt-store.js";
@@ -546,7 +546,7 @@ export async function handleChatSend(
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
           // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
           // user-keyboard payload without it); main mints the turn's one verified intent from it.
-          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }) } : {}),
+          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }, expectedSessionId, sanitized.input) } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
             ? { requestAnchorRawIntent: input }

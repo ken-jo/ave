@@ -1,7 +1,6 @@
 /** All folder access uses this interface so reads can be fenced before touching paths. */
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, readlink, type FileHandle } from "node:fs/promises";
-import { readWindowsFolderFile, listWindowsFolder, statWindowsFolderEntry } from "../../main/windows-path-kind-launcher.js";
 import { MarketplaceError } from "../errors.js";
 import { platformFor } from "../../shared/platform.js";
 
@@ -86,6 +85,7 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     ...(guardedWindows && { proveWindowsVolume: true }),
     async lstat(path) {
       if (!guardedWindows) return stat(await lstat(path, { bigint: true }));
+      const { statWindowsFolderEntry } = await import("../../main/windows-folder-capture.js");
       return statWindowsFolderEntry(path, bindings());
     },
     async readlink(path) {
@@ -100,6 +100,7 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     async readdir(path, expected) {
       if (!guardedWindows) return readdir(path);
       if (!expected) throw new Error("Windows directory listing requires a pinned identity");
+      const { listWindowsFolder } = await import("../../main/windows-folder-capture.js");
       return listWindowsFolder(path, expected, bindings());
     },
     ...(options.studioWindows && {
@@ -109,7 +110,10 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
       },
     }),
     ...(guardedWindows && {
-      readPinnedFile: (path, expected, maxBytes) => readWindowsFolderFile(path, expected, maxBytes, bindings()),
+      async readPinnedFile(path, expected, maxBytes) {
+        const { readWindowsFolderFile } = await import("../../main/windows-folder-capture.js");
+        return readWindowsFolderFile(path, expected, maxBytes, bindings());
+      },
     }),
     async open(path) {
       if (guardedWindows) throw new Error("Windows file read requires a pinned identity");

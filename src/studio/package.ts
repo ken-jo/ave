@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { holdWindowsFolderSelection, queryDosDevice, statWindowsFolderEntry } from "../main/windows-path-kind-launcher.js";
+import { queryDosDevice } from "../main/windows-path-kind-launcher.js";
 import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../marketplace/sources/agent-plugin-package-record.js";
@@ -205,6 +205,7 @@ async function bindStudioPath(entered: string) {
   const mapping = bindings.get(backing.root.slice(0, 2));
   if (mapping && isWindowsVolumeDevice(mapping)) {
     await checkBindings();
+    const { statWindowsFolderEntry } = await import("../main/windows-folder-capture.js");
     // A missing leaf attests that the helper reached the local volume without needing an entry ID.
     await statWindowsFolderEntry(`${backing.root}.ave-volume-${randomUUID()}`, windowsBindings()).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -293,6 +294,7 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   await checkBindings();
   if (!win32.basename(path).toLowerCase().endsWith(".zip")) return captureStudioFolder(binding, capture);
 
+  const { statWindowsFolderEntry, holdWindowsFolderSelection } = await import("../main/windows-folder-capture.js");
   // A guarded lookup of an absent child can identify a directory without listing
   // its parents or requiring a file ID for the directory itself.
   const child = win32.join(path, `.ave-selection-${randomUUID()}`);
