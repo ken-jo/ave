@@ -4,6 +4,35 @@ import { readTurns } from "../transcript-index.js";
 
 const fixture = transcriptFixture();
 
+it("extends durable history through live partial updates and journal retirement", async () => {
+  const { sessions, build } = fixture();
+  const rows = [question("first"), question("second")];
+  await sessions.saveSession(SESSION_ID, rows);
+  const idle = await build();
+  const partial = (content: string) => sessions.writeTurnPartial(SESSION_ID, 1,
+    { messageId: "answer", content, updatedAt: 2 });
+  await sessions.beginTurnJournal(SESSION_ID, 1);
+  try {
+    await partial("early");
+    rows.push(question("last"));
+    expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
+    const live = await build();
+    expect(live).toMatchObject({ generation: idle.generation, commit: idle.commit + 1, stats: { fullScans: 0 } });
+    await partial("later");
+    expect((await readTurns(live, { kind: "latest" })).messages).toEqual(rows);
+    expect((await build()).commit).toBe(live.commit);
+    rows.push({ role: "assistant", content: "committed", meta: { messageId: "answer" } });
+    expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
+    const final = await build();
+    expect(final).toMatchObject({ generation: idle.generation, commit: live.commit + 1, stats: { fullScans: 0 } });
+    expect((await readTurns(final, { kind: "latest" })).messages).toEqual(rows);
+  } finally {
+    sessions.endTurnJournal(SESSION_ID);
+    sessions.clearTurnJournal(SESSION_ID);
+  }
+  expect(await build()).toMatchObject({ generation: idle.generation, commit: idle.commit + 2 });
+});
+
 it("advances one commit without replaying the prefix", async () => {
   const { sessions, build } = fixture();
   const rows = Array.from({ length: 2000 }, (_, i) => question(String(i)));

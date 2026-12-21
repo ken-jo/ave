@@ -73,15 +73,17 @@ function capture(scope: TranscriptScope, initial?: TranscriptSource) {
   const { repository, sessionId } = scope;
   check(isValidSessionId(sessionId), "scope");
   const before = initial ?? repository.transcriptSource(sessionId);
+  // Only an orphan contributes rows. A live partial can change between any two reads
+  // without changing durable history. Keep fencing the orphan by its exact version.
   const versions = (s: TranscriptSource) => [sourceVersion(s.path), sourceVersion(s.metaPath),
-    sourceVersion(s.journalPath, s.live), sourceVersion(s.checkpoint)];
+    s.live ? null : sourceVersion(s.journalPath), sourceVersion(s.checkpoint)];
   const sources = versions(before);
   check(sources[0], "unavailable");
   const source = repository.transcriptSource(sessionId);
   const key = keyOf(scope, source);
   check(keyOf(scope, before) === key && before.live === source.live &&
     versions(source).every((v, i) => same(v, sources[i])), "stale");
-  const policy = tuple(source.variant, source.locale, source.recoveryText, String(source.live),
+  const policy = tuple(source.variant, source.locale, source.recoveryText,
     String(isPiiRedactionEnabled()), ...(scope.epochs?.() ?? []));
   return { source, root: { key, sources, policy, checkpoint: source.compactNum ?? 0 } };
 }
