@@ -422,6 +422,65 @@ describe("MemoryManager.searchSessions — timestamp sourcing", () => {
     expect(mm.sessions.searchSessions("replacement")[0].timestamp).toBe(new Date(statSync(path).mtimeMs).toISOString());
   });
 
+  it("ignores unbound overrides on upgrade and rebinds them on the next refresh", () => {
+    const index = new SessionSearchIndex(dir);
+    const row = { sessionId: "same", content: "original", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+    expect(index.open()).toBe(true);
+    index.upsertSession(row);
+    index.close();
+    const db = new Database(index.getDbPath());
+    try {
+      db.exec(`DROP TABLE session_search_times;
+        CREATE TABLE session_search_times (sessionId TEXT PRIMARY KEY, modifiedAt TEXT NOT NULL)`);
+      db.prepare("INSERT INTO session_search_times VALUES (?, ?)").run(row.sessionId, "stale");
+    } finally {
+      db.close();
+    }
+    expect(index.open()).toBe(true);
+    try {
+      expect(index.query("original")[0].timestamp).toBe(row.timestamp);
+      const timestamp = "2026-02-01T00:00:00.000Z";
+      index.upsertSession({ ...row, timestamp });
+      expect(index.query("original")[0].timestamp).toBe(timestamp);
+    } finally {
+      index.close();
+    }
+  });
+
+  it.each([
+    ["replacement", "2026-03-01T00:00:00.000Z"],
+    ["replacement", "2026-01-01T00:00:00.000Z"],
+    ["original", "2026-03-01T00:00:00.000Z"],
+  ])(
+    "ignores an override when a legacy writer reinserts %s at %s", (content, timestamp) => {
+      const index = new SessionSearchIndex(dir);
+      expect(index.open()).toBe(true);
+      try {
+        const row = { sessionId: "same", content: "original", timestamp: "2026-01-01T00:00:00.000Z", sessionKind: "main" } as const;
+        index.upsertSession(row);
+        index.upsertSession({ ...row, timestamp: "2026-02-01T00:00:00.000Z" });
+        expect(index.query("original")[0].timestamp).toBe("2026-02-01T00:00:00.000Z");
+        index.close();
+        const legacy = new Database(index.getDbPath());
+        try {
+          legacy.transaction(() => {
+            legacy.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(row.sessionId);
+            legacy.prepare(`INSERT INTO sessions_fts (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
+              VALUES (?, ?, ?, ?, '', '', '')`).run(row.sessionId, content, timestamp, row.sessionKind);
+          })();
+        } finally {
+          legacy.close();
+        }
+        expect(index.open()).toBe(true);
+        for (const query of [content.slice(0, 2), content]) {
+          expect.soft(index.query(query)).toEqual([expect.objectContaining({ matchedMessage: content, timestamp })]);
+        }
+      } finally {
+        index.close();
+      }
+    },
+  );
+
   it("preserves replacement semantics when repairing duplicate rows and rebuilding timestamps", () => {
     const index = new SessionSearchIndex(dir);
     expect(index.open()).toBe(true);

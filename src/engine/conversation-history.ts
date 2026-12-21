@@ -54,14 +54,6 @@ type HistoryEntry =
 
 /** What was committed under a row id: the row object, and digests of it with and without its metadata. */
 interface CommittedRow { row: GenericMessage; full: string; bare: string }
-
-// Only history-owned rows have a revision. Request-only projections and mutable drafts are never reusable.
-const rowRevisions = new WeakMap<GenericMessage, object>();
-
-export function historyRowRevision(row: GenericMessage): object | undefined {
-  return rowRevisions.get(row);
-}
-
 /** Opaque: only {@link ConversationHistory.holdsUnchanged} reads it. */
 export type HeldRowsSnapshot = readonly object[];
 
@@ -352,7 +344,6 @@ export class ConversationHistory {
       // The same row object is unchanged (a removal, a reorder, a re-commit of the array); only a new object needs comparing.
       if (prior?.row === row && !(entry.via === "append" && row === entry.row)) continue;
       const current = { row, ...rowDigests(row) };
-      rowRevisions.set(row, current);
       if (entry.via === "append" && row === entry.row) {
         if (row.role === "tool_result") noteToolResultsReturnedToModel();
         else if (row.role === "user" && entry.provenance?.principal !== "user-keyboard"
@@ -397,7 +388,6 @@ export class ConversationHistory {
     const current = { row, ...rowDigests(row) };
     if (!isDeclaredRewrite(prior, current, "metadata-only")) noteToolResultsReturnedToModel();
     this.committed.set(id!, current);
-    rowRevisions.set(row, current);
   }
 
   /** Only a live, unchanged native user row supplies citation evidence. */
@@ -525,8 +515,6 @@ export class ConversationHistory {
       // Mint missing legacy IDs while retaining existing IDs across reload.
       if (normalized) {
         const stored = stampMessageId(normalized, seenIds);
-        // A restore may reuse an edited object under its original id, even after clear().
-        if (rowRevisions.has(stored)) rowRevisions.set(stored, {});
         const evidence = this.userQuoteEvidence.get(message);
         // A host-held source snapshot can survive a restore; an unsigned clone cannot recreate its provenance.
         if (evidence && !evidence.revoked && stored.meta.messageId === evidence.messageId && rowDigests(stored).bare === evidence.bare) {

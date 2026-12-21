@@ -1,4 +1,5 @@
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
+import { createHash } from "node:crypto";
 import { promises as fsPromises, mkdirSync, chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -116,6 +117,13 @@ const INSERT_SESSION_ROW = `INSERT INTO sessions_fts
   (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
   VALUES (?, ?, ?, ?, ?, ?, ?)`;
 
+// A writer unaware of timestamp overrides can replace a row and reuse both its rowid and mtime.
+const ROW_VERSION = `session_row_version(content, timestamp, sessionKind, routineId, projectRoot, title)`;
+
+function sessionRowVersion(content: string, timestamp: string, kind: string, routine: string, project: string, title: string): string {
+  return createHash("sha256").update(JSON.stringify([timestamp, kind, routine, project, title])).update(content).digest("hex");
+}
+
 function insertSessionRow(insert: BetterSqlite3.Statement, input: IndexedSessionInput): void {
   insert.run(input.sessionId, input.content, input.timestamp, input.sessionKind,
     input.routineId ?? "", input.projectRoot ?? "", input.title ?? "");
@@ -150,6 +158,7 @@ export class SessionSearchIndex {
       ensureDirSync(this.dir);
       const Database = loadSqlite();
       db = new Database(this.dbPath);
+      db.function("session_row_version", { deterministic: true }, sessionRowVersion);
       db.exec("PRAGMA journal_mode = WAL;");
       db.exec(
         // Use trigram tokenization to preserve substring matches inside identifiers, URLs, and compound words.
@@ -165,9 +174,14 @@ export class SessionSearchIndex {
         );
         CREATE TABLE IF NOT EXISTS session_search_times (
           sessionId TEXT PRIMARY KEY,
-          modifiedAt TEXT NOT NULL
+          modifiedAt TEXT NOT NULL,
+          rowVersion TEXT
         );`,
       );
+      // Older overrides have no verifiable binding. Leave them NULL until the next refresh.
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('session_search_times') WHERE name = 'rowVersion'").get()) {
+        db.exec("ALTER TABLE session_search_times ADD COLUMN rowVersion TEXT");
+      }
       this.db = db;
       try {
         chmodSync(this.dbPath, PRIVATE_FILE_MODE);
@@ -285,7 +299,8 @@ export class SessionSearchIndex {
       }
       const sql = `
         SELECT sessionId, title, COALESCE(
-                 (SELECT modifiedAt FROM session_search_times WHERE sessionId = sessions_fts.sessionId),
+                 (SELECT modifiedAt FROM session_search_times
+                  WHERE sessionId = sessions_fts.sessionId AND rowVersion = ${ROW_VERSION}),
                  timestamp
                ) AS timestamp, sessionKind,
                ${matchedMessageExpr} as matchedMessage
@@ -374,7 +389,7 @@ export class SessionSearchIndex {
         // Replacing a row moves it to the end of both result scans, before LIMIT. Only the last
         // row can stay in place. Even an UNINDEXED column update would retokenize the content.
         const unchanged = db.prepare(`
-          SELECT 1 FROM sessions_fts
+          SELECT ${ROW_VERSION} AS rowVersion FROM sessions_fts
           WHERE rowid = (SELECT rowid FROM sessions_fts ORDER BY rowid DESC LIMIT 1)
             AND sessionId = ? AND sessionKind = ? AND routineId = ? AND projectRoot = ? AND title = ?
             AND content = ?
@@ -382,10 +397,11 @@ export class SessionSearchIndex {
               SELECT 1 FROM sessions_fts AS older
               WHERE older.rowid < sessions_fts.rowid AND older.sessionId = sessions_fts.sessionId
             )
-        `).get(input.sessionId, input.sessionKind, input.routineId ?? "", input.projectRoot ?? "", input.title ?? "", input.content);
+        `).get(input.sessionId, input.sessionKind, input.routineId ?? "", input.projectRoot ?? "", input.title ?? "", input.content) as
+          { rowVersion: string } | undefined;
         if (unchanged) {
-          db.prepare("INSERT OR REPLACE INTO session_search_times (sessionId, modifiedAt) VALUES (?, ?)")
-            .run(input.sessionId, input.timestamp);
+          db.prepare("INSERT OR REPLACE INTO session_search_times (sessionId, modifiedAt, rowVersion) VALUES (?, ?, ?)")
+            .run(input.sessionId, input.timestamp, unchanged.rowVersion);
           return;
         }
         deleteSessionRows(db, input.sessionId);

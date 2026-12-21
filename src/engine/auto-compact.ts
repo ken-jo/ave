@@ -14,7 +14,7 @@ import {
   type ImageTokenRoute,
 } from "../shared/multimodal-token-estimate.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { dropToolResultImage, historyRowRevision, type ConversationHistory } from "./conversation-history.js";
+import { dropToolResultImage, type ConversationHistory } from "./conversation-history.js";
 import { PREVIOUS_IMAGE_PLACEHOLDER } from "./wire-serialize.js";
 
 export { countHangul, estimateTokens } from "../shared/token-estimate.js";
@@ -156,31 +156,42 @@ export function estimateMessageTokensForWire(message: GenericMessage, route: Wir
   return total;
 }
 
-const wireEstimates = new WeakMap<object, Map<string, number>>();
+// Only plain rows have a route-independent estimate and a fixed set of scalar wire inputs.
+// History exposes live rows, so compare those values on every hit. Recount nested inputs.
+interface PlainWireEstimate {
+  role: GenericMessage["role"];
+  content: string;
+  toolUseId?: string;
+  toolName?: string;
+  isError?: boolean;
+  tokens: number;
+}
+
+const wireEstimates = new WeakMap<GenericMessage, PlainWireEstimate>();
+
+function estimateRowTokens(message: GenericMessage, route: WireEstimateRoute): number {
+  if (typeof message.content !== "string" ||
+      (message.role === "assistant" && (message.thinkingBlocks?.length || message.toolCalls?.length)) ||
+      (message.role === "tool_result" && (message.image !== undefined || message.meta?.truncated !== undefined ||
+        message.meta?.compactedAt !== undefined))) {
+    return estimateMessageTokensForWire(message, route);
+  }
+  const tool = message.role === "tool_result" ? message : undefined;
+  const cached = wireEstimates.get(message);
+  if (cached && cached.role === message.role && cached.content === message.content &&
+      cached.toolUseId === tool?.toolUseId && cached.toolName === tool?.toolName && cached.isError === tool?.isError) {
+    return cached.tokens;
+  }
+  const tokens = estimateMessageTokensForWire(message, route);
+  wireEstimates.set(message, {
+    role: message.role, content: message.content, toolUseId: tool?.toolUseId, toolName: tool?.toolName, isError: tool?.isError, tokens,
+  });
+  return tokens;
+}
 
 export function estimateMessagesTokens(messages: GenericMessage[], route: WireEstimateRoute = UNKNOWN_WIRE_ROUTE): number {
-  // Diagnostics count conservatively between routed projections. Keep both on the same revision.
-  const image = route.imageRoute;
-  const key = `${route.vendor ?? ""}:${image.kind}:${image.kind === "anthropic" ? image.tier : ""}`;
   let total = 0;
-  for (const message of messages) {
-    const revision = historyRowRevision(message);
-    if (!revision) {
-      total += estimateMessageTokensForWire(message, route);
-      continue;
-    }
-    let estimates = wireEstimates.get(revision);
-    if (!estimates) {
-      estimates = new Map();
-      wireEstimates.set(revision, estimates);
-    }
-    let tokens = estimates.get(key);
-    if (tokens === undefined) {
-      tokens = estimateMessageTokensForWire(message, route);
-      estimates.set(key, tokens);
-    }
-    total += tokens;
-  }
+  for (const message of messages) total += estimateRowTokens(message, route);
   return total;
 }
 

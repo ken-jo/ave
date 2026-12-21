@@ -178,6 +178,41 @@ describe("estimateTokens — chars/4 + 1 with Korean weighting (P11)", () => {
 });
 
 describe("estimateMessagesTokens — provider-wire shape", () => {
+  it("counts edits through the original parts array after append", () => {
+    const history = new ConversationHistory();
+    const parts = [{ type: "text" as const, text: "short" }];
+    const row = history.append({ role: "user", content: parts });
+    expect(estimateMessagesTokens(history.getMessages())).toBe(10);
+    parts[0].text = "x".repeat(1200);
+    expect(estimateMessageTokensForWire(row)).toBe(308);
+    expect(estimateMessagesTokens(history.getMessages())).toBe(308);
+  });
+
+  it("tracks live text, image dimensions, signed reasoning and nested call arguments", () => {
+    const history = new ConversationHistory();
+    const image = { data: "QUJD", mimeType: "image/png" as const, width: 100, height: 100 };
+    const block = { thinking: "short", signature: "signed" };
+    const input = { nested: { value: "short" } };
+    const reply = history.append({ role: "assistant", content: "reply", thinkingBlocks: [block],
+      toolCalls: [{ name: "read", id: "call", input }] });
+    const result = history.append({ role: "tool_result", toolUseId: "call", content: "output", image });
+    const text = history.append({ role: "user", content: "short" });
+    const plain = history.append({ role: "tool_result", toolUseId: "plain", content: "short" });
+    function edit(row: GenericMessage, change: () => void) {
+      const before = estimateMessagesTokens([row]);
+      change();
+      const fresh = estimateMessageTokensForWire(row);
+      expect(fresh).not.toBe(before);
+      expect.soft(estimateMessagesTokens([row])).toBe(fresh);
+    }
+    edit(reply, () => { block.thinking = "long".repeat(100); });
+    edit(reply, () => { input.nested.value = "long".repeat(200); });
+    edit(result, () => { image.width = 2400; });
+    edit(text, () => { text.content = "long".repeat(100); });
+    edit(plain, () => { plain.content = "long".repeat(100); });
+    edit(plain, () => { plain.meta.compactedAt = "2026-01-01T00:00:00.000Z"; });
+  });
+
   it("reuses committed estimates across appends and interleaved diagnostic recounts", () => {
     const history = new ConversationHistory();
     const result = history.append({ role: "tool_result", toolUseId: "read", content: "unchanged" });

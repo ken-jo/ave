@@ -59,9 +59,16 @@ Bun.plugin({
   setup(builder) {
     builder.onLoad({ filter: /[\\/]src[\\/]engine[\\/]auto-compact\.ts$/ }, ({ path }) => ({
       contents: readFileSync(path, "utf8").replace("export function estimateMessagesTokens(", "function measuredEstimate(")
-        + `\nexport function estimateMessagesTokens(messages, route) {
-          return globalThis.measureTurnWork(messages.length >= 1900 ? "history" : "results", () => measuredEstimate(messages, route));
+        + `\nexport function estimateMessagesTokens(messages, route, key = "history") {
+          return globalThis.measureTurnWork(key, () => measuredEstimate(messages, route));
         }`,
+      loader: "ts",
+    }));
+    builder.onLoad({ filter: /[\\/]src[\\/]engine[\\/]turn[\\/]tool-exposure\.ts$/ }, ({ path }) => ({
+      contents: readFileSync(path, "utf8").replace(
+        "estimateMessagesTokens(toolResultMessages)",
+        'estimateMessagesTokens(toolResultMessages, undefined, "results")',
+      ),
       loader: "ts",
     }));
   },
@@ -199,7 +206,8 @@ async function main() {
     await Promise.all(pending);
     const wall = performance.now() - start;
     if (round !== 31 || succeeded !== 30 || repo.loadSession(sessionId)?.length !== 2062 ||
-      !repo.searchSessions("dependencies").length || totals.length !== 66 || !readFileSync(file, "utf8").includes("value = 7;")) {
+      !repo.searchSessions("dependencies").length || counts.history !== 35 || counts.results !== 31 ||
+      !readFileSync(file, "utf8").includes("value = 7;")) {
       throw new Error(JSON.stringify({ round, succeeded, counts, tokens: totals[0], hits: repo.searchSessions("dependencies").length }));
     }
     return { ms: { ...times, estimates: times.history + times.results, wall }, counts: { ...counts }, totals: [...totals] };

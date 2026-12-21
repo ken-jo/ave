@@ -32,15 +32,13 @@ afterEach(async () => {
   await cleanupTmpDir(dir);
 });
 
-it("carries an empty schedule through owned progress and rescans after a concurrent append", async () => {
+it.each(["append", "rewrite"])("sees a concurrent schedule %s after owned progress", async (operation) => {
   const path = join(dir, "sessions", `${ID}.jsonl`);
-  const rows = ["first", "second", "third"].map(content => ({ role: "user", content, meta: { messageId: content } }));
+  const rows = ["first".repeat(100), "second"].map((content, i) => ({ role: "user", content, meta: { messageId: String(i) } }));
   await sessions.saveSession(ID, rows.slice(0, 1));
   expect(sessions.listScheduleRunRecords(ID)).toEqual([]);
+  const prefixBytes = statSync(path).size;
   vi.mocked(readFileSync).mockClear();
-  expect(await sessions.appendSessionProgress(ID, rows.slice(0, 2))).toBe("appended");
-  expect(sessions.listScheduleRunRecords(ID)).toEqual([]);
-  expect(vi.mocked(readFileSync).mock.calls.filter(([file]) => file === path)).toHaveLength(0);
 
   const run = { routineId: "digest", firedAt: "2026-01-01T12:00:00.000Z", status: "done" };
   const record = { kind: "schedule-run", id: scheduleRunKey(run.routineId, run.firedAt), title: "Digest", recordedAt: 42, run };
@@ -48,7 +46,14 @@ it("carries an empty schedule through owned progress and rescans after a concurr
   vi.spyOn(journal, "appendJsonlRecords").mockImplementationOnce(async (...args) => {
     const result = await append(...args);
     // A writer outside the lock lands after the append but before the repository observes the new version.
-    appendFileSync(path, `${JSON.stringify(record)}\n`);
+    const line = JSON.stringify(record);
+    if (operation === "rewrite") {
+      const before = statSync(path);
+      writeFileSync(path, `${line.padEnd(prefixBytes - 1)}\n`, { flag: "r+" });
+      expect(statSync(path)).toMatchObject({ size: before.size, ino: before.ino });
+    } else {
+      appendFileSync(path, `${line}\n`);
+    }
     return result;
   });
   expect(await sessions.appendSessionProgress(ID, rows)).toBe("appended");
