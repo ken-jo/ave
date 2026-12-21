@@ -135,24 +135,46 @@ function reads(project: string, names: string[]) {
 }
 
 describe("ToolExecutor parallel read-only calls", () => {
-  it("runs 4 read_file calls concurrently: wall time is about one delay, not four", async () => {
+  it("runs 4 read_file calls concurrently: every handler starts before any handler finishes", async () => {
     const { project, manager } = workspace();
     const events: HandlerEvent[] = [];
     const registry = new ToolRegistry();
-    registry.register(instrumentedRead(events, 200));
+    const tool = new ReadFileTool();
+    const execute = tool.execute.bind(tool);
+    // Overlap is asserted from the handler event order, not wall time: wall time also counts admission, and slow
+    // Windows path pins pushed four overlapped 200 ms handlers past any fixed bound. Each handler waits until all
+    // four have started, so the order does not depend on how long admission takes on the host. A serial executor
+    // never fills the barrier; the bounded wait then lets each call finish before the next starts, which the
+    // order assert below rejects.
+    let started = 0;
+    let releaseAll: () => void = () => {};
+    const allStarted = new Promise<void>((resolve) => { releaseAll = resolve; });
+    Object.defineProperty(tool, "execute", {
+      value: async (input: { path: string }, ctx: Parameters<typeof execute>[1]) => {
+        events.push({ kind: "start", id: input.path, at: Date.now() });
+        try {
+          started += 1;
+          if (started === 4) releaseAll();
+          await Promise.race([allStarted, new Promise((resolve) => setTimeout(resolve, 2000))]);
+          return await execute(input, ctx);
+        } finally {
+          events.push({ kind: "end", id: input.path, at: Date.now() });
+        }
+      },
+    });
+    registry.register(tool);
     const executor = new ToolExecutor(registry, undefined, manager());
 
-    const startedAt = Date.now();
     const results = await executor.executeAll(
       reads(project, ["file-0.txt", "file-1.txt", "file-2.txt", "file-3.txt"]),
       { sessionId: "sess-par-4", executionCwd: project, permissionContext: userPermissionContext() },
     );
-    const elapsed = Date.now() - startedAt;
 
     expect(results.map((result) => result.is_error)).toEqual([undefined, undefined, undefined, undefined]);
+    const firstEnd = events.findIndex((event) => event.kind === "end");
+    const startsBeforeFirstEnd = new Set(events.slice(0, firstEnd).filter((event) => event.kind === "start").map((event) => event.id));
+    expect(startsBeforeFirstEnd).toEqual(new Set(["file-0.txt", "file-1.txt", "file-2.txt", "file-3.txt"].map((name) => join(project, name))));
     expect(peakInFlight(events)).toBe(4);
-    // Serial would be >= 800 ms of handler delay alone.
-    expect(elapsed).toBeLessThan(700);
   }, 15000);
 
   it("returns results in tool_use order and delivers each completed result once", async () => {
