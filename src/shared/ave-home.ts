@@ -16,6 +16,7 @@ import { RESTART } from "./windows-path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
 import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
+import { atomicWriteScope } from "../lib/atomic-file.js";
 import { fileIdentityKey } from "../lib/file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandleEntry } from "./windows-configuration-handles.js";
 
@@ -117,10 +118,28 @@ export function assertAveHomeAcceptsInstalls(action = "install or update extensi
   if (isAveHomeConfigurationRefused(home)) throw new AveHomeConfigurationRefusedWriteError(home, action);
 }
 
-/** A fresh root-only check at a trusted write boundary, using the identity sealed by boot. */
+const writeProofs = new WeakMap<object, { boot: AveHomePrivacy; root: WindowsDaclFacts }>();
+
+function matchesWriteProof(home: string, root: WindowsDaclFacts): boolean {
+  // A stale ChangeTime, changed path component or unsupported filesystem requires a fresh DACL.
+  const entries = windowsConfigurationDirectoryEntries(resolve(home), root);
+  const { handles } = openWindowsConfigurationHandles(entries);
+  if (!handles) return false;
+  handles.close();
+  return true;
+}
+
+/** Recheck the boot identity and root protection at each trusted write boundary. */
 export function assertAveHomeRootWritable(home: string, path = home, action?: string): void {
   if (process.platform !== "win32" || bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home)) return;
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
+    const scope = atomicWriteScope(path);
+    const proof = scope && writeProofs.get(scope);
+    if (proof?.boot === bootHomePrivacy && matchesWriteProof(home, proof.root)) {
+      homePrivacyWriteFailure = undefined;
+      return;
+    }
+    if (scope) writeProofs.delete(scope);
     let root: WindowsDaclFacts | undefined;
     try {
       [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: true }));
@@ -132,6 +151,7 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
     try {
       if (root && windowsObjectKey(root) === bootHomePrivacy.rootIdentity) {
         if (isStrictWindowsHomeRoot(root)) {
+          if (scope) writeProofs.set(scope, { boot: bootHomePrivacy, root });
           homePrivacyWriteFailure = undefined;
           return;
         }

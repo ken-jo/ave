@@ -66,11 +66,34 @@ let atomicWriteGuard: AtomicWriteGuard | undefined;
 let atomicWritePhaseGuard: ((path: string) => void) | undefined;
 const boundAtomicWrite = new AsyncLocalStorage<{ path: string; admit: () => void }>();
 
+// A bound admission can feed the first matching write in the same synchronous turn.
+// Never carry its evidence through async context, a second write or a nested destination.
+interface AtomicWriteScope { path: string; pending: boolean }
+let currentWrite: AtomicWriteScope | undefined;
+
+export function atomicWriteScope(path: string): object | undefined {
+  return currentWrite?.path === path ? currentWrite : undefined;
+}
+
+function withWriteScope<T>(path: string, binding: boolean, run: () => T): T {
+  const previous = currentWrite;
+  const reuse = !binding && previous?.pending && previous.path === path;
+  currentWrite = reuse ? previous : { path, pending: binding };
+  if (reuse) currentWrite.pending = false;
+  try {
+    return run();
+  } finally {
+    currentWrite = reuse ? undefined : previous;
+  }
+}
+
 /** Bind the logical destination once so staging paths and retries use the store's admission. */
 export function withBoundAtomicWrite<T>(path: string, admit: () => void, write: () => T): T {
   if (platform !== "win32") return write();
-  admit();
-  return boundAtomicWrite.run({ path: resolve(path).toLowerCase(), admit }, write);
+  return withWriteScope(path, true, () => {
+    admit();
+    return boundAtomicWrite.run({ path: resolve(path).toLowerCase(), admit }, write);
+  });
 }
 
 function boundWriteAdmission(path: string): (() => void) | undefined {
@@ -106,6 +129,11 @@ export function guardAtomicWritePhase<T>(path: string, write: () => T): T {
 
 /** Run one whole-file write under the registered guard. A write whose rename landed but whose directory sync failed counts as committed. */
 export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Array, write: () => T): T {
+  if (platform !== "win32") return runGuardedWrite(filePath, content, write);
+  return withWriteScope(filePath, false, () => runGuardedWrite(filePath, content, write));
+}
+
+function runGuardedWrite<T>(filePath: string, content: string | Uint8Array, write: () => T): T {
   boundWriteAdmission(filePath)?.();
   const ticket = atomicWriteGuard?.(filePath, content);
   if (ticket === undefined) return write();

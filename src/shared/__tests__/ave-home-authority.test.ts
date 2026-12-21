@@ -1,15 +1,37 @@
-import { mkdtempSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi } from "vitest";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { retryAveHomeRename } from "../ave-home-authority.js";
+import { replaceAveHomeAuthorityFileIf, retryAveHomeRename, writeAveHomeAuthorityFile } from "../ave-home-authority.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import { carryPluginStateDirs } from "../../plugins/plugin-storage-layout.js";
 
 registerConfigurationOwner();
+
+it.runIf(process.platform === "win32")("shares one stable root proof within each write and rechecks a changed root before publication", async () => {
+  const parent = mkdtempSync(join(tmpdir(), "authority-write-"));
+  const fixture = bootWindowsHomeDriftFixture(parent);
+  const path = join(fixture.home, "config", "authority-write.json");
+  const reads = vi.spyOn(windowsPathFacts, "readWindowsDacls");
+  try {
+    writeAveHomeAuthorityFile(path, "one");
+    expect(reads).toHaveBeenCalledTimes(1);
+    writeAveHomeAuthorityFile(path, "two");
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(() => replaceAveHomeAuthorityFileIf(path, "three", () => {
+      fixture.restamp();
+      return true;
+    })).toThrow();
+    expect(readFileSync(path, "utf8")).toBe("two");
+  } finally {
+    reads.mockRestore();
+    fixture.close();
+    await cleanupTmpDir(parent);
+  }
+});
 
 it.runIf(process.platform === "win32")("keeps plugin state in the source when its own root evidence is refused", async () => {
   const parent = mkdtempSync(join(tmpdir(), "carry-roots-"));
