@@ -41,7 +41,7 @@ import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
 import { ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { PluginManifestFields, PluginWorkerSpec } from "../plugins/public-contract.js";
 import type { WindowsDependencyWorker } from "./sealed-dependency-worker.js";
-import type { ManagedPythonBinding } from "./managed-python-worker.js";
+import { selectManagedPythonWorker, type ManagedPythonBinding } from "./managed-python-worker.js";
 import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
 import { liveMxcPluginChildHolder } from "./mxc-holder-lifetime.js";
 import {
@@ -241,6 +241,17 @@ export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn |
   }, start);
 }
 
+/** Only launcher strings use the managed interpreter. A logical command gets its own binding at resolution. */
+export function delegateWindowsWorker<T>(holder: MxcConfinedChildSpawn | undefined, worker: PluginWorkerSpec,
+  start: (effective: PluginWorkerSpec) => T, managedPython?: ManagedPythonBinding, directoryReadGrants?: PluginDirectoryReadGrantSnapshot): T {
+  if (typeof worker.command !== "string") {
+    return runWithWindowsMxcWorkerParent(holder, () => start(worker), undefined, directoryReadGrants);
+  }
+  if (managedPython && !holder) throw new ManagedPythonUnverifiedError();
+  const effective = selectManagedPythonWorker(worker, managedPython);
+  return runWithWindowsMxcWorkerParent(holder, () => start(effective), managedPython, directoryReadGrants);
+}
+
 const posixDependency = new AsyncLocalStorage<{ pluginId: string; image: string; root: string; assertExecutable(file: string): void }>();
 
 export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<PluginManifestFields, "runtimeDependencies" | "requires">, spec: PluginWorkerSpec,
@@ -252,7 +263,7 @@ export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<Plug
   const launch = () => start({ ...spec, command: image });
   if (!binding) return posixDependency.run({ pluginId, image, root, assertExecutable }, launch);
   const parent = windowsWorkerParent.getStore();
-  return runWithWindowsMxcWorkerParent(parent?.holder, launch, parent?.managedPython, parent?.directoryReadGrants, binding);
+  return runWithWindowsMxcWorkerParent(parent?.holder, launch, undefined, parent?.directoryReadGrants, binding);
 }
 
 export function assertApprovedDirectoryReadWorker(managedPython: ManagedPythonBinding | undefined): void {

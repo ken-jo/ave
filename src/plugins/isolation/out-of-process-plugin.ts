@@ -29,9 +29,8 @@ import {
   type SpawnConfinement,
 } from "../../permissions/confined-child.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
-import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
-import { selectManagedPythonWorker, type ManagedPythonBinding } from "../../permissions/managed-python-worker.js";
-import { ManagedPythonUnverifiedError } from "../../permissions/mxc-extension-errors.js";
+import { delegateWindowsWorker } from "../../permissions/worker-spawn.js";
+import type { ManagedPythonBinding } from "../../permissions/managed-python-worker.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
   assertExtensionStartAllowed,
@@ -959,12 +958,8 @@ export function createOutOfProcessPluginFactory(
     const delegateWorker = hostApi.spawnWorker;
     const boundHostApi = (workerParent || spec.managedPython) && delegateWorker ? {
       ...hostApi,
-      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => {
-        if (spec.managedPython && !workerParent?.holder) throw new ManagedPythonUnverifiedError();
-        const effective = selectManagedPythonWorker(worker, spec.managedPython);
-        return runWithWindowsMxcWorkerParent(workerParent?.holder, () => delegateWorker.call(hostApi, effective), spec.managedPython,
-          directoryReadGrants);
-      },
+      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => delegateWindowsWorker(workerParent?.holder, worker,
+        effective => delegateWorker.call(hostApi, effective), spec.managedPython, directoryReadGrants),
     } : hostApi;
     const table = createBoundHostApiDispatchTable(
       boundHostApi,

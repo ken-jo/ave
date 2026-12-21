@@ -25,7 +25,8 @@ import type {
   WorkerControlRequestHandler,
 } from "../../types.js";
 import { WorkerControlError } from "../../public-contract.js";
-import { WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
+import { delegateWindowsWorker, withWorkerCommand, WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
+import type { MxcConfinedChildSpawn } from "../../../permissions/confined-child.js";
 import { PluginDeviceAuth } from "../../../main/plugin-device-auth.js";
 import { SecretEncryptionUnavailableError } from "../../../data/secret-document-store.js";
 import type { PluginRuntimeContext } from "../../public-contract.js";
@@ -1177,6 +1178,43 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     if (!transfer) throw new Error("Missing worker transfer");
     await transfer("out/one", "segments", "one");
     expect(moveWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
+  });
+
+  it("dispatches a sealed worker and the managed launcher from the same plugin", async () => {
+    const platform = process.platform;
+    setProcessPlatform("win32");
+    try {
+      const root = "D:\\payload";
+      const script = `${root}\\worker.py`;
+      const python = { launcher: "python", image: "D:\\runtime\\python.exe", sitePackages: "D:\\runtime\\site", assertCurrent: vi.fn() };
+      const image = "D:\\sealed\\encoder.exe";
+      const holder = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
+      const dependency = await import("../../../permissions/sealed-dependency-worker.js");
+      const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue({
+        root: "D:\\sealed", image, binding: { pin: { image } },
+      } as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>);
+      const start = vi.fn(async (_spec: PluginWorkerSpec) => makeFakeWorker());
+      const harness = await createServiceHarness({
+        spawnWorker: worker => delegateWindowsWorker(holder, worker,
+          effective => withWorkerCommand(PLUGIN_ID, MANIFEST, effective, start), python),
+      }, MANIFEST, undefined, {}, { read: [root], write: [] });
+      const launch = harness.child.hostApi.spawnWorker;
+      if (!launch) throw new Error("Missing worker launcher");
+      const command = { dependency: "encoder", executable: "encode" };
+      await launch({ command, workerId: "encode", control: "output-only-v1" });
+      expect(select).toHaveBeenCalledWith(PLUGIN_ID, MANIFEST, command);
+      expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({ command: image }));
+      const request = { workerId: "parse", control: "output-only-v1" as const, args: [script], allowReadPaths: [root] };
+      await launch({ ...request, command: python.launcher });
+      expect(start).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        command: python.image, args: expect.arrayContaining(["-I", "-S", "-B", script]),
+      }));
+      expect(python.assertCurrent).toHaveBeenCalledOnce();
+      await expect(launch({ ...request, command: "foreign" })).rejects.toMatchObject({ code: "managed-python-unverified" });
+      expect(select).toHaveBeenCalledOnce();
+    } finally {
+      setProcessPlatform(platform);
+    }
   });
 
   it("delegates a logical executable without accepting extra command fields", async () => {
