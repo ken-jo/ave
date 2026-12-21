@@ -5,7 +5,6 @@ import type { BootHost } from "../boot/host-runtime.js";
 import { createLogger } from "../lib/logger.js";
 import { assertMxcInstallAcl, findCurrentMachineInstallRoot } from "../permissions/mxc-install-acl.js";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY } from "../shared/ave-home.js";
-import { attachWindowsHelper } from "../shared/windows-native-host.js";
 import { showNativeError } from "./desktop-approval-presentation.js";
 import { launchHelperDaemon, superviseHelperDaemon } from "./helper-daemon.js";
 import { openFeatureNamespace, replaceAuthorityNamespaceFile } from "./storage/feature-namespace.js";
@@ -38,9 +37,7 @@ export async function startDesktopHelper(host: BootHost): Promise<void> {
   };
   const launch = async () => {
     const image = host.isPackaged ? source : await stageHelper(source, digest);
-    const session = await launchHelperDaemon(image, digest, verifyLocation);
-    attachWindowsHelper(session);
-    return session;
+    return launchHelperDaemon(image, digest, verifyLocation);
   };
   const log = createLogger("helper-daemon");
   const report = (error: unknown) => {

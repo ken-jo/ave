@@ -5,8 +5,10 @@ import { encodeFrame } from "../core-protocol/framing.js";
 import { lockWindowsExecutable } from "../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { attachWindowsHelper } from "../shared/windows-native-host.js";
 
 interface HelperSession {
+  requests?: ReturnType<typeof helperRequests>;
   closed: Promise<number>;
   shutdown(): Promise<void>;
 }
@@ -82,6 +84,7 @@ export async function superviseHelperDaemon(launch: () => Promise<HelperSession>
   let restarts: number[] = [];
   const monitor = async () => {
     while (current && !stopping) {
+      if (current.requests) attachWindowsHelper({ requests: current.requests, closed: current.closed });
       await current.closed;
       current = undefined;
       if (stopping) return;

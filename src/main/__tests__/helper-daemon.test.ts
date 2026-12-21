@@ -277,17 +277,18 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
 
   it("keeps admission and the final mutation on the held directory, including cancellation", async () => {
     const { configureHostResources } = await import("../host-resources.js");
-    const { attachWindowsHelper } = await import("../../shared/windows-native-host.js");
+    const nativeHost = await import("../../shared/windows-native-host.js");
     const { heldFileOperations } = await import("../browser/browser-download-files.js");
     const { holdWindowsFolderSelection, statWindowsFolderEntry } = await import("../windows-path-kind-launcher.js");
     const { pinWindowsPaths } = await import("../../shared/windows-path-facts.js");
     const root = realpathSync(mkdtempSync(resolve(tmpdir(), "held-native-")));
     const path = resolve(root, "entry.txt");
     const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
+    const shutdown = await superviseHelperDaemon(async () => session, error => { throw error; });
     try {
       const resourcePath = resolve("resources");
       configureHostResources({ resourcePath, isPackaged: false });
-      attachWindowsHelper(session);
+      expect(nativeHost.windowsHelper).toBe(session.requests);
       writeFileSync(path, "fixed");
       const [facts] = pinWindowsPaths([root]);
       if (!facts?.volumeSerial || !facts.fileId) throw new Error("Missing directory identity");
@@ -329,9 +330,10 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
         await scope.close();
       }
     } finally {
-      await session.shutdown();
+      await shutdown();
       rmSync(root, { recursive: true, force: true });
     }
+    expect(nativeHost.windowsHelper).toBeUndefined();
   });
 
   it("rejects an unavailable or mismatched image", async () => {
