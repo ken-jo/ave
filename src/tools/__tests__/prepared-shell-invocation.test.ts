@@ -211,7 +211,7 @@ describe("prepared shell HOME ownership", () => {
     expect(existsSync(path)).toBe(true); disposePreparedShellInvocation(handle); disposePreparedShellInvocation(handle);
     expect(() => preparedShellFacts(handle)).toThrow(/no longer live/);
     expect(cleanup).toHaveBeenCalledOnce();
-    await cleanup.mock.results[0]!.value;
+    await cleanup.mock.results[0]?.value;
     expect(existsSync(path)).toBe(false);
   });
 
@@ -244,7 +244,7 @@ describe("prepared shell HOME ownership", () => {
       activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
     expect(() => prepareShellInvocation({ command: "printf ready", executionCwd: cwd, resolvedCwd: cwd, plan }, controller.signal)).toThrow(/abort/i);
     expect(cleanup).toHaveBeenCalledOnce();
-    await cleanup.mock.results[0]!.value;
+    await cleanup.mock.results[0]?.value;
     expect(existsSync(path)).toBe(false);
   });
 });

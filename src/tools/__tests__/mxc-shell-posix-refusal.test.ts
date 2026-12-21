@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,8 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { configureHostResources } from "../../main/host-resources.js";
 import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
 import { enclosingGitMetadataRows } from "../../permissions/enclosing-repository-policy.js";
+import { createAveHomeBoundarySnapshot } from "../../permissions/ave-home-boundary-snapshot.js";
+import { registerUnattendedStage, endUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import * as posixPolicy from "../../permissions/mxc-posix.js";
@@ -48,64 +50,104 @@ vi.mock("../../permissions/mxc-background-shell-marker.js", async original => ({
 installVerifiedAveHomePrivacy();
 const host = process.platform;
 
-describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container launch starts no host command", () => {
-  let root: string;
-  let cwd: string;
-  let runtimeRoot: string;
-  let lifecycle: ReturnType<typeof createContainedShellLifecycle>;
-  let invocation: ReturnType<typeof openEgressInvocation>;
+let root: string;
+let cwd: string;
+let runtimeRoot: string;
+let lifecycle: ReturnType<typeof createContainedShellLifecycle>;
+let invocation: ReturnType<typeof openEgressInvocation>;
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    setProcessPlatform("darwin");
-    root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-posix-refusal-")));
-    cwd = join(root, "workspace");
-    // One instance's root inside the shared runtime parent, as at runtime: the area every instance's root shares
-    // (the parent) is disjoint from the workspace, so the launch reaches the refusal each case is about.
-    runtimeRoot = join(root, "cache", "mxc-runtime", "0123abcd");
-    mkdirSync(cwd);
-    mkdirSync(runtimeRoot, { recursive: true });
-    harness.readRoute.mockReset().mockReturnValue(harness.route);
-    harness.requireRoot.mockReset().mockReturnValue(runtimeRoot);
-    harness.startSupervisor.mockReset();
-    harness.recordOwner.mockReset();
-    lifecycle = createContainedShellLifecycle();
-    invocation = openEgressInvocation({
-      kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
-      context: { sessionId: undefined, workspaceRoot: cwd, approvalSurface: "unavailable" },
+beforeEach(() => {
+  vi.clearAllMocks();
+  setProcessPlatform("darwin");
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-posix-refusal-")));
+  cwd = join(root, "workspace");
+  // One instance's root inside the shared runtime parent, as at runtime: the area every instance's root shares
+  // (the parent) is disjoint from the workspace, so the launch reaches the refusal each case is about.
+  runtimeRoot = join(root, "cache", "mxc-runtime", "0123abcd");
+  mkdirSync(cwd);
+  mkdirSync(runtimeRoot, { recursive: true });
+  harness.readRoute.mockReset().mockReturnValue(harness.route);
+  harness.requireRoot.mockReset().mockReturnValue(runtimeRoot);
+  harness.startSupervisor.mockReset();
+  harness.recordOwner.mockReset();
+  lifecycle = createContainedShellLifecycle();
+  invocation = openEgressInvocation({
+    kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
+    context: { sessionId: undefined, workspaceRoot: cwd, approvalSurface: "unavailable" },
+  });
+  startEgressRelayService({ ask: async () => false });
+});
+
+afterEach(async () => {
+  try {
+    expect(await lifecycle.dispose()).toEqual([]);
+    expect(harness.hostSpawn).not.toHaveBeenCalled();
+  } finally {
+    configureEnclosingRepository(() => false);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    invocation.release();
+    await stopEgressRelayService();
+    setProcessPlatform(host);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
+  prepareMxcPosixShellLaunch({
+    cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
+    allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
+    ...options,
+  }, lifecycle);
+const authorize = async (grant: () => boolean) => grant();
+
+const MODES = ["attended", "headless", "unattended"] as const;
+
+function launchSession(mode: typeof MODES[number]) {
+  const sessionId = `shell-${mode}`;
+  invocation.release();
+  invocation = openEgressInvocation({
+    kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
+    context: {
+      sessionId, workspaceRoot: cwd, headless: mode === "headless", ownerUnattended: mode === "unattended",
+      approvalSurface: mode === "attended" ? "interactive" : "unavailable",
+    },
+  });
+  if (mode === "unattended") {
+    registerUnattendedStage(sessionId, {
+      runKey: "run", stageId: "stage", workspaceRoot: cwd,
+      envelope: {
+        tools: [], readRoots: [], writePaths: [], commands: [], network: [], mcpReadOnlyTools: [],
+        mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 },
+      },
+      isolation: { proven: true, profile: { readDenyRoots: [], readRoots: [cwd], writeRoots: [cwd] } },
     });
-    startEgressRelayService({ ask: async () => false });
-  });
+    lifecycle.defer(() => endUnattendedStage(sessionId));
+  }
+  return createAveHomeBoundarySnapshot(sessionId);
+}
 
-  afterEach(async () => {
-    try {
-      expect(await lifecycle.dispose()).toEqual([]);
-      expect(harness.hostSpawn).not.toHaveBeenCalled();
-    } finally {
-      configureEnclosingRepository(() => false);
-      vi.restoreAllMocks();
-      vi.unstubAllEnvs();
-      invocation.release();
-      await stopEgressRelayService();
-      setProcessPlatform(host);
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+it.each(MODES)("refuses a deep linked marker after yielding and before staging (%s)", async mode => {
+  for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
+  const nested = join(cwd, "one", "two", "three", "four");
+  mkdirSync(nested, { recursive: true });
+  symlinkSync(root, join(nested, ".git"), "dir");
+  await expect(launchSession(mode).run(() => prepare())).rejects.toThrow("Linked sandbox Git markers are unsupported");
+  expect(readdirSync(runtimeRoot)).toEqual([]);
+  expect(harness.startSupervisor).not.toHaveBeenCalled();
+});
 
-  const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
-    prepareMxcPosixShellLaunch({
-      cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
-      allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
-      ...options,
-    }, lifecycle);
-  const authorize = async (grant: () => boolean) => grant();
-
-  it.each(["setting off", "linked worktree with external metadata", "linked worktree with external common directory",
+describe.runIf(host === "darwin" || host === "linux")("POSIX container launch requests and refusals", () => {
+  it.each([...MODES, "linked worktree with external metadata", "linked worktree with external common directory",
     "gitfile-backed submodule with external metadata"] as const)("stages the baseline request with %s", async mode => {
-    const enabled = mode !== "setting off";
+    const session = mode === "attended" || mode === "headless" || mode === "unattended" ? launchSession(mode) : undefined;
+    const enabled = session === undefined;
     configureEnclosingRepository(() => enabled);
     const marker = join(root, ".git");
-    if (!enabled) mkdirSync(marker);
+    if (!enabled) {
+      mkdirSync(marker);
+      for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
+    }
     const home = join(root, "profile");
     const state = join(root, "ave-home");
     mkdirSync(home);
@@ -146,7 +188,9 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     // The protected write floor pins the host runtime's ancestors.
     const originalExecPath = process.execPath;
     process.execPath = "/home/example/.bun/bin/bun";
-    const launch = await prepareMxcPosixShellLaunch({ ...input, enclosingRepository }, lifecycle)
+    const onRefused = vi.fn();
+    const launch = await (session ?? createAveHomeBoundarySnapshot()).run(() =>
+      prepareMxcPosixShellLaunch({ ...input, enclosingRepository, _onEnclosingRepositoryRefusedForTest: onRefused }, lifecycle))
       .finally(() => { process.execPath = originalExecPath; });
     const [staging] = readdirSync(runtimeRoot);
     if (staging === undefined) throw new Error("Launch did not stage a request");
@@ -163,6 +207,8 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
       .replaceAll("<TMP_ROOT>", root)
       .replaceAll("<PROXY_PORT>", String(launch.proxyPort));
     expect(`${staged}\n`).toBe(expected);
+    expect(launch.narrowedWriteRoots).toEqual([]);
+    if (mode === "unattended") expect(onRefused).toHaveBeenCalledWith("Unattended shell");
     expect(launch.holdsHostGit).toBe(false);
     expect(verify).not.toHaveBeenCalled();
   });

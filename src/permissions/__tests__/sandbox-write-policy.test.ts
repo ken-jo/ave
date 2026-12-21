@@ -1179,7 +1179,7 @@ describe("mandatory sandbox control-file writes", () => {
     const project = join(root, "project");
     const boundary = join(project, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `level-${i}`));
     const below = join(boundary, "below");
-    const stores = [join(root, "boundary-store"), join(root, "deeper-store")];
+    const stores = [join(root, "boundary-store"), join(root, "deeper-store")] as const;
     mkdirSync(below, { recursive: true });
     for (const store of stores) mkdirSync(store);
     for (let i = 0; i < 300; i++) writeFileSync(join(project, String(i)), "");
@@ -1196,7 +1196,7 @@ describe("mandatory sandbox control-file writes", () => {
         expect(protectedPaths).toContain(join(store, "hooks").replaceAll(sep, "/"));
       }
       unlinkSync(marker);
-      symlinkSync(stores[1]!, marker, "dir");
+      symlinkSync(stores[1], marker, "dir");
       await expect(buildSeatbeltSandboxWritePolicy(roots)).rejects.toThrow("Linked sandbox Git markers are unsupported");
     });
   });
@@ -1296,32 +1296,42 @@ describe("mandatory sandbox control-file writes", () => {
     },
   );
 
-  it("revokes an incomplete macOS dependency-tree grant while retaining an independent child", async () => {
-    const dependency = join(root, "node_modules");
-    const child = join(root, "workspace");
-    mkdirSync(dependency);
-    mkdirSync(child);
-    writeFileSync(join(dependency, "ordinary"), "ordinary");
-    const file = filesystem.readdirSync(dependency, { withFileTypes: true })[0]!;
+  it.each(["sync", "async"])("scans narrow grants first and spends the shared macOS entry budget breadth first (%s)", async mode => {
+    const project = join(root, "project");
+    const dependency = join(project, "node_modules");
+    const sibling = join(project, "source");
+    const deep = join(dependency, "package");
+    const child = join(project, "workspace");
+    for (const path of [deep, sibling, child]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(child, "ordinary"), "ordinary");
+    const file = filesystem.readdirSync(child, { withFileTypes: true })[0]!;
+    const listing = filesystem.readdirSync(project, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const opened: string[] = [];
     const openDirectory = vi.mocked(filesystem.opendirSync).getMockImplementation()!;
     let reads = 0;
     vi.mocked(filesystem.opendirSync).mockImplementation((...args) => {
       const directory = openDirectory(...args);
-      if (String(args[0]) === dependency) vi.spyOn(directory, "readSync").mockImplementation(() => {
-        reads += 1;
-        if (reads > 16_385) throw new Error("Unbounded dependency scan");
+      const path = String(args[0]);
+      opened.push(path);
+      if (path === project) {
+        const pending = [...listing];
+        vi.spyOn(directory, "readSync").mockImplementation(() => pending.shift() ?? null);
+      }
+      if (path === deep) vi.spyOn(directory, "readSync").mockImplementation(() => {
+        if (++reads > 16_385) throw new Error("Unbounded dependency scan");
         return file;
       });
       return directory;
     });
-    const policy = withPlatform("darwin", () => buildMandatorySandboxWritePolicy([root, child]));
+    const policy = await withPlatform("darwin", () => mode === "sync"
+      ? buildMandatorySandboxWritePolicy([project, child])
+      : buildMandatorySandboxWritePolicyAsync([project, child]));
+    expect(opened).toEqual([child, project, dependency, sibling, child, deep]);
+    // One child file twice, three project entries and one package consume six entries before the overflow read.
+    expect(reads).toBe(16_384 - 6 + 1);
     expect(policy.allowWrite).toEqual([child]);
-    expect(reads).toBeLessThanOrEqual(16_385);
-    const expectedReads = reads;
-    reads = 0;
-    expect(await withPlatform("darwin", () => buildMandatorySandboxWritePolicyAsync([root, child]))).toStrictEqual(policy);
-    expect(reads).toBe(expectedReads);
-    expect(nativeDenyRows(policy.denyWrite)).not.toContain(root);
+    expect(policy.narrowedWriteRoots).toEqual([{ root: project, reason: "entry-budget" }]);
+    expect(nativeDenyRows(policy.denyWrite)).not.toContain(project);
     expect(nativeDenyRows(policy.denyWrite)).not.toContain(child);
   });
 
