@@ -1,6 +1,9 @@
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi, beforeEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { t } from "../../../i18n/index.js";
 import path from "node:path";
 import os from "node:os";
 import { existsSync, mkdtempSync, realpathSync } from "node:fs";
@@ -1155,6 +1158,30 @@ describe("ave:chat:continue-last-user", () => {
 });
 
 describe("ave:chat:send provenance", () => {
+  it.each(["send", "continue"] as const)("routes only a consumed click through actual keyboard turn entry for %s", async action => {
+    const real = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
+    real.initializeConversation("main");
+    await real.whenProviderReady();
+    Object.assign(real, { provider: new ScriptedTurnProvider([]) });
+    const sessionId = real.getSessionId();
+    const loop = makeConversationLoop(sessionId, [{ role: "user", content: "/help", meta: { messageId: "row-1" } }]);
+    Object.assign(loop, { runTurn: real.runTurn.bind(real) });
+    const dispatch = vi.spyOn(real, "handleCommand");
+    await setupHandlers(loop);
+    const invoke = (userActivation: boolean) => {
+      const intent = { ...KEYBOARD_GESTURE, userActivation };
+      return action === "send"
+        ? invokeRegisteredHandler(handlers, CHANNELS.chat.send, { input: "/help", ...intent }, "main")
+        : invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId, intent }, "main");
+    };
+    await expect(invoke(false)).resolves.toEqual(USER_KEYBOARD_REQUIRED);
+    expect(dispatch).not.toHaveBeenCalled();
+    const result = { text: t("be_conversationLoop.cmdHelp"), toolCalls: [], route: "command" };
+    await expect(invoke(true)).resolves.toEqual(action === "send" ? result : { ok: true, result });
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch.mock.calls[0].slice(0, 3)).toEqual(["help", "", "user-keyboard"]);
+  });
+
   it("classifies imported trigger envelopes as plugin-emitted and forwards originSource", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
     loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });

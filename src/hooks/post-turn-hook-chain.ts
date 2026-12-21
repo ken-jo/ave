@@ -3,7 +3,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { loadBundledModelCatalog } from "../core/model-catalog/bundled.js";
 import type { RunModelSettings } from "../shared/run-model-settings.js";
 import { detectFromStream, type DetectorResult } from "../engine/checkpoint-detector.js";
-import type { GenericMessage, TokenUsage, TokenUsageByModel } from "../engine/llm/types.js";
+import { isTurnStartMessage, type GenericMessage, type TokenUsage, type TokenUsageByModel } from "../engine/llm/types.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
 import type { IdleSchedulerService } from "../main/idle-scheduler.js";
 import type { SettingsService } from "../data/settings-store.js";
@@ -14,6 +14,8 @@ import { activeLlmRouteModel, isLLMVendor } from "../shared/llm-vendor-defaults.
 import { catalogChatModelIds, vendorHasCatalogProvider } from "../shared/model-catalog/vendor-models.js";
 import type { SubscriptionUsageTelemetry } from "../shared/subscription-runtime.js";
 import type { ChatInputOrigin } from "../shared/chat-origin.js";
+import type { Tool } from "../tools/base.js";
+import { continuedTurnTookExternalContent } from "../engine/turn/trust-origin.js";
 import type {
   AutomaticMemoryCaptureSubmitter,
   MemoryCaptureTaintReason,
@@ -32,6 +34,8 @@ export interface PostTurnHookContext {
   // Provenance is supplied by runTurn; absence fails closed for capture.
   inputOrigin?: ChatInputOrigin;
   memoryCaptureTaint?: readonly MemoryCaptureTaintReason[];
+  /** The tool registry lookup, so short-reply pairing can tell whether the paired question's turn took external content. */
+  findTool?: (name: string) => Tool | undefined;
   output: string;
   toolCalls: Array<{ name: string; isError: boolean }>;
   // Provider input token totals can include cached tokens.
@@ -138,6 +142,7 @@ export class PostTurnHookChain {
           ...(ctx.projectName ? { projectName: ctx.projectName } : {}),
           ...(ctx.stopReason ? { stopReason: ctx.stopReason } : {}),
           ...(ctx.memoryCaptureTaint ? { taintReasons: ctx.memoryCaptureTaint } : {}),
+          ...precedingAssistantAnswer(ctx.messages, ctx.turnMessageId, ctx.findTool),
         });
         if (!this.deps.idleScheduler) this.deps.memoryCaptureService?.scheduleFallbackDrain();
       }
@@ -204,4 +209,34 @@ function replaceLastAssistantOutput(
     return next;
   }
   return messages;
+}
+
+/**
+ * The assistant answer the user was replying to: the last assistant text before the row that opened this turn, with the id of
+ * the row that opened the question's own turn. Capture uses them only to pair a short reply ("yes", "그걸로") with the question
+ * it answers, and pairs only when it admitted that earlier turn itself (no taint of any kind). Without the turn's own row id
+ * the reply cannot be placed, so nothing is paired. A question from a turn that took external content (web, MCP, plugin or
+ * other external tool output) is never offered: the memory taint is per turn, and pairing would carry that turn's content
+ * into this one's capture. Without the tool lookup that check cannot run, so nothing is offered either.
+ */
+export function precedingAssistantAnswer(
+  messages: readonly GenericMessage[],
+  turnMessageId: string | undefined,
+  findTool: ((name: string) => Tool | undefined) | undefined,
+): { precedingAssistantText?: string; precedingTurnMessageId?: string } {
+  if (turnMessageId === undefined || findTool === undefined) return {};
+  const turnIndex = messages.findIndex((message) => message.role === "user" && message.meta?.messageId === turnMessageId);
+  if (turnIndex <= 0) return {};
+  if (continuedTurnTookExternalContent(messages.slice(0, turnIndex), findTool)) return {};
+  for (let i = turnIndex - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (!message) continue;
+    if (message.role === "user") return {};
+    if (message.role !== "assistant" || message.meta?.systemNotice || message.meta?.failedTurn) continue;
+    if (typeof message.content !== "string" || !message.content.trim()) continue;
+    const opener = messages.slice(0, i).findLast((row) => isTurnStartMessage(row));
+    const openerId = opener?.meta?.messageId;
+    return openerId === undefined ? {} : { precedingAssistantText: message.content, precedingTurnMessageId: openerId };
+  }
+  return {};
 }

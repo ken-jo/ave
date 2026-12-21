@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -740,7 +741,7 @@ describe("ToolExecutor authorization-required control", () => {
     surface.send.mockImplementation((channel: string, request: ApprovalRequest) => {
       if (channel === IPC_APPROVAL_REQUEST) shown.resolve(request);
     });
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const caller = new AbortController();
     const executor = new ToolExecutor(registry, undefined, askingPermissionManager(), undefined, gate);
     const running = executor.executeAll([{ id: "cancelled-write", name: "cancelled_write_probe", input: {} }], {
@@ -750,7 +751,7 @@ describe("ToolExecutor authorization-required control", () => {
     try {
       const card = await shown.promise;
       const response = { requestId: card.id, choice: "allow-once" as const, nonce: card.nonce, hmac: card.hmac };
-      expect(gate.resolveFromDesktopRenderer(card.id, response, foreignSurface as never)).toBeNull();
+      expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(foreignSurface))).toBeNull();
       expect(gate.pendingCount).toBe(1);
       expect(execute).not.toHaveBeenCalled();
       caller.abort(new Error("owner stopped"));
@@ -759,7 +760,7 @@ describe("ToolExecutor authorization-required control", () => {
       expect(result.content).toBe(t("be_executor.toolExecutionCancelled"));
       expect(result.authorizationRequired).toBeUndefined();
       expect(gate.pendingCount).toBe(0);
-      expect(gate.resolveFromDesktopRenderer(card.id, response, surface as never)).toBeNull();
+      expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(surface))).toBeNull();
       expect(execute).not.toHaveBeenCalled();
     } finally {
       caller.abort();

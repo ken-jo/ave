@@ -4,7 +4,7 @@ import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { emitSandboxAudit } from "./egress-logging.js";
 import type { PermissionManager } from "./permission-manager.js";
-import type { ApprovalGate } from "./approval-gate.js";
+import type { ApprovalPort } from "./approval-gate.js";
 import { closeEgressConnections, normalizeEgressUnion } from "./os-sandbox.js";
 import type { ListedEgressGrant, RevocableEgressGrant } from "../shared/egress-grant-scopes.js";
 import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator } from "./egress-approval.js";
@@ -87,7 +87,7 @@ export function workerEgressAllowedDomains(pluginId: string | undefined): readon
 }
 
 export interface EgressAskRuntimeDeps {
-  readonly approvalGate: Pick<ApprovalGate, "requestAndWait">;
+  readonly approvalGate: Pick<ApprovalPort, "requestAndWait">;
   // `features.shellEgressAsk`.
   readonly shellAskEnabled: () => boolean;
   readonly permissionManager?: PermissionManager;

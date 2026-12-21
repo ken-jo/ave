@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { bindRemoteControllerToSession } from "../../../shared/chat-origin.js";
 import { randomUUID } from "node:crypto";
 import { setReviewerForTest } from "../../../__tests__/support/reviewer-judge.js";
@@ -1006,10 +1007,10 @@ describe("automatic review pause and evidence", () => {
     const provider = external(subject, { decision: "deny", rationale: "Owner decision needed" });
     for (let i = 0; i < 3; i += 1) await dispatch(subject, "foreground");
     const wc = { send: vi.fn(), isDestroyed: () => false };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const pending = gate.requestAndWait({ id: "manual", sessionId: "session-root", category: "tool", toolName: "write_file", args: {}, reason: "Review", createdAt: Date.now() });
     const card = sentApprovalCards<ApprovalRequest>(wc)[0]!;
-    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(wc));
     await pending;
     expect(await dispatch(subject, "foreground")).toMatchObject({ decision: "ask" });
     expect(provider.requests).toHaveLength(3);

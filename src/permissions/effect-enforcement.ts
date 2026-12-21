@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "./approval-gate.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
 import { isDirectRuleAsk, isNoApproverDenial } from "./decision-pipeline.js";
@@ -444,6 +445,8 @@ export async function gateMutatingEffect(params: {
   standaloneScope?: StandaloneScope;
   /** Targets the caller sealed before this gate and holds again at its effect; the judgment holds them too. */
   targets?: SealedEffectTargets;
+  /** The fetch layer followed this hop from a Location header, with no body, no host credential and only allow-listed plugin headers. */
+  serverRedirect?: boolean;
 }): Promise<void> {
   if (params.effect !== "write" && params.methodPath !== "hostFetch" && !pathReadEffectPaths.has(params.methodPath)) return;
   const ctx = currentEffectGateContext();
@@ -480,6 +483,9 @@ export async function gateMutatingEffect(params: {
   if (network && snapshot.args[1] !== null && typeof snapshot.args[1] === "object") {
     assertSnapshotableRequestBody((snapshot.args[1] as Record<string, unknown>).body);
   }
+  // Owner decisions 2026-12-21: a server-issued redirect to an approved background destination skips the URL-tail credential, length and opaque-payload screens.
+  const serverRedirect = params.serverRedirect === true && params.methodPath === "hostFetch" && ctx.standalone === true
+    && await params.standaloneScope?.(params.methodPath, params.target) === true;
   // No enclosing-tool grant is reused: exact payloads have independent policy and cache identities.
   const effectToolName = `effect_${params.methodPath.replaceAll(".", "_")}`;
   const checkEffect = (): PermissionCheckResult => manager.checkDetailed(effectToolName, "plugin", category, undefined, {
@@ -491,7 +497,7 @@ export async function gateMutatingEffect(params: {
     sessionId: ctx.sessionId,
     paths,
     ...(params.methodPath === "config.set" ? { floor: ctx.permissionContext?.floor ?? { code: "protected-path" as const, reason: "Plugin configuration is a protected control surface." } } : {}),
-    ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
+    ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string, ...(serverRedirect ? { serverRedirect: true as const } : {}) }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
     ...(remembered === "deny-always" ? { admissionDenial: { code: "effect-denied", reason: "The user denied this exact effect." } } : {}),
   });
   // The paths, their policy and the own-storage root are one judgment; its seal holds them up to the effect.
@@ -577,7 +583,8 @@ export async function gateMutatingEffect(params: {
   });
   const card = openPendingAnswerCard(manager, permission, recheckEffect, "stale-refused",
     { gate: params.approvalGate, requestId, action, uses: ["effect", "rule-save"] });
-  const decision = await params.approvalGate.requestAndWait(bindPendingAnswerRequest({
+  const approvalPort: Pick<ApprovalPort, "requestAndWait"> = params.approvalGate;
+  const decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
     id: requestId,
     category: "agent-action",
     kind: "agent-action",

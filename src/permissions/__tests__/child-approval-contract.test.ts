@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, expect, it } from "vitest";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
@@ -15,7 +16,7 @@ describe("child approval provenance contract", () => {
 
   it("keeps host-only child identities out of the renderer card", async () => {
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const pending = gate.requestAndWait(request());
     const card = sentApprovalCards<ApprovalRequest>(surface)[0]!;
     expect(card).not.toHaveProperty("childProvenance");
@@ -26,7 +27,7 @@ describe("child approval provenance contract", () => {
 
   it("shows one human card and prevents remembered authority for the child request", async () => {
     const surface = makeMockWebContents();
-    const gate = new ApprovalGate(surface as never);
+    const gate = new ApprovalGate(testSurface(surface));
     const pending = gate.requestAndWait(request());
     const cards = sentApprovalCards<ApprovalRequest>(surface);
     expect(cards).toHaveLength(1);

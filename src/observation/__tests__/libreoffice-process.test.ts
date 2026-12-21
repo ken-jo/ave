@@ -685,7 +685,8 @@ describe("private conversion process ownership", () => {
       await vi.advanceTimersByTimeAsync(1);
       await afterQueuedCallbacks();
       expect(verdict).toMatchObject({ code: "engine-termination-unverified", message: "Document engine termination was not confirmed." });
-      expect(group.kill).toHaveBeenCalledWith(-group.pid, "SIGKILL");
+      if (exit === "missing close") expect(group.kill).toHaveBeenCalledWith(-group.pid, "SIGKILL");
+      else expect(group.kill.mock.calls.every(([, kind]) => kind === 0)).toBe(true);
       const holder = residents()[0]?.holder;
       if (!holder) throw new Error("Expected the resident holder file.");
       expect((await stat(holder)).isFile()).toBe(true);
@@ -746,8 +747,14 @@ describe("stale private runtime directories", () => {
       const orphanExit = exitOf(orphan);
       try {
         await vi.waitFor(() => expect(orphan.pid).toBeTypeOf("number"));
+        expect(await sweepStaleDocumentEngineRuntimes(root)).toEqual([]);
+        expect(orphan.exitCode).toBeNull();
+        expect(orphan.signalCode).toBeNull();
+        expect((await stat(dead)).isDirectory()).toBe(true);
+        expect((await stat(pipeOf(dead))).isFile()).toBe(true);
+        orphan.kill("SIGTERM");
+        expect(await orphanExit).toBe("SIGTERM");
         expect(await sweepStaleDocumentEngineRuntimes(root)).toEqual([dead]);
-        expect(await orphanExit).toBe("SIGKILL");
         expect(bystander.exitCode).toBeNull();
         expect(bystander.signalCode).toBeNull();
       } finally { orphan.kill("SIGKILL"); bystander.kill("SIGKILL"); }

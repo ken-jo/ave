@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, mapSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
+import { _bindRawIpHostTargetsForTest, _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, mapSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
+import * as rawIpUdp from "../mxc-raw-ip-udp.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
 import { t } from "../../i18n/index.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import type { MacRawIpVerdict } from "../../shared/sandbox-capability-info.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 const BLOCKED: MacRawIpVerdict = { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" };
 
@@ -86,6 +88,30 @@ describe("macOS container shell canary evidence", () => {
 
   it("requires a working control and each denied effect", () => {
     expect(_seatbeltCanaryPassedForTest(success)).toBe(true);
+  });
+
+  it("keeps the UDP profile allowance distinct from the denied TCP control while both ports are allocated", async () => {
+    const deniedPort = 49152;
+    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.mxcRawIpProbeMs;
+    const events: string[] = [];
+    const bind = vi.spyOn(rawIpUdp, "openMxcRawIpUdpListener").mockImplementation(async (address, _nonce, until, adopt) => {
+      expect(until).toBe(deadline);
+      const port = events.length === 0 ? deniedPort : deniedPort + 1;
+      events.push(`bind ${port}`);
+      const close = async () => { events.push(`close ${port}`); };
+      adopt(close);
+      return { address, port, observe: async () => "absent" as const, close };
+    });
+    let release: (() => Promise<void>) | undefined;
+    try {
+      const host = await _bindRawIpHostTargetsForTest("127.0.0.1", "nonce", deadline, close => { release = close; }, deniedPort);
+      expect(host?.udp.port).toBe(deniedPort + 1);
+      expect(events).toEqual(["bind 49152", "bind 49153", "close 49152"]);
+    } finally {
+      bind.mockRestore();
+      await release?.();
+    }
+    expect(events.at(-1)).toBe("close 49153");
   });
 
   it.each([

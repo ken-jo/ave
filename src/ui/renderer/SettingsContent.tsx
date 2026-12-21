@@ -137,6 +137,8 @@ export function SettingsContent({
   onSaved,
   initialTab = "llm",
   sectionTarget = null,
+  pluginTarget = null,
+  onPluginTargetApplied,
   requireSectionVisibility = false,
   onSectionApplied,
   onTabChange,
@@ -157,6 +159,9 @@ export function SettingsContent({
    * once the panel has consumed it.
    */
   sectionTarget?: string | null;
+  /** A plugin whose settings were asked for; settings opens with it selected. */
+  pluginTarget?: { pluginId: string } | null;
+  onPluginTargetApplied?: () => void;
   /** Clear transient filters and report arrival once the destination intersects the viewport. */
   requireSectionVisibility?: boolean;
   onSectionApplied?: () => void;
@@ -180,6 +185,12 @@ export function SettingsContent({
   const filterActive = searchQuery.trim().length > 0 || modifiedOnly;
   const [tab, setTab] = useState(() => normalizeSettingsTab(initialTab));
   const [pluginSettingsTarget, setPluginSettingsTarget] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pluginTarget) return;
+    setPluginSettingsTarget(pluginTarget.pluginId);
+    onPluginTargetApplied?.();
+  }, [pluginTarget, onPluginTargetApplied]);
+  const clearPluginSettingsTarget = useCallback(() => setPluginSettingsTarget(null), []);
   const [marketplaceKind, setMarketplaceKind] = useState<PackageKind | null>(null);
   const [recentlyDeniedCount, setRecentlyDeniedCount] = useState(0);
 
@@ -301,10 +312,10 @@ export function SettingsContent({
   // Retain narrow navigation depth across resize; a category selected while wide should remain the detail page when
   // narrowed.
   const [mobileDepth, setMobileDepth] = useState<"list" | "detail">("list");
-  // A deep link names a section, so it lands on that page rather than the category list.
+  // A deep link names a section or a plugin, so it lands on that page rather than the category list.
   useEffect(() => {
-    if (sectionTarget !== null) setMobileDepth("detail");
-  }, [sectionTarget]);
+    if (sectionTarget !== null || pluginTarget) setMobileDepth("detail");
+  }, [sectionTarget, pluginTarget]);
   const mobileBackRef = useRef<HTMLButtonElement>(null);
 
   // Focus hand-off across the narrow depth transition so keyboard focus never
@@ -648,6 +659,8 @@ export function SettingsContent({
               setIdlePreferenceRefresh={s.setIdlePreferenceRefresh}
               idleMemoryConsolidation={s.idleMemoryConsolidation}
               setIdleMemoryConsolidation={s.setIdleMemoryConsolidation}
+              memoryRetrievalEmbeddings={s.memoryRetrievalEmbeddings}
+              setMemoryRetrievalEmbeddings={s.setMemoryRetrievalEmbeddings}
               suggestedRepliesEnabled={s.suggestedRepliesEnabled}
               setSuggestedRepliesEnabled={s.setSuggestedRepliesEnabled}
               automaticSkillMemory={s.automaticSkillMemory}
@@ -710,7 +723,7 @@ export function SettingsContent({
           </TabsContent>
           <TabsContent data-settings-panel="diagnostics" forceMount={filterActive ? true : undefined} value="diagnostics" className={tabContentCls}><DiagnosticsTab /></TabsContent>
           <TabsContent data-settings-panel="mcp" forceMount={filterActive ? true : undefined} value="mcp" className={tabContentCls}><McpTab active={tab === "mcp"} onNavigate={handleTabValueChange} /></TabsContent>
-          <TabsContent data-settings-panel="plugin-config" forceMount={filterActive ? true : undefined} value="plugin-config" className={tabContentCls}><PluginConfigTab api={api} initialPluginId={pluginSettingsTarget} onNavigate={handleTabValueChange} /></TabsContent>
+          <TabsContent data-settings-panel="plugin-config" forceMount={filterActive ? true : undefined} value="plugin-config" className={tabContentCls}><PluginConfigTab api={api} initialPluginId={pluginSettingsTarget} onInitialPluginApplied={clearPluginSettingsTarget} onNavigate={handleTabValueChange} /></TabsContent>
           <TabsContent data-settings-panel="marketplace" forceMount={filterActive ? true : undefined} value="marketplace" className={tabContentCls}>
             <GuideCue lesson="marketplace-v1" shown={tab === "marketplace" && !filterActive} surfaceKey="marketplace" insideBlocker />
             <GitMarketplaceTab

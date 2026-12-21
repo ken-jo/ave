@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 // AVE_HOME points at a temporary directory; every real loopback listener is closed after each test.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -781,7 +782,7 @@ describe("local-api-server", () => {
           });
         }),
       };
-      const gate = new ApprovalGate(outcome === "unavailable" ? null : surface as never, undefined, outcome === "expired" ? 5 : undefined);
+      const gate = new ApprovalGate(outcome === "unavailable" ? null : testSurface(surface), undefined, outcome === "expired" ? 5 : undefined);
       const requestAndWait = vi.fn(gate.requestAndWait.bind(gate));
       const result = await maybeStartLocalApiServer({
         services: makeServices({}, "plan", { requestAndWait }),

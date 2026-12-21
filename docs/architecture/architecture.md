@@ -1108,8 +1108,8 @@ Important rules:
   through recap generation and checkpoint preparation. Session changes reject
   pending results. Cancellation after a boundary commits preserves that result
   and suppresses completion notifications.
-- System subagents perform internal summarization, permission review and decision
-  work as provider instances. They have no user-facing session, session-history
+- System subagents perform internal summarization, permission review, memory
+  management and decision work as provider instances. They have no user-facing session, session-history
   entry, subagent panel row or transcript agent card. Compaction commits its result
   through the originating conversation's existing transcript boundary.
 - A round that stops at `end_turn` with reasoning but no visible text and no
@@ -1424,6 +1424,9 @@ on. The prefix breaks only at these known points, each one deliberate:
 - **The tool set changes:** a `tool_search` promotion, a plugin activation, or
   a tool schema the provider refused rebuilds the tool list, which is the first
   block of the request. The harness keeps the tool list fixed.
+- **Tool-result clear:** at a turn start, after an idle gap past the cache
+  lifetime or where the preflight guard would otherwise compact, older large
+  tool results become a stub that names them (below), in one batch.
 - **Retry:** retrying a turn truncates history to the turn's start and sends it
   again.
 
@@ -1434,8 +1437,9 @@ boundary, a resume from disk, and compaction) through the real loop, replays
 every request through the API adapter on the Claude and the OpenAI-compatible
 wire, and fails on any break other than compaction and the image placeholder. It
 also covers a session that collects 25 schedule runs, a turn whose request fails
-after it was sent, and a screenshot turn that reaches the image bound with
-compaction off or ineffective.
+after it was sent, a screenshot turn that reaches the image bound with
+compaction off or ineffective, and a session whose tool-result clear breaks the
+prefix once, at the turn boundary it runs at.
 
 Recorded schedule runs follow the same rule. Each run enters the request once, in
 recorded order among the transcript rows, as a bounded data row, and stays there
@@ -1469,6 +1473,37 @@ hit covering everything before it when the tail misses, for example after the
 cache TTL expires during a slow tool call. The `openai` and `azure-foundry`
 slots cache automatically by `promptCacheKey` and get no markers.
 
+Every breakpoint asks for Anthropic's default five-minute lifetime, except in an
+interactive main chat with `chat.promptCacheExtendedTtl` on (the default).
+There every breakpoint but the newest asks for one hour. The older message
+breakpoint sits on the assistant message the last response added, so the
+one-hour entry moves forward every round and covers everything but the newest
+tool results or user row. The next turn reads it after a pause of five to sixty
+minutes, however many tool rounds the turn ran. Only the newest message, read
+within seconds, is written at the five-minute price (1.25x base input against
+2x), and the provider's rule that one-hour entries come before five-minute ones
+holds. Headless and exec runs, unattended stages, routines and sub-agents keep
+five minutes on every breakpoint: nobody comes back to them after a pause. The
+one-hour lifetime goes only to Anthropic's own endpoint. A custom base URL (a
+gateway or proxy) may reject the `ttl` field or drop it, so it keeps five
+minutes. The host also trusts the hour only when the provider reports a
+one-hour write (`cache_creation.ephemeral_1h_input_tokens`); otherwise the
+request counts as five minutes (`writtenPromptCacheTtl`).
+
+The system prompt holds only resident sections: role, safety, AGENTS.md, tool
+strategy, the loaded tool listing, environment and the continuity guard. Two
+turns of one conversation therefore send the same system bytes, and a change
+between turns does not rewrite the cached system block and the history behind
+it. The tool listing follows the tool scope, as the tools array does, and the
+tools array is first in the provider's order. The system prompt changes only
+on a resident change (AGENTS.md, locale, tool scope, environment). When it
+changes, the turn stops replaying every signed thinking block, because each
+block is bound to the prefix before it (`system_prompt.changed`). The check runs
+at turn start and after an in-turn compaction rebuilds the system prompt. The
+hash of the system prompt sent is stored on the newest row whenever it differs
+from the latest one in history (`systemPromptSha256`). So the first turn after a
+resume also catches a change made while the session was closed.
+
 Host text for a round (the turn context, a progress notification, skill
 memory) is written into history before the first request that carries it, in
 the `hostParts` metadata of the round's last row, and every later request
@@ -1486,8 +1521,16 @@ Browser hand-back notices use the same host parts. Request assembly adds a
 pending notice to a copy of its carrier, then commits that part to history
 after a successful provider response. See [Browser control and tab lifetime](#browser-control-and-tab-lifetime).
 
-The turn context (date, session title, staged-origin warning, ranked memory
-notes, the host-shell note) goes with new input: the turn's first request
+The turn context goes with new input. It holds the date, the session title,
+the role preset, the staged-origin warning, the skills catalog, MCP server
+guidance, MCP app context, the browser pane note, the deferred tool catalog,
+the requestable plugin catalog, user preferences, the memory index and
+overview, indexed knowledge, ranked memory notes and the host-shell note.
+Untrusted sections keep their own fences and labels inside the block, and no
+item text can close the block. A compaction inside the turn can summarize the
+row that carried an item; the items the remaining rows no longer hold are then
+written onto the newest row before it is first sent. Each item is keyed. New
+input means: the turn's first request
 (whether it opens on the user's row, initial guidance, hook context or an agent
 message), a round in which guidance was injected, or a row of the user's own. A
 round that follows a tool result, the reasoning re-prompt or stop-hook feedback
@@ -1504,26 +1547,202 @@ recall for the skills loaded in the turn changes. Each write is spent at the
 round's single assembly point, so a recorded notification always corresponds to
 one the model was actually handed.
 
-Tool results are capped once, when they enter history, and never change after
-that. A result over `MAX_TOOL_RESULT_TOKENS` (2,000 tokens) is marked
-`truncated` at append, and every request sends the same bounded head/tail stub
-with its original size and `toolUseId`; the full text stays recoverable through
-`read_tool_result_chunk` (below). VS Code Copilot caps a result at 50% of the
-window because it has no recovery path; Ave's cap is the existing preview budget
-because the chunk reader recovers the rest, and a small fixed cap keeps one
-large result from crowding out the turn. There is no later stubbing of older
-results inside a turn. Session files saved before this rule can hold
-`compactedAt` rows; they still serialize as the stub they were saved as, so a
-reload sends the same bytes.
+Tool results are capped once, when they enter history, and do not change after
+that except where the host stubs a held result (a window shrink, the round
+budget, the compaction fit and the turn-start clear, all below). The limits are set per turn from the
+route's window (`toolResultCaps`). The room between the compaction threshold and
+the usable window bounds both one result and one round's results together, so a
+round that starts under the threshold still fits the usable window however many
+calls it makes. One result's cap is that room bounded by `MIN_TOOL_RESULT_TOKENS`
+(2,000) and `MAX_TOOL_RESULT_TOKENS` (25,000, Claude Code's Read default; Codex
+uses 10,000 per model). A 200K window gets 25,000 per result and 32,000 per
+round, the 128K fallback about 19,600 for each, and a 32K model about 5,100.
+Before a turn sets them, an append uses the floor, as does a tool call with no
+model round behind it. `read_file` fits its line window to the same per-result
+cap the history applies, less a tenth (at most 1,000 tokens) left for the hook
+feedback or pre-hook note the host appends after the tool returns, so a read is
+not stubbed. A result over the cap is marked `truncated` at append, and every
+request sends the same bounded head/tail stub with its original size and
+`toolUseId`; the full text stays recoverable through `read_tool_result_chunk`
+(below). Before the next request carries a round, the history stubs the round's
+largest results (those over the floor) until the round fits its budget. The
+choice depends only on the results, not on the order they finished, and those
+rows have not been sent, so the request prefix stays append-only. The host runs
+at most `MAX_TOOL_CALLS_PER_ROUND` calls per round, and five cap-sized results
+pass the room on every window. A round of results under the floor is not
+stubbed here and can pass the budget, and rounds add up across a turn; the
+compaction check before every request covers both (below). The stub and every
+chunk page fit under the
+floor, so recovery works on the smallest window. VS Code Copilot caps a result
+at 50% of the window because it has no recovery path.
 
-Compaction is the only other way history shrinks. It starts once the measured
+Restore (reload, compaction, image eviction) never measures against the current
+cap. A held mark stays while its content is larger than its stub, and an unmarked row
+is marked only over the ceiling, so a reload or an in-place restore sends the
+rows it sent before. The history records the largest cap its unmarked rows came
+in under (the ceiling after a restore). When a turn sets a smaller cap (a switch
+to a smaller window), every held unmarked result over the new cap is marked.
+That costs one cache break at that turn; after it every request fits the new
+window and append-only resumes. A larger cap un-marks nothing.
+
+For a fixed read-heavy session (8 files of 1,500 source-like lines read whole,
+one read per round, `scripts/perf/bench-tool-result-window.ts`), the 200K window
+needed 97 requests at the 2,000-token cap and 9 at the current cap. The first
+compaction came before request 63 against 7: the same history size triggers it,
+so it comes after the same amount of file content, in fewer requests. Input
+resent before that compaction fell from about 4.2M tokens to about 0.39M. On
+the 128K fallback the figures were 97 against 17 requests and 1.6M against 0.32M
+tokens; on 32K, 97 against 48 and 98K against 38K. The round budget does not
+change these sequential reads; it only stubs parallel results that would not
+fit together.
+
+Compaction keeps the last five tool rounds of a turn verbatim, and five rounds
+that each fill the round budget reach the usable window by themselves. So when
+compaction (on a threshold hit or a forced recovery) leaves the request at or
+over the threshold, whether it summarized older rows or had nothing outside the
+protected rounds to summarize, the history stubs results anywhere in it,
+sub-floor ones included, until the request is at or under 90% of the threshold,
+so the next request does not cross it and compact again. Results the model has
+already seen go first, largest first; results of the round the next request
+carries are stubbed only when those are not enough, since the model would need
+a chunk read to see them at all. Each
+stubbed row stays with its call and keeps its recovery id, so no pair is broken
+and nothing is dropped; a result no larger than its stub is left alone. Most of
+those rows were already sent, so this breaks the cache once, as the compaction
+that runs it does.
+
+At a turn start, just before the preflight guard, older large results can be
+cleared in one batch (`clearAgedToolResults`, the `turn-start-clear` reason). This
+replaces the earlier rule that a result never changes after it enters history
+(owner decision 2026-12-21). It runs only when automatic
+compaction is on, and only where the break it causes costs nothing or replaces
+a bigger one: once the provider cache has lapsed, when the next request is
+uncached anyway, once the measured request reaches half the preflight
+threshold; or, with the cache warm, once it reaches the threshold itself, where
+the alternative is compaction now. The cache counts as lapsed when the last
+request the provider reported cache use for was sent longer ago than the cache
+lifetime. That lifetime is the one the request's older message breakpoint was
+written with (`promptCacheLifetimeMs` in `prompt-cache.ts`): Anthropic's default
+5 minutes, or one hour in an interactive main chat when the provider reported a
+one-hour write, refreshed on each hit. The
+loop keeps the latest end among such requests (`promptCacheWarmUntil`). The
+cache also counts as lapsed when no request since the session started or
+resumed reported any. A pass resets the calibrated context fill to
+the new projection, as compaction does, so the guard measures the cleared
+request; the next pass waits until the request grows by a quarter of the
+threshold. It takes results outside the three
+latest user turns and the turn just asked that are at least 400 tokens and still
+sent in full, never an error, an image, a skill read or a row carrying directory
+instructions (clearing it would attach them again on every turn), and only when the batch
+frees at least a tenth of the request. A warm pass that frees C tokens re-writes the R tokens after its first
+marked row once (1.25 x base input against 0.1 for a cache read, Anthropic's
+standard rates) and saves
+0.1 x C per later request, so on its own it would need about 11.5 x R / C
+requests to pay back; that is why a warm cache waits for the threshold. A cleared
+row is marked `compactedAt`; it keeps its text, the wire sends `[tool_result stripped: tool=…, origLen=…, toolUseId="…". …]`, which
+names the result and how to read it back through `read_tool_result_chunk`, and
+saving writes the text as an artifact, so it stays recoverable after a reload.
+A stub saved once keeps its bytes on every later save. Session files saved
+before stubs named their result hold the short `[tool_result stripped: tool=…,
+origLen=…]` form; it is kept as saved, so a reload sends the same bytes.
+
+All four stub through one history entry point, `markToolResultStubbed(row,
+reason)`, a metadata-only update, so the history does not treat the row as new
+content. The reason picks the mark: `round-budget` and `compaction-fit` keep the
+bounded head/tail preview (`truncated`), `turn-start-clear` the short named stub
+(`compactedAt`). A stubbed row no longer carries its directory instructions, so
+they attach again to the next eligible result. The candidates come from one
+place (`stubCandidates`): markable results larger than their stub, already sent
+before not yet sent, then unpinned before pinned, largest first. A result a
+`read_file` pointer (below) names is pinned: the clear never takes one a kept row
+names, and the other reasons take a pinned sent result after the other sent ones
+but before any not yet sent. A pointer whose result is stubbed or summarized anyway is
+sent as a line saying so, so no request points the model at a stub.
+
+A model with preserved thinking binds each signed thinking block to everything
+before it, so a host rewrite of an earlier, already sent row makes every block
+after that row fail the provider's prefix check, with a 400 error or the
+reasoning dropped. A summary that applies replaces everything before the rows it
+keeps, so it strips their signed thinking; it keeps the open tool round's only on
+an extended-thinking route (`claudeThinkingIsAdaptive` false), which checks no
+prefix but needs the last assistant turn to open with thinking. A prefix-checked
+or unknown route keeps none, since adaptive thinking needs no block at the start
+of a turn. Each stub reason has its own rule. `round-budget` stubs results the
+next request carries for the first time: nothing sent follows them, so nothing is
+withheld, and the open round's call keeps its thinking, which must be sent back.
+`turn-start-clear` runs before the turn's first request with no round open, and
+the turn-boundary image placeholder rewrites rows at the same point: the
+assistant rows after the first rewritten row are marked
+`replayedThinkingWithheld` (metadata-only). `compaction-fit` runs inside a turn,
+also when compaction itself changed nothing, and its rule follows the route the
+last request went to (`claudeThinkingIsAdaptive`). A route with prefix checks
+(adaptive thinking, and any route whose control is unknown) first stubs only
+results no sendable thinking follows, which changes no block's prefix; if that
+does not fit, before each sent result it then stubs it leaves out the thinking
+after that result, the open round's included: those are the newest blocks, which
+the provider allows leaving out (never one in between), and adaptive thinking
+needs no block at the start of the open turn. The older run keeps its prefix. An extended-thinking route without prefix checks keeps
+only the turn in progress, so it withholds after a sent row except the open
+tool round's thinking, which must be sent back. The wire
+leaves out withheld thinking while keeping the rows' text and tool calls. The thinking still sent is the
+unbroken run of oldest blocks, which the provider allows; blocks produced later
+are bound to the rewritten prefix (each block sent after the first must follow
+the same block it followed when produced, and a withheld block was never sent
+before them). A reasoning-only row whose thinking is withheld is not sent at
+all, like any empty assistant row. The in-turn image bound below is not covered:
+it rewrites rows inside an open tool round, whose thinking an extended-thinking
+route must be sent back, so withholding cannot keep that request valid there; it runs at most once per ten images.
+
+`read_file` does not send a file's text again when the model still has it. A
+read whose file key, whole-file hash and window match the last read_file result
+that carried them returns a short line pointing at that result's `toolUseId`,
+but only while the loop still holds that result and sends it exactly as shown
+(not stubbed, cleared, compacted or rewritten); otherwise, and for workload
+reads that cannot prove unchanged bytes, the full text goes out again. The read
+is recorded for the edit gate either way. The loop marks a pointer row with the
+result it names (`meta.readPointerTo`, from what read_file recorded, never parsed
+from text). A pointer whose result is no longer sent in full, because compaction
+summarized it away or it is sent as a stub, goes out as a line saying so and
+asking for a fresh read.
+
+Compaction is the only summarizing way history shrinks. It starts once the measured
 request reaches the preflight threshold, 0.8 of the usable window (the same
 fill as VS Code's ~0.80 background-summarization threshold), runs through the
 existing structured compact path, and re-arms only after a quarter of the
 threshold of new growth when a pass could not shrink the request. There is no
-second summarizer and no pass below that threshold. The summarizer reads the
+second summarizer and no summary below that threshold. The summarizer reads the
 transcript and schedule runs without host parts, so host text is never
 summarized as something the user said.
+
+When the last chat request can still be served from the provider's prompt
+cache, the summary request repeats it byte for byte as a cached prefix (its
+system prompt, tools, model, thinking and output controls, cache key and
+messages) and appends one user message: the summarizer's instructions, a line
+telling it where the summarized part ends inside that prefix (the first row
+that stays verbatim, quoted), the summary template, and digest lines only for
+summarized rows the prefix did not carry, so each summarized row is read once.
+The text inside `<turn-context>` blocks is named host context. This applies only
+when the provider reported cache use for that request and the primary route
+answered it (not a fallback model), compaction runs on the same chat provider,
+route and cache key (no separate compaction model, which can never share the
+chat cache), within the cache lifetime, every history row the request carried is
+still unchanged, neither forced recovery nor a rate-limit compaction is running
+(neither may spend a second large request), the request fits the route, and the
+appended message keeps the request's thinking in context. Claude models that
+keep only the turn in progress strip every earlier thinking block once a user
+message that is not a tool result follows, so the prefix would miss from the
+first thinking block of the request's open turn. Adaptive thinking runs only on
+models that keep all prior turns, so on any other Claude route a request whose
+open turn sent signed thinking uses the digest. The request is sent on the
+primary route alone, without the finished turn's callbacks, retries or fallback
+chain, and the cache use it reports is traced (`COMPACTION_CACHED_PREFIX`), with
+a warning when it read nothing from the cache. The loop keeps the recorded
+request only for the cache lifetime, and drops it at once when the turn-boundary
+image placeholder changes rows it carried, so its image bytes are not held
+longer than the cache that could use them. Otherwise, or when that request fails or its reply is
+not a full 12-section summary, the summary request is the digest alone, as
+above. Both go through the shared reviewer queue, where a summary runs ahead of
+queued background memory work.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
@@ -1622,13 +1841,53 @@ without a managed id are not recorded. Only builders on the user's memory store
 record injection; isolated sub-agent builders, including work-board runs, read
 the sub-agent store, so their use appears only as `searched` or `read`.
 
+Per-turn memory selection (`selectRelevantMemories`) is judged from the current
+message plus the conversation's two turns before it. Ranking uses a derived
+index at `search/memory-index.db` in the Ave home
+(`src/memory/retrieval/`): SQLite FTS5 BM25 over terms from a pluggable text
+normalizer (default: `Intl.Segmenter` words, NFKC and case folding, light
+Korean particle and English inflection folding; adapters register by id). The
+current message and the three-turn text are ranked separately and fused by
+reciprocal rank. Semantic recall is optional (`features.memoryRetrievalEmbeddings`,
+default off): when on, the memory map's local model (multilingual-e5-small)
+embeds notes and the query through the memory-map runtime, so the same
+inference route admission, model verification and inference child apply and
+main never loads the model. The verified model folder is re-hashed only on
+first use or when its files' identity (inode, size, modify and change times)
+changes, and the hash stops on abort. On macOS and Linux retrieval keeps one
+warm confined child (`InferenceSession`): the model files are streamed and
+loaded once, later requests carry only a task, admission is checked before each
+request and before each result, a turn's query goes before queued backfill,
+and the child stops on idle, a model change, a stuck request, the setting
+switched off, or quit. On Windows each request keeps its own child, because a
+result is committed only after that child's exit is confirmed. Note vectors are
+float32 BLOBs in the index, filled in the background (aborted when the setting
+is switched off or the app quits); a turn waits at most 3 s for its query vector, and
+notes join the cosine ranking only above the model's calibrated similarity
+floor. A missing model, a refused route, a failure or the deadline makes that
+turn rank by BM25 alone, with a log line. `memory_search` adds, after the
+ranked hits, every note the earlier substring matcher would have found. The
+note files stay the source of truth: before every query the index is
+reconciled against the directory listing (names, sizes, mtimes, no opens), Ave's
+own memory writes update it directly (`memoryNoteChanged`), and a missing,
+corrupt, or differently built index is rebuilt from the files with a log line.
+Note provenance is checked in the one note read the index and the re-checks
+share, so a held-out note is never indexed, embedded or injected; when the
+provenance manifest changes (or after the one-shot re-admission) the next
+query re-reads every note, and a ranked note whose re-read fails is dropped
+from the index at once. The index decides nothing about scope: it filters with
+the same prompt-visibility rule as before, and each selected note is re-read
+and re-checked on disk, so only selected notes are opened. If the index cannot be
+opened at all, selection injects nothing and logs an error; note writes never
+fail because of it.
+
 Managed memories are either global or scoped to one project, and the default
 project (identified by its path) is an ordinary project scope: its memories are
 not global and do not feed the global long-term overview. Global memories apply
 in every project. Saving from the UI always names the target scope.
 
 Each managed memory has an append-only change history (created, updated,
-activated, discarded, deleted) that records who acted. Rows keep only a
+retired, deleted) that records who acted. Rows keep only a
 masked, bounded title and excerpt of the changed text. Deleting a memory
 removes that text from its history rows and keeps what happened, who did it,
 when, and a digest. If the text cannot be removed, the delete fails. The
@@ -1636,6 +1895,147 @@ history file is size-capped, and a read reports where rotation cut it. A
 failed history write never fails the memory change, and later reads of that
 memory report its history as incomplete. A crash between the memory write and
 its history row leaves no row and no mark.
+
+Memory note provenance (owner decision 2026-12-21). Each note in the user's
+`memories/` store (every `memories/*.md`, dot names and any letter case
+included, except the `MEMORY.md` index; the store and the manifest share this
+one name rule, so a file the store reads is never ungated; retired copies in
+`memories/retired/*.md` follow the same rule) has an entry
+in the home content trust manifest: the SHA-256 of the bytes Ave last wrote,
+recorded through the manifest's write intent like any covered input and dropped
+when Ave deletes the note, before the file goes, so a delete that cannot record
+the drop fails with the note still in place. A note enters a turn's prompt, the long-term
+overview sources, `memory_search`, `memory_read`, the memory map and
+id-based updates only when the bytes read match that entry; the check hashes the
+bytes already read for parsing and opens nothing more (about 3 µs per note,
+measured by `scripts/perf/bench-memory-provenance.ts`). A note without a
+matching entry (dropped into the folder, edited outside Ave, written by an
+older build, or in a home whose manifest is refused) is held out: it is kept,
+listed by masked title in the memory panel, and grants nothing. A same-title
+save then creates a new note instead of inheriting the held-out note's
+metadata. Note entries are not review inputs: they never make home trust
+pending, never force confinement and never appear in the home review. The
+first attended turn of a boot whose home review is settled (not pending)
+re-admits, once, each held-out managed
+note whose newest change-history row is not a deletion, has no failed or
+unreadable row, and names the same body digest, masked title and scope; the
+manifest then records `memoryNotesReadmitted` and the history is never an
+admission source again. A history read that fails leaves the window open for
+the next attended turn. A fresh home and damaged manifest bytes start with the
+window closed. An absent manifest on a home with content (a home from before the
+manifest, or one whose manifest was deleted) starts with it open, but that home
+review is pending, so re-admission waits until the user has settled it. Id-less legacy notes, generated overviews and
+notes whose rows predate the change history (added 2026-11-04) or were rotated
+out of it have no such row and stay held out; there is no approve path for them. Known limit: `history.jsonl` is not itself a trust
+input, so before re-admission runs a writer who can add a note can also add a
+matching row; deleting the manifest to reopen the window first makes the home
+review pending. Side-chat and sub-agent stores live in
+their own namespaces and are not under the manifest, as their indexes are not.
+
+Memory writes after external content (owner decision 2026-12-21). A turn that
+called an MCP or plugin tool, a builtin that reaches a model-chosen URL (web
+search, web fetch, the browser tools), a builtin surfacing MCP server data, or
+a builtin that declares an external-content result (`terminal_run`,
+`terminal_read`, `skill_read`, `skill_load`, `agent_spawn`, `agent_send`,
+`agent_status`) carries the memory
+taint `external-tool-result` for the rest of the turn, as Codex
+`memories.disable_on_external_context` does. A tool the registry does not know
+counts as external. `read_tool_result_chunk` re-reads an earlier result and is
+as external as the tool that produced it; a result whose producer the session
+history does not name counts as external. `memory_write` and `memory_delete` refuse with that reason
+and tell the model the user can ask in a fresh turn, and automatic capture is
+skipped. `/remember` runs as a command turn that calls no tools, so it never
+carries this taint. The taint narrows memory only: the turn's permission trust
+origin and skill-memory evidence do not change. The taint is per turn, as the
+owner decision states, so external content an earlier turn left in the
+conversation does not block a later turn; a turn that resumes an interrupted
+turn continues it and inherits the taint when the interrupted part called such
+a tool. Any call taints, refused and failed ones included. The taint applies from the
+next model round: a `memory_write` issued in the same round as a `web_fetch`
+still saves, because the model chose it before reading that output; every
+later round of the turn is refused. Local builtins
+(`read_file`, `grep_files`, the sandboxed shell, including a `curl` it runs)
+do not; their output keeps the existing project-file rules.
+
+Memory upkeep is automatic (owner decision 2026-12-21): the system, not the
+user, deduplicates, merges and forgets. The judgement is delegated to the
+memory manager model, a system subagent chosen in Settings (LLM, "Memory
+management model", `llm.memoryManagerModelSelection`). It is stored and resolved
+like the compaction model, through the shared system subagent resolver: null
+follows the chat model and route; a saved destination is used only as itself,
+and when it is unavailable the call fails rather than falling back to chat. The
+capture, consolidation, write-decision, retirement and harvest reviewer tasks
+run on it; preference refresh, recap and skill lessons stay on chat.
+
+- Write decision. Every new memory (`memory_write` without an id, automatic
+  capture, `/remember`, the pre-compaction harvest) is decided after the caller's
+  existing checks (taint, approval, DLP, size and marker rules). The host sends
+  the candidate and at most five related memories from the candidate's exact
+  scope (a project candidate never sees global or another project's memories;
+  derived overviews are never offered), scrubbed, as JSON data. The model answers
+  ADD, UPDATE one id, MERGE ids (the first survives), DELETE ids (add the
+  candidate, retire those), or NOOP naming the id that already holds it, with a
+  reason and an optional `expiresAt` at least one day ahead. The host refuses
+  any id outside the set it sent, repeated ids, edits to pinned memories, unsafe
+  text and bad expiries. Each related memory is shown at most 600 characters
+  with secrets masked; one shown cut short or masked is marked partial, and
+  UPDATE or MERGE naming it is refused, because a rewrite replaces the whole
+  note. The rewrite then applies under the store lock only if the note still
+  holds exactly the text the model saw and is not pinned, so a note edited or
+  pinned while the model answered is left alone; a note the user wrote keeps
+  source `user` when a capture or tool save is folded into it. No related memory
+  means ADD without a model call; no model, a request failure, an invalid answer
+  or a refused rewrite all add the candidate as a new memory with a logged
+  reason, so a memory is never dropped. When the selected model cannot be
+  resolved, the save notice says so. The write decision does not queue behind
+  idle consolidation: it runs beside the reviewer's serial queue. An update by
+  id is the caller's own decision and goes to the store directly. Related memories come
+  from a lexical lookup behind `MemoryRelatedLookup`, which a retrieval index can
+  replace.
+- Retirement. MERGE, DELETE, the lifecycle pass and expiry retire softly: the
+  file moves byte for byte to `memories/retired/` beside a JSON record (id,
+  title, scope, time, reason, `memory-manager` or `expired`, superseding id).
+  The move goes through note provenance: the copy's digest is recorded under
+  `memories/retired/<name>.md` in the home manifest and the active note's entry
+  is dropped before its file goes. A retired memory leaves selection, search
+  and the index; its history gains a `retired` row and keeps its text, and the
+  one-shot re-admission treats that row like a deletion. Retirement stays
+  automatic but is visible and reversible: the save notice names what a save
+  retired and its undo restores them; the memory panel lists retired memories
+  of its scope (masked title, reason) with a restore action. A restore puts the
+  copy back under its original name with its id, admits it through
+  provenance, records a `restored` row, and is refused when the copy's bytes no
+  longer match its recorded digest or its title is in use again. Pinned memories
+  are never retired or given an expiry.
+- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+  once every six hours per scope (global and the current project; the last run
+  per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
+  cadence), expired
+  memories are retired without a model, then the newest thirty memories of the
+  scope go to the model with how many recent conversations each went unused
+  (from `usage.jsonl`, within the window the capped log still covers). It names
+  memories to retire (stale, contradicted, superseded) and time-bound ones to
+  expire, at most ten in total across both lists, each expiry at least one day
+  ahead. One invalid item refuses the whole answer, and a failed request
+  retires nothing.
+- Capture. A short reply (at most 24 characters and four words) is reviewed
+  together with the question that ends the assistant answer just before the
+  turn's row; the memory must be what the user affirmed, with evidence quoted
+  from either. The pair is reviewed only when automatic capture admitted the
+  question's own turn (keyboard input, complete, no taint of any kind), and a
+  question from a turn that called an external-content tool is never offered,
+  so a per-turn taint is not carried into the next turn. Before compaction rewrites history, the user rows it drops are
+  queued for one harvest. Rows carry no input origin, so the harvest reads only
+  turns automatic capture itself admitted (keyboard, complete, untainted,
+  DLP-clean), held in process memory, newest first up to 6,000 characters; it
+  never reads tool, file, web or host-injected text, and it runs in the capture
+  queue so it cannot fail or delay compaction. Each harvested memory passes the
+  same checks as a captured message and then the write decision.
+- Cache. The long-term overview in the system prompt is frozen per conversation:
+  a memory saved mid-session no longer drops it (the overview's source
+  fingerprint changes, which used to remove it and change the cached prompt
+  once). Removing memory text (delete, retire, a user's rewrite, an undo)
+  re-reads it at once.
 
 A memory learned in a conversation records where it came from: the session id
 and, when one exists, the id of the user message that opened the turn. It
@@ -2304,9 +2704,20 @@ those of the single action; no registry name resolves an action, so a model call
 naming one is an unknown tool. A sub-agent tool scope that names action names
 limits browser_execute's calls to those actions and refuses any other; a scope
 that names browser_execute alone reaches every action. A refused call or a page
-dialog stops the whole script. The script runs in a separate child process, under the offline OS holder
+dialog stops the whole script. Every call that has not started its first page action is
+stopped, including one still waiting on a card or on a site card inside its handler, and that card is withdrawn; a
+call whose page action has started finishes it. A refusal stops the other calls when the host fixes it, before the
+refused call's own bookkeeping, post hooks and audit run, so a call approved in between does not act. The script runs in a separate child process, under the offline OS holder
 when the host has one. On hosts without the offline holder, the interpreter runs
 unconfined in a separate process, and the result, transcript and log disclose it.
+Each child runs one script. On macOS and Linux, a conversation's next script may start
+in a child launched while the previous script ran, with the same launch, flags and
+confinement. Before that child gets the script, the confinement decision is checked when
+the run takes it and again once its launch has finished; if either differs from the
+decision it was launched under, it is released and the run launches its own child. It is
+also released on any sandbox status change, when the session ends, at app quit or after
+30 idle seconds. A run that is stopping, or whose session has ended, starts no such child.
+Windows launches a child per script.
 A script makes at most 60 browser calls within 120 seconds, and its result is
 bounded like any browser read. Schemas and execution both validate operands.
 Page effects recheck the live document, target reference, recipient, and
@@ -2720,7 +3131,8 @@ Key boundaries:
   and keeps across an in-place reinstall). A version-only update keeps it and
   moves it to the update's new stamp once the registry commits that stamp and the
   update's generation publishes, so an update that rolls back keeps the old one; a
-  scope or source change asks again. Uninstall drops it and disable keeps it; boot
+  scope or source change asks again. The pin is the declared-scope hash (owner
+  2026-12-21). Uninstall drops it and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
   for another install (none while any entry fails to load). An approval for an
   earlier install never approves a reinstall, so a removal that failed to save is
@@ -2735,7 +3147,14 @@ Key boundaries:
   also passes the application-home floor, because extension storage sits in the
   app home and the host confines the path. Any other ask is denied. The card
   appears when an extension starts running unapproved after an install, update
-  or enable. Boot starts installed extensions without such an event, so the
+  or enable, so its startup work has already been denied. Any Allow (this card,
+  the first-launch card or the Review row) restarts the running, enabled
+  extension so its startup runs inside the approved scope; a second Allow of the
+  same scope restarts nothing. The restart is best-effort: a failed restart (a
+  local build, a queued all-plugin lifecycle change) is not retried, keeps the
+  approval, takes effect at the next start, and raises a notice saying so. A
+  restart deferred behind an admission lease that later fails is only logged.
+  Boot starts installed extensions without such an event, so the
   first interactive launch of this version shows one card listing every enabled
   extension with a declared scope and no approval, each with its own Allow, and
   a Later that leaves the Review badge in its settings. Only the first window
@@ -2744,7 +3163,57 @@ Key boundaries:
   with the approvals, so later launches show no such card; a headless launch has
   no window and leaves it owed. If any enabled extension cannot be read, the
   card lists the rest but answering it does not count, so the next launch asks
-  again.
+  again. Once that card is no longer owed, each window load shows one passive
+  notice for every enabled extension whose declared scope is still not
+  approved, with a Review link that opens its Review row (for an unpinned
+  source it asks for a reinstall instead); the notice approves nothing.
+
+### Plugin runtime dependencies
+
+A plugin that needs native binaries declares them in `runtimeDependencies`
+(owner decision 2026-12-21). Each entry pins one artifact per platform key
+(`win32-x64`, `darwin-arm64`, `linux-x64` and the like) with an https URL,
+the SHA-256 and exact size of the download, the archive kind (`zip`,
+`tar.gz`, `tar.xz` or a single `file`), `stripComponents` and the paths of its
+executables. The declaration requires `requires.minAppVersion` 0.17.0. It is
+part of the descriptor authority, so a staged manifest that differs stops with
+MANIFEST_MISMATCH. Update review shows changes to declared download hosts
+separately from runtime grants. Approval binds the previous hosts and the
+staged declarations to the single-use plan before any dependency fetch.
+
+Installing these artifacts is host install work, not a plugin effect, and runs
+no plugin code ([permission decision tree](permission-decision-tree.md),
+Standalone reverse HostApi effects). The host seals them during a marketplace
+install or update, before the new generation is promoted, and at first start
+when a root is missing. Downloads use the marketplace network gate with an
+exact size pin. The package byte ceiling applies only to marketplace packages.
+The host streams declared runtime artifacts to private staging, stops at the
+first overrun, checks available space during download and extraction, verifies
+size and digest before reading the archive, and decodes `.xz` only after
+the digest check, up to the output limit. Extraction refuses unportable or
+escaping paths, case collisions, hard links, devices and FIFOs. It allows a
+relative symbolic link only when it resolves inside the root, and allows none on
+Windows. Header parsing checks that the binaries are relocatable: PE imports
+beside the executable, ELF run paths under `$ORIGIN`, and Mach-O load names
+under `@loader_path`, `@rpath` or `@executable_path`. A failure is
+`dependency-not-relocatable`.
+
+A sealed root lives at `runtime/plugin-deps/<plugin>/<dependency>/<seal key>`.
+The seal key hashes the whole artifact entry. Files are read-only, and a
+`.ave-seal.json` mirror records the archive digest and the tree digest. Each
+plugin's dependency receipt names the committed roots and the roots an install
+announced. Before promotion the complete pending set is bound to the registry
+manifest digest. Recovery compares that digest after artifact rollback or commit,
+even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
+lock. Staging under `runtime/.staging` is removed at boot. The first resolution
+of a root in each boot recomputes its tree digest. On Windows each resolution
+rechecks file protection and the digest because files can be replaced. A mismatch is
+`dependency-seal-mismatch`. Uninstall removes the roots and the receipt and keeps
+the plugin's `data/`.
+
+An unattended update seals only from download hosts that the committed
+generation already uses. A new or changed host stops the update as needs-review
+until the user applies it. A hash mismatch is always refused.
 
 ### Process plugin lifecycle
 
@@ -2759,15 +3228,22 @@ the mandatory sandbox command. EOF before the release byte makes the wrapper
 exit without executing the command, including when the host dies during
 registration or immediately after acknowledgment.
 
-Once released, the group is registered with the reaper. If the host dies while
-the reaper is live, the reaper reads EOF on its host-liveness pipe and kills the
-registered groups. If the host observes reaper loss, it stops the process
-plugins it tracks and refuses new launches until recovery. Simultaneous loss
-of the host and reaper can leave a released group without either cleanup path.
-Explicit stop and leader exit also trigger termination of a still-owned group.
-The tracker cancels pending force-kill escalation when it releases the group
-after observing its disappearance. A group that disappears and has its PGID
-reused between observations retains the platform's PGID-reuse risk.
+On release, a short-lived subshell starts a watcher inside the launch group.
+The wrapper waits for the subshell to exit before exec, so the watcher stays
+in the group without joining the outer sandbox process's child list.
+The watcher keeps the read end of the release pipe. The command itself
+closes that descriptor. The host disarms
+the watcher on leader exit. On host EOF the watcher checks the leader and
+can signal only its own group, whose identity its membership pins. The
+registration process acknowledges launches but never signals stored group
+numbers on EOF. If the host observes registration process loss, it stops
+live process plugins and refuses new launches until recovery.
+
+The host can signal a detached group only while it holds the live leader.
+After leader exit, a group probe can block resource release but cannot
+authorize a signal. Surviving descendants may continue until they exit.
+Ungated groups without their own watcher have no group cleanup on host
+death through the registration pipe alone.
 
 Linux tears down the sandbox PID namespace, including descendants in new process
 groups or sessions. On macOS, a descendant that moves to a different process group
@@ -3607,6 +4083,8 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 **Windows container runtime root.** Sandbox start-up establishes the private root at `<local application data>\<app id>\mxc-runtime` before the first wrap. If start-up cannot prove the root is private, every container start is refused until the next sandbox start-up. The Windows shell policy's sole read and write exception inside the root is the invocation's own live `HOME`, a direct child of `<root>\homes`. It refuses a working directory inside the root. A container holder gets only its own `<root>\staging\<opaque-id>` staging tree. The former Ave-home child `mxc-staging` has no read re-allow and is denied like any unlisted child. The [runtime root contract](../design/windows-extension-policy-contract.md#runtime-root) specifies how Windows proves the root's ownership, privacy and identity.
 
 **Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed Python exception for the inner worker image.
+
+**Windows development holder.** A development build started by the development launcher runs its holders from a copy staged under `AVE_HOME\runtime\mxc-dev-holder` (`src/permissions/mxc-dev-holder.ts`). The build writes `dist/src/main/mxc-dev-holder-pins.json` with the SHA-256 of each staged file. Boot checks the ACL of the checkout's watched and staged roots, stages the files (the supervisor and container child code under `resources\app.asar.unpacked\app-<digest>` with a pinned `package.json`, and the packages they load by name under `resources\app.asar.unpacked\node_modules`), verifies each through a held handle that denies writes and deletes, removes unpinned entries (an earlier `app-*` supervisor folder still in use is left in place; nothing loads from it), and keeps the handles until exit. The runtime folder is held with write sharing so other runtimes can still install into it by rename. `mxcHolderExecutable()` then names the staged Electron image for the supervisor and for holder workloads that would run Ave's own image, and `mxcHolderAppEntry()` names the staged entry for each container child of Ave's own code (plugin child runtime, memory map inference child, browser code sandbox), whose read roots then lie inside the staged copy. Boot also creates the `runtime\uv` folder a plugin's runtime read grant names. The supervisor holds images from that copy in the development hold mode, only when its own image resolves to that copy under the Ave home main passes it (`src/permissions/mxc-dev-staged-image.ts`, its only caller). A release build compiles the route out, and `scripts/electron-before-pack.cjs` refuses a payload that carries it. The same-user known limit is in the [permission decision tree](permission-decision-tree.md).
 
 **Root deny.** Windows containers declare the full Ave home read boundary
 at the roots of their filesystem policy. Linux masks the root with tmpfs and
@@ -4913,7 +5391,17 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   Any other root is refused. Settings then shows the exact `icacls` command. It
   drops inheritance, then removes every grant and deny of each explicit extra
   principal (`/remove *<sid>`).
-  The boundary list is checked against the sensitive-path table. The first
+  The boundary list is checked against the sensitive-path table. The host
+  guard (`src/permissions/sensitive-paths.ts`) matches a path against the
+  table's Ave home rows as resolved now. Off Windows the resolved rows are
+  shared across checks and rebuilt when any entry their resolution walked reads
+  a different identity, type or link target, or a missing name appears; a home
+  with a non-ASCII name or a link the walk cannot vouch for resolves its rows
+  on every check. Accepted risk (security review 2026-12-21): a same-user
+  process with write access to the home or its parent that swaps a row's
+  directory for a link and back while the rows are resolved can keep a wrong
+  row until the next change, not for one check only; confined children cannot
+  write there. The first
   protected boot commits `config` with defaults, never with root content: root
   settings, policy and secrets are unverified, so only the closed restriction
   fields (`permissions.blockReadsOutsideWorkingDirectories` and `managed` when
@@ -5024,7 +5512,8 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   `work-board/workflow-runs.json`, the marketplace sources, states and snapshots,
   `packages/ledger.json`, `packages/recovery-identities.json` on Windows,
   and `packages/mcp-installs.json`, `AGENTS.md`,
-  `user-preferences.md`, `memories/MEMORY.md`, and each
+  `user-preferences.md`, `memories/MEMORY.md` (each other `memories/*.md` note
+  carries a provenance entry that is not a review input; see Memory), and each
   first-level entry of `skills/`, `agents/` and `commands/` (a file hashed as
   `sha256("ave-file-v1\n" + sha256(bytes))`, or a tree hashed as
   `sha256("ave-tree-v1\n" + sorted "<path>\0<sha256>\n")`, so the two kinds never
@@ -5425,7 +5914,15 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   in `mcp/<name>/` besides `server` and the host's `sandbox` refuses the launch.
   `runtime/` has no entry: it is a protected boundary, and the boundary itself
   is the protection by design. A loader
-  parses exactly the one no-follow buffer it hashed. An absent, unreadable or
+  parses exactly the one no-follow buffer it hashed. A reader that only derives
+  from the bytes (the policy-version currency check, saved-approval lookups) may
+  be handed the buffer and digest of its last read, but every read compares
+  bytes: the link walk, the no-follow open and read, owner and trust verdict
+  run each time, and only bytes equal to the last read reuse its buffer and
+  digest. No file metadata stands in for the comparison, since an in-place edit
+  can restore size, modification and change time where the change time is
+  settable (NTFS, and SMB, FUSE or WSL routes onto it) or is the modification
+  time (FAT, exFAT). An absent, unreadable or
   mismatching manifest or entry means untrusted, and untrusted reads as absent
   apart from the closed restriction overlay above (marketplace revocations also
   still apply). A link anywhere below the home, a POSIX file owned by another

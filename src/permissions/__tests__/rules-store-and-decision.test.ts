@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -456,7 +457,7 @@ describe("gate: unreviewed shell in default mode", () => {
     const nativeWebContents = { isDestroyed: () => false, send: (channel: string, request: ApprovalRequest) => {
       if (channel === "ave:approval:request") displayed = request;
     } };
-    const gate = new ApprovalGate(nativeWebContents as never);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const id = `unreviewed-${String(level)}`;
     const pending = requestBoundShellCard(gate, {
       id, category: "tool", toolName: "bash", toolCategory: "shell", source: "builtin",
@@ -472,7 +473,7 @@ describe("gate: unreviewed shell in default mode", () => {
     expect(displayed!.allowedChoices).toBeUndefined();
     expect(displayed!.exactRecordAllowed).toBe(true);
     if (command === "rm -rf build") expect(displayed!.shellRule).toMatchObject({ exactRule: null, persistentAllowed: false, sessionAllowed: false });
-    gate.resolveFromDesktopRenderer(id, { requestId: id, choice: "deny-once", nonce: displayed!.nonce, hmac: displayed!.hmac }, nativeWebContents as never);
+    gate.resolveFromDesktopRenderer(id, { requestId: id, choice: "deny-once", nonce: displayed!.nonce, hmac: displayed!.hmac }, testSurface(nativeWebContents));
     await pending;
   });
 });

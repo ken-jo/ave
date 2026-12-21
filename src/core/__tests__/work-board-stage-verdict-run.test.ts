@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { join } from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -88,7 +89,7 @@ it("fails when the stage quotes a forged earlier verdict block", () => withRun(a
 
 it("a pass verdict leaves a pending tool approval of a sibling untouched", async () => {
   const owner = makeMockWebContents();
-  const approvals = new ApprovalGate(owner as never);
+  const approvals = new ApprovalGate(testSurface(owner));
   const request = vi.spyOn(approvals, "requestAndWait");
   const cardSent = deferred<ApprovalRequest>();
   owner.send.mockImplementation((channel: string, card: ApprovalRequest) => {
@@ -120,7 +121,7 @@ it("a pass verdict leaves a pending tool approval of a sibling untouched", async
     await withRun(async h => {
       const version = await h.confirm([MODEL_STAGE, stageOf("b", { toolScope: "all" })]);
       const id = await h.addItem(version);
-      const run = h.engine.runItem(id, { templateSource: h.local(version), approvalSurface: owner as never });
+      const run = h.engine.runItem(id, { templateSource: h.local(version), approvalSurface: testSurface(owner) });
       try {
         const linked = await h.waitForProgress(event => event.phase === "executing" && event.stageId === "b" && !!event.runSessionId, "the sibling stage to link");
         const card = await within(cardSent.promise, "the sibling's tool approval card");
@@ -129,14 +130,14 @@ it("a pass verdict leaves a pending tool approval of a sibling untouched", async
         const pending = request.mock.results[0]?.value as ReturnType<ApprovalGate["requestAndWait"]>;
         const answered = vi.fn();
         void pending.then(answered);
-        const before = structuredClone(approvals.listPendingRendererRequests(owner as never));
+        const before = structuredClone(approvals.listPendingRendererRequests(testSurface(owner)));
         expect(before).toEqual([card]);
 
         verdictReady.resolve();
         await h.until(id, item => item.stageRuns.some(stage => stage.stageId === "a" && (stage.status === "passed" || stage.status === "failed")));
         expect(await h.stageRun(id, "a")).toMatchObject({ status: "passed", gate: { passed: true, judgedBy: "model" } });
         expect(approvals.pendingCount).toBe(1);
-        expect(approvals.listPendingRendererRequests(owner as never)).toEqual(before);
+        expect(approvals.listPendingRendererRequests(testSurface(owner))).toEqual(before);
         expect(answered).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
         expect(owner.send).toHaveBeenCalledTimes(1);

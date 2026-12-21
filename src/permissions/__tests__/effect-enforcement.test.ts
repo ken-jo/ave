@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Actual effects retain descriptor scope, common policy ordering and effect-before-execution enforcement.
 import { registerRunSession, __resetRunGrantsForTest } from "../run-grants.js";
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -1706,7 +1707,7 @@ describe("configuration control effects", () => {
 describe("human fallback termination", () => {
   it("reports a real approval timeout without attributing a denial", async () => {
     const win = { isDestroyed: () => false, send: vi.fn() };
-    const gate = new ApprovalGate(win as never, undefined, 1);
+    const gate = new ApprovalGate(testSurface(win), undefined, 1);
     const log: string[] = [];
     const api = enforceMutatingEffects(makeApi(log), deps(gate));
     try {

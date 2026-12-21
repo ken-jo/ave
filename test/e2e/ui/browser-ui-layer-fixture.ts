@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { expect } from "@playwright/test";
 import { browserCallText, modelToolCall } from "./browser-execute-call.js";
@@ -6,6 +8,15 @@ import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededEl
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
 import { admitFixturePlugins } from "./admit-fixture-plugins.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../src/shared/suggestions-session.js";
+
+// The browser surface guide card opens over the page on whichever launch first leaves it the automatic slot,
+// covering the native controls these fixtures point at. Its own specs cover the guide.
+async function settleBrowserSurfaceGuide(aveHome: string): Promise<void> {
+  const dir = path.join(aveHome, "onboarding");
+  await mkdir(dir, { recursive: true });
+  const state = { schemaVersion: 2, scenarios: { "browser-tab-v1": { dismissedAt: new Date().toISOString() } } };
+  await writeFile(path.join(dir, "tour-state.v2.json"), JSON.stringify(state), { flag: "wx" });
+}
 
 export async function launchUiLayerFixture(width: number, options: {
   prepareHome?: (aveHome: string) => void | Promise<void>;
@@ -23,6 +34,7 @@ export async function launchUiLayerFixture(width: number, options: {
   let phase = 0;
   let tabId = "";
   let buttonRef = "";
+  let refreshButtonRef = false;
   let releaseClick: (() => void) | undefined;
   let finish: (() => void) | undefined;
   let continuation: ((name: string, args: Record<string, unknown>) => void) | undefined;
@@ -101,6 +113,10 @@ export async function launchUiLayerFixture(width: number, options: {
       heldResponses.add(response);
       response.flushHeaders();
     } else {
+      if (refreshButtonRef) {
+        refreshButtonRef = false;
+        buttonRef = /button "Page action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(output))?.[1] ?? "";
+      }
       clicked = true;
       finish = () => respond(response);
       continuation = (name, args) => respond(response, name, args);
@@ -121,7 +137,10 @@ export async function launchUiLayerFixture(width: number, options: {
   (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = `http://127.0.0.1:${address.port}/v1`;
   let ctx: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
   try {
-    ctx = await launchSeededElectron({ settings, sessionTitle: "Native UI composition", historyRows: [], prepareHome: options.prepareHome,
+    ctx = await launchSeededElectron({ settings, sessionTitle: "Native UI composition", historyRows: [], prepareHome: async (aveHome) => {
+        await settleBrowserSurfaceGuide(aveHome);
+        await options.prepareHome?.(aveHome);
+      },
       launchEnv: options.foreground ? { AVE_NATIVE_FIXTURE_MODE: "foreground" } : undefined,
       sessionId: options.suggestions ? SUGGESTIONS_SESSION_ID : undefined });
     if (options.admitPreparedPlugins) {
@@ -202,6 +221,18 @@ export async function launchUiLayerFixture(width: number, options: {
         continuation(name, args);
         continuation = undefined;
         finish = undefined;
+      },
+      // Refs from before Resume expire; take a fresh snapshot and click with its ref.
+      snapshotPage: async () => {
+        assert(continuation, "The prior fixture tool must finish before taking a snapshot");
+        const previousRef = buttonRef;
+        buttonRef = "";
+        refreshButtonRef = true;
+        continuation("browser_snapshot", { tabId, interactive: true });
+        continuation = undefined;
+        finish = undefined;
+        await expect.poll(() => continuation !== undefined).toBe(true);
+        assert.match(buttonRef, /^e\d+$/, `A fresh snapshot must list the page action (previous ref ${previousRef})`);
       },
       requestPageClick: () => {
         assert(continuation, "The prior fixture tool must finish before clicking the page");

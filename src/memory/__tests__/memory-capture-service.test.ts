@@ -160,7 +160,7 @@ describe("MemoryCaptureService", () => {
     expect(saveMemory).not.toHaveBeenCalled();
   });
 
-  it("rejects tainted automatic turns before any model or storage call", async () => {
+  it.each([["attachment"], ["external-tool-result"]] as const)("rejects automatic turns tainted by %s before any model or storage call", async (reason) => {
     const { manager, saveMemory } = makeMemoryManager();
     const { memoryReviewer, review } = makeMemoryReviewer();
     const service = createCaptureService(manager, memoryReviewer);
@@ -170,7 +170,7 @@ describe("MemoryCaptureService", () => {
       input: SOURCE,
       inputOrigin: "user-keyboard",
       stopReason: "end_turn",
-      taintReasons: ["attachment"],
+      taintReasons: [reason],
     });
     await service.runOnIdle();
 
@@ -248,6 +248,7 @@ describe("MemoryCaptureService notices", () => {
     expect(notices.saved).toHaveBeenCalledWith(
       { sessionId: SESSION_ID, anchorMessageId: TURN_MESSAGE_ID },
       expect.objectContaining({ op: "created", entry: expect.objectContaining({ title: "Communication preference" }), fileDigest: "f".repeat(64) }),
+      {},
     );
   });
 
@@ -258,7 +259,7 @@ describe("MemoryCaptureService notices", () => {
       .captureExplicit({ title: "Status preference", content: SOURCE, sessionId: SESSION_ID });
 
     expect(result).toMatchObject({ status: "saved", undoToken: "11111111-2222-4333-8444-555555555555" });
-    expect(notices.saved).toHaveBeenCalledWith({ sessionId: SESSION_ID }, expect.objectContaining({ op: "created", fileDigest: "f".repeat(64) }));
+    expect(notices.saved).toHaveBeenCalledWith({ sessionId: SESSION_ID }, expect.objectContaining({ op: "created", fileDigest: "f".repeat(64) }), {});
   });
 
   it("anchors /remember's notice under the command's row without persisting that row id", async () => {
@@ -267,7 +268,7 @@ describe("MemoryCaptureService notices", () => {
     await createCaptureService(manager, makeMemoryReviewer().memoryReviewer, notices)
       .captureExplicit({ title: "Status preference", content: SOURCE, sessionId: SESSION_ID, anchorMessageId: TURN_MESSAGE_ID });
 
-    expect(notices.saved).toHaveBeenCalledWith({ sessionId: SESSION_ID, anchorMessageId: TURN_MESSAGE_ID }, expect.anything());
+    expect(notices.saved).toHaveBeenCalledWith({ sessionId: SESSION_ID, anchorMessageId: TURN_MESSAGE_ID }, expect.anything(), {});
     const options = saveMemory.mock.calls[0]![2] as { origin?: { messageId?: string } };
     expect(options.origin).toEqual(expect.objectContaining({ sessionId: SESSION_ID }));
     expect(options.origin?.messageId).toBeUndefined();

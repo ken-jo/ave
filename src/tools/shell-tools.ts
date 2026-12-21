@@ -157,6 +157,7 @@ import {
 } from "../permissions/host-shell-execution-permit.js";
 import { admitMxcGitDiscoveryProject } from "../permissions/mxc-git-discovery.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
+import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { spawnWithImageHold } from "./shell-image-hold.js";
@@ -3382,7 +3383,7 @@ async function runPosixContainerShell(input: {
   readonly cwdProbe?: ShellCwdProbe;
   readonly spawnAuthorization: HostShellSpawnAuthorization | undefined;
   readonly background?: PosixBackgroundOptions;
-  readonly transferPreparation?: () => () => void;
+  readonly transferPreparation?: () => () => void | Promise<void>;
   readonly assertLaunchAvailable?: () => void;
 }): Promise<SpawnResult> {
   const lifecycle = createContainedShellLifecycle();
@@ -3742,7 +3743,7 @@ export async function spawnWithSandbox(
       assertLaunchAvailable: () => assertPreparedShellAvailable(prepared),
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
     });
-  } finally { releaseClaim(); await cwdHold?.dispose(); }
+  } finally { await releaseClaim(); await cwdHold?.dispose(); }
 }
 
 function directoryHoldRefusal(error: unknown): HostShellDirectoryHoldError {
@@ -5731,7 +5732,7 @@ export async function parsePowerShellAstBeforeCard(
   const parse = async (parseSignal: AbortSignal | undefined) => {
     const parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
     try {
-      const identity = captureShellWorkingDirectoryIdentity(parseCwd);
+      const identity = withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(parseCwd));
       if (identity == null) return undefined;
       const response = createPowerShellParserResponse();
       const result = await spawnPowerShellInMxc(powerShellAstParserFor(command), parseCwd, identity, [], budgetMs / 1000, plan, parseSignal,
@@ -6014,7 +6015,7 @@ async function spawnPowerShellWithSandbox(
       timeoutSeconds, toolName: "powershell", toolUseId, sessionId, signal, outputCaptureFactory, progress, spawnAuthorization,
     });
   } finally {
-    sandboxHome.cleanup();
+    await sandboxHome.cleanup();
   }
   } finally { await cwdHold.dispose(); }
 }
@@ -6141,7 +6142,9 @@ async function spawnPowerShellInMxc(
   let deniedWriteRows: readonly string[] = [];
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
-    if (!matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity)) throw new HostShellDirectoryHoldError();
+    // A parser launch checks in the warm path-facts session its launch preparation holds.
+    const matches = (): boolean => matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity);
+    if (!(parserResponse !== undefined ? withWindowsRuntimePathFacts(matches) : matches())) throw new HostShellDirectoryHoldError();
   };
   try {
     const sandboxHome = protectedRead === undefined ? createSandboxProcessHome() : protectedRead.claimHome();
@@ -6221,7 +6224,7 @@ async function spawnPowerShellInMxc(
       ...(protectedRead === undefined ? {} : { protectedReadScan: protectedRead.scan, preparedReadPolicy: protectedRead.policy }),
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
       // before the card, the project after consent (write roots outside the project are left out of that scope).
-      ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
+      ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path], holdPathFactsSession: true } : {}),
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
     }, lifecycle));
     signal?.throwIfAborted();

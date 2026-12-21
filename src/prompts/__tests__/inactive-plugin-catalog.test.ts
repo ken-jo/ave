@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 
 import { SystemPromptBuilder } from "../system-prompt-builder.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { makePromptMemorySource } from "./test-helpers.js";
+import { makePromptMemorySource, viewContextText } from "./test-helpers.js";
 
 function makeBuilder(cards: Array<{
   id: string;
@@ -36,13 +36,13 @@ describe("SystemPromptBuilder — inactive plugin catalog", () => {
         sampleTools: ["document_scan", "document_search"],
       },
     ]);
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set<string>(),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
     });
-    const prompt = builder.build();
+    const prompt = viewContextText(builder, { toolScope });
     expect(prompt).toContain("## 사용 가능한 익스텐션 (현재 턴 미선택 — request_plugin 으로 선택)");
     expect(prompt).toContain("**example-meeting**");
     expect(prompt).toContain("meeting_start, meeting_stop");
@@ -64,26 +64,26 @@ describe("SystemPromptBuilder — inactive plugin catalog", () => {
         sampleTools: ["email_list"],
       },
     ]);
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set(["example-meeting"]),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
     });
-    const prompt = builder.build();
+    const prompt = viewContextText(builder, { toolScope });
     expect(prompt).not.toContain("**example-meeting**");
     expect(prompt).toContain("**example-email**");
   });
 
   it("section omitted when no cards", () => {
     const builder = makeBuilder([]);
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set<string>(),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
     });
-    const prompt = builder.build();
+    const prompt = viewContextText(builder, { toolScope });
     expect(prompt).not.toContain("사용 가능한 익스텐션");
   });
 
@@ -96,13 +96,13 @@ describe("SystemPromptBuilder — inactive plugin catalog", () => {
         sampleTools: ["meeting_start"],
       },
     ]);
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set(["example-meeting"]),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
     });
-    const prompt = builder.build();
+    const prompt = viewContextText(builder, { toolScope });
     expect(prompt).not.toContain("사용 가능한 익스텐션");
   });
 
@@ -127,13 +127,13 @@ describe("SystemPromptBuilder — inactive plugin catalog", () => {
         loadStatus: "loaded",
       },
     ]);
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set<string>(),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
     });
-    const prompt = builder.build();
+    const prompt = viewContextText(builder, { toolScope });
     expect(prompt).not.toContain("**example-disabled**");
     expect(prompt).not.toContain("disabled_tool");
     expect(prompt).toContain("**example-enabled**");
@@ -160,13 +160,13 @@ describe("SystemPromptBuilder — inactive plugin catalog", () => {
         loadStatus: "loaded",
       },
     ]);
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set<string>(),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
     });
-    const prompt = builder.build();
+    const prompt = viewContextText(builder, { toolScope });
     expect(prompt).not.toContain("**example-denied**");
     expect(prompt).toContain("**example-visible**");
   });

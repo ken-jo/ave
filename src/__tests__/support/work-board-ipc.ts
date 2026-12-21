@@ -1,3 +1,4 @@
+import { testSurface } from "./approval-surface.js";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
@@ -12,6 +13,7 @@ export function workBoardTestSender() {
     send: vi.fn(),
     mainFrame: { url: "file:///index.html" },
   });
+  testSurface(sender);
   securitySettingsGestures.observe(sender as unknown as WebContents);
   return sender;
 }

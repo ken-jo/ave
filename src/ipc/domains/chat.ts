@@ -1,3 +1,4 @@
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
@@ -14,8 +15,9 @@ import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { runWithSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
+import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
 import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
-import { readMemoryDetail, readMemorySummaries } from "../../memory/memory-detail.js";
+import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
@@ -23,8 +25,9 @@ import { isRewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
-  BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
+  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type UserKeyboardIntent,
 } from "../../shared/chat-origin.js";
+import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
@@ -42,7 +45,6 @@ import {
 import { formatAppMessageEnvelope, isAppMessageOrigin } from "../../shared/mcp-app-message-source.js";
 import { parseStagedEnvelope, isMissingStagedEnvelopeErrorMessage } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
-import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
@@ -502,7 +504,12 @@ export function isConversationHeldByTurn(id: string): boolean {
   return conversationTurnHolder(id);
 }
 
-export function registerChatHandlers(deps: IpcDeps): void {
+/** What chat registration hands back to boot: the memory map's local embedder, for memory retrieval's optional embeddings. */
+export interface ChatRegistration {
+  memoryRetrievalEmbedder: MemoryRetrievalEmbedder;
+}
+
+export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   const {
     conversationLoop,
     settingsService,
@@ -530,12 +537,12 @@ export function registerChatHandlers(deps: IpcDeps): void {
     readonly issuedAt: number;
     /** The loop's session epoch at the fork; the target's load is the one session change allowed after it. */
     readonly sourceEpoch: number;
-    readonly intent: VerifiedUserKeyboardIntent;
+    readonly intent: UserKeyboardIntent;
   }
   const branchContinuations = new WeakMap<object, BranchContinuation>();
   const redeemBranchContinuation = (
     group: object, loop: ConversationLoop, id: unknown, sessionId: string,
-  ): VerifiedUserKeyboardIntent | undefined => {
+  ): UserKeyboardIntent | undefined => {
     const pending = branchContinuations.get(group);
     branchContinuations.delete(group);
     if (!pending || typeof id !== "string" || id !== pending.id) return undefined;
@@ -583,7 +590,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       displayText: string | undefined,
       resumesInterruptedTurn: true | undefined,
       // The replay's click, verified by main; a replay is the user's own turn only with it, and a staged envelope keeps its own origin.
-      userKeyboardIntent: VerifiedUserKeyboardIntent,
+      userKeyboardIntent: UserKeyboardIntent,
       thinkingOverride?: RunTurnOptions["thinkingOverride"],
     ) => {
       // Replay and edit/resend need the same input DLP boundary as ordinary sends.
@@ -597,7 +604,9 @@ export function registerChatHandlers(deps: IpcDeps): void {
         sink,
         {
           ...(abortSignal ? { abortSignal } : {}),
-          ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : { inputOrigin: "user-keyboard" as const, userKeyboardIntent }),
+          ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : {
+            inputOrigin: "user-keyboard" as const, userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, loop.getSessionId(), sanitized.input),
+          }),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
             : {}),
@@ -623,7 +632,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     };
 
     const continueFromLastUserTurnWithinLease = async (
-      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: VerifiedUserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       transport: StreamTurnTransport,
     ) => {
       const messages = [...(loop.getHistory().getMessages() as GenericMessage[])];
@@ -716,7 +725,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       }
     };
     const continueFromLastUserTurn = async (
-      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: VerifiedUserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       expectedSessionId?: string,
     ) => {
       const turn = tryStreamTurn(async (transport) => {
@@ -785,7 +794,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const contents = groupTargetContents(group.sender ?? null);
     // Only the host's registered app window may own this group's approvals.
     const window = contents && mainWindowForContents(contents);
-    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: window?.webContents ?? null });
+    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
+    askUserQuestionGate?.refreshRecipients();
   };
   setSessionContentsLookup((sessionId) => {
     const holder = activeGroupHolding(sessionId);
@@ -851,6 +861,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         activity.abortActiveTurn(cancellation);
         loop.abortCurrentTurn(cancellation);
         updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+        askUserQuestionGate?.refreshRecipients();
       };
       let disposed = false;
       record.cleanup = async () => {
@@ -1088,7 +1099,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       isCurrent: () => isCurrent() && isGroupActive(group) && groupTargetContents(group.sender ?? null) === contents,
       isHeld: () => {
         const sessionId = loop.getSessionId();
-        return deps.approvalGate?.hasConversationInputHold(contents, candidate => candidate === sessionId
+        return deps.approvalGate?.hasConversationInputHold(surfaceForContents(contents), candidate => candidate === sessionId
           || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
       },
       isReady: readiness.isReady,
@@ -1214,6 +1225,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.chat.listCustomCommands, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.listCustomCommands)) return UNAUTHORIZED_FRAME;
     const { projectRoot } = groupOf(e, chatGroupId, CHANNELS.chat.listCustomCommands).loop.getSessionProjectContext();
+    const { listCustomCommands } = await import("../../core/custom-commands.js");
     return { commands: await listCustomCommands(projectRoot) };
   });
   ipcMain.handle(CHANNELS.llm.getModelCatalog, async (e): Promise<ModelCatalogIpcResult | typeof UNAUTHORIZED_FRAME> => {
@@ -1631,7 +1643,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.chat.editResend, async (e, messageId: string, newText: string, chatGroupId?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.editResend)) return UNAUTHORIZED_FRAME;
     // Resending edited text is the user's own turn only with the click's consumed gesture intent; without one it is refused.
-    const userKeyboardIntent = mintUserKeyboardIntent(intent);
+    const userKeyboardIntent = captureKeyboardGesture(intent);
     if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.editResend);
     const conversationLoop = group.loop;
@@ -1845,7 +1857,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     // the user's turn only with its own click's consumed gesture intent.
     const userKeyboardIntent = p.branchContinuation !== undefined
       ? redeemBranchContinuation(group, group.loop, p.branchContinuation, p.sessionId)
-      : mintUserKeyboardIntent(p.intent);
+      : captureKeyboardGesture(p.intent);
     if (p.sessionId !== group.loop.getSessionId()) return { ok: false, error: "session-mismatch" };
     if (userKeyboardIntent === undefined) {
       return p.branchContinuation !== undefined ? BRANCH_CONTINUATION_REFUSED : USER_KEYBOARD_REQUIRED;
@@ -1861,7 +1873,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
   ) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.retryEffort)) return UNAUTHORIZED_FRAME;
     // Retrying replays the user's request: their turn only with the click's consumed gesture intent.
-    const userKeyboardIntent = mintUserKeyboardIntent(intent);
+    const userKeyboardIntent = captureKeyboardGesture(intent);
     if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
     if (opts?.enableThinking !== undefined && typeof opts.enableThinking !== "boolean") return { ok: false, error: "invalid-args" };
     const group = groupOf(e, chatGroupId, CHANNELS.chat.retryEffort);
@@ -2149,8 +2161,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (!admitHostRendererSender(e, CHANNELS.chat.branchFromCheckpoint)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.branchFromCheckpoint);
     const p = payload as { sessionId?: unknown; compactNum?: unknown; intent?: unknown };
-    // Minted now, from the click preload just reported; held below only for a fork that will auto-continue.
-    const clickIntent = mintUserKeyboardIntent(p?.intent);
+    // Captured now, from the click preload just reported; held below only for a fork that will auto-continue.
+    const clickIntent = captureKeyboardGesture(p?.intent);
     // A newer branch supersedes an earlier one's pending continuation.
     branchContinuations.delete(group);
     if (typeof p?.sessionId !== "string" || !Number.isSafeInteger(p?.compactNum) || (p.compactNum as number) < 0) {
@@ -2178,7 +2190,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     branchContinuations.set(group, continuation);
     return { ...branched, branchContinuation: continuation.id };
   });
-  const readGraphSource = (process.platform === "win32" ? registerWindowsMemoryMapHandlers : registerMemoryMapHandlers)(deps, parseMemoryProjectOptions);
+  const memoryGraph = (process.platform === "win32" ? registerWindowsMemoryMapHandlers : registerMemoryMapHandlers)(deps, parseMemoryProjectOptions);
+  const readGraphSource = memoryGraph.readSource;
   const memoryConversationStores = () => {
     const runner = deps.getSubAgentRunner?.();
     const subagent = runner ? {
@@ -2198,6 +2211,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     if (!admitHostRendererSender(e, CHANNELS.memory.summariesGet)) return UNAUTHORIZED_FRAME;
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return PROJECT_NOT_ALLOWED;
+    const { readMemorySummaries } = await import("../../memory/memory-detail.js");
     return readMemorySummaries(memoryManager, project.options, memoryConversationStores(), defaultWorkspaceProject().projectRoot);
   });
   ipcMain.handle(CHANNELS.memory.detailGet, async (e, id: unknown, opts?: unknown, contentRevision?: unknown) => {
@@ -2211,6 +2225,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const source = contentRevision === undefined ? undefined : {
       contentRevision, read: () => readGraphSource(id, opts, contentRevision),
     };
+    const { readMemoryDetail } = await import("../../memory/memory-detail.js");
     return readMemoryDetail(memoryManager, id, project.options, memoryConversationStores(), source);
   });
   ipcMain.handle(CHANNELS.memory.entriesDelete, async (e, filename: unknown, opts?: unknown) => {
@@ -2235,6 +2250,19 @@ export function registerChatHandlers(deps: IpcDeps): void {
       return await memorySaveNotices.undo(token);
     } catch {
       return { ok: false, error: "write-failed" };
+    }
+  });
+  ipcMain.handle(CHANNELS.memory.retiredRestore, async (e, retiredFile: unknown, opts?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.memory.retiredRestore)) return UNAUTHORIZED_FRAME;
+    if (typeof retiredFile !== "string") return { ok: false, error: "invalid-input" };
+    const project = parseMemoryProjectOptions(opts);
+    if (!project.ok) return PROJECT_NOT_ALLOWED;
+    try {
+      const { entry } = await memoryManager.restoreRetiredMemory(retiredFile, project.options, "user");
+      return { ok: true, title: entry.title };
+    } catch (error) {
+      // Do not disclose a path or another project's memory to the renderer; only a taken title is worth telling apart.
+      return { ok: false, error: error instanceof RetiredMemoryConflictError ? "conflict" : "write-failed" };
     }
   });
   ipcMain.handle(CHANNELS.memory.entriesSearch, (e, query: string, opts?: unknown) => {
@@ -2495,7 +2523,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
   // Reload pending questions only into the window holding their session.
   ipcMain.handle(ASK_USER_QUESTION_PENDING_CHANNEL, (e) => {
     if (!admitHostRendererSender(e, ASK_USER_QUESTION_PENDING_CHANNEL)) return UNAUTHORIZED_FRAME;
-    return askUserQuestionGate ? askUserQuestionGate.listPending(e.sender) : [];
+    const surface = surfaceForContents(e.sender);
+    return askUserQuestionGate && surface ? askUserQuestionGate.listPending(surface) : [];
   });
 
   ipcMain.handle(ASK_USER_QUESTION_RESPOND_CHANNEL, (e, response: unknown) => {
@@ -2522,11 +2551,14 @@ export function registerChatHandlers(deps: IpcDeps): void {
           };
         })
       : undefined;
+    const surface = surfaceForContents(e.sender);
+    if (!surface) return UNAUTHORIZED_FRAME;
     const accepted = askUserQuestionGate.resolve({
       requestId,
       answers,
       dismissed: r.dismissed === true,
-    });
+    }, surface);
     return accepted ? { ok: true } : { ok: false, error: "invalid-answer" };
   });
+  return { memoryRetrievalEmbedder: memoryGraph.retrievalEmbedder };
 }

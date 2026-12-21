@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
@@ -5,6 +6,7 @@ import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.
 
 import { hostContextBaseline, projectHostParts, turnContextBaseline, withPendingHostParts } from "./turn/host-parts.js";
 import { projectWithheldImages } from "./auto-compact.js";
+import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
@@ -29,10 +31,12 @@ import type {
   ToolSchema,
   TokenUsage,
 } from "./llm/types.js";
+import { toolResultRowsWithId } from "./llm/types.js";
 import type { ReadableToolResult } from "../tools/tool-result-chunk.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { TurnMemoryUse } from "../prompts/system-prompt-builder.js";
+import type { MemoryTurnQuery } from "../memory/memory-manager.js";
 import type { ChatInputOrigin } from "../shared/chat-origin.js";
 
 import {
@@ -48,7 +52,7 @@ import { compactionModelSelection } from "../shared/compaction-model.js";
 import { generateSuggestedReplies, type SuggestionModelRoute } from "./suggested-replies.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { resolveSystemSubagentRoute } from "./system-subagent-route.js";
-import { buildProvider, generateText, generateTextForRoute, resolveVendorName } from "./turn/provider.js";
+import { buildProvider, generateText, generateTextForRoute, generateTextOnCachedPrefix, resolveVendorName } from "./turn/provider.js";
 import type { GenerateTextOptions } from "./turn/provider.js";
 import { fireLifecycleEvent, fireUserPromptSubmit } from "./turn/lifecycle-hooks.js";
 import {
@@ -74,12 +78,14 @@ import {
   type WorkspaceRootRevocationResult,
   type SessionProjectContext,
 } from "./turn/session.js";
-import { manualCompact, runPreflightGuard, applyBoundaryToSession, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
+import { manualCompact, runPreflightGuard, clearAgedToolResultsAtTurnStart, applyBoundaryToSession, contextBudgetForCurrentRuntime, currentRouteRefusesImageInput, type ManualCompactOptions } from "./turn/compaction.js";
 import { withholdToolResultImages } from "./llm/vendor-capabilities.js";
 import { GUIDE_MAX_ENTRIES, GUIDE_MAX_CHARS } from "./turn/guidance-limits.js";
 import { runTurn } from "./turn/run-turn.js";
+import { createLogger } from "../lib/logger.js";
 import type { A2AAgentCausalContext } from "./a2a-agent-message-envelope.js";
 import type {
+  CachedChatRequest,
   TurnCallbacks,
   RunTurnOptions,
 
@@ -88,10 +94,13 @@ import type {
   RequestProjectionContext,
   PreflightGuardOptions,
   ToolScope,
+  TurnContextRequest,
   ToolExposureMetrics,
   ProviderRequestDiagnostics,
   WorkspaceRootRevocationOptions,
 } from "./turn/types.js";
+
+const log = createLogger("ave");
 export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } from "./turn/types.js";
 
 export type { GuidanceDropReason } from "../shared/chat-origin.js";
@@ -243,6 +252,24 @@ export class ConversationLoop {
   isCompacting: boolean = false;
 
   compactNum: number = 0;
+  /** The request size the next turn-boundary tool-result clear waits for (see clearAgedToolResults). */
+  toolResultClearArmedAbove = 0;
+  /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
+   * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
+  lastCachedChatRequest: CachedChatRequest | undefined;
+  private cachedChatRequestExpiry: ReturnType<typeof setTimeout> | undefined;
+  /** Until when a cached conversation prefix is known to stay readable: the latest send time plus older-message-breakpoint
+   * lifetime among the requests the provider reported prompt-cache use for. Kept as the latest such end, so a request
+   * sent without the one-hour lifetime cannot shorten what an earlier one wrote. */
+  promptCacheWarmUntil: number | undefined;
+  /** SHA-256 of the system prompt the last chat request of this conversation was sent with; read back from history
+   * (MessageMeta.systemPromptSha256) on resume. A system prompt that differs (a resident change: AGENTS.md, locale, tool
+   * scope) changes the prefix every replayed thinking block is bound to. */
+  lastSentSystemPromptSha256: string | undefined;
+  /** The route and reasoning control the last chat request was sent with (see claudeThinkingIsAdaptive). */
+  lastRequestReasoning: { identity: string; kind: import("./llm/reasoning-plan.js").ReasoningPlan["kind"] | undefined } | undefined;
+  /** Prompt-cache use the provider reported for the last cached-prefix summary request. */
+  lastCompactionPrefixUsage: { cacheReadTokens: number; cacheWriteTokens: number; inputTokens: number } | undefined;
 
   contextErrorPending: boolean = false;
 
@@ -575,7 +602,10 @@ export class ConversationLoop {
   ): Promise<string> {
     const llm = this.deps.settingsService.get("llm");
     const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
-    const options = { ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }) };
+    const options = {
+      functionId: MODEL_CALL_FUNCTION_IDS.compaction,
+      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+    };
     if (selection.unavailableLabel) {
       throw new Error(`Compaction model unavailable: ${selection.unavailableLabel}`);
     }
@@ -590,44 +620,94 @@ export class ConversationLoop {
     return generateTextForRoute(route.provider, route.llmSettings, prompt, systemPrompt, abortSignal, options);
   }
 
+  /** Keep the request for compaction's cached prefix only while the cache it proves can still be read: it holds the
+   * whole wire request, images included, so it is dropped when the cache lifetime ends or the request stops counting. */
+  rememberCachedChatRequest(request: CachedChatRequest | undefined): void {
+    if (this.cachedChatRequestExpiry !== undefined) clearTimeout(this.cachedChatRequestExpiry);
+    this.cachedChatRequestExpiry = undefined;
+    this.lastCachedChatRequest = request;
+    if (request === undefined) return;
+    const expiry = setTimeout(() => {
+      if (this.lastCachedChatRequest === request) this.lastCachedChatRequest = undefined;
+      this.cachedChatRequestExpiry = undefined;
+    }, promptCacheLifetimeMs(request.writtenCacheTtl));
+    expiry.unref?.();
+    this.cachedChatRequestExpiry = expiry;
+  }
+
+  /** Compaction's summary request sent after the last chat request as its cached prefix (see compactionCachedPrefix). The
+   * reviewer's own instructions open the appended message, since the system prompt is the cached chat one. */
+  async generateCompactionTextOnCachedPrefix(
+    request: CachedChatRequest,
+    prompt: string,
+    systemPrompt?: string,
+    abortSignal?: AbortSignal,
+    outputTokenLimit?: number,
+  ): Promise<string> {
+    const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
+    return generateTextOnCachedPrefix(
+      request.provider, this.deps.settingsService.get("llm"), compactionPrefixParams(request.params),
+      userText, abortSignal, outputTokenLimit,
+      (usage) => {
+        // A replay that reads nothing from the cache paid for the whole prefix: make that visible.
+        const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+        const cacheWriteTokens = usage?.cacheWriteTokens ?? 0;
+        this.lastCompactionPrefixUsage = { cacheReadTokens, cacheWriteTokens, inputTokens: usage?.inputTokens ?? 0 };
+        this.tracer.step("COMPACTION_CACHED_PREFIX", { ...this.lastCompactionPrefixUsage, cold: cacheReadTokens === 0 });
+        if (cacheReadTokens === 0) log.warn(`compaction: cached-prefix summary read nothing from the prompt cache (write=${cacheWriteTokens})`);
+      },
+    );
+  }
+
   getVendor(): string {
     return resolveVendorName(this.provider);
   }
 
+  /** The system prompt for a turn. Every section is resident for the conversation (apart from the tool scope, which the tools
+   * array follows too), so two turns build the same bytes; what changes between turns goes in turnContextItems. */
   buildSystemPromptForScope(
     scope: ToolScope,
-    rolePrompt?: ActiveRolePrompt,
     appContextSessionId = this.sessionId,
   ): string {
     this.deps.systemPromptBuilder.setToolScope?.(scope);
     this.deps.systemPromptBuilder.setActiveSessionId?.(appContextSessionId);
-    this.deps.systemPromptBuilder.setActiveRolePrompt?.(rolePrompt ?? null);
     try {
       return this.deps.systemPromptBuilder.build();
     } finally {
       this.deps.systemPromptBuilder.setActiveSessionId?.(null);
-      this.deps.systemPromptBuilder.setActiveRolePrompt?.(null);
     }
   }
 
-  projectProviderRequestInput(input: RequestInputProjectionInput): RequestInputProjection {
+  projectProviderRequestInput(input: Omit<RequestInputProjectionInput, "imageTokenRoute">): RequestInputProjection {
     // Host parts are part of what is sent; projection is idempotent, so already-projected rows pass unchanged.
     const projected = projectHostParts(input.messages);
     // Count tool-result images as the marker the transport sends on a route that cannot take them.
     const messages = currentRouteRefusesImageInput(this) ? withholdToolResultImages(projected) : projected;
-    return estimateRequestInputProjection({ ...input, messages }, this.provider ?? undefined);
+    // Images count on the tier of the model this runtime sends to.
+    const { imageTokenRoute } = contextBudgetForCurrentRuntime(this);
+    return estimateRequestInputProjection({ ...input, messages, imageTokenRoute }, this.provider ?? undefined);
   }
 
-  /** The turn-context items for this conversation; the turn writes the ones that changed into history (see host-parts). */
-  turnContextItems(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
-    const items = this.deps.systemPromptBuilder.turnContextItems?.(memoryQuery, originSource, memoryUse) ?? [];
+  /** Async preparation for this turn's memory selection (the query vector when embeddings are on), once per turn. */
+  async prepareMemoryQuery(memoryQuery: MemoryTurnQuery, signal: AbortSignal): Promise<void> {
+    await this.deps.systemPromptBuilder.prepareMemoryQuery?.(memoryQuery, signal);
+  }
+
+  /** The turn-context items for this conversation, rendered for the scope, role preset and session the turn sends with;
+   * the turn writes the ones that changed into history (see host-parts). */
+  turnContextItems(view: TurnContextRequest, memoryQuery: MemoryTurnQuery | undefined, originSource: string | null, memoryUse?: TurnMemoryUse): TurnContextItem[] {
+    const items = this.deps.systemPromptBuilder.turnContextItems?.({
+      toolScope: view.scope,
+      sessionId: view.sessionId,
+      rolePrompt: view.rolePrompt ?? null,
+    }, memoryQuery, originSource, memoryUse) ?? [];
     if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
     return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
   }
 
   /** The turn-context block this turn would write, measured against the copies still in history. */
-  pendingTurnContext(memoryQuery: string, originSource: string | null): string | undefined {
-    return renderTurnContext(this.turnContextItems(memoryQuery, originSource), turnContextBaseline(hostContextBaseline(this.history.getMessages()))).text;
+  pendingTurnContext(view: TurnContextRequest, memoryQuery: MemoryTurnQuery | undefined, originSource: string | null): string | undefined {
+    return renderTurnContext(this.turnContextItems(view, memoryQuery, originSource), turnContextBaseline(hostContextBaseline(this.history.getMessages()))).text;
   }
 
   /** The rows a request carries. `hostParts: false` leaves out host text, for the compaction summary's input. */
@@ -663,14 +743,10 @@ export class ConversationLoop {
     rolePrompt: ActiveRolePrompt | undefined,
     toolSchemas: ToolSchema[],
     appContextSessionId = this.sessionId,
-    memoryQuery = "",
+    memoryQuery?: MemoryTurnQuery,
   ): RequestProjectionContext {
-    const buildSystemPrompt = () => this.buildSystemPromptForScope(
-      scope,
-      rolePrompt,
-      appContextSessionId,
-    );
-    const turnContext = this.pendingTurnContext(memoryQuery, originSource);
+    const buildSystemPrompt = () => this.buildSystemPromptForScope(scope, appContextSessionId);
+    const turnContext = this.pendingTurnContext({ scope, rolePrompt, sessionId: appContextSessionId }, memoryQuery, originSource);
     return {
       systemPrompt: buildSystemPrompt(),
       toolSchemas,
@@ -862,11 +938,8 @@ export class ConversationLoop {
   }
 
   readToolResultForChunk(toolUseId: string): ReadableToolResult | null {
-    const match = this.history
-      .getMessages()
-      .find((m): m is Extract<GenericMessage, { role: "tool_result" }> =>
-        m.role === "tool_result" && m.toolUseId === toolUseId,
-      );
+    // The same lookup the memory taint reads, so both resolve the same rows by construction.
+    const match = toolResultRowsWithId(this.history.getMessages(), toolUseId)[0];
     if (!match) return null;
     if (match.meta?.outputArtifactUnavailable) return { ...match, content: "", artifactReadUnavailable: true };
     if (match.meta?.outputArtifact !== undefined) {
@@ -1152,6 +1225,11 @@ export class ConversationLoop {
     return applyBoundaryToSession(this, result, trigger, estimatedBefore, callbacks, prevMessageCount, messagesBefore, projectionContext, abortSignal);
   }
 
+  /** The turn-start tool-result clear (see turn/compaction.ts); a method so the turn entry does not load compaction. */
+  clearAgedToolResultsAtTurnStart(projectionContext: RequestProjectionContext, callbacks?: TurnCallbacks): void {
+    clearAgedToolResultsAtTurnStart(this, projectionContext, callbacks);
+  }
+
   async runPreflightGuard(
     projectionContext: RequestProjectionContext,
     abortSignal?: AbortSignal,
@@ -1161,10 +1239,12 @@ export class ConversationLoop {
     return runPreflightGuard(this, projectionContext, abortSignal, callbacks, options);
   }
 
-  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId): ToolScope {
+  resolveToolScope(input: string, turnScopedPluginIds?: ReadonlySet<string>, sessionId: string = this.sessionId, approvalReasonPrefix?: string): ToolScope {
     return resolveToolScope(input, this.deps, {
       lastTurnScope: this.lastTurnScope,
       lastTurnToolNames: this.lastTurnToolNames,
+      sessionToolSearches: this.sessionToolSearches,
+      approvalReasonPrefix,
       sessionActivatedPluginIds: this.sessionActivatedPluginIds,
     }, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined, sessionId);
   }
@@ -1196,4 +1276,18 @@ export class ConversationLoop {
   }
 
   // Compaction stays in-session; forks require explicit user action.
+}
+
+/**
+ * The cached chat request as the compaction summary sends it: the wire request unchanged, recorded under compaction's
+ * call class (telemetry only). The chat request's turn, round and input projection describe that request, not this one,
+ * so only its session is kept.
+ */
+function compactionPrefixParams(params: CachedChatRequest["params"]): CachedChatRequest["params"] {
+  const { usageContext, ...wire } = params;
+  return {
+    ...wire,
+    functionId: MODEL_CALL_FUNCTION_IDS.compaction,
+    ...(usageContext?.sessionId === undefined ? {} : { usageContext: { sessionId: usageContext.sessionId } }),
+  };
 }

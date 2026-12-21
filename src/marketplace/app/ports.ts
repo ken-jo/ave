@@ -51,6 +51,8 @@ export interface ComponentApprovalState {
 interface InstallConsentOptions {
   /** Sees the staged consent fingerprint before anything activates; a throw installs nothing. */
   assertConsent?: (consent: ConsentFingerprint) => void;
+  /** Applied by the update scheduler without the user; plugin runtime dependencies on a new download host wait for review. */
+  unattended?: true;
 }
 
 export interface PluginInstallerPort {
@@ -64,6 +66,7 @@ export interface PluginInstallerPort {
       stage: (plan: PluginInstallPlan) => Promise<StagedPluginArtifact>;
       signal?: AbortSignal;
       reviewedAppVersion?: string;
+      reviewedDependencies?: string;
       componentConsents?: readonly ExtensionComponentConsent[];
     },
   ): Promise<{ action: InstallAction; staged: StagedPluginArtifact }>;

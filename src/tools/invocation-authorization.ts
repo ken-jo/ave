@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
@@ -153,6 +154,8 @@ export interface AuthorizationStageContext {
   auditCancelledToolCall: AuditToolCall;
   /** True once this attempt claimed its terminal row. */
   terminalClaimed?: () => boolean;
+  /** A browser_execute inner call's refusal, heard by its run as the host fixes it. */
+  onBrowserActionRefused?: () => void;
   auditCurrentPermissionAsk: AuditPermissionAsk;
   withHostShellExecutionPlan: (result: ToolResult) => ToolResult;
   abortDeps: (input: Record<string, unknown>) => UserAbortDeps;
@@ -1213,7 +1216,8 @@ export async function authorizeToolInvocation(
               await returnUserAbort(abortDeps(finalInput)),
             );
           }
-          decision = await services.approvalGate.requestAndWait(bindPendingAnswerRequest({
+          const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate;
+          decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
             ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             ...approvalRequest,
@@ -1328,6 +1332,8 @@ export async function authorizeToolInvocation(
           if (hostFailure === null && !cancelled && !isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") {
             noteDeniedInTurn(deniedCall);
           }
+          // The deny is fixed: a browser_execute run stops its other calls before the deny-always save below awaits.
+          if (!cancelled) context.onBrowserActionRefused?.();
           // deny-always: 영구 거부 규칙 추가
           if (
             decision.choice === "deny-always" &&

@@ -83,7 +83,8 @@ The canonical loading model is:
    ceiling, all in-scope active tool schemas are sent to the provider.
 3. **Catalogued/deferred**: when the eligible count reaches the ceiling, active
    plugin/MCP tools not yet loaded are listed as compact `{name, description}`
-   candidates in the system prompt.
+   candidates in the turn context (written again only when the catalog changes,
+   so the system prompt keeps its bytes for the conversation).
 4. **Loaded deferred**: in deferral mode, only builtins/meta-tools, explicitly
    promoted tools (via `tool_search`), and current-scope carried-forward tools
    are sent as full `tools[]` schemas to the provider.

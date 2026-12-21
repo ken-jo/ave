@@ -1,4 +1,5 @@
 import type { MainWindow } from "../main/main-window-host.js";
+import { configureMarketplaceProxyResolver } from "../marketplace/net/host-network-gate.js";
 import type { BootHost } from "./host-runtime.js";
 import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
@@ -16,6 +17,7 @@ import { configureSeatbeltLocalPorts } from "../permissions/seatbelt-local-ports
 import { sessionSearchIndexPolicySource } from "../permissions/windows-background-features.js";
 import { registerShutdownHook } from "../main/app-shutdown.js";
 import { MemoryCaptureService } from "../memory/memory-capture-service.js";
+import { ManagedMemoryWriter } from "../memory/managed-memory-writer.js";
 import { execTurnRequested } from "../main/exec-mode.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { createFileTools } from "../tools/file-tools.js";
@@ -102,6 +104,8 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   // Install the catalog before model resolution; synchronous readers throw if boot order is wrong.
   await installBootModelCatalog();
 
+  // Plugin runtime dependencies download through the marketplace gate on the same proxy route as host requests.
+  configureMarketplaceProxyResolver(host.resolveProxy);
   // Runtime assets and plugin dependencies are prepared lazily by plugins.
   const pythonRuntime = new PythonRuntimeBootstrapper({
     // The unsandboxed runtime downloader needs the same configured proxy route as host requests.
@@ -171,8 +175,11 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
       if (!win.isDestroyed()) win.webContents.send(CHANNELS.memory.saveResult, event);
     }
   });
+  // Every new memory (memory_write, capture, /remember, pre-compaction harvest) passes the memory manager's decision step.
+  const memoryWriter = new ManagedMemoryWriter({ store: memoryManager });
   const memoryCaptureService = new MemoryCaptureService({
     memoryManager,
+    memoryWriter,
     notices: memorySaveNotices,
     // Only main-store loops (primary and chat groups) receive this service; side chat and sub-agents do not.
     sessionStore: "main",
@@ -191,7 +198,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
     toolRegistry.register(tool);
   }
   // Local memory saves retain explicit-deny, strict-mode, and staged-origin gates.
-  toolRegistry.register(createMemoryWriteTool({ memoryManager, notices: memorySaveNotices }));
+  toolRegistry.register(createMemoryWriteTool({ memoryManager, notices: memorySaveNotices, memoryWriter }));
   // memory_delete removes a visible memory by id, refuses on a tainted turn, and is not auto-approved.
   for (const tool of createMemoryRecallTools({ memoryManager, memoryUsageLog, notices: memorySaveNotices })) {
     toolRegistry.register(tool);

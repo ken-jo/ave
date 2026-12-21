@@ -5,8 +5,9 @@ import { app, net, powerMonitor } from "electron";
 import { applyAppZoomLevel, configureAppZoom } from "./main/app-zoom.js";
 import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
-import { onLocaleChange } from "./i18n/index.js";
-import { registerIpcHandlers } from "./ipc-bridge.js";
+import { join } from "node:path";
+import { onLocaleChange, t } from "./i18n/index.js";
+import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
 import { setPluginEnabledState, uninstallPluginAndBroadcast } from "./ipc/domains/plugins.js";
@@ -24,8 +25,11 @@ import {
   decideAveProtocolClientRegistration,
   getPackagedWindowsProtocolMarkerState,
 } from "./main/ave-protocol-registration.js";
-import { setIsPackaged } from "./boot/dev-flags.js";
+import { readDevelopmentEnvVar, setIsPackaged } from "./boot/dev-flags.js";
+import { browserTabRegistry } from "./main/browser/browser-tab-registry.js";
+import { exposeBrowserE2eHooks } from "./main/browser/browser-e2e-hooks.js";
 import { createLogger } from "./lib/logger.js";
+import { installTurnEventLoopTrace } from "./lib/event-loop-trace.js";
 import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
 import { projectRoot } from "./main/main-paths.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
@@ -33,9 +37,10 @@ import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
-import { loadMainStartupDependencies } from "./main/startup-dependencies.js";
+import { DesktopIpcLoadError, loadMainStartupDependencies } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
+import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
 import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
 import { createAppBeforeQuitHandler, registerShutdownHook } from "./main/app-shutdown.js";
@@ -311,6 +316,14 @@ async function main() {
   // One host-owned source for every main-conversation surface. It outlives the
   // opt-in Local API transport so Electron remains the canonical producer.
   const conversationSurfaceRuntime = createConversationSurfaceRuntime();
+  // Developer flag only (design §7.1 M1): with AVE_PERF_TRACE unset no histogram exists.
+  installTurnEventLoopTrace({
+    enabled: readDevelopmentEnvVar("AVE_PERF_TRACE") === "1",
+    process: "main",
+    outputFile: join(app.getPath("userData"), "perf-trace", "event-loop-main.jsonl"),
+    activity: conversationSurfaceRuntime.activity,
+    onWriteError: (error) => log.warn({ err: error }, "perf trace: event-loop dump failed"),
+  });
 
   // Commands, like events, have one host-owned entrypoint. Surface adapters
   // receive this instance rather than recreating their own send path.
@@ -425,7 +438,11 @@ async function main() {
     log.error({ err }, "telegram connection service failed to initialize (continuing boot)");
   }
 
-  // §4.1 IPC Bridge — 반드시 index.html 로드 전에 등록 (renderer useEffect race 방지)
+  // Load the desktop registrars only when needed, before the renderer can send its first request.
+  const { registerIpcHandlers } = await import("./ipc-bridge.js").catch((cause: unknown) => {
+    throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
+  });
+  if (isAppQuitRequested()) return;
   installSecuritySettingsGestureTracking();
   const ipcRegistration = registerIpcHandlers(
     services,
@@ -441,6 +458,17 @@ async function main() {
   );
   // Host model-list probes also write settings directly, without passing through settings IPC.
   const settingsService = services.settingsService;
+  // Optional semantic memory recall over the memory map's local model, default off; turning it on backfills note vectors in the background.
+  services.memoryManager.setMemoryEmbeddings(localMemoryEmbeddings(settingsService, ipcRegistration.memoryRetrievalEmbedder));
+  void services.memoryManager.startMemoryEmbeddingBackfill();
+  const stopMemoryRetrievalSettingWatch = settingsService.onChanged("features", () => {
+    if (settingsService.get("features")?.memoryRetrievalEmbeddings === true) void services.memoryManager.startMemoryEmbeddingBackfill();
+    else services.memoryManager.stopMemoryEmbeddings();
+  });
+  registerShutdownHook("memory-retrieval-embeddings", () => {
+    stopMemoryRetrievalSettingWatch();
+    services.memoryManager.stopMemoryEmbeddings();
+  });
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);
@@ -606,6 +634,7 @@ async function main() {
 // `decideAveProtocolClientRegistration`; it must stay synchronous and before
 // the single-instance lock.
 setIsPackaged(app.isPackaged);
+exposeBrowserE2eHooks(browserTabRegistry, app.isPackaged);
 const aveProtocolClientRegistration = decideAveProtocolClientRegistration({
   isPackaged: app.isPackaged,
   platform: process.platform,
@@ -703,21 +732,30 @@ if (!gotSingleInstanceLock) {
     installHtmlPreviewPartitionBlock();
     void main().catch(async (error) => {
       retireWindowsDesktopPathFacts();
-      if (isAppQuitRequested() && resourceStartupController.signal.aborted && error === resourceStartupController.signal.reason) return;
+      const ipcLoadFailed = error instanceof DesktopIpcLoadError;
+      if (isAppQuitRequested()) {
+        // IPC loads after service publication, when quit no longer aborts resource startup.
+        const { signal } = resourceStartupController;
+        if (ipcLoadFailed || (signal.aborted && error === signal.reason)) return;
+      }
       log.error({ err: bootstrapErrorForLog(error) }, "bootstrap failed");
       if (!isAppQuitRequested() && bootLaunch !== "headless" && execRequest === null) {
         try {
-          await showConfigurationBootError(error);
-          const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
-          await showProviderSettingsStartupError(error, app.getPath("userData"), app.getLocale());
+          if (ipcLoadFailed) {
+            await showNativeError(t("be_main.ipcLoadErrorTitle"), t("be_main.ipcLoadErrorDetail"));
+          } else {
+            await showConfigurationBootError(error);
+            const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
+            await showProviderSettingsStartupError(error, app.getPath("userData"), app.getLocale());
+          }
         } catch (displayError) {
           log.error({ err: bootstrapErrorForLog(displayError) }, "startup error display failed");
         }
       }
-      // Preserve any code already chosen by the run. A failed interactive
+      // Preserve any failure code already chosen by the run. A failed interactive
       // launch also needs a code that survives app.quit().
       if (execRequest === null) guiBootstrapFailed = true;
-      if (process.exitCode === undefined) {
+      if (process.exitCode === undefined || (ipcLoadFailed && process.exitCode === 0)) {
         process.exitCode = execRequest === null
           ? GUI_BOOT_FAILURE_EXIT_CODE
           : EXEC_FAILURE_EXIT_CODE;

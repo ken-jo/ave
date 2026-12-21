@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../windows-extension-start-integrity.js", () => ({
@@ -145,7 +146,7 @@ describe("extension start with no backend", () => {
     const surface = { isDestroyed: () => false, send: (_channel: string, card: ApprovalRequest) => {
       if (card?.nonce !== undefined) queueMicrotask(() => approvalGate.cancelPendingRequest(card.id, card.sessionId));
     } };
-    const approvalGate = new ApprovalGate(surface as never);
+    const approvalGate = new ApprovalGate(testSurface(surface));
     const record = vi.fn();
     setExtensionStartAsker(createExtensionStartAsker({ approvalGate, reason: () => "Start without confinement?", notify: vi.fn(), record }));
     const pending = start("plugin-child:a");

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { UnavailableRiskClassifier, RuleBasedRiskClassifier, _internal } from "../../permissions/reviewer/risk-classifier.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
@@ -72,10 +73,10 @@ describe("host shell invocation authorization", () => {
         cards.push(request);
         gate.resolveFromDesktopRenderer(request.id, {
           requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-        }, nativeWebContents as never);
+        }, testSurface(nativeWebContents));
       },
     };
-    gate = new ApprovalGate(nativeWebContents as never);
+    gate = new ApprovalGate(testSurface(nativeWebContents));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
     const call = {
       id: "host-authorization", name: "bash",

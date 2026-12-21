@@ -97,6 +97,7 @@ const fixtureBootstrap = vi.hoisted(() => ({ path: "", verifiedInstall: false })
 vi.mock("../mxc-holder-bootstrap.js", async original => {
   const actual = await original<typeof import("../mxc-holder-bootstrap.js")>();
   return {
+    ...actual,
     resolveMxcHolderBootstrap: () => fixtureBootstrap.verifiedInstall ? actual.resolveMxcHolderBootstrap() : ({
       path: fixtureBootstrap.path || join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"),
       sha256: "a".repeat(64),
@@ -314,7 +315,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         fixtureBootstrap.verifiedInstall = true;
         vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", mxcFixtureBootstrapSha256(fixture.resources));
         publishVerifiedLauncher();
-        assertMxcHolderRuntime();
+        await assertMxcHolderRuntime();
         const { substrate } = planWindowsSandbox({
           shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
         });
@@ -970,7 +971,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       publishVerifiedLauncher();
       fixtureBootstrap.verifiedInstall = true;
       vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
-      assertMxcHolderRuntime();
+      await assertMxcHolderRuntime();
       const { substrate } = planWindowsSandbox({
         shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
       });

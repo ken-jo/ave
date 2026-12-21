@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appOwnedSandboxHomeRoot, ensureSandboxTempPrincipalDir } from "../os-sandbox.js";
@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 describe("createSandboxProcessHome", () => {
-  it("creates a unique private profile and removes it idempotently", () => {
+  it("creates a unique private profile and removes it idempotently", async () => {
     const first = createSandboxProcessHome();
     const second = createSandboxProcessHome();
     try {
@@ -81,8 +81,8 @@ describe("createSandboxProcessHome", () => {
       writeFileSync(`${first.path}/.gitconfig`, "[test]\nvalue = isolated\n", "utf8");
     } finally {
       first.cleanup();
-      first.cleanup();
-      second.cleanup();
+      await first.cleanup({ waitForRemoval: true });
+      await second.cleanup();
     }
 
     expect(existsSync(first.path)).toBe(false);
@@ -108,7 +108,7 @@ describe("createSandboxProcessHome", () => {
           expect(sink.openJournal).toHaveBeenCalledExactlyOnceWith({
             sessionId: "home-session", turnId: "home-turn", toolUseId: "home-tool",
           }, home.path);
-          home.cleanup();
+          await home.cleanup();
           expect(finish).toHaveBeenCalledTimes(1);
           expect(poll).not.toHaveBeenCalled();
           expect(existsSync(home.path)).toBe(false);
@@ -213,14 +213,14 @@ describe("createSandboxProcessHome", () => {
 
   it.skipIf(process.platform === "win32")(
     "creates each HOME under the app-owned root the read floor denies, and tracks it until removed",
-    () => {
+    async () => {
       const home = createSandboxProcessHome();
       try {
         expect(dirname(home.path)).toBe(realpathSync(appOwnedSandboxHomeRoot()));
         expect(statSync(appOwnedSandboxHomeRoot()).mode & 0o777).toBe(0o700);
         expect(sandboxProcessHomesInUse().has(home.path)).toBe(true);
       } finally {
-        home.cleanup();
+        await home.cleanup();
       }
       expect(sandboxProcessHomesInUse().has(home.path)).toBe(false);
     },
@@ -240,13 +240,13 @@ describe("createSandboxProcessHome", () => {
         expect(readdirSync(live.path)).toContain("kept");
         expect(existsSync(liveTemp)).toBe(true);
       } finally {
-        live.cleanup();
+        await live.cleanup();
       }
     },
   );
 
   // Windows only: the profile's paths are Windows paths (`win32.join`), which only a Windows host creates where they name.
-  it.runIf(process.platform === "win32")("creates the Windows HOME and its temp directory under the container runtime root, outside the host temp directory", () => {
+  it.runIf(process.platform === "win32")("creates the Windows HOME and its temp directory under the container runtime root, outside the host temp directory", async () => {
     const home = createSandboxProcessHome("win32");
     try {
       expect(dirname(home.path)).toBe(realpathSync.native(mxcSandboxHomesParent()));
@@ -260,7 +260,7 @@ describe("createSandboxProcessHome", () => {
       expect(existsSync(join(home.path, ".agents"))).toBe(false);
       expect(existsSync(appOwnedSandboxHomeRoot())).toBe(false);
     } finally {
-      home.cleanup();
+      await home.cleanup();
     }
   });
 
@@ -279,8 +279,8 @@ describe("createSandboxProcessHome", () => {
       expect(readFileSync(`${second.path}.owner`, "utf8")).toBe(JSON.stringify({ pid: process.pid, startTime }));
       expect(probe).toHaveBeenCalledTimes(1);
     } finally {
-      first.cleanup();
-      second?.cleanup();
+      await first.cleanup();
+      await second?.cleanup();
     }
     expect(existsSync(`${first.path}.owner`)).toBe(false);
     expect(existsSync(`${second!.path}.owner`)).toBe(false);
@@ -291,7 +291,7 @@ describe("createSandboxProcessHome", () => {
     try {
       expect(await readSandboxHomeOwner(home.path)).toBeNull();
     } finally {
-      home.cleanup();
+      await home.cleanup();
     }
     expect(existsSync(home.path)).toBe(false);
   });
@@ -304,13 +304,13 @@ describe("createSandboxProcessHome", () => {
     try {
       expect(await _resolveHostOwnerMarkerForTest(probe)).toBeNull();
       expect(existsSync(`${first.path}.owner`)).toBe(false);
-      createSandboxProcessHome("win32", rmSync, probe).cleanup();
+      await createSandboxProcessHome("win32", rmSync, probe).cleanup();
       expect(probe).toHaveBeenCalledTimes(1);
       vi.setSystemTime(new Date("2026-01-01T00:01:01Z"));
-      createSandboxProcessHome("win32", rmSync, probe).cleanup();
+      await createSandboxProcessHome("win32", rmSync, probe).cleanup();
       expect(probe).toHaveBeenCalledTimes(2);
     } finally {
-      first.cleanup();
+      await first.cleanup();
     }
   });
 
@@ -345,6 +345,42 @@ describe("createSandboxProcessHome", () => {
     const env = sandboxProcessProfileEnvironment(path, "win32");
     expect(env.HOMEDRIVE).toBe("");
     expect(env.HOMEPATH).toBe(path);
+  });
+
+  it("keeps the owner marker and live registration until asynchronous HOME removal finishes", async () => {
+    // Exercise the real owner protocol with native directory separators on every host.
+    const paths = process.platform === "win32" ? undefined : vi.spyOn(win32, "join").mockImplementation(join);
+    const probe = async () => new Map([[process.pid, { running: true, startTime: "123" } as const]]);
+    await _resolveHostOwnerMarkerForTest(probe);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const remove = vi.fn(async (path: string, options: Parameters<typeof rmSync>[1]) => {
+      await pending;
+      rmSync(path, options);
+    });
+    try {
+      const home = createSandboxProcessHome("win32", remove, probe);
+      const marker = `${home.path}.owner`;
+      const finished = vi.fn();
+      const cleanup = Promise.resolve(home.cleanup({ waitForRemoval: true })).then(finished);
+      home.cleanup();
+      try {
+        await Promise.resolve();
+        expect(existsSync(home.path)).toBe(true);
+        expect(existsSync(marker)).toBe(true);
+        expect(sandboxProcessHomesInUse().has(home.path)).toBe(true);
+        expect(finished).not.toHaveBeenCalled();
+        expect(remove).toHaveBeenCalledOnce();
+      } finally {
+        release();
+        await cleanup;
+      }
+      expect(existsSync(home.path)).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+      expect(sandboxProcessHomesInUse().has(home.path)).toBe(false);
+    } finally {
+      paths?.mockRestore();
+    }
   });
 
   it("keeps cleanup retryable until the profile is actually absent", () => {

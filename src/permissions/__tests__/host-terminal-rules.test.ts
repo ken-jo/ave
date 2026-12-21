@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 /** Host terminal session choices retain ordinary shell restrictions without persistent surface rules. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -141,9 +142,9 @@ function hostRequest(command = "printf ready", overrides: Partial<ApprovalReques
 describe("host terminal approval card", () => {
   it("is answered only from the desktop window, never announced to remote observers, and keeps the binding off the renderer", async () => {
     const wc = { send: vi.fn(), isDestroyed: vi.fn(() => false) };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const onPending = vi.fn();
-    gate.observePendingApprovals({ onPending, onSettled: vi.fn() });
+    gate.observePending({ onPending, onSettled: vi.fn() });
     const request = hostRequest();
     const decided = gate.requestAndWait(request);
     const sent = (wc.send.mock.calls[0] as unknown as [string, ApprovalRequest])[1];
@@ -151,16 +152,16 @@ describe("host terminal approval card", () => {
     expect(sent).toMatchObject({ requireExplicit: true });
     expect(sent.shellRule).toBeUndefined();
     expect(onPending).not.toHaveBeenCalled();
-    expect(gate.hasConversationInputHold(wc as never, id => id === "pane")).toBe(true);
+    expect(gate.hasConversationInputHold(testSurface(wc), id => id === "pane")).toBe(true);
     // A platform or plugin answer, even correctly signed, is ignored and the card stays pending.
     expect(gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, "platform-bridge")).toBeNull();
-    expect(gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never)).toMatchObject({ choice: "allow-once" });
+    expect(gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc))).toMatchObject({ choice: "allow-once" });
     await expect(decided).resolves.toMatchObject({ choice: "allow-once" });
   });
 
   it.each([false, true])("projects external-content guidance only from the host binding: %s", async (afterExternalContent) => {
     const wc = { send: vi.fn(), isDestroyed: () => false };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = hostRequest("printf ready", {
       forceExplicit: true,
       hostTerminal: { ...binding(), ...(afterExternalContent ? { afterExternalContent: true as const } : {}) },
@@ -173,12 +174,12 @@ describe("host terminal approval card", () => {
     expect(sent.allowedChoices).toEqual(["allow-once", "deny-once"]);
     expect(sent.exactRecordAllowed).toBe(false);
     expect(sent.shellRule).toBeUndefined();
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     await pending;
   });
 
   it("refuses a binding that does not describe the request", async () => {
-    const gate = new ApprovalGate({ send: vi.fn(), isDestroyed: () => false } as never);
+    const gate = new ApprovalGate(testSurface({ send: vi.fn(), isDestroyed: () => false }));
     await expect(gate.requestAndWait(hostRequest("printf ready", { hostTerminal: binding("printf other") }))).rejects.toThrow(/host terminal/);
     await expect(gate.requestAndWait(hostRequest("printf ready", { durableApprovalRecordAllowed: true }))).rejects.toThrow(/host terminal binding/);
   });
@@ -186,13 +187,13 @@ describe("host terminal approval card", () => {
   it("cannot save any rule from a host terminal card", async () => {
     const pm = await manager([]);
     const wc = { send: vi.fn(), isDestroyed: () => false };
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const request = hostRequest();
     const pending = gate.requestAndWait(request);
     const snapshot = gate.getRequestSnapshot(request.id)!;
     expect(await saveApprovalCardRule(snapshot, { action: "allow", scope: "always", pattern: hostRule("printf ready") }, { decision: "allow", scope: "persistent", displayedVerdictAtApproval: "low" }, pm)).toMatchObject({ ok: false, error: "invalid-rule" });
     const sent = wc.send.mock.calls[0]![1] as ApprovalRequest;
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, wc as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: sent.nonce, hmac: sent.hmac }, testSurface(wc));
     await pending;
     expect(await pm.listPersistedRules()).toEqual([]);
   });

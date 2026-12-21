@@ -1,3 +1,5 @@
+import { surfaceForContents } from "../../main/approval-surfaces.js";
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 /** Wire loop-dependent services late; retain the event-bridge disposer for refresh and shutdown. */
@@ -27,6 +29,11 @@ import { SkillMemoryStore } from "../../memory/skill-memory-store.js";
 import { observeWorkflowSkillMemory } from "./skill-memory-work-board.js";
 import { hasCurrentSkillMemoryRoutineEvidence } from "../../main/routines-store.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
+import { createMemoryManagerOneShotResolver } from "../../memory/memory-manager-model-route.js";
+import { MemoryLifecycleService } from "../../memory/memory-lifecycle-service.js";
+import { MemoryUsageLog } from "../../memory/memory-usage-log.js";
+import { resolveSystemSubagentRoute } from "../../engine/system-subagent-route.js";
+import { generateTextForRoute } from "../../engine/turn/provider.js";
 import { SubAgentRunner } from "../../engine/subagent-runner.js";
 import { A2ASubAgentMessageBus } from "../../engine/a2a-subagent-message-bus.js";
 import { A2AAgentMessageBus } from "../../engine/a2a-agent-message-bus.js";
@@ -230,8 +237,26 @@ export async function wireConversation(
   const { sideChatMemoryManager, subAgentMemoryManager } = isolatedMemoryManagers;
 
   // Resolve the active provider when queued memory review runs, not when it is queued.
+  const memoryReviewChatOneShot = () => {
+    const call = lateBinding.llmCallerRef.fn;
+    return call ? withCallClass(call, MODEL_CALL_FUNCTION_IDS.memoryReview) : call;
+  };
   const memoryReviewer = new MemoryReviewerService({
-    resolveActiveChatOneShot: () => lateBinding.llmCallerRef.fn,
+    resolveActiveChatOneShot: () => memoryReviewChatOneShot(),
+    // The Settings-selected memory manager model, resolved per call like the compaction and permission reviewer models.
+    resolveMemoryManagerOneShot: createMemoryManagerOneShotResolver({
+      readLlmSettings: () => settingsService.get("llm"),
+      chatOneShot: () => memoryReviewChatOneShot(),
+      resolveSelected: async (model) => {
+        const route = await resolveSystemSubagentRoute(
+          { settingsService, llmFetch, networkFetch: singleHopNetworkFetch, subscriptionProviderFactory }, model);
+        return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
+          options.signal, {
+            functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
+            ...(options.maxTokens === undefined ? {} : { outputTokenLimit: options.maxTokens }),
+          });
+      },
+    }),
   });
   const skillMemory = new SkillMemoryService(new SkillMemoryStore(), {
     enabled: () => settingsService.get("features")?.automaticSkillMemory === true,
@@ -333,7 +358,7 @@ export async function wireConversation(
     sessionHeldElsewhere: sessionHeldElsewhereFor(() => conversationLoop),
     ...rationaleBindingsFor(() => conversationLoop),
   });
-  updateApprovalSurface({ kind: "attach", sessionId: conversationLoop.getSessionId(), surface: mainWindow?.webContents ?? null });
+  updateApprovalSurface({ kind: "attach", sessionId: conversationLoop.getSessionId(), surface: surfaceForContents(mainWindow?.webContents) });
 
   // Side chat uses its own feature namespace while sharing main-chat model and permission policy.
   let sideChatConversationLoop!: ConversationLoop;
@@ -363,7 +388,7 @@ export async function wireConversation(
         ...rationaleBindingsFor(() => paneLoop),
       });
       const owner = ctx.host.desktop?.getAppWindows().find((window) => window.id === windowId);
-      updateApprovalSurface({ kind: "attach", sessionId: paneLoop.getSessionId(), surface: owner?.webContents ?? null });
+      updateApprovalSurface({ kind: "attach", sessionId: paneLoop.getSessionId(), surface: surfaceForContents(owner?.webContents) });
       paneLoops.set(paneKey(windowId, tabId), { windowId, tabId, loop: paneLoop });
       return paneLoop;
     },
@@ -438,12 +463,20 @@ export async function wireConversation(
     memoryReviewer,
     isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation ?? false,
   });
+  // Automatic forgetting (owner decision 2026-12-21): on by default, soft (retired area), pinned memories untouched.
+  const memoryLifecycleService = new MemoryLifecycleService({
+    memoryManager,
+    memoryReviewer,
+    // A reader on the same file as the writer the prompt builder holds; it never appends.
+    readUsage: () => new MemoryUsageLog({ aveDir: memoryManager.getDir() }).readUsage(),
+  });
   // One idle listener serializes preference refresh before memory consolidation.
   const memoryMaintenanceCoordinator = new MemoryMaintenanceCoordinator({
     memoryCaptureService,
     idleScheduler,
     preferenceRefreshService,
     memoryConsolidationService,
+    memoryLifecycleService,
     getCurrentProject: () => sessionMemoryProject(conversationLoop),
   });
   memoryMaintenanceCoordinator.start();
@@ -606,7 +639,7 @@ export async function wireConversation(
   const workBoardReporter: WorkBoardReporter = createWorkBoardReporter({
     store: workBoardStore,
     storage: workBoardStorage,
-    callLlm: lateBinding.llmCallerRef.fn,
+    callLlm: lateBinding.llmCallerRef.fn && withCallClass(lateBinding.llmCallerRef.fn, MODEL_CALL_FUNCTION_IDS.workReport),
     emit: emitEvent,
   });
 
@@ -618,4 +651,12 @@ export async function wireConversation(
   ctx.memoryMaintenanceCoordinator = memoryMaintenanceCoordinator;
   ctx.workBoardEngine = workBoardEngine;
   ctx.workBoardReporter = workBoardReporter;
+}
+
+/** Bind one consumer's call class onto the shared late-bound one-shot caller. */
+function withCallClass<O extends { functionId?: ModelCallFunctionId }>(
+  call: (prompt: string, opts?: O) => Promise<string>,
+  functionId: ModelCallFunctionId,
+): (prompt: string, opts?: O) => Promise<string> {
+  return (prompt, opts) => call(prompt, { ...opts, functionId } as O);
 }

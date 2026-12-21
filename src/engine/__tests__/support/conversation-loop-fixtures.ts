@@ -1,8 +1,10 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import type { ConversationLoopDeps } from "../../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../../llm/types.js";
-import { afterEach } from "vitest";
+import type { TurnJournal } from "../../turn/turn-journal.js";
+import { afterEach, vi } from "vitest";
 import { join } from "node:path";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../../permissions/approval-gate.js";
@@ -27,11 +29,11 @@ export function makeConversationPermissionDeps(choice: "allow-once" | "deny-once
     isDestroyed: () => false,
     send: (channel: string, card: ApprovalRequest) => {
       if (channel === IPC_APPROVAL_REQUEST) queueMicrotask(() => {
-        void approvalGate.resolveFromDesktopRendererWithFreshIdentity(card.id, { ...allowOnceCardAnswer(card), choice }, contents as never);
+        void approvalGate.resolveWithFreshIdentity(card.id, { ...allowOnceCardAnswer(card), choice }, { surface: testSurface(contents), frame: "main" });
       });
     },
   };
-  const approvalGate = new ApprovalGate(contents as never);
+  const approvalGate = new ApprovalGate(testSurface(contents));
   approvalGates.add(approvalGate);
   return { permissionManager, approvalGate };
 }
@@ -47,6 +49,16 @@ export class ScriptedTurnProvider implements LLMProvider {
   }
 }
 
+export function makeTurnJournalStore() {
+  return {
+    beginTurnJournal: vi.fn(async () => undefined),
+    appendSessionProgress: vi.fn(async () => "appended" as const),
+    writeTurnPartial: vi.fn(async () => undefined),
+    endTurnJournal: vi.fn(),
+    clearTurnJournal: vi.fn(),
+  } satisfies ConstructorParameters<typeof TurnJournal>[0]["sessions"];
+}
+
 export function makeBasicConversationLoopDeps(
   overrides: Record<string, unknown> = {},
 ): ConversationLoopDeps {
@@ -54,7 +66,7 @@ export function makeBasicConversationLoopDeps(
     settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry: new ToolRegistry(),
-    memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
+    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [] } },
     ...makeConversationPermissionDeps(),
     ...overrides,
   } as unknown as ConversationLoopDeps;

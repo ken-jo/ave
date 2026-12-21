@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,7 +63,7 @@ export async function runThroughDecision(
 ): Promise<WorkItemRunResult> {
   const planned = await engine.runItem(itemId, {
     ...(opts.agentName ? { agentName: opts.agentName } : {}),
-    ...(opts.surface !== undefined ? { approvalSurface: opts.surface } : {}),
+    ...(opts.surface !== undefined ? { approvalSurface: opts.surface && testSurface(opts.surface) } : {}),
   });
   if (planned.status !== "awaiting_approval") return planned;
   return decideStoredPlan(engine, store, itemId, decision, opts);
@@ -81,7 +82,7 @@ export async function decideStoredPlan(
   const outcome = await engine.decidePlan(
     itemId,
     { runId: got.item.runId, planHash: got.item.planApproval.planHash, decision, ...(opts.note !== undefined ? { note: opts.note } : {}) },
-    opts.surface !== undefined ? { approvalSurface: opts.surface } : {},
+    opts.surface !== undefined ? { approvalSurface: opts.surface && testSurface(opts.surface) } : {},
   );
   if (!outcome.result.ok) throw new Error(`plan decision refused: ${outcome.result.reason}`);
   if (!outcome.continuation) return { status: "denied", ...(got.item.plan ? { plan: got.item.plan } : {}), reason: "rejected" };

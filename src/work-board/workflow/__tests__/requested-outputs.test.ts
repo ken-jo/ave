@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -107,11 +108,15 @@ it("outputHash changes when an output changes and resultHash does not", async ()
 function gesture(channel: typeof WORK_BOARD.decideStage | typeof WORK_BOARD.retryOutput, id: number, input: unknown) {
   const events = new EventEmitter();
   const surface = Object.assign(events, { isDestroyed: () => false }) as unknown as WebContents;
+  const recipient = testSurface(surface);
   securitySettingsGestures.observe(surface);
   events.emit("before-mouse-event", {}, { type: "mouseUp" });
-  const proof = securitySettingsGestures.consume(surface, { channel, payload: workBoardDecisionKey(channel, id, input) });
+  const operation = { channel, payload: workBoardDecisionKey(channel, id, input) };
+  const proof = securitySettingsGestures.consume(surface, operation);
   if (!proof) throw new Error("Missing native gesture receipt");
-  return { surface, proof };
+  const receipt = securitySettingsGestures.attest({ surface, proof }, operation);
+  if (!receipt) throw new Error("Missing native input attestation");
+  return { receipt, surface: recipient };
 }
 
 async function parked(body: (fixture: Awaited<ReturnType<typeof stageRunHarness>>, id: number, binding: {
@@ -157,17 +162,17 @@ it("records an output and executes nothing", () => parked(async (h, id, binding,
 
 it("an approve with the right resultHash and a stale outputHash is refused", () => parked(async (h, id, binding, invoke) => {
   const stale = { ...binding, outputHash: "0".repeat(64) };
-  await expect(h.engine.decideStageGate(id, stale, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, stale) })).resolves.toEqual({ ok: false, reason: "output_mismatch" });
+  await expect(h.engine.decideStageGate(id, stale, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, stale).receipt })).resolves.toEqual({ ok: false, reason: "output_mismatch" });
   expect(invoke).not.toHaveBeenCalled();
 }));
 
 it("approve executes each output once through the permission check", () => parked(async (h, id, binding, invoke) => {
-  const receipt = gesture(WORK_BOARD.decideStage, id, binding);
+  const { receipt, surface } = gesture(WORK_BOARD.decideStage, id, binding);
   await expect(h.engine.decideStageGate(id, binding)).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
   await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt })).resolves.toEqual({ ok: true, status: "approved" });
   await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt })).resolves.toMatchObject({ ok: false });
   expect(invoke).toHaveBeenCalledTimes(2);
-  expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ output: expect.objectContaining({ args: JSON.stringify(REQUEST.args) }), surface: receipt.surface }));
+  expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ output: expect.objectContaining({ args: JSON.stringify(REQUEST.args) }), surface }));
 }, { calls: 2 }));
 
 it("a rejected gate executes nothing", () => parked(async (h, id, binding, invoke) => {
@@ -176,20 +181,20 @@ it("a rejected gate executes nothing", () => parked(async (h, id, binding, invok
 }));
 
 it("an output that failed before dispatch leaves the stage passed and can be retried under the same hash", () => parked(async (h, id, binding, invoke) => {
-  await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding) })).resolves.toMatchObject({ ok: true });
+  await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding).receipt })).resolves.toMatchObject({ ok: true });
   await h.until(id, item => item.runStatus === "completed");
   const stage = await h.stageRun(id, "review");
   expect(stage).toMatchObject({ status: "passed", outputExecutions: [{ status: "failed", detail: "output-execution-not-dispatched" }] });
   const { runId, stageId, attempt, outputHash } = binding;
   const retry = { runId, stageId, attempt, outputHash, outputId: stage.outputExecutions?.[0].id ?? "" };
-  await expect(h.engine.retryOutput(id, retry, gesture(WORK_BOARD.retryOutput, id, retry))).resolves.toEqual({ ok: true });
+  await expect(h.engine.retryOutput(id, retry, gesture(WORK_BOARD.retryOutput, id, retry).receipt)).resolves.toEqual({ ok: true });
   expect((await h.stageRun(id, "review")).outputExecutions).toMatchObject([{ status: "done" }]);
   expect(invoke).toHaveBeenCalledTimes(2);
 }, { refuseBeforeDispatch: true }));
 
 it.each(["missing workspace", "unconfirmed execution"] as const)("handles %s after restart without calling the tool again", scenario => parked(async (h, id, binding, invoke) => {
   if (scenario === "unconfirmed execution") invoke.mockRejectedValueOnce(new Error("Transient tool failure"));
-  await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding) }))
+  await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding).receipt }))
     .resolves.toMatchObject({ ok: true });
   await h.until(id, item => item.runStatus === "completed");
   const { runId, stageId, attempt, outputHash } = binding;
@@ -207,7 +212,7 @@ it.each(["missing workspace", "unconfirmed execution"] as const)("handles %s aft
   const engine = h.makeEngine();
   await engine.adoptParkedTemplateRuns();
   const retry = { runId, stageId, attempt, outputHash, outputId: outcome.id };
-  const receipt = gesture(WORK_BOARD.retryOutput, id, retry);
+  const { receipt } = gesture(WORK_BOARD.retryOutput, id, retry);
   if (scenario === "missing workspace") {
     await expect(engine.retryOutput(id, retry, receipt)).resolves.toEqual({ ok: true });
     expect((await h.stageRun(id, stageId)).outputExecutions).toMatchObject([{ status: "failed", detail: "workspace-unavailable" }]);
@@ -253,7 +258,7 @@ async function pushGate(decision: "approve" | "reject", changeRef = false) {
       }
       const binding = { runId: item.runId ?? "", stageId: "review", attempt: 1, decision,
         resultHash: stage.resultHash ?? "", outputHash: requestedOutputHash(stage) };
-      await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding) })).resolves.toMatchObject({ ok: true });
+      await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding).receipt })).resolves.toMatchObject({ ok: true });
       expect(fixture.userGit(remote, "for-each-ref", "--format=%(refname)")).toBe(decision === "approve" && !changeRef ? ref : "");
       if (decision === "approve") {
         const approved = await h.stageRun(id, "review");
@@ -269,9 +274,9 @@ async function pushGate(decision: "approve" | "reject", changeRef = false) {
         if (changeRef) expect(outcome?.detail).toBe("push-ref-changed");
         const retry = { runId: binding.runId, stageId: binding.stageId, attempt: binding.attempt,
           outputHash: binding.outputHash ?? "", outputId: outcome?.id ?? "" };
-        await expect(h.engine.retryOutput(id, retry, gesture(WORK_BOARD.retryOutput, id, retry)))
+        await expect(h.engine.retryOutput(id, retry, gesture(WORK_BOARD.retryOutput, id, retry).receipt))
           .resolves.toEqual({ ok: false, reason: "push-retry-forbidden" });
-        await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding) })).resolves.toMatchObject({ ok: false });
+        await expect(h.engine.decideStageGate(id, binding, { kind: "local-desktop", receipt: gesture(WORK_BOARD.decideStage, id, binding).receipt })).resolves.toMatchObject({ ok: false });
       }
     });
   } finally { await fixture.done(); }

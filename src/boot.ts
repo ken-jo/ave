@@ -106,6 +106,7 @@ import { setupNetworkFetch } from "./boot/steps/network-fetch-setup.js";
 import { setupNotifications } from "./boot/steps/notifications.js";
 import { t } from "./i18n/index.js";
 import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved, notifyHomeTrustPending } from "./boot/steps/home-privacy-notice.js";
+import { createBootStepMarks } from "./boot/boot-step-marks.js";
 import { setupTerminalScrollback } from "./boot/steps/terminal-scrollback-setup.js";
 import { setupWorkBoard } from "./boot/steps/work-board-setup.js";
 import { setupAlerts } from "./boot/steps/alerts-setup.js";
@@ -132,6 +133,8 @@ import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
 import { configureClaudeCodeReleaseFetch } from "./main/claude-code-authenticity.js";
 const log = createLogger("ave");
+// Passing boots finish the approval-gate window in about 50 ms.
+const APPROVAL_GATE_WATCHDOG_MS = 10_000;
 
 export type { AppServices } from "./boot/types.js";
 
@@ -320,19 +323,30 @@ export async function bootstrap(
   // Notification service and plugin authentication partitions.
   await setupNotifications(ctx);
   recordBootPhase("notifications");
-  notifyHomeBoundaryRepairs(homePrivacy, ctx);
-  notifyHomeConfigurationPreserved(configurationDiagnostics, ctx);
-  notifyHomeTrustPending(homeTrust, ctx);
-  // With the layout as settings loaded it, before any window can save another.
-  setupTerminalScrollback(ctx);
+  // Issue #1075: a Windows boot stalled in this window; the last sub-step mark names the step that never returned.
+  const approvalGateSteps = createBootStepMarks(log, "approval-gate", APPROVAL_GATE_WATCHDOG_MS);
+  let approvalGate: Awaited<ReturnType<typeof createApprovalGate>>;
+  try {
+    notifyHomeBoundaryRepairs(homePrivacy, ctx);
+    approvalGateSteps.mark("notify-repairs");
+    notifyHomeConfigurationPreserved(configurationDiagnostics, ctx);
+    approvalGateSteps.mark("notify-preserved");
+    notifyHomeTrustPending(homeTrust, ctx);
+    approvalGateSteps.mark("notify-trust");
+    // With the layout as settings loaded it, before any window can save another.
+    setupTerminalScrollback(ctx);
+    approvalGateSteps.mark("terminal-scrollback");
 
-  // Construct the approval gate before services bind effect permissions.
-  const approvalGate = await createApprovalGate(
-    // Resolve the current conversation owner on delivery, listing and response.
-    mainWindow === null ? null : approvalSurfaceResolver(undefined, () => host.desktop?.getAppWindows() ?? []),
-    ctx.notificationService,
-
-  );
+    // Construct the approval gate before services bind effect permissions.
+    approvalGate = await createApprovalGate(
+      // Resolve the current conversation owner on delivery, listing and response.
+      mainWindow === null ? null : approvalSurfaceResolver(undefined, () => host.desktop?.getAppWindows() ?? []),
+      ctx.notificationService,
+      (step, durationMs) => approvalGateSteps.record(step, durationMs),
+    );
+  } finally {
+    approvalGateSteps.done();
+  }
   ctx.approvalGate = approvalGate;
   recordBootPhase("approval-gate");
   const remoteA2AAgentActionApprover = buildSingleFlightAgentActionApprover(
@@ -567,6 +581,10 @@ export async function bootstrap(
   const isolatedConversationMemoryManagers = createSessionRepository === undefined
     ? createIsolatedConversationMemoryManagers()
     : createIsolatedConversationMemoryManagers(createSessionRepository);
+  registerShutdownHook("isolated-session-indexes", () => {
+    isolatedConversationMemoryManagers.sideChatMemoryManager.sessions.closeSearchIndex();
+    isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.closeSearchIndex();
+  });
   const workspaceSessionStores = [
     memoryManager,
     isolatedConversationMemoryManagers.sideChatMemoryManager,

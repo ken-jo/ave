@@ -115,6 +115,8 @@ export interface PluginAuthority {
   requires?: { capabilities?: string[]; minAppVersion: string; hostProtocol?: string };
   dependencies?: unknown[];
   sandbox?: PluginSandboxDeclaration;
+  /** Pinned runtime dependencies; a difference from plugin.json is MANIFEST_MISMATCH. Not a consent field: origin review is separate. */
+  runtimeDependencies?: unknown[];
 }
 
 export interface PluginArtifactPins {

@@ -130,6 +130,7 @@ async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins
     getAppWindows: vi.fn(() => appWindows),
     pluginBundleLifecycle,
     pluginBackgroundEffects: new PluginBackgroundEffectApprovals(),
+    notificationService: { fire: vi.fn() },
   };
   const { registerPluginsHandlers } = await import("../plugins.js");
   registerPluginsHandlers(deps as never, revokeLocalComponent);
@@ -348,6 +349,75 @@ describe("plugin background effects IPC", () => {
     const subject = await deps.pluginBackgroundEffects.currentSubject("plugin-config");
     expect(subject && deps.pluginBackgroundEffects.isApproved(subject)).toBe(true);
     expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true });
+  });
+
+  it("restarts the running plugin once its scope is approved, so startup work denied before the card runs inside it", async () => {
+    const { deps, state, restartPlugin } = await running(["api.example.test"]);
+    const reviewed = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    state.manifest = manifestWith(["api.example.test", "upload.example.test"]);
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: reviewed.reviewSha256 }))
+      .toEqual({ ok: false, error: "background-effects-review-stale" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restartPlugin).not.toHaveBeenCalled();
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
+    await vi.waitFor(() => expect(restartPlugin).toHaveBeenCalledWith("plugin-config", { skipPreparation: true }));
+    expect(restartPlugin).toHaveBeenCalledTimes(1);
+    // A second Allow from another window or the Review row restarts nothing.
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restartPlugin).toHaveBeenCalledTimes(1);
+    expect(deps.notificationService.fire).not.toHaveBeenCalled();
+
+    restartPlugin.mockClear();
+    deps.pluginBackgroundEffects.revoke("plugin-config");
+    deps.pluginRuntime.isPluginEnabled.mockReturnValue(false);
+    const disabled = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: disabled.reviewSha256 }))
+      .toMatchObject({ ok: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restartPlugin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["resolves failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed")],
+    ["rejects", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("Reload local content to restart a local build"))],
+  ])("keeps the approval and says so when the restart %s", async (_label, failRestart) => {
+    const { deps, restartPlugin } = await running(["api.example.test"]);
+    failRestart(restartPlugin);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toEqual({ ok: true, pluginId: "plugin-config", reviewSha256: shown.reviewSha256 });
+    await vi.waitFor(() => expect(deps.notificationService.fire).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "plugin", title: expect.stringContaining("Config"),
+    })));
+    expect(await invoke("ave:plugins:background-effects:get", "plugin-config")).toMatchObject({ ok: true, approved: true });
+  });
+
+  it.each(["deferred", undefined])("keeps quiet when the restart returns %s", async (outcome) => {
+    const { deps, restartPlugin } = await running(["api.example.test"]);
+    restartPlugin.mockResolvedValueOnce(outcome as never);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))
+      .toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(restartPlugin).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(deps.notificationService.fire).not.toHaveBeenCalled();
+  });
+
+  it("restarts once for two Allows sent at the same time", async () => {
+    const { restartPlugin } = await running(["api.example.test"]);
+    const shown = await invoke("ave:plugins:background-effects:get", "plugin-config") as { reviewSha256: string };
+    const request = { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 };
+    const answers = await Promise.all([
+      invoke("ave:plugins:background-effects:approve", request),
+      invoke("ave:plugins:background-effects:approve", request),
+    ]);
+    expect(answers).toEqual([{ ok: true, ...request }, { ok: true, ...request }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(restartPlugin).toHaveBeenCalledTimes(1);
   });
 
   it("re-asks when the same id now comes from another source", async () => {

@@ -24,7 +24,17 @@ import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { buildImagePreparationEntry, imageFixturePath } from "../../__tests__/support/image-preparation-runtime.js";
 import { IMAGE_PREPARATION_POLICY } from "../../shared/image-preparation-policy.js";
-import { trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import {
+  MAX_TOOL_RESULT_TOKENS,
+  MIN_TOOL_RESULT_TOKENS,
+  toolResultTokenCap,
+  trimOversizedToolResult as trimAt,
+} from "../../shared/tool-result-trim.js";
+import { getPreflightThreshold, getUsableContext } from "../../shared/context-budget.js";
+import { estimateTokens } from "../../shared/token-estimate.js";
+import { ConversationHistory } from "../../engine/conversation-history.js";
+import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
+import type { GenericMessage } from "../../engine/llm/types.js";
 
 const imageRuntime = vi.hoisted(() => ({ directory: "" }));
 vi.mock("../../main/main-paths.js", async (original) => ({
@@ -69,6 +79,24 @@ function ctx(): ToolExecutionContext {
   return { cwd: workDir, extraAllowedDirectories: [], metadata: { sessionId } };
 }
 
+// A context without a round's cap gets the smallest cap; the older read_file cases pin that.
+const trimOversizedToolResult = (content: string) => trimAt(content, MIN_TOOL_RESULT_TOKENS);
+
+function capForWindow(window: number): number {
+  return toolResultTokenCap({ usableContext: getUsableContext(window), preflight: getPreflightThreshold(window) });
+}
+
+function cappedCtx(capTokens: number): ToolExecutionContext {
+  return { ...ctx(), toolResultTokenCap: capTokens };
+}
+
+// Source-like 40-character lines.
+function sourceFile(name: string, count: number): void {
+  const lines = Array.from({ length: count }, (_, i) =>
+    `  const v${String(i).padStart(5, "0")} = compute(${String(i).padStart(5, "0")}); //`);
+  writeFileSync(join(workDir, name), `${lines.join("\n")}\n`);
+}
+
 // Record the session read required before mutation.
 async function readFirst(path: string): Promise<void> {
   const read = await new ReadFileTool().execute({ path, offset: 0, limit: 50 }, ctx());
@@ -79,8 +107,9 @@ function readLines(output: string): string[] {
   return output.split("\n").slice(1).map((line) => line.replace(/^ *\d+\t/, ""));
 }
 
-function portablePath(path: string): string {
-  return path.replace(/\\/g, "/");
+// list_files / glob_files text: a root header line, then one entry per line with its path first.
+function listingRows(output: string): string[] {
+  return output.split("\n").slice(1).filter((line) => line.length > 0).map((line) => line.split("\t")[0]);
 }
 
 beforeEach(() => {
@@ -418,6 +447,74 @@ describe("file native tools", () => {
     expect(context.cwd.charAt(0)).toBe(workDir.charAt(0).toLowerCase());
   });
 
+  it("read_file returns a 1,500-line file in one call at a 200K window's cap, and the history sends it whole", async () => {
+    const cap = capForWindow(200_000);
+    expect(cap).toBe(MAX_TOOL_RESULT_TOKENS);
+    sourceFile("big.ts", 1_500);
+    const result = await new ReadFileTool().execute({ path: "big.ts" }, cappedCtx(cap));
+    expect(result.isError, result.output).toBe(false);
+    expect(result.metadata).toMatchObject({ lineCount: 1_500, totalLines: 1_500, truncated: false });
+    expect(result.output).not.toContain("Stopped at the result size limit");
+    // The smallest cap pages the same file, as every read did before the cap was raised.
+    const paged = await new ReadFileTool().execute({ path: "big.ts" }, ctx());
+    expect(Number(paged.metadata?.lineCount)).toBeLessThan(400);
+
+    const history = new ConversationHistory();
+    history.setToolResultCaps({ perResult: cap, perRound: cap });
+    history.append({ role: "assistant", content: "", toolCalls: [{ id: "t-read", name: "read_file", input: { path: "big.ts" } }] });
+    history.appendToolResult({ role: "tool_result", toolUseId: "t-read", toolName: "read_file", content: result.output });
+    const row = history.getMessages()[1] as Extract<GenericMessage, { role: "tool_result" }>;
+    expect(row.meta?.truncated).toBeUndefined();
+    const wire = prepareMarkedToolResultsForWire([...history.getMessages()])[1] as Extract<GenericMessage, { role: "tool_result" }>;
+    expect(wire.content).toBe(result.output);
+  });
+
+  it("read_file still stops at the cap and names the offset to continue from", async () => {
+    sourceFile("huge.ts", 5_000);
+    const result = await new ReadFileTool().execute({ path: "huge.ts", limit: 5_000 }, cappedCtx(MAX_TOOL_RESULT_TOKENS));
+    expect(result.isError, result.output).toBe(false);
+    const shown = Number(result.metadata?.lineCount);
+    expect(shown).toBeGreaterThan(1_500);
+    expect(shown).toBeLessThan(5_000);
+    expect(estimateTokens(result.output)).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    expect(result.output.split("\n").slice(-1)[0]).toBe(
+      `[Stopped at the result size limit after line ${shown}; continue with offset=${shown}.]`,
+    );
+    const next = await new ReadFileTool().execute({ path: "huge.ts", offset: shown, limit: 5_000 }, cappedCtx(MAX_TOOL_RESULT_TOKENS));
+    expect(next.output).toContain(`(lines ${shown + 1}-`);
+  });
+
+  it("read_file keeps a small-context model's result under that model's cap", async () => {
+    sourceFile("big.ts", 1_500);
+    for (const window of [32_000, 8_000]) {
+      const cap = capForWindow(window);
+      expect(cap).toBeLessThan(MAX_TOOL_RESULT_TOKENS);
+      const result = await new ReadFileTool().execute({ path: "big.ts" }, cappedCtx(cap));
+      expect(result.isError, result.output).toBe(false);
+      expect(estimateTokens(result.output)).toBeLessThanOrEqual(cap);
+      expect(trimAt(result.output, cap).truncated).toBeUndefined();
+      expect(result.metadata).toMatchObject({ truncated: true, totalLines: 1_500 });
+      expect(Number(result.metadata?.lineCount)).toBeLessThan(1_500);
+    }
+  });
+
+  it("read_file leaves room under the cap for a hook note the host appends, so the read is not stubbed", async () => {
+    sourceFile("huge.ts", 5_000);
+    for (const cap of [MAX_TOOL_RESULT_TOKENS, capForWindow(32_000), MIN_TOOL_RESULT_TOKENS]) {
+      const result = await new ReadFileTool().execute({ path: "huge.ts", limit: 5_000 }, cappedCtx(cap));
+      expect(result.metadata).toMatchObject({ truncated: true });
+      // The same shape invocation-execution appends after a tool returns.
+      const withNote = `${result.output}\n\n[Hook Feedback]\n${"check the lint output before editing. ".repeat(4)}` +
+        `\n\n[Pre-Hook Note]\n${"this file is generated; edit the source instead. ".repeat(3)}`;
+      expect(trimAt(withNote, cap).truncated).toBeUndefined();
+    }
+  });
+
+  it("read_file refuses a cap outside the floor and ceiling", async () => {
+    const result = new ReadFileTool().execute({ path: "src/a.ts" }, cappedCtx(MAX_TOOL_RESULT_TOKENS + 1));
+    await expect(result).rejects.toThrow(/tool result cap must be an integer/);
+  });
+
   it("read_file returns the lines that fit and the offset to continue from", async () => {
     const lines = Array.from({ length: 400 }, (_, index) => `line ${index + 1} ${"content ".repeat(12)}`);
     expect(trimOversizedToolResult(lines.join("\n")).truncated).toBeDefined();
@@ -499,15 +596,36 @@ describe("file native tools", () => {
     );
 
     expect(result.isError).toBe(false);
-    const body = parse(result.output);
-    const entries = body.entries as Array<{ relativePath: string; type: string }>;
-    expect(entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ relativePath: "README.md", type: "file" }),
-        expect.objectContaining({ relativePath: "src", type: "directory" }),
-        expect.objectContaining({ relativePath: "src/a.ts", type: "file" }),
-      ]),
-    );
+    const [header, ...lines] = result.output.split("\n");
+    expect(header).toBe(workDir);
+    expect(lines).toEqual(expect.arrayContaining([
+      `README.md\t${statSync(join(workDir, "README.md")).size}`,
+      "src/",
+      `src/a.ts\t${statSync(join(workDir, "src", "a.ts")).size}`,
+    ]));
+    expect(result.output).not.toContain(join(workDir, "src"));
+    expect(result.metadata).toMatchObject({ path: workDir, truncated: false });
+  });
+
+  it("list_files adds a modification time only when asked", async () => {
+    const plain = await new ListFilesTool().execute({ path: ".", depth: 1, limit: 20 }, ctx());
+    expect(plain.output.split("\n").slice(1).every((line) => line.split("\t").length <= 2)).toBe(true);
+    const timed = await new ListFilesTool().execute({ path: ".", depth: 1, limit: 20, includeMtime: true }, ctx());
+    const readme = timed.output.split("\n").find((line) => line.startsWith("README.md\t"));
+    const mtime = new Date(Math.trunc(statSync(join(workDir, "README.md")).mtimeMs / 1000) * 1000).toISOString().replace(".000Z", "Z");
+    expect(readme).toBe(`README.md\t${statSync(join(workDir, "README.md")).size}\t${mtime}`);
+    // The walk stats files only, so a directory keeps both placeholders.
+    expect(timed.output.split("\n")).toContain("src/\t-\t-");
+  });
+
+  // Windows file names cannot hold a tab or a double quote.
+  it.skipIf(process.platform === "win32")("list_files and glob_files write a name holding a tab or a leading quote as a JSON string", async () => {
+    writeFileSync(join(workDir, "evil\tname.ts"), "x", "utf8");
+    writeFileSync(join(workDir, "\"quoted.ts"), "x", "utf8");
+    const listed = await new ListFilesTool().execute({ path: ".", depth: 1, limit: 50 }, ctx());
+    expect(listed.output.split("\n")).toEqual(expect.arrayContaining([`${JSON.stringify("evil\tname.ts")}\t1`, `${JSON.stringify("\"quoted.ts")}\t1`]));
+    const globbed = await new GlobFilesTool().execute({ path: ".", pattern: "*.ts", limit: 50 }, ctx());
+    expect(listingRows(globbed.output)).toEqual(expect.arrayContaining([JSON.stringify("evil\tname.ts"), JSON.stringify("\"quoted.ts")]));
   });
 
   it("glob_files matches paths without reading file contents", async () => {
@@ -517,11 +635,15 @@ describe("file native tools", () => {
     );
 
     expect(result.isError).toBe(false);
-    const body = parse(result.output);
-    const matches = body.matches as string[];
-    expect(matches).toHaveLength(2);
-    expect(matches.some((p) => portablePath(p).endsWith("src/a.ts"))).toBe(true);
-    expect(matches.some((p) => portablePath(p).endsWith("src/nested/b.ts"))).toBe(true);
+    const [header] = result.output.split("\n");
+    expect(header).toBe(`${workDir}\tsrc/**/*.ts`);
+    expect(listingRows(result.output).sort()).toEqual(["src/a.ts", "src/nested/b.ts"]);
+    expect(result.metadata).toMatchObject({ path: workDir, pattern: "src/**/*.ts", matchCount: 2 });
+  });
+
+  it("glob_files on a file root names the file relative to its folder", async () => {
+    const result = await new GlobFilesTool().execute({ path: "README.md", pattern: "*.md", limit: 20 }, ctx());
+    expect(result.output).toBe(`${workDir}\t*.md\nREADME.md`);
   });
 
   it("grep_files matches content lines with file and line", async () => {
@@ -564,14 +686,12 @@ describe("file native tools", () => {
 
     const listed = await new ListFilesTool().execute({ path: ".", depth: 4, limit: 50 }, ctx());
     expect(listed.isError).toBe(false);
-    const entries = parse(listed.output).entries as Array<{ relativePath: string }>;
-    expect(entries.map((entry) => entry.relativePath)).not.toEqual(
-      expect.arrayContaining([".env", ".ssh", ".ssh/id_rsa", ".ave/secrets/token.txt"]),
-    );
+    const rows = listingRows(listed.output);
+    for (const hidden of [".env", ".ssh/", ".ssh/id_rsa", ".ave/secrets/token.txt"]) expect(rows).not.toContain(hidden);
 
     const globbed = await new GlobFilesTool().execute({ path: ".", pattern: "**/.env", limit: 50 }, ctx());
     expect(globbed.isError).toBe(false);
-    expect(parse(globbed.output).matches).toEqual([]);
+    expect(listingRows(globbed.output)).toEqual([]);
 
     for (const outputMode of ["content", "files_with_matches", "count"] as const) {
       const grepped = await new GrepFilesTool().execute({ path: ".", pattern: "needle", limit: 50, outputMode }, ctx());
@@ -592,15 +712,13 @@ describe("file native tools", () => {
 
     const listed = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 1000 }, ctx());
     expect(listed.isError, listed.output).toBe(false);
-    const entries = parse(listed.output).entries as Array<{ relativePath: string }>;
-    expect(entries.map((entry) => entry.relativePath)).toEqual(kept);
+    expect(listingRows(listed.output)).toEqual(kept);
+    expect(listed.output.split("\n")[0]).toBe(join(workDir, "wide"));
 
     const limited = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 100 }, ctx());
     expect(limited.isError, limited.output).toBe(false);
-    const page = parse(limited.output);
-    expect((page.entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath))
-      .toEqual(kept.slice(0, 100));
-    expect(page.truncated).toBe(true);
+    expect(listingRows(limited.output)).toEqual(kept.slice(0, 100));
+    expect(limited.output.split("\n")[0]).toBe(`${join(workDir, "wide")}\ttruncated`);
   });
 
   it("list judges an entry again when it turns into a link to a secret folder while an earlier entry is read", async () => {
@@ -625,7 +743,7 @@ describe("file native tools", () => {
       const listed = await new ListFilesTool().execute({ path: "swap", depth: 1, limit: 50 }, ctx());
       expect(listed.isError, listed.output).toBe(false);
       expect(swapped).toBe(true);
-      expect((parse(listed.output).entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath)).toEqual(["a.txt"]);
+      expect(listingRows(listed.output)).toEqual(["a.txt"]);
     } finally {
       statSpy.mockRestore();
       syncBuiltinESMExports();
@@ -782,8 +900,7 @@ describe("file native tools", () => {
     );
 
     expect(result.isError).toBe(false);
-    const body = parse(result.output);
-    expect(body.matches).toEqual([expect.stringContaining("zzz-target.ts")]);
+    expect(listingRows(result.output)).toEqual(["zzz-target.ts"]);
   });
 
   it("grep_files scans beyond early non-matching files before applying the match limit", async () => {

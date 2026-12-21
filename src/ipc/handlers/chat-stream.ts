@@ -4,11 +4,12 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { type KeyboardIntentRecord, receiveUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
-import type { SuggestionModelRoute } from "../../engine/suggested-replies.js";
+import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engine/suggested-replies.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import {
@@ -94,7 +95,7 @@ export async function runStreamedTurn(
     thinkingOverride?: RunTurnOptions["thinkingOverride"];
     inputOrigin: ChatInputOrigin;
     /** Main's verified keyboard intent for this exact send; required for a user-keyboard turn and never defaulted. */
-    userKeyboardIntent?: VerifiedUserKeyboardIntent;
+    userKeyboardIntent?: KeyboardIntentRecord;
     /** DLP-before-send keyboard text used only to mint a host RequestAnchor. */
     requestAnchorRawIntent?: string;
     rolePrompt?: ActiveRolePrompt;
@@ -142,12 +143,20 @@ export async function runStreamedTurn(
     throw new Error("too-many-resource-attachments");
   }
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
+  const userKeyboardIntent = inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined
+    ? receiveUserKeyboardIntent(options.userKeyboardIntent, conversationLoop.getSessionId(), input)
+    : undefined;
+  if (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined && !userKeyboardIntent) {
+    throw new Error("ConversationLoop.runTurn received a keyboard intent this host did not mint for this turn");
+  }
   const originSource = envelope?.source ?? null;
   let suggestionRoute: SuggestionModelRoute | undefined;
   let suggestionInput = options.suggestionInput;
   let hasFinalAnswer = false;
   let answerMessageId: string | undefined;
   let turnFailed = false;
+  // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
+  let endedOnToolError = false;
   send({ kind: "turn.started" });
   // Announce input once after turn.started with host-resolved origin for every surface.
   send({
@@ -178,6 +187,7 @@ export async function runStreamedTurn(
       onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) => {
         hasFinalAnswer = stopReason === "end_turn" && !hasToolCalls && !continuesForGuidance
           && detectFromStream(text).cleanedText.trim() !== "";
+        if (hasToolCalls) endedOnToolError = false;
         answerMessageId = hasFinalAnswer ? messageId : undefined;
         send({
           kind: "assistant.round.completed",
@@ -243,7 +253,8 @@ export async function runStreamedTurn(
             },
           },
         }),
-      onToolEnd: (name, toolResult, isError, meta, uiPayload, durationMs) =>
+      onToolEnd: (name, toolResult, isError, meta, uiPayload, durationMs) => {
+        if (isError) endedOnToolError = true;
         send({
           kind: "tool.completed",
           ...(meta.cancelled ? { cancelled: true } : {}),
@@ -269,7 +280,8 @@ export async function runStreamedTurn(
             ...(uiPayload === undefined ? {} : { uiPayload }),
             ...(meta.browserPreview === undefined ? {} : { browserPreview: meta.browserPreview }),
           },
-        }),
+        });
+      },
       onError: (error, systemNotice, classifierCategory, operation) => {
         if (operation === "compaction") {
           send({ kind: "compaction.failed" });
@@ -366,7 +378,7 @@ export async function runStreamedTurn(
         : {}),
       inputOrigin,
       // A staged envelope's origin replaces a claimed keyboard one; its intent is then not forwarded.
-      ...(inputOrigin === "user-keyboard" && options.userKeyboardIntent ? { userKeyboardIntent: options.userKeyboardIntent } : {}),
+      ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
       ...(options.requestAnchorRawIntent !== undefined
         ? { requestAnchorRawIntent: options.requestAnchorRawIntent }
         : {}),
@@ -394,7 +406,7 @@ export async function runStreamedTurn(
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
-  const userInitiated = (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined)
+  const userInitiated = userKeyboardIntent !== undefined
     || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
   const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"
     && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked && !authorizationRequired
@@ -413,7 +425,8 @@ export async function runStreamedTurn(
   if (suggestionRoute && hasFinalAnswer && !turnFailed && !authorizationRequired && suggestionInput?.trim()
     && result.stopReason === "end_turn" && !result.projectWorkRevoked) {
     const answer = detectFromStream(result.text).cleanedText;
-    if (answer.trim() && result.route !== "command") {
+    if (answer.trim() && result.route !== "command"
+      && suggestedReplySkipReason({ answer, endedOnToolError }) === undefined) {
       conversationLoop.requestSuggestedReplies(
         suggestionRoute, suggestionInput, answer,
         (reply) => send({ kind: "suggestions.updated", reply }),

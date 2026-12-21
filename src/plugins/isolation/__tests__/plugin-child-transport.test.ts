@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 /** The transport owns framing, call settlement and one termination sequence; faults are not terminal exits. */
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1016,7 +1017,7 @@ describe("an effect refusal while two tool calls of one plugin are live", () => 
     const desk = { isDestroyed: () => false, send: (channel: string, card: ApprovalRequest) => {
       if (channel === "ave:approval:request") cards.push(card);
     } };
-    const gate = new ApprovalGate(desk as never);
+    const gate = new ApprovalGate(testSurface(desk));
     const write = vi.fn(async (_path: string, _contents: string) => undefined);
     const api = enforceMutatingEffects(instrumentEffectsByPath({ storage: { write } }), {
       pluginId: PLUGIN, approvalGate: gate, permissionManager: manager,
@@ -1269,7 +1270,7 @@ describe("an effect refusal while two tool calls of one plugin are live", () => 
       const b = await t.call("overlap-b");
       vi.spyOn(t.manager, "checkDetailed").mockImplementationOnce(() => { throw new Error("internal storage check detail"); });
       const [card] = t.cards as [ApprovalRequest];
-      t.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, nonce: card.nonce, hmac: card.hmac, choice: "allow-once" }, t.desk as never);
+      t.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, nonce: card.nonce, hmac: card.hmac, choice: "allow-once" }, testSurface(t.desk));
       expect((await t.replyTo("effect-a")).error).toBeDefined();
       a.finish();
       b.finish();

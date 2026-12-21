@@ -75,6 +75,39 @@ beforeEach(() => {
     raw => (raw as { projectRoot?: string } | undefined)?.projectRoot === '/denied' ? { ok: false, error: 'project-not-allowed' } : { ok: true, options: {} });
 });
 afterEach(() => { Object.defineProperty(process, 'platform', originalPlatform); });
+describe('memory retrieval embeddings over the memory-map runtime', () => {
+  const register = () => registerWindowsMemoryMapHandlers({
+    settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { source: 'local', localModelPath: '/example/model' } : undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) },
+  } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
+  it('embeds on the admitted inference route and keeps the result only while that route is still admitted', async () => {
+    const { retrievalEmbedder } = register();
+    const embedForRetrieval = (texts: string[], signal: AbortSignal) => retrievalEmbedder.embed(texts, signal, 'query');
+    state.runWorker.mockImplementationOnce(async (_folder, _task, _signal, _progress, onAdmission: (assert: () => void) => void) => {
+      onAdmission(() => {});
+      return [[1, 0]];
+    });
+    const signal = new AbortController().signal;
+    await expect(embedForRetrieval(['note text'], signal)).resolves.toEqual([[1, 0]]);
+    expect(state.runWorker).toHaveBeenCalledWith('/example/model', { kind: 'embed-batch', texts: ['note text'], jobId: expect.any(String) }, signal,
+      undefined, expect.any(Function), undefined, expect.any(Function));
+
+    state.runWorker.mockImplementationOnce(async (_folder, _task, _signal, _progress, onAdmission: (assert: () => void) => void) => {
+      onAdmission(() => { throw new MemoryMapHostError('local-runtime-unavailable'); });
+      return [[1, 0]];
+    });
+    await expect(embedForRetrieval(['note text'], signal)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+    state.runWorker.mockResolvedValueOnce([[1, 0]]);
+    await expect(embedForRetrieval(['note text'], signal)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+  });
+  it('refuses without a confined route or the unconfined switch and never starts the child', async () => {
+    state.localConfined = false;
+    const { retrievalEmbedder } = register();
+    const embedForRetrieval = (texts: string[], signal: AbortSignal) => retrievalEmbedder.embed(texts, signal, 'query');
+    await expect(embedForRetrieval(['note text'], new AbortController().signal)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+    expect(state.runWorker).not.toHaveBeenCalled();
+  });
+});
+
 describe('memory map host boundary', () => {
   it('routes Cancel to an older overlapping build without stopping the current owner', async () => {
     const firstId = randomUUID();
@@ -531,7 +564,7 @@ describe('memory map host boundary', () => {
     const readMemoryPanelCatalog = vi.fn(() => ({ notes: [note] }));
     const options = { projectRoot: 'D:/workspace/example' };
     let authorized = true;
-    const readSource = registerWindowsMemoryMapHandlers({
+    const { readSource } = registerWindowsMemoryMapHandlers({
       settingsService: { get: () => undefined },
       memoryManager: { readMemoryPanelCatalog, readManagedMemoryAt },
     } as unknown as IpcDeps, () => authorized ? { ok: true, options } : { ok: false, error: 'project-not-allowed' });

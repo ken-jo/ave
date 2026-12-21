@@ -1,4 +1,6 @@
+import { MODEL_CALL_FUNCTION_IDS } from "../../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../../lib/permission-log.js";
+import { serverRedirectHeadersAllowed } from "../../../permissions/reviewer/risk-classifier.js";
 import type { BaseWindow } from "electron";
 import { PluginDeviceAuth } from "../../../main/plugin-device-auth.js";
 import type { MainWindow } from "../../../main/main-window-host.js";
@@ -817,7 +819,7 @@ export function createHostApiFactory(
           return lateBinding.pluginCallLlmRef.fn(pluginId, prompt, opts);
         }
         if (!lateBinding.llmCallerRef.fn) throw new Error("LLM provider not ready");
-        return lateBinding.llmCallerRef.fn(prompt, opts);
+        return lateBinding.llmCallerRef.fn(prompt, { ...opts, functionId: MODEL_CALL_FUNCTION_IDS.plugin });
       },
       hostFetch: async (input, init) => {
         try {
@@ -904,6 +906,7 @@ export function createHostApiFactory(
           injectSessionCookie = (target: URL) =>
             partitionCookieHeaderForUrl(partitionSession, target);
         }
+        const redirectHeadersAllowed = serverRedirectHeadersAllowed(callerHeaders);
         return await runHostFetchHops({
           pluginId,
           first: decision,
@@ -928,6 +931,7 @@ export function createHostApiFactory(
                 method: hop.method, headers: Array.from(reviewHeaders.entries()), credentialAttached: true, body: "[host authorization material]",
               }] } : {}),
               capabilityBound, approvalGate, permissionManager, standaloneScope,
+              serverRedirect: hop.serverRedirect && !capabilityBound && redirectHeadersAllowed && (hop.body === null || hop.body === undefined),
             });
             assertActiveHostApi(pluginId, hostIncarnation, "hostApi.hostFetch");
           },

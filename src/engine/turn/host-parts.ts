@@ -2,6 +2,7 @@
 // repeated unchanged on every later request, so each request is an exact prefix of the next.
 // Freezing per-turn context into history follows VS Code Copilot's RenderedUserMessageMetadata
 // (extensions/copilot/src/extension/intents/node/agentIntent.ts); the diff follows Codex CLI's world-state rendering.
+import { createHash } from "node:crypto";
 import type { GenericMessage, MessageMeta, UserContentPart } from "../llm/types.js";
 
 /** Project stored host parts into request rows. Pure over the rows and idempotent: projected rows carry no host parts. */
@@ -82,4 +83,18 @@ export function hostPartsPatch(
     hostParts: [...(row.meta?.hostParts ?? []), ...parts],
     ...(Object.keys(state).length > 0 ? { hostContextState: state } : {}),
   };
+}
+
+/** The SHA-256 the system prompt is recorded by in row metadata (MessageMeta.systemPromptSha256). */
+export function systemPromptSha256(systemPrompt: string): string {
+  return createHash("sha256").update(systemPrompt).digest("hex");
+}
+
+/** The system prompt hash the latest stamped row in history was sent with, if any row carries one. */
+export function latestSystemPromptSha256(rows: readonly GenericMessage[]): string | undefined {
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const stamped = rows[index]?.meta?.systemPromptSha256;
+    if (stamped !== undefined) return stamped;
+  }
+  return undefined;
 }

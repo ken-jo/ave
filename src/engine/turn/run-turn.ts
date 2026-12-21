@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
-import { initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnTookExternalContent, initialToolTrustOrigin, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -36,7 +36,8 @@ import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.j
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
 import { approveSkillMemoryEvidence } from "../../memory/skill-memory-policy.js";
 import { claimScheduledSkillEvidence, isDirectSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
-import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin, spendUserKeyboardIntent } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
+import { spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { consumeUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import {
@@ -46,10 +47,11 @@ import {
 import { sessionContext } from "../session-context.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
+import { memoryTurnQuery } from "./memory-query.js";
+import { isAveHomeMemoryNoteReadmissionDue } from "../../shared/ave-home-trust.js";
 import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
-import { expandCustomCommand, loadCustomCommand } from "../../core/custom-commands.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -78,6 +80,12 @@ function toolSpanEndAttributes(
     "ave.tool.result_chars": result.length,
     "ave.tool.duration_ms": durationMs,
   };
+}
+
+async function expandKeyboardCommand(command: string, args: string, projectRoot: string | undefined): Promise<string | null> {
+  const { loadCustomCommand, expandCustomCommand } = await import("../../core/custom-commands.js");
+  const definition = await loadCustomCommand(command, projectRoot);
+  return definition ? expandCustomCommand(definition.body, args) : null;
 }
 
 function commitsHostInjectedMessages(stopReason: TurnStopReason | undefined,
@@ -159,7 +167,7 @@ async function runTurnInSpan(
     ) {
       throw new Error("ConversationLoop.runTurn received an unattended authority this host did not issue for this turn");
     }
-    // A user-keyboard turn is one main verified a gesture for (a spent, main-minted intent), or a command-line turn whose owner proof is the
+    // A user-keyboard turn is one main verified a gesture for (a spent core proof of the main-minted intent), or a command-line turn whose owner proof is the
     // spent unattended authority just above; an origin string alone never makes one (fail clearly, never downgrade).
     const userKeyboardVerified = options.userKeyboardIntent !== undefined && spendUserKeyboardIntent(options.userKeyboardIntent);
     if (options.userKeyboardIntent !== undefined && !userKeyboardVerified) {
@@ -180,6 +188,10 @@ async function runTurnInSpan(
     if (options.initialGuidance) memoryCaptureTaint.add("initial-guidance");
     if (options.a2aCausalContext) memoryCaptureTaint.add("a2a-causal-context");
     if (options.originSource) memoryCaptureTaint.add("overlay-origin");
+    if (options.resumesInterruptedTurn === true
+      && continuedTurnTookExternalContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name))) {
+      memoryCaptureTaint.add("external-tool-result");
+    }
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);
@@ -319,12 +331,12 @@ async function runTurnInSpan(
 
     if (routeResult.route === "command") {
       // Builtins precede keyboard-only command files; expansion retains typed-input trust and permission intent.
-      const customCommand = isUserKeyboardOrigin(inputOrigin) && !BUILTIN_SLASH_COMMANDS.has(routeResult.command)
-        ? await loadCustomCommand(routeResult.command, self.getSessionProjectContext().projectRoot)
+      const expandedCommand = isUserKeyboardOrigin(inputOrigin) && !BUILTIN_SLASH_COMMANDS.has(routeResult.command)
+        ? await expandKeyboardCommand(routeResult.command, routeResult.args, self.getSessionProjectContext().projectRoot)
         : null;
-      if (customCommand) {
+      if (expandedCommand !== null) {
         customCommandDisplayText = turnInput;
-        turnInput = expandCustomCommand(customCommand.body, routeResult.args);
+        turnInput = expandedCommand;
         routeResult = { route: "llm", input: turnInput };
       } else if (
         !BUILTIN_SLASH_COMMANDS.has(routeResult.command) &&
@@ -574,6 +586,7 @@ async function runTurnInSpan(
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
       userMeta.subAgentReport = options.subAgentReport;
     }
+    const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({
       role: "user",
       content: userContent,
@@ -623,7 +636,7 @@ async function runTurnInSpan(
     // Set tool scope before prompt building so advertised schemas match execution scope.
     // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
     const scope = self.resolveToolScope(input,
-      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId);
+      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
     const subscriptionRuntime = self.provider?.subscriptionRuntime;
     const isSubscriptionRuntime = subscriptionRuntime !== undefined;
     const subscriptionAuditRoute = subscriptionRuntime
@@ -631,27 +644,36 @@ async function runTurnInSpan(
       : undefined;
     const initialToolSchemas = self.rebuildToolSchemas(scope);
 
+    // Once per turn, before any request is measured or built, so every round's selection for this query can use it.
+    await self.prepareMemoryQuery(memoryQuery, turnSignal);
+
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
     if (self.provider && !self.deps.disableSessionPersistence) {
-      await self.runPreflightGuard(
-        self.createRequestProjectionContext(
-          scope,
-          options?.originSource ?? null,
-          options?.rolePrompt,
-          initialToolSchemas,
-          effectiveSessionId,
-          input,
-        ),
-        turnSignal,
-        callbacks,
+      const projectionContext = self.createRequestProjectionContext(
+        scope,
+        options?.originSource ?? null,
+        options?.rolePrompt,
+        initialToolSchemas,
+        effectiveSessionId,
+        memoryQuery,
       );
+      self.clearAgedToolResultsAtTurnStart(projectionContext, callbacksForLoop);
+      await self.runPreflightGuard(projectionContext, turnSignal, callbacks);
     }
 
-    const systemPrompt = self.buildSystemPromptForScope(
-      scope,
-      options?.rolePrompt,
-      effectiveSessionId,
-    );
+    // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes
+    // (owner decision 2026-12-21). A failure leaves them held out, which is the safe state, and the next attended turn tries again.
+    if (personPresent && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
+      try {
+        const readmission = await self.deps.memoryManager.readmitLegacyMemoryNotesOnce();
+        if (readmission) {
+          log.info({ readmitted: readmission.readmitted, heldOut: readmission.heldOut.length }, "memory note re-admission finished");
+        }
+      } catch (error) {
+        log.warn({ err: error }, "memory note re-admission failed; notes Ave cannot vouch for stay held out");
+      }
+    }
+    const systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
     self.tracer.step("PROMPT_ASSEMBLE", {
       promptLen: systemPrompt.length,
       activePlugins: scope.activePluginIds.size,
@@ -713,9 +735,10 @@ async function runTurnInSpan(
           rolePrompt: options?.rolePrompt,
           onMemoryCaptureTaint: (reason) => memoryCaptureTaint.add(reason),
           onPermissionProvenanceChanged: (provenance) => { lifecycleProvenance = provenance; },
-          memoryQuery: input,
+          memoryQuery,
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
+          isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),
           ...(onStopHook ? { onStopHook } : {}),
         },
       ),
@@ -805,6 +828,7 @@ async function runTurnInSpan(
         input: turnInput,
         inputOrigin,
         memoryCaptureTaint: [...memoryCaptureTaint],
+        findTool: (name) => self.deps.toolRegistry.findByName(name),
         output: result.text,
         stopReason: result.stopReason,
         toolCalls: result.toolCalls.map((tc) => ({
@@ -1056,7 +1080,9 @@ async function runTurnInSpan(
       skillCommand,
       verified: isDirectSkillMemoryOwnerInput(input) && (userKeyboardVerified || options.unattendedAuthority !== undefined)
         || scheduledOwnerEvidence !== undefined,
-      tainted: [...memoryCaptureTaint].some(reason => !scheduledOwnerEvidence || reason !== "non-keyboard-origin")
+      // The external-tool-result reason is scoped to memory writes and capture (owner decision 2026-12-21); skill-memory evidence
+      // keeps its own tree rule and is not widened by it.
+      tainted: [...memoryCaptureTaint].some(reason => reason !== "external-tool-result" && (!scheduledOwnerEvidence || reason !== "non-keyboard-origin"))
         || (scheduledOwnerEvidence ? initialToolTrustOrigin("user-keyboard", input) === "file-content" : !isUntaintedToolTrustOrigin(toolTrustOrigin))
         || options.resumesInterruptedTurn === true || customCommandDisplayText !== undefined,
     }) : null, succeeded, result.toolCalls.length > 0, skillCommand);

@@ -43,10 +43,15 @@ export interface StreamCollectParams {
   // Prefill marks the final assistant row as a partial response to continue verbatim.
   continuationPrefill?: boolean;
   promptCacheKey?: string;
+  promptCacheTtl?: StreamTurnParams["promptCacheTtl"];
+  /** The call class and, for chat rounds, the round's identity and projection; see `StreamTurnParams`. */
+  functionId?: StreamTurnParams["functionId"];
+  usageContext?: StreamTurnParams["usageContext"];
 
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
-  onRequestStarted?: () => void;
+  /** Called with the exact request handed to the provider, just before it is sent. */
+  onRequestStarted?: (request: StreamTurnParams) => void;
   onRequestControls?: StreamTurnParams["onRequestControls"];
 }
 
@@ -131,8 +136,7 @@ export async function collectRoundStream(
   const wireMessages = prepareMarkedToolResultsForWire(messages);
 
   try {
-    params.onRequestStarted?.();
-    for await (const event of provider.streamTurn({
+    const request: StreamTurnParams = {
       model,
       systemPrompt,
       messages: wireMessages,
@@ -144,6 +148,7 @@ export async function collectRoundStream(
         : { thinkingBudgetTokens: llmSettings.thinkingBudgetTokens }),
       ...(continuationPrefill ? { continuationPrefill: true } : {}),
       ...(params.promptCacheKey === undefined ? {} : { promptCacheKey: params.promptCacheKey }),
+      ...(params.promptCacheTtl === undefined ? {} : { promptCacheTtl: params.promptCacheTtl }),
       // API limits resolve before collection; managed runtimes own their protocol output controls.
       ...(llmSettings.outputTokenLimit === undefined
         ? {}
@@ -156,8 +161,12 @@ export async function collectRoundStream(
       ...(llmSettings.reasoningEffort === undefined ? {} : { reasoningEffort: llmSettings.reasoningEffort }),
       ...(llmSettings.catalogModel === undefined ? {} : { catalogModel: llmSettings.catalogModel }),
       ...(params.onRequestControls === undefined ? {} : { onRequestControls: params.onRequestControls }),
+      ...(params.functionId === undefined ? {} : { functionId: params.functionId }),
+      ...(params.usageContext === undefined ? {} : { usageContext: params.usageContext }),
       abortSignal,
-    }) as AsyncIterable<StreamEvent>) {
+    };
+    params.onRequestStarted?.(request);
+    for await (const event of provider.streamTurn(request) as AsyncIterable<StreamEvent>) {
       if (abortSignal?.aborted) return { kind: "interrupted", text };
       switch (event.type) {
         case "reasoning_delta":

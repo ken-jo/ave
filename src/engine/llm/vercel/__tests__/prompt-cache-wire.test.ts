@@ -227,6 +227,78 @@ describe("prompt cache key", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["the extended lifetime", "1h", ["1h", "1h", "1h", "5m"]],
+    ["no extended lifetime", undefined, ["5m", "5m", "5m", "5m"]],
+  ] as const)("asks for the cache lifetime of %s, never a 1h entry after a 5m one", async (_label, promptCacheTtl, expected) => {
+    const body = await sentBody("claude", "claude-haiku-4-5", promptCacheTtl ? { promptCacheTtl } : {});
+    // In the provider's order: tools, system, then messages.
+    const marks: Array<{ type: string; ttl?: string }> = [];
+    const collect = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const child of value) collect(child);
+        return;
+      }
+      if (value === null || typeof value !== "object") return;
+      const mark = (value as { cache_control?: { type: string; ttl?: string } }).cache_control;
+      if (mark) marks.push(mark);
+      for (const [key, child] of Object.entries(value)) if (key !== "cache_control") collect(child);
+    };
+    collect(body.tools);
+    collect(body.system);
+    collect(body.messages);
+    expect(marks.map((mark) => mark.ttl ?? "5m")).toEqual(expected);
+    // The default lifetime is sent as before, without a ttl field.
+    for (const mark of marks) expect(mark).toEqual(mark.ttl === undefined ? { type: "ephemeral" } : { type: "ephemeral", ttl: "1h" });
+    const firstShort = marks.findIndex((mark) => mark.ttl === undefined);
+    expect(firstShort < 0 || marks.slice(firstShort).every((mark) => mark.ttl === undefined)).toBe(true);
+  });
+
+  it.each([
+    ["Anthropic's endpoint", undefined, true],
+    ["Anthropic's endpoint, named", "https://api.anthropic.com", true],
+    ["a custom gateway", "https://gateway.invalid/anthropic", false],
+  ] as const)("asks %s for the one-hour lifetime only on Anthropic's own endpoint", async (_label, baseUrl, sendsTtl) => {
+    const body = await sentBody("claude", "claude-haiku-4-5", { promptCacheTtl: "1h" }, baseUrl);
+    expect(countBreakpoints(body)).toBe(4);
+    expect(JSON.stringify(body).includes('"ttl":"1h"')).toBe(sendsTtl);
+  });
+
+  it.each([
+    ["splits the write by lifetime", { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 600 }, 600],
+    ["reports only five-minute writes", { ephemeral_5m_input_tokens: 640, ephemeral_1h_input_tokens: 0 }, 0],
+    ["does not split the write", undefined, undefined],
+  ] as const)("reports the one-hour cache write when the provider %s", async (_label, cacheCreation, expected) => {
+    const stream = [
+      { type: "message_start", message: { id: "r", model: "fixture", role: "assistant", usage: {
+        input_tokens: 40, cache_read_input_tokens: 900, cache_creation_input_tokens: 640,
+        ...(cacheCreation ? { cache_creation: cacheCreation } : {}),
+      } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 3 } },
+      { type: "message_stop" },
+    ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+    const fetchResponse = vi.fn<typeof fetch>(async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }));
+    const provider = new VercelUnifiedProvider("claude", "fixture-key", undefined, fetchResponse, { getRetiredModelId: noRetirementEvidence });
+    let usage: Record<string, unknown> | undefined;
+    for await (const event of provider.streamTurn({
+      model: "claude-haiku-4-5", systemPrompt: "Return the result.", messages: TOOL_ROUND, tools: TOOLS,
+      enableThinking: false, promptCacheTtl: "1h",
+    })) {
+      if (event.type === "message_complete") usage = event.usage as Record<string, unknown> | undefined;
+    }
+    expect(usage).toMatchObject({ cacheWriteTokens: 640 });
+    expect(usage?.cacheWrite1hTokens).toBe(expected);
+  });
+
+  it("sends no lifetime to the openai slot, which caches without breakpoints", async () => {
+    const body = await sentBody("openai", "gpt-4o", { promptCacheTtl: "1h" });
+    expect(countBreakpoints(body)).toBe(0);
+    expect(JSON.stringify(body)).not.toContain('"ttl"');
+  });
+
   it("sends the conversation key and no breakpoints on the openai slot", async () => {
     const body = await sentBody("openai", "gpt-4o");
     expect(body.prompt_cache_key).toBe("session-fixture");

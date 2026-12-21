@@ -31,6 +31,11 @@ function isNativeLoadFailure(err: unknown): boolean {
   );
 }
 
+function isIndexCorruption(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "SQLITE_NOTADB" || (typeof code === "string" && code.startsWith("SQLITE_CORRUPT"));
+}
+
 export interface IndexedSessionInput {
   sessionId: string;
   content: string;
@@ -184,60 +189,47 @@ export class SessionSearchIndex {
             `Original: ${(err as Error).message}`,
         );
       }
-      if (options?.recoverCorruption) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === "SQLITE_NOTADB" || code?.startsWith("SQLITE_CORRUPT")) {
-          this.discard();
-          return this.open();
-        }
+      if (options?.recoverCorruption && isIndexCorruption(err)) {
+        this.discard();
+        return this.open();
       }
       return false;
     }
   }
 
-  rowCount(): number {
+  rowCount(options?: { onCorruption: "discard" | "throw" }): number {
     if (!this.db) return -1;
     try {
       const row = this.db.prepare("SELECT COUNT(*) as c FROM sessions_fts").all()[0] as
         | { c: number }
         | undefined;
       return row?.c ?? 0;
-    } catch {
+    } catch (error) {
+      if (options && isIndexCorruption(error)) {
+        if (options.onCorruption === "throw") throw error;
+        this.discard();
+      }
       return -1;
+    }
+  }
+
+  hasSession(sessionId: string): boolean {
+    if (!this.db) return false;
+    try {
+      // The last projected session is normally the most recently inserted row.
+      return this.db.prepare("SELECT 1 FROM sessions_fts WHERE sessionId = ? ORDER BY rowid DESC LIMIT 1").get(sessionId) !== undefined;
+    } catch {
+      return false;
     }
   }
 
   // Index maintenance must never block source transcript persistence.
   upsertSession(input: IndexedSessionInput): void {
-    if (!this.db) return;
-    try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
-      this.db
-        .prepare(
-          `INSERT INTO sessions_fts (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          input.sessionId,
-          input.content,
-          input.timestamp,
-          input.sessionKind,
-          input.routineId ?? "",
-          input.projectRoot ?? "",
-          input.title ?? "",
-        );
-    } catch (err) {
-      log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
-    }
+    this.upsertSessionAdmitted(input);
   }
 
   deleteSession(sessionId: string): void {
-    if (!this.db) return;
-    try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
-    } catch (err) {
-      log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
-    }
+    this.deleteSessionAdmitted(sessionId);
   }
 
   // Match three-plus code points with escaped trigram FTS, two with escaped LIKE, and reject shorter queries.
@@ -331,7 +323,20 @@ export class SessionSearchIndex {
     }
   }
 
-  writeRebuiltSessions(inputs: Iterable<IndexedSessionInput>): void {
+  writeRebuiltSessions(inputs: () => Iterable<IndexedSessionInput>): void {
+    try {
+      this.replaceRows(inputs());
+    } catch (error) {
+      if (!isIndexCorruption(error)) throw error;
+      // A damaged shadow table can survive setup and fail only inside the transaction.
+      // After rollback, reopen once and replay the transcripts from the beginning.
+      this.discard();
+      if (!this.open()) throw error;
+      this.replaceRows(inputs());
+    }
+  }
+
+  private replaceRows(inputs: Iterable<IndexedSessionInput>): void {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
     db.transaction(() => {
@@ -342,7 +347,7 @@ export class SessionSearchIndex {
         insertSessionRow(insert, input);
         expectedRows += 1;
       }
-      const actualRows = this.rowCount();
+      const actualRows = this.rowCount({ onCorruption: "throw" });
       if (actualRows !== expectedRows) {
         throw new Error(`search index row count mismatch (expected ${expectedRows}, got ${actualRows})`);
       }

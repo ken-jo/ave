@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 
 import { SystemPromptBuilder } from "../system-prompt-builder.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { makePromptMemorySource } from "./test-helpers.js";
+import { makePromptMemorySource, viewContextText } from "./test-helpers.js";
 import { createDynamicTool } from "../../tools/base.js";
 
 function seedRegistry(): ToolRegistry {
@@ -43,10 +43,16 @@ function makeBuilder(toolRegistry: ToolRegistry): SystemPromptBuilder {
   });
 }
 
+/** The system prompt (loaded tool listing) and the turn context (deferred tool catalog) for one scope. */
+function fullPrompt(builder: SystemPromptBuilder, toolScope: Parameters<SystemPromptBuilder["setToolScope"]>[0]): string {
+  builder.setToolScope(toolScope);
+  return `${builder.build()}\n\n${viewContextText(builder, { toolScope })}`;
+}
+
 describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
   it("renders deferred tools + tool_search instruction", () => {
     const builder = makeBuilder(seedRegistry());
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set(["com.example.meeting"]),
       activeToolNames: new Set(["meeting_start"]),
       includeBuiltins: true,
@@ -54,7 +60,7 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
       includeEgress: true,
       deferral: true,
     });
-    const prompt = builder.build();
+    const prompt = fullPrompt(builder, toolScope);
     expect(prompt).toContain("<tool-catalog>");
     expect(prompt).toContain("tool_search");
     expect(prompt).toContain("### plugin:com.example.meeting");
@@ -66,14 +72,14 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
 
   it("omits catalog when deferral=false because eager mode exposes the full suite", () => {
     const builder = makeBuilder(seedRegistry());
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set(["com.example.meeting"]),
       includeBuiltins: true,
       includeMcp: false,
       includeEgress: true,
       deferral: false,
     });
-    const prompt = builder.build();
+    const prompt = fullPrompt(builder, toolScope);
     expect(prompt).toContain("<available-tools>");
     expect(prompt).toContain("현재 로드되어 있어도 builtin 이라는 뜻은 아닙니다.");
     expect(prompt).toContain("### builtin");
@@ -86,7 +92,7 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
 
   it("nothing deferred → section omitted", () => {
     const builder = makeBuilder(seedRegistry());
-    builder.setToolScope({
+    const toolScope = ({
       activePluginIds: new Set(["com.example.meeting"]),
       activeToolNames: new Set(["meeting_start", "meeting_stop"]),
       includeBuiltins: true,
@@ -94,7 +100,7 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
       includeEgress: true,
       deferral: true,
     });
-    const prompt = builder.build();
+    const prompt = fullPrompt(builder, toolScope);
     expect(prompt).not.toContain("<tool-catalog>");
   });
 });

@@ -13,7 +13,7 @@ import { createDynamicTool } from "../../../tools/base.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { ConversationLoop } from "../../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../../llm/types.js";
-import { MAX_TOOL_RESULT_TOKENS } from "../../../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS } from "../../../shared/tool-result-trim.js";
 import { ConversationHistory } from "../../conversation-history.js";
 import type { GenericMessage } from "../../llm/types.js";
 import {
@@ -50,6 +50,7 @@ function attach(attached: Map<string, number>, overrides: Partial<Parameters<typ
     toolResultContent: "tool output",
     stubbedOnWire: false,
     attached,
+    toolResultTokenCap: MIN_TOOL_RESULT_TOKENS,
     ...overrides,
   });
 }
@@ -217,7 +218,7 @@ describe("directory instruction budgets", () => {
 
   it("waits for a later touch when the tool output already fills the result budget", async () => {
     const attached = new Map<string, number>();
-    const fullOutput = "x".repeat(MAX_TOOL_RESULT_TOKENS * 4);
+    const fullOutput = "x".repeat(MIN_TOOL_RESULT_TOKENS * 4);
     expect(await attach(attached, { toolResultContent: fullOutput })).toBeUndefined();
     expect(attached.size).toBe(0);
     expect((await attach(attached))?.text).toContain("src rule");

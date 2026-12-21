@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
@@ -26,7 +27,7 @@ function prepare() {
   const plan = getHostShellExecutionPlan("host");
   const binding = buildHostShellExecutionPermitBinding({ plan, toolName: "bash", toolUseId: "host-once", rawInput: HOST_INPUT, executionCwd: cwd, extraAllowedDirectories: [] })!;
   const webContents = { send: vi.fn(), isDestroyed: () => false };
-  const gate = new ApprovalGate(webContents as never);
+  const gate = new ApprovalGate(testSurface(webContents));
   const directory = createShellApprovalDirectory(binding);
   approvalDirectories.push(directory);
   const request: ApprovalRequestInput = { id: "host-once", category: "tool", toolCategory: "shell", toolName: "bash", args: HOST_INPUT, source: "builtin", createdAt: Date.now(), reason: "Explicit host execution", allowedChoices: ["allow-once", "deny-once"], forceExplicit: true, hostShellExecutionPermitBinding: binding, processCwd: { directory } };
@@ -88,7 +89,7 @@ describe("explicit host shell authorization", () => {
   it("accepts a desktop response once and performs a native host spawn", async () => {
     const { cwd, plan, binding, gate, request, webContents } = prepare();
     const onPending = vi.fn();
-    gate.observePendingApprovals({ onPending, onSettled: vi.fn() });
+    gate.observePending({ onPending, onSettled: vi.fn() });
     const pending = gate.requestAndWait({ ...request, executionCwd: "untrusted-display-path" });
     const displayed = webContents.send.mock.calls[0][1] as ApprovalRequest;
     expect(onPending).not.toHaveBeenCalled();
@@ -98,7 +99,7 @@ describe("explicit host shell authorization", () => {
     expect(gate.resolve(request.id, decision)).toBeNull();
     expect(gate.resolve(request.id, decision, "platform-bridge")).toBeNull();
     expect(gate.pendingCount).toBe(1);
-    expect(gate.resolveFromDesktopRenderer(request.id, decision, webContents as never)?.choice).toBe("allow-once");
+    expect(gate.resolveFromDesktopRenderer(request.id, decision, testSurface(webContents))?.choice).toBe("allow-once");
     const permit = mintHostShellExecutionPermit({ plan, binding, answer: toolUseAnswer(binding.toolUseId, await pending) });
     expect(permit).toBeDefined();
     const ctx = { cwd, extraAllowedDirectories: [], metadata: { toolUseId: "host-once" }, hostShellExecutionPlan: plan, hostShellExecutionPermit: permit };
@@ -113,7 +114,7 @@ describe("explicit host shell authorization", () => {
     const { cwd, plan, binding, gate, request, webContents } = prepare();
     const pending = gate.requestAndWait(request);
     const displayed = webContents.send.mock.calls[0][1] as ApprovalRequest;
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: displayed.nonce, hmac: displayed.hmac }, webContents as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: displayed.nonce, hmac: displayed.hmac }, testSurface(webContents));
     const permit = mintHostShellExecutionPermit({ plan, binding, answer: toolUseAnswer(binding.toolUseId, await pending) });
     const changed = { ...HOST_INPUT, [field]: field === "executionMode" ? "default" : field === "command" ? "printf changed" : field === "cwd" ? "." : "Changed justification" };
     const result = await new BashTool().execute(changed, { cwd, extraAllowedDirectories: [], metadata: { toolUseId: "host-once" }, hostShellExecutionPlan: plan, hostShellExecutionPermit: permit });
@@ -124,7 +125,7 @@ describe("explicit host shell authorization", () => {
     const { request, webContents } = prepare();
     const headless = new ApprovalGate(null);
     expect((await headless.requestAndWait(request)).choice).toBe("deny-once");
-    const gate = new ApprovalGate(webContents as never);
+    const gate = new ApprovalGate(testSurface(webContents));
     expect((await gate.requestAndWait({ ...request, remoteControllerOrigin: "tailnet-controller" })).choice).toBe("deny-once");
     expect(webContents.send).not.toHaveBeenCalled();
   });

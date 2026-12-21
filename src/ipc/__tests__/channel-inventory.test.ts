@@ -177,9 +177,7 @@ const SERVICE_KEYS: (string | symbol)[] = [
 
 import { makeDeepProxy } from "../../__tests__/support/deep-proxy.js";
 
-beforeAll(() => {
-  channels.length = 0;
-  setIsPackaged(false);
+function registerEveryHandler(): void {
   const stand = makeDeepProxy(SERVICE_KEYS) as unknown as AppServices;
   // Every service is a stand-in that answers anything with itself, except the one piece of saved data a domain reads while it registers:
   // this run has no saved window layout, which is what a first launch has.
@@ -191,6 +189,12 @@ beforeAll(() => {
     : undefined);
   const services = answering(stand, (prop) => prop === "settingsService" ? settingsService : undefined);
   registerIpcHandlers(services, () => null);
+}
+
+beforeAll(() => {
+  channels.length = 0;
+  setIsPackaged(false);
+  registerEveryHandler();
 });
 
 afterAll(() => {
@@ -290,6 +294,22 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
     expect(CHANNEL_GESTURE[WORK_BOARD.templateDetachSchedule]).toBe("required");
     expect(channels).not.toContain(WORK_BOARD.templatesChanged);
     expect(isPublicChannel(WORK_BOARD.templatesChanged)).toBe(false);
+  });
+
+  it("adds exactly the E2E-only channels under the E2E runtime", () => {
+    const normal = new Set(channels);
+    const saved = channels.splice(0);
+    vi.stubEnv("AVE_E2E", "1");
+    vi.stubEnv("NODE_ENV", "test");
+    try {
+      registerEveryHandler();
+      const e2e = new Set(channels);
+      expect([...e2e].filter((channel) => !normal.has(channel)).sort()).toEqual(["ave:dev:perfNoop"]);
+      expect([...normal].filter((channel) => !e2e.has(channel))).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      channels.splice(0, channels.length, ...saved);
+    }
   });
 
   it("locks the sorted unique channel list", () => {
@@ -485,6 +505,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:memory:index:sections:update",
         "ave:memory:index:update-if-unchanged",
         "ave:memory:long-term:refresh",
+        "ave:memory:retired:restore",
         "ave:memory:sessions:list",
         "ave:memory:sessions:search",
         "ave:memory:summaries-get",

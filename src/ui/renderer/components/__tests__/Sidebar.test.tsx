@@ -11,6 +11,7 @@ import { type Locale } from "../../../../i18n/locale.js";
 import { endAnimation } from "../../../../../test/renderer/helpers.js";
 import { getLocale, setLocale as setRuntimeLocale } from "../../../../i18n/runtime.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../../shared/suggestions-session.js";
+import { SESSION_LIST_MAX_LIMIT } from "../../../../shared/session-lookup.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import { sessionRow } from "../../../../../test/renderer/mock-ave-api.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
@@ -2900,6 +2901,53 @@ it.each(["ko", "en"] as const)("nests child rows with localized controls and the
   } finally { cleanup(); view.restore(); }
 });
 
+it.each([false, true])("keeps a selected conversation's branch open when a view opens (rail in between=%s)", (folded) => {
+  const parent = sessionRow({ id: "view-parent", title: "Parent", modifiedAt: new Date().toISOString() });
+  const child = sessionRow({ id: "view-child", title: "Child", modifiedAt: new Date().toISOString(), family: "subagent", sessionKind: "subagent", originSessionId: parent.id });
+  const view = renderSidebar({ sessions: [parent, child], currentSessionId: parent.id });
+  try {
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
+    if (folded) view.rerenderSidebar({ collapsed: true });
+    view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+    if (folded) view.rerenderSidebar({ collapsed: false });
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(view.getByTestId(`sidebar-session-toggle-${parent.id}`));
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "false");
+  } finally { cleanup(); view.restore(); }
+});
+
+it("records a conversation selected on the rail, so its branch is open after a view opens and the list unfolds", () => {
+  const first = sessionRow({ id: "rail-first", title: "First", modifiedAt: "2026-12-01T00:00:00Z" });
+  const parent = sessionRow({ id: "rail-parent", title: "Parent", modifiedAt: new Date().toISOString() });
+  const child = sessionRow({ id: "rail-child", title: "Child", modifiedAt: new Date().toISOString(), family: "subagent", sessionKind: "subagent", originSessionId: parent.id });
+  const view = renderSidebar({ sessions: [first, parent, child], currentSessionId: first.id });
+  try {
+    view.rerenderSidebar({ collapsed: true });
+    view.rerenderSidebar({ currentSessionId: parent.id });
+    view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+    view.rerenderSidebar({ collapsed: false });
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
+  } finally { cleanup(); view.restore(); }
+});
+
+it("sends main a bounded list of branches, the newest selection first, after more than 100 conversations were visited", () => {
+  const onSessionListOptionsChange = vi.fn();
+  const visited = Array.from({ length: 105 }, (_, index) => sessionRow({ id: `visited-${index}`, title: `Visited ${index}`,
+    modifiedAt: new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString(), hasChildren: index % 2 === 0 }));
+  const latest = sessionRow({ id: "visited-latest", title: "Latest", modifiedAt: new Date().toISOString(), hasChildren: true });
+  const view = renderSidebar({ sessions: [...visited, latest], currentSessionId: visited[0]?.id, onSessionListOptionsChange });
+  try {
+    for (const row of visited) view.rerenderSidebar({ currentSessionId: row.id });
+    view.rerenderSidebar({ currentSessionId: latest.id });
+    view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+    const sent: string[] = onSessionListOptionsChange.mock.calls.at(-1)?.[0].expandedParentIds;
+    expect(sent[0]).toBe(latest.id);
+    expect(sent.length).toBeLessThanOrEqual(SESSION_LIST_MAX_LIMIT);
+    expect(sent.filter((id) => Number(id.slice("visited-".length)) % 2 === 1)).toEqual([]);
+    expect(view.getByTestId(`sidebar-row-session-${latest.id}`)).toHaveAttribute("aria-expanded", "true");
+  } finally { cleanup(); view.restore(); }
+});
+
 it.each([false, true])("keeps a branching parent's status and pending badge outside the expander (working=%s)", (working) => {
   const parent = sessionRow({ id: "status-parent", title: "Parent", modifiedAt: new Date().toISOString() });
   const child = sessionRow({ id: "status-child", title: "Child", modifiedAt: new Date().toISOString(), family: "subagent", sessionKind: "subagent", originSessionId: parent.id });
@@ -3143,6 +3191,37 @@ describe("Sidebar surfaces under the conversation that created them", () => {
       await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2"));
       expect(view.getByTestId("sidebar-surface-tree-browser:user")).toHaveAttribute("aria-level", "1");
     } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("keeps the branch of a conversation whose only rows below are its pages open after a view opens", async () => {
+    const control = withControl([owned("browser:a1", { sessionId: "conv-a" })]);
+    const view = renderSidebar({ ...inProject, sessions: [a, b], currentSessionId: "conv-a", mainSurfaces: [page("browser:a1")] }, { browserTabs: control.browserTabs });
+    try {
+      await waitFor(() => expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2"));
+      view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+      expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "true");
+      expect(view.getByTestId("sidebar-surface-tree-browser:a1")).toHaveAttribute("aria-level", "2");
+    } finally { act(() => control.unregister()); view.restore(); }
+  });
+
+  it("records a conversation whose panel holds a page another project's sub-agent created, as the tree nests it", async () => {
+    const otherSub = sessionRow({ id: "c0000000-0000-4000-8000-0000000000b2", title: "Other sub", modifiedAt: ago(5), family: "subagent",
+      sessionKind: "subagent", originSessionId: "c0000000-0000-4000-8000-0000000000b1", projectRoot: OTHER_APP.projectRoot });
+    const control = withControl([]);
+    // Main's durable creator is the other project's sub-agent; the page is bound to A and parked in A's panel.
+    const browserTabs = { ...control.browserTabs, getSessionBindings: async () => ({ revision: 1, nativeBrowserTabIds: [],
+      bindings: [{ sessionId: "conv-a", browserTabIds: ["browser:x"], terminalTabIds: [] }],
+      creators: [{ tabId: "browser:x", owner: { sessionId: otherSub.id } }] }) } as unknown as NonNullable<AveApi["browserTabs"]>;
+    act(() => parkPanel("conv-a", { tabs: [{ kind: "browser", tabId: "browser:x", ordinal: 1, cwd: null, url: null }], activeTabId: null, open: false }));
+    const view = renderSidebar({ ...inProject, projects: [PROJECT, OTHER_APP], sessions: [a, b, otherSub], currentSessionId: "conv-b" }, { browserTabs });
+    try {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      view.rerenderSidebar({ currentSessionId: "conv-a" });
+      await waitFor(() => expect(rows(view.container).map((row) => [keyOf(row), row.getAttribute("aria-level")]))
+        .toEqual([["session:conv-a", "1"], ["surface:browser:x", "2"], ["session:conv-b", "1"]]));
+      view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+      expect(view.getByTestId("sidebar-row-session-conv-a")).toHaveAttribute("aria-expanded", "true");
+    } finally { act(() => { control.unregister(); resetConversationPanelsForTest(); }); view.restore(); }
   });
 
   it("counts only the root rows toward the recent five", async () => {

@@ -2,8 +2,7 @@ import { withoutWorkflowProjection, type WorkflowRunReadSurface } from "../work-
 /** Sequence isolated plan and execution children around the user's work approval of each plan; persist their output and execution session
  * id on the board. The approval is a decision stored on the item (permission-decision-tree.md "Work approvals"), not a tool-approval card. */
 import { randomUUID } from "node:crypto";
-import type { WebContents } from "electron";
-import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { updateApprovalSurface, isSurfaceAttached, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import {
   exactToolScope,
   PARENT_ALL_TOOL_SCOPE,
@@ -151,7 +150,7 @@ interface RunItemOptions {
   onTemplateStarted?: (runId: string) => void;
   agentName?: string;
   /** Set by the host entrypoint, never copied from a renderer payload. */
-  approvalSurface?: WebContents | null;
+  approvalSurface?: SurfaceRef | null;
   /** Who asked for a template run. Minted by the host entrypoint after its own checks; a renderer or model payload never carries one. */
   templateSource?: RunAuthoritySource;
 }
@@ -181,7 +180,7 @@ interface DecidePlanInput {
 interface DecidePlanOptions {
   authority?: WorkDecisionAuthority;
   /** Set by the host entrypoint: the window the execute (or re-plan) child's tool cards appear in. */
-  approvalSurface?: WebContents | null;
+  approvalSurface?: SurfaceRef | null;
 }
 
 interface DecidePlanOutcome {
@@ -243,7 +242,7 @@ interface BriefingOptions {
   projectRoot?: string;
   includeUnscoped?: boolean;
   /** A background survey explicitly has no interactive owner. */
-  approvalSurface?: WebContents | null;
+  approvalSurface?: SurfaceRef | null;
 }
 
 /** The host bounds planning rounds because autonomous runs cannot ask for answers; return the best plan at the cap. */
@@ -478,7 +477,7 @@ interface PlanPhaseInput {
 
 function attendedWorkBoardAuthority(opts: Pick<RunItemOptions, "approvalSurface" | "authority">): (() => boolean) | undefined {
   const { approvalSurface, authority } = opts;
-  return approvalSurface != null && authority === undefined ? () => !approvalSurface.isDestroyed() : undefined;
+  return approvalSurface != null && authority === undefined ? () => isSurfaceAttached(approvalSurface) : undefined;
 }
 
 export function createWorkBoardEngine(
@@ -542,7 +541,7 @@ export function createWorkBoardEngine(
 
   /** Runs `body` as this item's one in-flight phase. The caller has already added the item to `inFlight` synchronously, so a concurrent
    * run or decision cannot slip in between its check and this call. The approval surface is attached for the phase's child tool cards. */
-  async function guarded<T>(itemId: number, surface: WebContents | null | undefined, body: () => Promise<T>): Promise<T> {
+  async function guarded<T>(itemId: number, surface: SurfaceRef | null | undefined, body: () => Promise<T>): Promise<T> {
     const originSessionId = workBoardOriginSessionId(itemId);
     updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: surface ?? null });
     try {

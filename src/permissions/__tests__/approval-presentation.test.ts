@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { withoutTestApprovalCardPresenters } from "../../__tests__/vitest-approval-presentation.js";
@@ -39,7 +40,7 @@ it("requires a desktop host for attended approval cards", async () => {
 it("throws before sending a required question card in an unattended turn", () => {
   const surface = makeMockWebContents();
   expect(() => turnExtensionPolicyContext.run({ unattendedStage: true, allowExternalHooks: false }, () => {
-    desktopApprovalCardPresenters.presentQuestionCard(surface, {
+    desktopApprovalCardPresenters.presentQuestionCard(testSurface(surface), {
       id: "question", sessionId: "stage", questions: [{ question: "Continue?", choices: ["Yes", "No"] }], createdAt: Date.now(),
     });
   })).toThrow("unattended-approval-denied");

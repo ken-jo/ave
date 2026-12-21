@@ -24,6 +24,7 @@ import {
   dirname,
   isAbsolute,
   join,
+  posix,
   relative,
   resolve as pathResolve,
   sep,
@@ -101,7 +102,8 @@ import { TableDocumentError } from "./table-document-error.js";
 import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
 import { RENAME_FILE_LOCK_CODES, transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
-import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
+import { estimateTokens } from "../shared/token-estimate.js";
 import {
   applyPatchChunks,
   parsePatchEnvelope,
@@ -113,14 +115,23 @@ import {
   forgetFileRead,
   hashAndCountLines,
   lookupFileRead,
+  lookupShownRead,
   recordFileRead,
+  recordReadPointer,
+  recordShownRead,
   sha256Hex,
+  unchangedReadPointer,
   workloadFileReadKey,
+  type ShownReadRecord,
 } from "./file-read-state.js";
+import { toolResultReaderFrom, type ToolResultChunkReader } from "./tool-result-chunk.js";
+import { toolResultContentReachesWire } from "../engine/wire-serialize.js";
 import type {
   BrokeredWorkloadCapability,
   WorkloadToolCorrelationAuthority,
 } from "../workload/runtime.js";
+import { WorkloadFileGlobOutputSchema, WorkloadFileListOutputSchema } from "../workload/protocol.js";
+import { renderGlobFilesText, renderListFilesText } from "../shared/file-listing-text.js";
 
 type ToolErrorResult = ToolExecutionResult & { isError: true };
 type Result<T> = { ok: true; value: T } | { ok: false; error: ToolErrorResult };
@@ -264,6 +275,8 @@ export const ListFilesInputSchema = FilePathSchema.extend({
     .describe(`Directory levels below path to list. Default ${DEFAULT_LIST_DEPTH}, at most ${MAX_LIST_DEPTH}.`),
   limit: z.number().int().min(1).max(MAX_RESULT_LIMIT).default(DEFAULT_RESULT_LIMIT)
     .describe(`Maximum entries to return. Default ${DEFAULT_RESULT_LIMIT}, at most ${MAX_RESULT_LIMIT}.`),
+  includeMtime: z.boolean().default(false)
+    .describe("Add each entry's modification time (ISO-8601 UTC) as a last field. Default false."),
 });
 
 export const GlobFilesInputSchema = z.object({
@@ -425,6 +438,10 @@ abstract class FileTool<TSchema extends z.ZodTypeAny> extends ZodTool<TSchema> {
 
 export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
   readonly name = "read_file";
+  // No writes, no card of its own: adjacent reads may run concurrently. Its only session state is the read-staleness
+  // record (recordFileRead), which no permission decision reads; edit tools compare it with the file's current hash in
+  // their handlers, so the worst race between two reads of one file is a refusal that asks for a re-read.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Read a UTF-8 text file from the workspace. Returns a header line (path, line range, total lines) " +
@@ -478,7 +495,7 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
     let judged: string;
     let handle: FileHandle;
     try {
-      ctx.fileTargetSeal?.verify();
+      // With a seal, resolveOpenedPath checks it before anything else.
       judged = await this.resolveOpenedPath(target, ctx);
       const judgedBlocked = withLocalityDecision(() => {
         ctx.fileTargetSeal?.verify();
@@ -513,16 +530,49 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       await handle.close();
     }
     ctx.fileTargetSeal?.verify();
-    const shown = fitReadWindow(displayHostPath(target), input.offset, window.lines, whole.lineCount);
+    const shown = fitReadWindow(
+      displayHostPath(target), input.offset, window.lines, whole.lineCount,
+      toolOutputTokenBudget(ctx.toolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS),
+    );
     const sessionId = sessionIdOf(ctx);
+    let unchangedSince: ShownReadRecord | undefined;
+    const toolUseId = ctx.metadata?.toolUseId;
     if (sessionId !== undefined) {
-      const key = ctx.fileTargetSeal?.pathFor !== undefined ? judged : await fileReadKey(target);
-      ctx.fileTargetSeal?.verify();
+      // The sealed path needs no lookup, so the check after the close still stands for the receipt.
+      const sealedKey = ctx.fileTargetSeal?.pathFor !== undefined;
+      const key = sealedKey ? judged : await fileReadKey(target);
+      if (!sealedKey) ctx.fileTargetSeal?.verify();
       recordFileRead(sessionId, key, {
         mtimeMs: fileStat.value.mtimeMs,
         size: whole.size,
         sha256: whole.sha256,
       });
+      const shownRead: ShownReadRecord | undefined = typeof toolUseId === "string" ? {
+        sha256: whole.sha256,
+        offset: input.offset ?? 0,
+        limit: input.limit,
+        toolUseId,
+        outputSha256: sha256Hex(shown.output),
+        outputLength: shown.output.length,
+      } : undefined;
+      unchangedSince = shownRead && stillShown(lookupShownRead(sessionId, key), shownRead, toolResultReaderFrom(ctx.metadata));
+      if (shownRead && !unchangedSince) recordShownRead(sessionId, key, shownRead);
+      // The loop marks the row it appends for this result as a pointer to that earlier result.
+      if (unchangedSince && typeof toolUseId === "string") recordReadPointer(sessionId, toolUseId, unchangedSince.toolUseId);
+    }
+    if (unchangedSince) {
+      const first = (input.offset ?? 0) + 1;
+      return {
+        output: unchangedReadPointer(displayHostPath(target), unchangedSince.toolUseId, first, first + shown.lineCount - 1, whole.lineCount),
+        isError: false,
+        metadata: {
+          path: target,
+          truncated: window.truncated || shown.lineCount < window.lines.length,
+          lineCount: shown.lineCount,
+          totalLines: whole.lineCount,
+          unchangedSince: unchangedSince.toolUseId,
+        },
+      };
     }
     return {
       output: shown.output,
@@ -536,6 +586,25 @@ export class ReadFileTool extends FileTool<typeof ReadFileInputSchema> {
       },
     };
   }
+}
+
+/** The earlier result names the same bytes and window, and the loop still holds it, sending exactly what it showed: then the
+ * model already has this text. Any gap in that proof (no lookup, the row gone, rewritten or stubbed on the wire) means it may
+ * not, and the caller sends the text again. */
+function stillShown(
+  earlier: ShownReadRecord | undefined,
+  now: ShownReadRecord,
+  reader: ToolResultChunkReader | null,
+): ShownReadRecord | undefined {
+  if (!earlier || !reader || earlier.toolUseId === now.toolUseId) return undefined;
+  if (earlier.sha256 !== now.sha256 || earlier.offset !== now.offset || earlier.limit !== now.limit) return undefined;
+  if (earlier.outputSha256 !== now.outputSha256 || earlier.outputLength !== now.outputLength) return undefined;
+  const row = reader(earlier.toolUseId);
+  if (row?.toolName !== "read_file" || row.isError === true || !toolResultContentReachesWire(row.meta)) return undefined;
+  // The loop may append a directory-instruction block after the tool's own text.
+  const tail = row.content.slice(earlier.outputLength);
+  if (tail !== "" && !tail.startsWith("\n\n")) return undefined;
+  return sha256Hex(row.content.slice(0, earlier.outputLength)) === earlier.outputSha256 ? earlier : undefined;
 }
 
 const LINE_NUMBER_WIDTH = 6;
@@ -580,11 +649,14 @@ function fitReadWindow(
   offset: number,
   lines: readonly string[],
   totalLines: number,
+  // The cap less the room kept for host notes appended after the tool returns.
+  outputTokens: number,
 ): { output: string; lineCount: number; linesCut: number } {
+  const over = (text: string): boolean => estimateTokens(text) > outputTokens;
   const linesCutIn = (count: number, maxChars: number): number =>
     lines.slice(0, count).filter((line) => line.length > maxChars).length;
   const full = renderNumberedRead(path, offset, lines, totalLines, null);
-  if (!trimOversizedToolResult(full).truncated) {
+  if (!over(full)) {
     return { output: full, lineCount: lines.length, linesCut: linesCutIn(lines.length, MAX_READ_LINE_CHARS) };
   }
   const continuation = (count: number): string | null =>
@@ -597,7 +669,7 @@ function fitReadWindow(
   let high = lines.length - 1;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (trimOversizedToolResult(render(mid)).truncated) high = mid - 1;
+    if (over(render(mid))) high = mid - 1;
     else low = mid;
   }
   if (low > 0) return { output: render(low), lineCount: low, linesCut: linesCutIn(low, MAX_READ_LINE_CHARS) };
@@ -605,7 +677,7 @@ function fitReadWindow(
   let most = MAX_READ_LINE_CHARS;
   while (fewest < most) {
     const mid = Math.ceil((fewest + most) / 2);
-    if (trimOversizedToolResult(render(1, mid)).truncated) most = mid - 1;
+    if (over(render(1, mid))) most = mid - 1;
     else fewest = mid;
   }
   return { output: render(1, Math.max(fewest, 1)), lineCount: 1, linesCut: 1 };
@@ -1000,15 +1072,17 @@ export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
 
 export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
   readonly name = "list_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
-    "List files and directories under a workspace path. Returns JSON with path, entries and truncated; each " +
-    "entry has path, relativePath, type (file, directory, symlink or other) and, where available, size and " +
-    "mtimeMs. truncated is true when the entry limit or the scan cap was reached, so narrow path or " +
-    "raise limit to see the rest. The walk stops at its depth limit and does not enter .git, node_modules, " +
-    "dist, build and similar output folders; those stops are not marked as truncated. Sensitive and policy-denied paths are left out, and entries that could " +
-    "not be read are reported in skippedUnreadable. Use glob_files to find files by name pattern and " +
-    "grep_files to search file contents.";
+    "List files and directories under a workspace path. Line 1 is the absolute root; each other line is " +
+    "one entry relative to it: `path<TAB>size` (file), `path/` (directory), `path<TAB>symlink|other`, plus " +
+    "a modification time with includeMtime. A path with a tab, line break or leading quote is a JSON string. " +
+    "Line 1 ends with `<TAB>truncated` when limit or the scan cap was hit (narrow path or raise limit), and " +
+    "with `<TAB>skippedUnreadable=` when entries could not be read. The walk stops at its depth and skips " +
+    ".git, node_modules, dist, build and similar folders without marking truncation; sensitive and " +
+    "policy-denied paths are left out. Use glob_files for name patterns and grep_files for contents.";
   readonly inputSchema = ListFilesInputSchema;
   override readonly category: ToolCategory = "read";
 
@@ -1032,7 +1106,7 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
         brokerFilePayload({ path: root, depth: input.depth, limit: input.limit }),
         transport.correlationAuthority,
         ctx.abortSignal,
-      );
+      ).then((result) => renderBrokeredList(result, input.includeMtime));
     }
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
@@ -1040,23 +1114,28 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal);
     if (!listed.ok) return listed.error;
     return {
-      output: JSON.stringify({
-        path: root,
+      output: renderListFilesText({
+        root,
         entries: listed.value.entries,
         truncated: listed.value.truncated,
-        ...skippedUnreadableField(listed.value.skippedUnreadable),
+        skippedUnreadable: listed.value.skippedUnreadable,
+        includeMtime: input.includeMtime,
       }),
       isError: false,
-      metadata: { path: root, truncated: listed.value.truncated },
+      metadata: { path: root, truncated: listed.value.truncated, entryCount: listed.value.entries.length },
     };
   }
 }
 
 export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
   readonly name = "glob_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description =
-    "Find files by glob pattern under the workspace. Searches paths, not file contents.";
+    "Find files by glob pattern under the workspace (paths, not contents). Line 1 is the absolute root " +
+    "and the pattern; each other line is a match relative to the root (JSON string if it holds a tab, line " +
+    "break or leading quote). Line 1 ends with `<TAB>truncated` when limit or the scan cap was hit.";
   readonly inputSchema = GlobFilesInputSchema;
   override readonly category: ToolCategory = "read";
   readonly pathFieldDefaults = { path: "." };
@@ -1081,7 +1160,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
         brokerFilePayload({ path: root, pattern: input.pattern, limit: input.limit }),
         transport.correlationAuthority,
         ctx.abortSignal,
-      );
+      ).then(renderBrokeredGlob);
     }
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
@@ -1089,17 +1168,17 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     const regex = globToRegExp(input.pattern);
     const listed = await collectFiles(root, MAX_SCAN_FILES, ctx.fileTargetSeal);
     if (!listed.ok) return listed.error;
-    const allMatches = listed.value.files
-      .filter((entry) => regex.test(entry.relativePath))
-      .map((entry) => entry.path);
+    const allMatches = listed.value.files.filter((entry) => regex.test(entry.relativePath));
     const matches = allMatches.slice(0, input.limit);
+    // A file root lists itself by name, so its parent folder is the root the names are relative to.
+    const base = listed.value.files.length === 1 && listed.value.files[0].path === root ? dirname(root) : root;
     return {
-      output: JSON.stringify({
-        path: root,
+      output: renderGlobFilesText({
+        root: base,
         pattern: input.pattern,
-        matches,
+        relativePaths: matches.map((entry) => entry.relativePath),
         truncated: listed.value.truncated || allMatches.length > input.limit,
-        ...skippedUnreadableField(listed.value.skippedUnreadable),
+        skippedUnreadable: listed.value.skippedUnreadable,
       }),
       isError: false,
       metadata: { path: root, pattern: input.pattern, matchCount: matches.length },
@@ -1109,6 +1188,8 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
 
 export class GrepFilesTool extends FileTool<typeof GrepFilesInputSchema> {
   readonly name = "grep_files";
+  // No writes, no session state, no card of its own: adjacent reads may run concurrently.
+  override readonly parallelSafe = true;
   readonly unattendedEffect = "safe";
   readonly description = GREP_FILES_DESCRIPTION;
   readonly inputSchema = GrepFilesInputSchema;
@@ -2138,9 +2219,63 @@ function skipUnreadable(err: unknown, root: string, path: string, state: WalkSta
   return true;
 }
 
-/** The listing's JSON field, present only when something was skipped. */
-function skippedUnreadableField(skipped: SkippedUnreadable): { skippedUnreadable?: SkippedUnreadable } {
-  return skipped.count > 0 ? { skippedUnreadable: skipped } : {};
+type BrokeredResult = ToolExecutionResult;
+
+function malformedBrokerListing(operation: "file.list" | "file.glob", detail: string): ToolErrorResult {
+  return {
+    output: `Workload broker returned a malformed ${operation} result: ${detail}`,
+    isError: true,
+    metadata: { brokerContractViolation: operation },
+  };
+}
+
+/** The broker answers `file.list` in JSON; the model gets the same text the local route returns. */
+function renderBrokeredList(result: BrokeredResult, includeMtime: boolean): ToolExecutionResult {
+  if (result.isError) return result;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(result.output);
+  } catch (err) {
+    return malformedBrokerListing("file.list", errorMessage(err));
+  }
+  const parsed = WorkloadFileListOutputSchema.safeParse(raw);
+  if (!parsed.success) return malformedBrokerListing("file.list", parsed.error.issues[0]?.message ?? "invalid shape");
+  const { path, entries, truncated, skippedUnreadable } = parsed.data;
+  return {
+    output: renderListFilesText({ root: path, entries, truncated, ...(skippedUnreadable ? { skippedUnreadable } : {}), includeMtime }),
+    isError: false,
+    metadata: { ...result.metadata, path, truncated, entryCount: entries.length },
+  };
+}
+
+/** The broker answers `file.glob` with absolute guest paths; the model gets paths relative to the root. */
+function renderBrokeredGlob(result: BrokeredResult): ToolExecutionResult {
+  if (result.isError) return result;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(result.output);
+  } catch (err) {
+    return malformedBrokerListing("file.glob", errorMessage(err));
+  }
+  const parsed = WorkloadFileGlobOutputSchema.safeParse(raw);
+  if (!parsed.success) return malformedBrokerListing("file.glob", parsed.error.issues[0]?.message ?? "invalid shape");
+  const { path, pattern, matches, truncated, skippedUnreadable } = parsed.data;
+  // A file root matches only itself, so its parent folder is the root the name is relative to.
+  const base = matches.length === 1 && matches[0] === path ? posix.dirname(path) : path;
+  const prefix = base.endsWith("/") ? base : `${base}/`;
+  const outside = matches.find((match) => !match.startsWith(prefix));
+  if (outside !== undefined) return malformedBrokerListing("file.glob", "a match lies outside the search root");
+  return {
+    output: renderGlobFilesText({
+      root: base,
+      pattern,
+      relativePaths: matches.map((match) => match.slice(prefix.length)),
+      truncated,
+      ...(skippedUnreadable ? { skippedUnreadable } : {}),
+    }),
+    isError: false,
+    metadata: { ...result.metadata, path, pattern, matchCount: matches.length },
+  };
 }
 
 async function walk(

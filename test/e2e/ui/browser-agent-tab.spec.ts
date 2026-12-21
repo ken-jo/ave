@@ -2,8 +2,8 @@ import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
-import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
-import { openUserBrowserTab } from "./browser-review-fixture.js";
+import { browserHostIdentity, browserTargetId, inspectBrowserTarget, presentedBrowserBounds } from "./browser-native-target.js";
+import { openUserBrowserTab, startReviewSite, typeAddress } from "./browser-review-fixture.js";
 import { browserCall } from "./browser-execute-call.js";
 import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
 
@@ -111,22 +111,15 @@ test("keeps an agent page mounted through blank bootstrap and first navigation",
     await expect(addressRow.getByTestId("browser-reload")).toBeEnabled();
     await expect(addressRow.getByTestId("chat-side-panel-browser-go")).toBeVisible();
     expect(await browserTargetId(ctx.app, url)).toBe(guestId);
-    // The shipping preload/IPC/native guest must agree with the visible chrome.
-    const guide = ctx.page.getByTestId("surface-guide").and(ctx.page.locator('[data-guide-lesson="browser-tab-v1"]'));
-    await expect(guide).toBeVisible();
-    await expect(guide).toHaveAttribute("data-guide-target", "browser-address");
+    // The shipping preload/IPC/native guest must agree with the visible chrome. The Browser guide never opens on its own on a
+    // tab an agent owns: docked in the chrome, it would move the page under the agent's next action. Give its evaluation a
+    // moment to run first, so absence is not read before the guide could have appeared.
+    await ctx.page.waitForTimeout(1_000);
+    await expect(ctx.page.getByTestId("surface-guide")).toHaveCount(0);
     const toolsToggle = ctx.page.getByTestId("browser-workspace-toggle");
     await toolsToggle.click();
     const workspace = ctx.page.getByTestId("browser-workspace-panel");
     await expect(workspace).toBeVisible();
-    await expect(guide).toHaveAttribute("data-guide-target", "browser-address");
-    await guide.getByTestId("surface-guide:next").click();
-    await expect(guide).toHaveAttribute("data-guide-target", "browser-tools");
-    await addressRow.getByTestId("chat-side-panel-browser-address").click();
-    await expect(guide).toBeVisible();
-    const guideScreenshot = test.info().outputPath("browser-surface-guide.png");
-    await ctx.page.screenshot({ path: guideScreenshot });
-    await test.info().attach("browser-surface-guide.png", { path: guideScreenshot, contentType: "image/png" });
     await workspace.getByRole("button", { name: /^(Bookmark|북마크)$/ }).click();
     await expect.poll(() => ctx!.page.evaluate(async () => {
       const state = await window.aveApi.browserWorkspace!.getState();
@@ -214,7 +207,7 @@ test("keeps the Browser guide reachable when the Library fills the pane", async 
     const list = page.getByTestId("browser-library").getByRole("list");
     await expect(list.getByRole("listitem")).toHaveCount(60);
     await expect.poll(() => toolsToggle.evaluate((toggle) => {
-      const chrome = toggle.closest('[data-guide-anchor="browser-chrome-end"]');
+      const chrome = toggle.closest('[data-testid="browser-control-toolbar"]')?.parentElement;
       return chrome?.parentElement
         ? chrome.getBoundingClientRect().bottom - chrome.parentElement.getBoundingClientRect().bottom
         : 0;
@@ -238,7 +231,8 @@ test("keeps the Browser guide reachable when the Library fills the pane", async 
     await expectClearOfControls();
     const close = guide.getByTestId("surface-guide:close");
     const next = guide.getByTestId("surface-guide:next");
-    await list.getByRole("button").last().evaluate((button) => button.focus({ preventScroll: true }));
+    // The card sits in the chrome between the tools and the Library.
+    await toolsToggle.focus();
     for (let tab = 0; tab < 25 && !await close.evaluate((button) => button === document.activeElement); tab++) {
       await page.keyboard.press("Tab");
     }
@@ -257,5 +251,74 @@ test("keeps the Browser guide reachable when the Library fills the pane", async 
     await expect(list.getByRole("listitem")).toHaveCount(60);
   } finally {
     await teardownSeededElectron(ctx, { terminate: true });
+  }
+});
+
+test("docks the Browser guide above the page, clear of it, with the Library closed", async () => {
+  const site = await startReviewSite();
+  const ctx = await launchSeededElectron({
+    settings: buildLlmSettings(),
+    sessionTitle: "Browser guide dock fixture",
+    historyRows: [{ role: "user", content: "Browser guide dock fixture", createdAt: Date.now() }],
+  });
+  try {
+    const { app, page } = ctx;
+    await setWindowSize(app, 900, 800, page);
+    await openUserBrowserTab(page);
+    await typeAddress(page, site.base);
+    const host = await browserHostIdentity(app, page);
+    const pageUrl = new URL(site.base).href;
+    const guide = page.getByTestId("surface-guide").and(page.locator('[data-guide-lesson="browser-tab-v1"]'));
+    const slot = page.locator('[data-testid="web-surface-slot"]:visible');
+    const expectClearOfPage = async () => {
+      await expect(guide).toBeVisible();
+      await expect(page.getByTestId("browser-workspace-panel")).toHaveCount(0);
+      const card = await guide.boundingBox();
+      const pageBox = await slot.boundingBox();
+      if (!card || !pageBox) throw new Error("Browser guide or page slot has no box");
+      expect(card.y + card.height).toBeLessThanOrEqual(pageBox.y);
+      const overlapX = Math.min(card.x + card.width, pageBox.x + pageBox.width) - Math.max(card.x, pageBox.x);
+      const overlapY = Math.min(card.y + card.height, pageBox.y + pageBox.height) - Math.max(card.y, pageBox.y);
+      expect(overlapX <= 0 || overlapY <= 0).toBe(true);
+      expect(pageBox.height).toBeGreaterThan(0);
+      // The page surface itself, once its bounds catch up, fills the slot's columns and starts below the card. A native page
+      // is measured from its view; a user's tab is hosted as a <webview> in a fixed frame laid over the slot, measured as
+      // drawn (visible, clipped by its frame). Both boxes are read again on each try, since layout may settle after a resize.
+      await expect.poll(async () => {
+        const [cardNow, slotNow, slotTab, slotHost] = await Promise.all([
+          guide.boundingBox(), slot.boundingBox(), slot.getAttribute("data-tab-id"), slot.getAttribute("data-surface-host"),
+        ]);
+        if (!cardNow || !slotNow || !slotTab) return "no card or slot";
+        let surface: { x: number; y: number; width: number; height: number } | null;
+        if (slotHost === "native") {
+          surface = await presentedBrowserBounds(app, host, pageUrl);
+        } else {
+          surface = await page.evaluate((tabId) => {
+            const frame = [...document.querySelectorAll<HTMLElement>('[data-testid="web-surface-frame"]')]
+              .find((node) => node.dataset.tabId === tabId);
+            if (!frame || getComputedStyle(frame).visibility !== "visible"
+              || !frame.querySelector('webview[data-testid="chat-side-panel-browser-webview"]')) return null;
+            const { x, y, width, height } = frame.getBoundingClientRect();
+            return { x, y, width, height };
+          }, slotTab);
+        }
+        if (!surface || surface.height <= 0) return `${slotHost ?? "webview"} page not presented`;
+        const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+        return surface.y >= cardNow.y + cardNow.height - 1 && near(surface.y, slotNow.y)
+          && near(surface.x, slotNow.x) && near(surface.width, slotNow.width)
+          ? "clear" : `page ${JSON.stringify(surface)} vs card ${JSON.stringify(cardNow)} slot ${JSON.stringify(slotNow)}`;
+      }).toBe("clear");
+    };
+    await expectClearOfPage();
+    await guide.getByTestId("surface-guide:next").click();
+    await expectClearOfPage();
+    await setWindowSize(app, 360, 600, page);
+    await expectClearOfPage();
+    await page.screenshot({ path: test.info().outputPath("browser-guide-docked.png") });
+    await guide.getByTestId("surface-guide:close").click();
+    await expect(guide).toHaveCount(0);
+  } finally {
+    await teardownSeededElectron(ctx, { terminate: true });
+    site.server.close();
   }
 });

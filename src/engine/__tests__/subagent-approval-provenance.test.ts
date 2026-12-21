@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Only the host may attach child provenance from a tracked run; runs without a local parent get none.
 import { describe, it, expect, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -118,7 +119,7 @@ describe("sub-agent approval adapter", () => {
   it("labels concurrent child cards and resolves only the addressed child", async () => {
     const send = vi.fn();
     const native = { send, isDestroyed: () => false };
-    const base = new ApprovalGate(native as never);
+    const base = new ApprovalGate(testSurface(native));
     const completed: string[] = [];
     const children = [CHILD, "sub-other"];
     const tasks = children.map((childSessionId) => {
@@ -137,17 +138,17 @@ describe("sub-agent approval adapter", () => {
     }
     const first = cards[0];
     const second = cards[1];
-    base.resolveFromDesktopRenderer(first.id, { requestId: first.id, choice: "allow-once", browserSiteChoice: "this-site", nonce: first.nonce, hmac: first.hmac }, native as never);
+    base.resolveFromDesktopRenderer(first.id, { requestId: first.id, choice: "allow-once", browserSiteChoice: "this-site", nonce: first.nonce, hmac: first.hmac }, testSurface(native));
     await tasks[0];
     expect(completed).toEqual([CHILD]);
     expect(base.getRequestSnapshot(second.id)).toBeDefined();
-    base.resolveFromDesktopRenderer(second.id, { requestId: second.id, choice: "deny-once", nonce: second.nonce, hmac: second.hmac }, native as never);
+    base.resolveFromDesktopRenderer(second.id, { requestId: second.id, choice: "deny-once", nonce: second.nonce, hmac: second.hmac }, testSurface(native));
     await tasks[1];
     expect(completed).toEqual(children);
   });
   it("drops caller-supplied display attribution without host provenance", async () => {
     const send = vi.fn();
-    const base = new ApprovalGate({ send, isDestroyed: () => false } as never);
+    const base = new ApprovalGate(testSurface({ send, isDestroyed: () => false }));
     const input = { id: "unattributed", category: "tool" as const, toolName: "read_file", args: {},
       reason: "Read a file", createdAt: Date.now(), requestingAgentTitle: "forged child" };
     const pending = base.requestAndWait(input);

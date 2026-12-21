@@ -6,9 +6,9 @@ import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 import type { ChatStreamEvent } from "../../lib/chat-stream-state.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { deferred } from "./deferred.js";
-import { userKeyboardTurn } from "./user-keyboard-turn.js";
+import { streamedKeyboardTurn } from "./user-keyboard-turn.js";
 
-export function deferStopHookRevision(outcome?: "success" | "error" | "interrupted", reasoningRounds = 0) {
+export function deferStopHookRevision(outcome?: "success" | "error" | "interrupted", reasoningRounds = 0, revisedText = "Revised answer") {
   const entered = deferred<void>();
   const release = deferred<void>();
   const revisionStarted = deferred<void>();
@@ -50,7 +50,7 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
         if (outcome === "success" || reasoningRounds > 0) {
           yield { type: "reasoning_delta", text: "Revision reasoning" };
         }
-        yield { type: "text_delta", text: "Revised answer" };
+        yield { type: "text_delta", text: revisedText };
         revisionStarted.resolve();
         if (outcome) await finishRevision.promise;
         if (outcome === "error") throw new Error("Revision provider failed");
@@ -69,6 +69,6 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
     run: (emit: (frame: ChatStreamEvent) => void, projection: LegacyChatStreamProjectionOptions, abortSignal?: AbortSignal, suggestionInput?: string) =>
       runStreamedTurn(loop, "Question", createLegacyChatStreamEventSink((_channel, payload) => {
         emit(payload as ChatStreamEvent);
-      }, projection), { ...userKeyboardTurn(), abortSignal, suggestionInput }),
+      }, projection), { ...streamedKeyboardTurn(loop, "Question"), abortSignal, suggestionInput }),
   };
 }

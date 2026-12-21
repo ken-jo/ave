@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import type * as Ffi from "koffi";
 import { assertMxcInstallAcl, findMachineInstallRoot } from "./mxc-install-acl.js";
 import { resolveMxcHolderBootstrap, resolveMxcNativeResources } from "./mxc-holder-bootstrap.js";
+import { getMxcDevHolderHost, MXC_DEV_HOLDER_HOME_ENV, mxcHolderExecutable } from "./mxc-holder-host.js";
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -427,6 +428,8 @@ function composeMxcSupervisorEnvironment(base: Readonly<Record<string, string>>,
 export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> = buildSafeChildEnv(),
   stateDirectory: string = winPath.join(mxcStagingParent("win32"), "supervisor-state")): Record<string, string> {
   const env = composeMxcSupervisorEnvironment(base, stateDirectory);
+  const devHost = getMxcDevHolderHost();
+  if (devHost !== undefined) env[MXC_DEV_HOLDER_HOME_ENV] = devHost.home;
   mkdirSync(stateDirectory, { recursive: true });
   return env;
 }
@@ -438,7 +441,7 @@ function resolveMxcExtensionSupervisor() {
   const nodeModules = join(resourcePath, "app.asar.unpacked", "node_modules");
   const entry = isPackaged
     ? join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js")
-    : join(hostResources, "..", "dist", "src", "main", "mxc-extension-supervisor.js");
+    : getMxcDevHolderHost()?.supervisorEntry ?? join(hostResources, "..", "dist", "src", "main", "mxc-extension-supervisor.js");
   return { resourcePath, nodeModules, entry };
 }
 
@@ -462,11 +465,21 @@ function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_
   const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();
   const arch = process.arch as keyof typeof PINS.sdk.architectures;
   deps.verifyMxcSdk(nodeModules, arch, PINS, env, true);
-  deps.verifyMxcSupervisorRuntime(process.execPath, resourcePath, arch);
+  deps.verifyMxcSupervisorRuntime(mxcHolderExecutable(), resourcePath, arch);
 }
 
-/** Verify the fixed native layout before boot publishes the holder route. */
-export function assertMxcHolderRuntime(): void {
+declare const __AVE_MXC_DEV_HOLDER__: boolean;
+
+/** Verify the fixed native layout before boot publishes the holder route. A development build that carries the
+ * development holder stages and holds its own copy instead; a release build has no such route. */
+export async function assertMxcHolderRuntime(): Promise<void> {
+  if (typeof __AVE_MXC_DEV_HOLDER__ !== "undefined" && __AVE_MXC_DEV_HOLDER__ && !getHostResources().isPackaged) {
+    const { prepareMxcDevHolder } = await import("./mxc-dev-holder.js");
+    prepareMxcDevHolder(getHostResources().isPackaged);
+    resolveMxcHolderBootstrap();
+    assertMxcSupervisorPayloadStatic();
+    return;
+  }
   const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
   const installRoot = findMachineInstallRoot(ffi, process.execPath);
   if (installRoot === undefined) throw new MxcCapabilityUnavailableError("Protected extension host is unavailable");
@@ -557,7 +570,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
       beforeSupervisor();
       await holder.supervisorPins.close();
     }
-    return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
+    return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(mxcHolderExecutable(), [file, modules, generation], {
       env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
     }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
     { beforeSupervisor: checkSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease,

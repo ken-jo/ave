@@ -1,4 +1,7 @@
+import type { ApprovalPort } from "../../permissions/approval-gate.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
+import { execTurnRequested } from "../../main/exec-mode.js";
 import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { observeRoutineTurnUsage } from "../routine-run-metrics.js";
@@ -8,13 +11,16 @@ import {
   subscriptionRuntimeDescriptor,
 } from "../../shared/subscription-runtime.js";
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
-import { hostContextBaseline, hostPartsPatch, SKILL_MEMORY_KEY, turnContextBaseline } from "./host-parts.js";
+import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
-import type { GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
+import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
 import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendor, type MessageMeta, type TokenUsage, type TokenUsageByModel, type ToolCallBlock, type ToolSchema } from "../llm/types.js";
+import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
+import { takeReadPointer } from "../../tools/file-read-state.js";
+import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -39,15 +45,17 @@ import type {
   ToolUseBlock,
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
+import { canDeferBuiltins, MAX_TOOL_SEARCH_PER_SESSION, MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { nextToolTrustOrigin, rationaleProvenanceFor } from "./trust-origin.js";
+import { nextToolTrustOrigin, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
+import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
 import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
@@ -82,7 +90,9 @@ import { errorMessage } from "../../shared/error-message.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
+import { toolResultCaps } from "../../shared/tool-result-trim.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
+import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
 import {
   authorizationRequiredStateOf,
   issueAuthorizationRequiredControl,
@@ -92,6 +102,13 @@ import {
 } from "../../shared/authorization-required.js";
 
 const log = createLogger("ave");
+
+/** Whether the turn in progress (the rows after the last user message that is not a tool result) sends signed thinking. */
+function openTurnSendsThinking(rows: readonly GenericMessage[], vendor: LLMVendor): boolean {
+  const openTurn = rows.slice(rows.findLastIndex((row) => row.role === "user") + 1);
+  return openTurn.some((row) => row.role === "assistant" && row.meta?.replayedThinkingWithheld !== true
+    && selectAssistantWireThinkingBlocks(row.thinkingBlocks, vendor).length > 0);
+}
 // Parent turns are unbounded without maxRounds; child loops always receive a budget.
 const PARENT_UNLIMITED_ROUNDS = Number.MAX_SAFE_INTEGER;
 // Stop continuation at its cap, zero progress, or the assigned round budget, whichever comes first.
@@ -137,13 +154,15 @@ export async function queryLoop(
       requestAnchor?: RequestAnchor;
       permissionUserIntent?: string;
       rolePrompt?: ActiveRolePrompt;
-      onMemoryCaptureTaint?: (reason: "staged-guidance") => void;
+      onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
       onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
-      memoryQuery?: string;
+      memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
+      isMemoryExternalToolResult?: () => boolean;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -180,6 +199,11 @@ export async function queryLoop(
     const subscriptionUsageIsOpaque = subscriptionRuntime !== undefined;
     const runtimeContextBudget = contextBudgetForCurrentRuntime(self);
     const model = runtimeContextBudget.model;
+    // One set of result limits per turn, from this route's window: read_file fits to the per-result cap, the history
+    // marks against it, and each round's results together stay within the round budget.
+    const turnToolResultCaps = toolResultCaps(runtimeContextBudget);
+    self.history.setToolResultCaps(turnToolResultCaps);
+    const turnToolResultTokenCap = turnToolResultCaps.perResult;
     // Subscription reasoning never inherits inactive API-key settings.
     // API thinking budgets share the route-resolved effective output limit.
     const effectiveOutput = runtimeContextBudget.output;
@@ -230,10 +254,22 @@ export async function queryLoop(
     // Scope rebuilds must retain activations, excluded rejected tools, and resolved tool-capability denials.
     const toolsWithheld = runtimeContextBudget.toolCall?.supported === false ? runtimeContextBudget.toolCall : undefined;
     // self.rebuildToolSchemas already withholds image-only tools from a route that cannot take image input.
-    const rebuildTurnToolSchemas = (): ToolSchema[] => toolsWithheld
-      ? []
-      : withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
+    let toolSearches = 0;
+    const rebuildTurnToolSchemas = (): ToolSchema[] => {
+      if (toolsWithheld) return [];
+      // A successful search can spend the last slot, and guidance can introduce a separate approval for discovery.
+      if (scope.deferredBuiltinNames && !canDeferBuiltins(toolSearches, self.sessionToolSearches, activeApprovalReasonPrefix)) {
+        for (const name of scope.deferredBuiltinNames) scope.activeToolNames.add(name);
+      }
+      return withoutDroppedTools(self.rebuildToolSchemas(scope), droppedToolSchemaNames);
+    };
     let toolSchemas: ToolSchema[] = rebuildTurnToolSchemas();
+    const pluginActivationMessage = (content: string): string => {
+      const loadedCount = toolSchemas.filter((tool) => self.deps.toolRegistry.findByName(tool.name)?.source !== "builtin").length;
+      if (!scope.deferral) return t("be_conversationLoop.pluginToolsEager", { content, loadedCount });
+      const catalogCount = self.deps.toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin").length;
+      return t("be_conversationLoop.pluginToolsDeferred", { content, catalogCount, loadedCount });
+    };
     // Where the primary route's model list was read, and what it reported. Each request's
     // recorded address decides whether these apply to it.
     const primaryPricingRoute = subscriptionRuntime
@@ -297,6 +333,8 @@ export async function queryLoop(
       finalToolSchemas: [...toolSchemas],
       promotedToolNames: [...new Set(promotedToolNamesForTurn)],
     });
+    // A fallback model answered the current round: its cache is not the one the chat route keeps.
+    let roundFellBack = false;
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
@@ -304,7 +342,10 @@ export async function queryLoop(
         }),
         onFallback: callbacks?.onFallback,
         onStatus: (status) => {
-          if (status.phase === "fallback") turnModelSettings = undefined;
+          if (status.phase === "fallback") {
+            turnModelSettings = undefined;
+            roundFellBack = true;
+          }
           if (
             !subscriptionUsageIsOpaque &&
             (status.phase === "attempt" || status.phase === "retry") &&
@@ -386,8 +427,42 @@ export async function queryLoop(
         (self.cumulativeUsage.cacheWriteTokens ?? 0) + cacheWrite;
     };
     let pluginExpansions = 0;
-    let toolSearches = 0;
     const promotedToolNamesForTurn: string[] = [];
+    let pendingBuiltinNotice = "";
+    const searchTools = (uses: ToolUseBlock[]) => {
+      const loadedToolNames = new Set(toolSchemas.map((tool) => tool.name));
+      const outcome = handleToolSearch(uses, {
+        turnSearches: toolSearches,
+        sessionSearches: self.sessionToolSearches,
+        activeToolNames: scope.activeToolNames,
+        loadedToolNames,
+        loadedTools: toolSchemas.map(({ name, description }) => ({ name, description })),
+        catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
+      });
+      toolSearches = outcome.nextTurnSearches;
+      self.sessionToolSearches = outcome.nextSessionSearches;
+      promotedToolNamesForTurn.push(...outcome.promotedToolNames);
+      if (!outcome.promotedToolNames.length) return { ...outcome, addedSchemas: 0 };
+
+      const previousCount = toolSchemas.length;
+      toolSchemas = rebuildTurnToolSchemas();
+      const addedSchemas = Math.max(0, toolSchemas.length - previousCount);
+      // Only announce schemas actually sent, excluding earlier loads and explicit matches.
+      const automatic = toolSchemas.map((tool) => tool.name).filter((name) =>
+        scope.deferredBuiltinNames?.has(name) && !loadedToolNames.has(name) && !outcome.promotedToolNames.includes(name),
+      );
+      const notice = automatic.length ? t("be_conversationLoop.builtinsLoaded", { names: automatic.join(", ") }) : "";
+      if (notice) pendingBuiltinNotice = notice;
+      for (const result of outcome.results) {
+        if (result.is_error) continue;
+        result.content = t("be_conversationLoop.searchToolLoaded", {
+          content: notice ? `${result.content} ${notice}` : result.content,
+          loadedCount: toolSchemas.length,
+          added: addedSchemas,
+        });
+      }
+      return { ...outcome, addedSchemas };
+    };
     let roundIndex = 0;
     // Every round assembled for send rebuilds the same memory selection; record its injected ids once for the turn.
     const turnMemoryUse: TurnMemoryUse = {
@@ -400,6 +475,15 @@ export async function queryLoop(
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
     const effectiveSessionId = bounds.sessionIdOverride ?? self.sessionId;
+    // Turn context is rendered for the scope, role preset and session the system prompt is built for.
+    const turnContextView = { scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId };
+    // An interactive main chat asks the Claude route for one-hour cache entries on every breakpoint but the newest: the
+    // older message entry covers the conversation up to the last assistant message, so the next turn still reads it after
+    // a pause longer than five minutes. Headless and exec runs, unattended stages, routines and sub-agents keep five
+    // minutes: nobody comes back to them after a pause.
+    const extendedPromptCache = self.deps.settingsService.get("chat").promptCacheExtendedTtl
+      && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
+      && bounds.unattendedAuthority === undefined && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
     // this only records which committed row was the round's first browser result.
@@ -553,16 +637,51 @@ export async function queryLoop(
     };
 
     // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
-    // Copilot's "[Image was previously shown to you.]"), the one host rewrite besides compaction. Images inside this
-    // turn are kept until it ends.
+    // Copilot's "[Image was previously shown to you.]"); with the tool-result clear before the turn-start preflight, the
+    // only host rewrites besides compaction. Images inside this turn are kept until it ends.
     {
-      const { messages: withoutImages, dropped } = dropToolResultImages(self.history.getMessages());
+      const withImages = self.history.getMessages();
+      const { messages: withoutImages, dropped } = dropToolResultImages(withImages);
       if (dropped > 0) {
         self.history.clear();
         self.history.restore(withoutImages, "image-placeholder");
+        // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
+        const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
+        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row);
+        // that round's thinking must go back with its results.
+        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: true });
+        // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
+        self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }
+    // The system prompt keeps its bytes for the whole conversation (volatile context travels in turn context), so it
+    // changes only on a resident change. That changes the prefix of every replayed thinking block, which the provider
+    // then rejects or drops: stop sending them, as for any other rewrite of what earlier requests carried.
+    const withholdThinkingOnSystemChange = (branch: "turn-start" | "compaction") => {
+      if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === systemPromptSha256(systemPrompt)) return;
+      const first = self.history.getMessages()[0];
+      // An open tool round's thinking must go back with its results, as compaction itself keeps it; only closed rounds'
+      // blocks are withheld. A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
+      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: true }) : 0;
+      decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
+    };
+    withholdThinkingOnSystemChange("turn-start");
+    // Record the round's system prompt by hash on the newest row, before that row is first sent, whenever it differs from
+    // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back. A row
+    // this process already sent (a turn re-run on an existing user row) is left alone, since changing its metadata would
+    // cost compaction's cached prefix; the hash then lands on the next unsent row, and until it does a resume can at worst
+    // withhold replayed thinking once more than needed. A row read back from disk is not known as sent, so a re-run right
+    // after a resume may stamp it: metadata only, never on the wire, costing at most that one cached-prefix reuse.
+    const stampSystemPrompt = () => {
+      const rows = self.history.getMessages();
+      const newest = rows[rows.length - 1];
+      const sha = systemPromptSha256(systemPrompt);
+      if (newest && !self.history.wasSent(newest) && latestSystemPromptSha256(rows) !== sha) {
+        self.history.updateRowMeta(newest, { systemPromptSha256: sha });
+      }
+    };
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -649,6 +768,9 @@ export async function queryLoop(
           }
         }
         if (previousProvenance.stagedOrigin !== stagedOrigin || previousProvenance.toolTrustOrigin !== toolTrustOrigin || previousProvenance.activeApprovalReasonPrefix !== activeApprovalReasonPrefix) refreshExtensionPolicy();
+        if (!previousProvenance.activeApprovalReasonPrefix && activeApprovalReasonPrefix && scope.deferredBuiltinNames) {
+          toolSchemas = rebuildTurnToolSchemas();
+        }
 
         if (dropped.length > 0) {
           await self.reportGuidanceDrops(dropped, "joined-limit", callbacks);
@@ -668,12 +790,8 @@ export async function queryLoop(
               systemPrompt,
               toolSchemas,
               estimateCurrent: () => self.estimateCurrentRequestProjection({
-                turnContext: self.pendingTurnContext(bounds.memoryQuery ?? "", stagedOrigin),
-                systemPrompt: self.buildSystemPromptForScope(
-                  scope,
-                  bounds.rolePrompt,
-                  bounds.sessionIdOverride ?? self.sessionId,
-                ),
+                turnContext: self.pendingTurnContext(turnContextView, bounds.memoryQuery, stagedOrigin),
+                systemPrompt: self.buildSystemPromptForScope(scope, effectiveSessionId),
                 toolSchemas,
               }),
             },
@@ -681,11 +799,8 @@ export async function queryLoop(
             callbacks,
           );
           if (compacted) {
-            systemPrompt = self.buildSystemPromptForScope(
-              scope,
-              bounds.rolePrompt,
-              bounds.sessionIdOverride ?? self.sessionId,
-            );
+            systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+            withholdThinkingOnSystemChange("compaction");
           }
         }
         // Split display roles at this same boundary, after computing permission provenance for the entire batch.
@@ -782,11 +897,17 @@ export async function queryLoop(
         guidanceInjectedThisRound = false;
         if (lastRow?.role === "user" && carriesInput) {
           const rendered = renderTurnContext(
-            self.turnContextItems(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse),
+            self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin, turnMemoryUse),
             turnContextBaseline(baseline),
           );
           if (rendered.text !== undefined) texts.push(rendered.text);
           emitted = rendered.emitted;
+        }
+        // Correct the earlier catalog on the new row without rewriting the cached request prefix.
+        if (pendingBuiltinNotice) {
+          const update = renderTurnContext([{ key: "loadedBuiltins", text: pendingBuiltinNotice, perTurn: true }]);
+          if (update.text) texts.push(update.text);
+          pendingBuiltinNotice = "";
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
@@ -797,6 +918,7 @@ export async function queryLoop(
         }
         const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
         if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+        stampSystemPrompt();
       }
       // Assembly is pure over history so compaction can rebuild without consuming state.
       const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
@@ -845,11 +967,7 @@ export async function queryLoop(
                 // Both preflight measurements must include stored host text, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
                   assembleRoundRequest().messages,
-                  self.buildSystemPromptForScope(
-                    scope,
-                    bounds.rolePrompt,
-                    bounds.sessionIdOverride ?? self.sessionId,
-                  ),
+                  self.buildSystemPromptForScope(scope, effectiveSessionId),
                 ),
               },
               abortSignal,
@@ -863,17 +981,35 @@ export async function queryLoop(
               data: { threshold: runtimeContextBudget.preflight, projected, ...(imageBound ? { images: projectedImages } : {}) },
             });
             if (compacted) {
-              systemPrompt = self.buildSystemPromptForScope(
-                scope,
-                bounds.rolePrompt,
-                bounds.sessionIdOverride ?? self.sessionId,
-              );
+              systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
+              withholdThinkingOnSystemChange("compaction");
               // Repair pairs again after compaction can cut between a call and its result.
               const repairedAfterCompact = self.history.repairToolPairInvariant();
               if (repairedAfterCompact.removedMessages > 0 || repairedAfterCompact.removedToolCalls > 0) {
                 log.warn(
                   `queryLoop: repaired invalid tool history after round-loop compaction (removedMessages=${repairedAfterCompact.removedMessages}, removedToolCalls=${repairedAfterCompact.removedToolCalls})`,
                 );
+              }
+              // The summary can replace the rows that carried the turn context (role, catalogs, app context, memory) and
+              // skill memory; write what the remaining rows no longer hold onto the newest row, before it is first sent.
+              const rows = self.history.getMessages();
+              const lastRow = rows[rows.length - 1];
+              if (lastRow) {
+                const baseline = hostContextBaseline(rows);
+                const rendered = renderTurnContext(
+                  self.turnContextItems(turnContextView, bounds.memoryQuery, stagedOrigin),
+                  turnContextBaseline(baseline),
+                );
+                const texts = rendered.text === undefined ? [] : [rendered.text];
+                let emitted = rendered.emitted;
+                const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
+                if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
+                  texts.push(skillMemory);
+                  emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
+                }
+                const patch = hostPartsPatch(lastRow, texts, emitted);
+                if (patch) self.history.updateRowMeta(lastRow, patch);
+                stampSystemPrompt();
               }
             }
             requestForRound = assembleRoundRequest();
@@ -959,6 +1095,8 @@ export async function queryLoop(
       });
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = requestForRound.messages;
+      // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
+      let sentRequest: CachedChatRequest | undefined;
       if (!(self.provider instanceof FallbackProvider)) {
         callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
       }
@@ -973,6 +1111,14 @@ export async function queryLoop(
           abortSignal,
           continuationPrefill: continuationPrefillText !== undefined,
           promptCacheKey: effectiveSessionId,
+          ...(extendedPromptCache ? { promptCacheTtl: "1h" as const } : {}),
+          functionId: self.sessionKind === "subagent" ? MODEL_CALL_FUNCTION_IDS.subagent : MODEL_CALL_FUNCTION_IDS.turn,
+          usageContext: {
+            sessionId: effectiveSessionId,
+            ...(bounds.turnMessageId === undefined ? {} : { turnId: bounds.turnMessageId }),
+            round,
+            ...(self.lastRoundInputProjection === null ? {} : { projection: self.lastRoundInputProjection }),
+          },
           onReasoningDelta: roundJournal
             ? (text: string) => {
                 streamedThought += text;
@@ -986,8 +1132,31 @@ export async function queryLoop(
             callbacks?.onTextDelta?.(text);
           },
           // A later request that ends without usage must not put the projection back.
-          onRequestStarted: () => {
+          onRequestStarted: (request) => {
             self.history.noteRequestSent(requestRows);
+            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
+            roundFellBack = false;
+            self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
+            // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
+            if (request.continuationPrefill !== true && self.provider) {
+              const { abortSignal: _signal, onRequestControls: _controls, ...params } = request;
+              sentRequest = {
+                chatProvider: self.provider,
+                // Replayed on the primary route alone, so the finished turn's callbacks never fire again and no
+                // fallback model is tried.
+                provider: self.provider instanceof FallbackProvider ? self.provider.primaryRoute() : self.provider,
+                params,
+                identity: runtimeContextBudget.identity,
+                sentAt: Date.now(),
+                heldRows: self.history.snapshotHeldRows(requestRows),
+                appendKeepsThinking: claudeThinkingIsAdaptive(requestModelSettings?.reasoning?.kind) === true
+                  || !openTurnSendsThinking(requestRows, turnProvider.vendor),
+                coveredKeys: new Set(requestRows.flatMap(({ meta }) => [
+                  ...(typeof meta?.messageId === "string" ? [`id:${meta.messageId}`] : []),
+                  ...(meta?.scheduleRunId !== undefined ? [`run:${meta.scheduleRunId}`] : []),
+                ])),
+              };
+            }
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined
               ? { ...requestModelSettings, pricing: primaryRequestPricing }
               : requestModelSettings;
@@ -1010,6 +1179,16 @@ export async function queryLoop(
       );
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
+      // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
+      const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
+      // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
+      if (cacheReported && !roundFellBack && sentRequest) {
+        // Judged by the lifetime the provider reports writing, not the one asked for.
+        const writtenCacheTtl = writtenPromptCacheTtl(sentRequest.params.promptCacheTtl, stream.kind === "ok" ? stream.usage : undefined);
+        if (writtenCacheTtl !== undefined) sentRequest = { ...sentRequest, writtenCacheTtl };
+        self.promptCacheWarmUntil = Math.max(self.promptCacheWarmUntil ?? 0, sentRequest.sentAt + promptCacheLifetimeMs(writtenCacheTtl));
+      }
+      self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {
@@ -1587,15 +1766,10 @@ export async function queryLoop(
         scope.deferral = self.shouldDeferToolSchemas(scope.activePluginIds);
         toolSchemas = rebuildTurnToolSchemas();
       }
-      const catalogCountAfterPlugin = self.deps.toolRegistry.getToolCatalogForScope(scope).length;
       for (const rr of pluginOutcome.results) {
         if (rr.hostRefused) refusedToolCalls += 1;
         // Eager activation exposes the full suite immediately; only deferred mode needs search guidance.
-        const finalContent = !rr.is_error && rebuiltAfterPlugin
-          ? scope.deferral
-            ? t("be_conversationLoop.pluginToolsDeferred", { content: rr.content, catalogCount: catalogCountAfterPlugin, loadedCount: toolSchemas.length })
-            : t("be_conversationLoop.pluginToolsEager", { content: rr.content, loadedCount: toolSchemas.length })
-          : rr.content;
+        const finalContent = !rr.is_error && rebuiltAfterPlugin ? pluginActivationMessage(rr.content) : rr.content;
         self.history.append({
           role: "tool_result",
           toolUseId: rr.tool_use_id,
@@ -1614,38 +1788,17 @@ export async function queryLoop(
 
       // Search promotion rebuilds schemas and synthesizes paired results before remaining execution.
       let toolUsesForExecutor: ToolUseBlock[];
-      let searchPromotedThisRound = false;
-      const prevToolCountForSearch = toolSchemas.length;
       const toolSearchesBefore = toolSearches;
       const sessionToolSearchesBefore = self.sessionToolSearches;
       const requestedToolSearches = pluginOutcome.remaining
         .filter((toolUse) => toolUse.name === TOOL_SEARCH_TOOL).length;
-      const searchOutcome = handleToolSearch(pluginOutcome.remaining, {
-        turnSearches: toolSearches,
-        sessionSearches: self.sessionToolSearches,
-        activeToolNames: scope.activeToolNames,
-        loadedToolNames: new Set(toolSchemas.map((tool) => tool.name)),
-        loadedTools: toolSchemas.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-        })),
-        catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
-      });
-      toolSearches = searchOutcome.nextTurnSearches;
-      self.sessionToolSearches = searchOutcome.nextSessionSearches;
+      const searchOutcome = searchTools(pluginOutcome.remaining);
       toolUsesForExecutor = [...searchOutcome.remaining, ...deferredOrderedToolUses, ...unadvertisedToolUses];
-      searchPromotedThisRound = searchOutcome.promotedToolNames.length > 0;
-      promotedToolNamesForTurn.push(...searchOutcome.promotedToolNames);
-
-      const rebuiltAfterSearch = searchOutcome.promotedToolNames.length > 0;
-      if (rebuiltAfterSearch) {
-        toolSchemas = rebuildTurnToolSchemas();
-      }
-      const addedBySearch = Math.max(0, toolSchemas.length - prevToolCountForSearch);
+      const searchPromotedThisRound = searchOutcome.promotedToolNames.length > 0;
       if (requestedToolSearches > 0) {
         decide({
           kind: "tool_search",
-          branch: searchOutcome.promotedToolNames.length > 0
+          branch: searchPromotedThisRound
             ? "promoted"
             : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ||
               sessionToolSearchesBefore >= MAX_TOOL_SEARCH_PER_SESSION
@@ -1654,7 +1807,7 @@ export async function queryLoop(
           data: {
             requested: requestedToolSearches,
             promoted: searchOutcome.promotedToolNames.length,
-            addedSchemas: addedBySearch,
+            addedSchemas: searchOutcome.addedSchemas,
             turnSearches: toolSearches,
             cap: MAX_TOOL_SEARCH_PER_TURN,
           },
@@ -1662,14 +1815,11 @@ export async function queryLoop(
       }
       for (const rr of searchOutcome.results) {
         if (rr.hostRefused) refusedToolCalls += 1;
-        const finalContent = !rr.is_error && rebuiltAfterSearch
-          ? t("be_conversationLoop.searchToolLoaded", { content: rr.content, loadedCount: toolSchemas.length, added: addedBySearch })
-          : rr.content;
         self.history.append({
           role: "tool_result",
           toolUseId: rr.tool_use_id,
           toolName: TOOL_SEARCH_TOOL,
-          content: finalContent,
+          content: rr.content,
           ...(rr.is_error && { isError: true }),
         });
       }
@@ -1726,10 +1876,15 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          toolResultTokenCap: turnToolResultTokenCap,
         });
+        const pointerTo = toolUse?.name === "read_file" && tr.is_error !== true
+          ? takeReadPointer(bounds?.sessionIdOverride ?? self.sessionId, tr.tool_use_id)
+          : undefined;
+        const withPointer = pointerTo === undefined ? resultMeta : { ...resultMeta, readPointerTo: pointerTo };
         const meta = directoryInstructions
-          ? { ...resultMeta, directoryInstructions: directoryInstructions.attached }
-          : resultMeta;
+          ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
+          : withPointer;
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
@@ -1778,12 +1933,14 @@ export async function queryLoop(
           ...(bounds.turnMessageId !== undefined ? { turnMessageId: bounds.turnMessageId } : {}),
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
+          ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
             ownedOutputCaptures.add(capture);
@@ -1881,20 +2038,7 @@ export async function queryLoop(
                 }
                 const result = outcome.results[0];
                 if (!result) return null;
-                const catalogCount =
-                  self.deps.toolRegistry.getToolCatalogForScope(scope).length;
-                const content = !result.is_error && rebuilt
-                  ? scope.deferral
-                    ? t("be_conversationLoop.pluginToolsDeferred", {
-                        content: result.content,
-                        catalogCount,
-                        loadedCount: toolSchemas.length,
-                      })
-                    : t("be_conversationLoop.pluginToolsEager", {
-                        content: result.content,
-                        loadedCount: toolSchemas.length,
-                      })
-                  : result.content;
+                const content = !result.is_error && rebuilt ? pluginActivationMessage(result.content) : result.content;
                 return {
                   tool_use_id: toolUse.id,
                   content,
@@ -1905,38 +2049,11 @@ export async function queryLoop(
               }
 
               if (toolUse.name === TOOL_SEARCH_TOOL) {
-                const previousToolCount = toolSchemas.length;
-                const outcome = handleToolSearch([toolUse], {
-                  turnSearches: toolSearches,
-                  sessionSearches: self.sessionToolSearches,
-                  activeToolNames: scope.activeToolNames,
-                  loadedToolNames: new Set(toolSchemas.map((tool) => tool.name)),
-                  loadedTools: toolSchemas.map((tool) => ({
-                    name: tool.name,
-                    description: tool.description,
-                  })),
-                  catalog: self.deps.toolRegistry.getToolCatalogForScope(scope),
-                });
-                toolSearches = outcome.nextTurnSearches;
-                self.sessionToolSearches = outcome.nextSessionSearches;
-                promotedToolNamesForTurn.push(...outcome.promotedToolNames);
-                const rebuilt = outcome.promotedToolNames.length > 0;
-                if (rebuilt) toolSchemas = rebuildTurnToolSchemas();
-                const result = outcome.results[0];
+                const result = searchTools([toolUse]).results[0];
                 if (!result) return null;
-                const addedToolCount = Math.max(
-                  0,
-                  toolSchemas.length - previousToolCount,
-                );
                 return {
                   tool_use_id: toolUse.id,
-                  content: !result.is_error && rebuilt
-                    ? t("be_conversationLoop.searchToolLoaded", {
-                        content: result.content,
-                        loadedCount: toolSchemas.length,
-                        added: addedToolCount,
-                      })
-                    : result.content,
+                  content: result.content,
                   is_error: result.is_error,
                   ...(result.hostRefused && { hostRefused: true }),
                   durationMs: 0,
@@ -2039,6 +2156,12 @@ export async function queryLoop(
       if (rationaleBatch.rationaleUsage) {
         recordProviderUsage(rationaleBatch.rationaleUsage, false);
       }
+      // Memory only (owner decision 2026-12-21): external tool output blocks memory writes and capture for the rest of the turn. It does
+      // not change the permission trust origin, so the other-principal floor and its tree rows are untouched.
+      if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
+        toolResultProducerIn(self.history.getMessages()))) {
+        bounds.onMemoryCaptureTaint?.("external-tool-result");
+      }
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
       if (nextTrustOrigin !== toolTrustOrigin) {
         toolTrustOrigin = nextTrustOrigin;
@@ -2059,6 +2182,11 @@ export async function queryLoop(
       // Synthetic terminal results have no invocation callback; completed calls are already stored.
       await pendingToolResult;
       for (const result of toolResults) await appendToolResult(result);
+      // Before the next request carries this round, hold its results to the round budget.
+      self.history.enforceToolResultRoundBudget([
+        ...pendingToolCallsCapped.map((tc) => tc.id),
+        ...toolUsesForExecutor.map((toolUse) => toolUse.id),
+      ]);
       if (abortSignal?.aborted) {
         log.info(
           `queryLoop: EARLY-EXIT(tool-abort) — round=${roundIndex} toolResults=${toolResults.length}`,
@@ -2322,6 +2450,7 @@ export async function finalizeAfterRoundCap(
       ...(params.modelCapabilities !== undefined ? { modelCapabilities: params.modelCapabilities } : {}),
       // No tools: finalization reports work without extending it.
       outputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
+      functionId: MODEL_CALL_FUNCTION_IDS.finalize,
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;
@@ -2490,9 +2619,7 @@ function handleRequestPlugin(
 
 export const TOOL_SEARCH_TOOL = TOOL_SEARCH_TOOL_NAME;
 
-export const MAX_TOOL_SEARCH_PER_TURN = 4;
-
-export const MAX_TOOL_SEARCH_PER_SESSION = 20;
+export { MAX_TOOL_SEARCH_PER_TURN, MAX_TOOL_SEARCH_PER_SESSION };
 
 export const MAX_TOOL_SEARCH_PROMOTIONS_PER_SEARCH = 5;
 
@@ -2822,7 +2949,8 @@ export async function gateCrossAgentInterceptedMetaTools(
             ? {}
             : { abortSignal: self.currentAbortController.signal }),
         } satisfies ApprovalRequestInput;
-        const decision = await gate.requestAndWait(request);
+        const approvalPort: Pick<ApprovalPort, "requestAndWait"> = gate;
+        const decision = await approvalPort.requestAndWait(request);
         admitApprovalAnswer(decision, { requestId: request.id, toolName: request.toolName, toolUseId: request.invocationToolUseId });
         failure = approvalFailureKind(decision);
         if (failure === undefined && !isApprovalChoiceAllowed(decision.choice)) failure = "rejected";

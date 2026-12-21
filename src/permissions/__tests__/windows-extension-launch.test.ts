@@ -312,7 +312,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   let command: string;
   let signal: AbortController;
   let policyEpoch: string;
-  const owner = {};
+  const owner = { surfaceId: "desk", generation: 1 };
   const startMxc = vi.fn(async () => "confined");
   const input = () => ({
     kind: "mcp-stdio" as const, componentId: cwd, source: "fixture", generation: "fixture",
