@@ -204,6 +204,26 @@ describe("PluginDependencyStore", () => {
     expect(await store.hasRoot("demo", "tool", v2.sealKey)).toBe(true);
   });
 
+  it("retries retirement after a committed update on the next installed boot", async () => {
+    const old = await store.seal("demo", selected(bytes), async () => bytes);
+    await store.commit("demo", [old]);
+    const next = zipOf({ "bin/tool": "updated" });
+    const current = await store.seal("demo", selected(next), async () => next);
+    const digest = "b".repeat(64);
+    await store.prepareGeneration("demo", digest, [current]);
+    vi.spyOn(store as unknown as { makeWritable(path: string): Promise<void> }, "makeWritable")
+      .mockRejectedValueOnce(new Error("busy"));
+    await store.commitGeneration("demo", digest, [current]);
+    expect((await store.readReceipt("demo")).pending).toEqual([]);
+    expect(await store.hasRoot("demo", "tool", old.sealKey)).toBe(true);
+
+    const restarted = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS });
+    await restarted.reconcileGeneration("demo", digest);
+    expect(await restarted.hasRoot("demo", "tool", old.sealKey)).toBe(false);
+    expect(await restarted.hasRoot("demo", "tool", current.sealKey)).toBe(true);
+    expect((await restarted.readReceipt("demo")).committed).toEqual([current]);
+  });
+
   it("keeps a retry marker through a failed root deletion and finishes on the next boot", async () => {
     const pin = selected(bytes);
     const row = { dependencyId: "tool", sealKey: pin.sealKey };

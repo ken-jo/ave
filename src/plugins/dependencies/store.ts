@@ -276,6 +276,8 @@ export class PluginDependencyStore {
     const receipt = await this.readReceipt(pluginId);
     if (receipt.pendingManifestSha256 !== manifestSha256) {
       if (receipt.pendingManifestSha256 || receipt.pending.length) await this.abandon(pluginId);
+      // A completed commit clears pending rows even if an open file delays retirement.
+      else await this.retire(pluginId);
       return;
     }
     const records = receipt.pending.map(({ record }) => {
