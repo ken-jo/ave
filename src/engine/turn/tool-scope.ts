@@ -1,12 +1,14 @@
 import type { ToolSchema } from "../llm/types.js";
 import type { RoutineScope } from "../../shared/routines-types.js";
-import type { ToolRegistry } from "../../tools/registry.js";
+import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../../tools/registry.js";
 import {
+  canDeferBuiltins,
   EAGER_TOOL_EXPOSURE_CEILING,
   EAGER_TOOL_EXPOSURE_TOKEN_BUDGET,
 } from "../../shared/tool-exposure-policy.js";
 import { estimateTokens } from "../auto-compact.js";
 import { createLogger } from "../../lib/logger.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import type { ConversationLoopDeps, ToolScope } from "./types.js";
 
 const log = createLogger("ave");
@@ -58,6 +60,8 @@ export function resolveToolScope(
     lastTurnScope: Set<string> | null;
     lastTurnToolNames: Set<string> | null;
     sessionActivatedPluginIds: Set<string>;
+    sessionToolSearches: number;
+    approvalReasonPrefix?: string;
   },
   turnScopedPluginIds: ReadonlySet<string> = new Set(),
   workspace?: string,
@@ -109,20 +113,38 @@ export function resolveToolScope(
     // Count only eligible plugin/MCP tools; expose eagerly below the ceiling and defer at or above it.
     const deferral = shouldDeferToolSchemas(deps, activePluginIds, workspace);
 
-  // Restrict carried and explicit loaded names to tools whose owner plugin remains in scope.
-  const activeToolNames = new Set<string>();
+    // Keep the loading order of surface tools even when a builtin inventory question resets plugin scope.
+    const activeToolNames = new Set<string>();
     const forcedToolNames = new Set<string>();
     const inScopeToolNames = scopedToolNameSet(deps, activePluginIds, workspace);
-  for (const name of resetCarryForward ? [] : (state.lastTurnToolNames ?? [])) {
-      if (inScopeToolNames.has(name)) activeToolNames.add(name);
+    const visible = deps.toolRegistry.getModelVisibleTools(workspace);
+    const registered = new Map(visible.map((tool) => [tool.name, tool]));
+    for (const name of state.lastTurnToolNames ?? []) {
+      if (registered.get(name)?.deferredInSession || (!resetCarryForward && inScopeToolNames.has(name))) {
+        activeToolNames.add(name);
+      }
     }
     // Forced names cannot expose tools excluded from the model-visible registry.
-    const registeredToolNames = new Set(deps.toolRegistry.getModelVisibleTools(workspace).map((tool) => tool.name),
-  );
     for (const name of deps.forcedActiveToolNames ?? []) {
-      if (registeredToolNames.has(name)) {
+      if (registered.has(name)) {
         activeToolNames.add(name);
         forcedToolNames.add(name);
+      }
+    }
+
+    // Pin the initial surface decision for the turn. Unattended stages refuse tools they were not shown.
+    const policy = turnExtensionPolicyContext.getStore();
+    const search = registered.get(TOOL_SEARCH_TOOL_NAME);
+    const deferSurfaces = sessionId !== undefined && deps.headless !== true && !policy?.headless && !policy?.unattendedStage
+      && canDeferBuiltins(0, state.sessionToolSearches, state.approvalReasonPrefix)
+      && search?.source === "builtin" && search.offeredInSession?.(sessionId) !== false;
+    const deferredBuiltinNames = new Set<string>();
+    for (const tool of visible) {
+      if (tool.source !== "builtin" || !tool.deferredInSession || activeToolNames.has(tool.name)) continue;
+      if (deferSurfaces && tool.offeredInSession?.(sessionId) !== false && tool.deferredInSession(sessionId)) {
+        deferredBuiltinNames.add(tool.name);
+      } else {
+        activeToolNames.add(tool.name);
       }
     }
 
@@ -137,6 +159,7 @@ export function resolveToolScope(
       // Unattended input is untrusted and cannot access arbitrary-egress builtins.
       includeEgress: deps.headless !== true,
       deferral,
+      ...(deferredBuiltinNames.size > 0 ? { deferredBuiltinNames } : {}),
       ...(turnOnlyPluginIds.size > 0 ? { turnOnlyPluginIds } : {}),
     };
   }
@@ -205,6 +228,10 @@ export function nextCarryForwardToolNames(
     }
     for (const call of toolCalls) {
       if (inScopeToolNames.has(call.name)) next.add(call.name);
+    }
+    // Surface-gated builtins this turn loaded stay loaded: closing the surface never shrinks the tools block.
+    for (const name of scope.activeToolNames) {
+      if (deps.toolRegistry.findByName(name)?.deferredInSession) next.add(name);
     }
 
     return next;

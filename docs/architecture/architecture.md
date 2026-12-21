@@ -3228,15 +3228,22 @@ the mandatory sandbox command. EOF before the release byte makes the wrapper
 exit without executing the command, including when the host dies during
 registration or immediately after acknowledgment.
 
-Once released, the group is registered with the reaper. If the host dies while
-the reaper is live, the reaper reads EOF on its host-liveness pipe and kills the
-registered groups. If the host observes reaper loss, it stops the process
-plugins it tracks and refuses new launches until recovery. Simultaneous loss
-of the host and reaper can leave a released group without either cleanup path.
-Explicit stop and leader exit also trigger termination of a still-owned group.
-The tracker cancels pending force-kill escalation when it releases the group
-after observing its disappearance. A group that disappears and has its PGID
-reused between observations retains the platform's PGID-reuse risk.
+On release, a short-lived subshell starts a watcher inside the launch group.
+The wrapper waits for the subshell to exit before exec, so the watcher stays
+in the group without joining the outer sandbox process's child list.
+The watcher keeps the read end of the release pipe. The command itself
+closes that descriptor. The host disarms
+the watcher on leader exit. On host EOF the watcher checks the leader and
+can signal only its own group, whose identity its membership pins. The
+registration process acknowledges launches but never signals stored group
+numbers on EOF. If the host observes registration process loss, it stops
+live process plugins and refuses new launches until recovery.
+
+The host can signal a detached group only while it holds the live leader.
+After leader exit, a group probe can block resource release but cannot
+authorize a signal. Surviving descendants may continue until they exit.
+Ungated groups without their own watcher have no group cleanup on host
+death through the registration pipe alone.
 
 Linux tears down the sandbox PID namespace, including descendants in new process
 groups or sessions. On macOS, a descendant that moves to a different process group

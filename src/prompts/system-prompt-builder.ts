@@ -128,6 +128,7 @@ type PromptToolScope = {
   includeMcp: boolean;
   includeEgress: boolean;
   deferral?: boolean;
+  deferredBuiltinNames?: ReadonlySet<string>;
 } | null;
 
 /** What a turn's context is rendered for: the tool scope, session and role preset the turn sends with. */
@@ -149,6 +150,7 @@ export class SystemPromptBuilder {
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
+    deferredBuiltinNames?: ReadonlySet<string>;
   } | null = null;
   private indexedDocsContext: string = "";
   private projectContext: ProjectIdentity | null = null;
@@ -389,6 +391,7 @@ export class SystemPromptBuilder {
       activeToolNames: scope.activeToolNames ?? new Set<string>(),
       includeMcp: scope.includeMcp,
       deferral: scope.deferral,
+      ...(scope.deferredBuiltinNames ? { deferredBuiltinNames: scope.deferredBuiltinNames } : {}),
     });
     if (catalog.length === 0) return "";
     return [
@@ -541,6 +544,7 @@ export class SystemPromptBuilder {
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
+    deferredBuiltinNames?: ReadonlySet<string>;
   } | null): {
     sources: Array<{ id: number; label: string; chars: number; estTokens: number }>;
     totalChars: number;
@@ -597,6 +601,7 @@ export class SystemPromptBuilder {
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
+    deferredBuiltinNames?: ReadonlySet<string>;
   } | null): void {
     this.toolScope = scope;
   }

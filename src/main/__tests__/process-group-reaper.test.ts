@@ -1,102 +1,28 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { EventEmitter, once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { access, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { posixProcessExists, spawnSacrificialHost, stopFixtureProcesses, stopSacrificialHost, waitForFixture, withFixtureCleanup } from "../../__tests__/support/sacrificial-host.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
   createProcessGroupReaper,
   PROCESS_GROUP_REAPER_RESPAWN_MIN_INTERVAL_MS,
   PROCESS_GROUP_REAPER_SCRIPT,
-  PROCESS_GROUP_REAPER_SPAWN,
 } from "../process-group-reaper.js";
-
-const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
-const started: number[] = [];
 
 const groupAlive = (pgid: number): boolean => posixProcessExists(-pgid);
 
-afterEach(() => {
-  for (const pgid of started.splice(0)) {
-    try { process.kill(-pgid, "SIGKILL"); } catch { /* already gone */ }
-  }
-});
-
-// A fake host: starts the reaper exactly as the app does, starts two detached `sleep` groups, registers both, releases the second, then reports
-// the group ids. Run detached itself, so the test can kill the host's whole process group.
-const FAKE_HOST = `
-  const { spawn } = require("node:child_process");
-  const spec = JSON.parse(process.env.REAPER_SPAWN);
-  const reaper = spawn(spec.command, spec.args, { ...spec.options, stdio: [...spec.options.stdio] });
-  const kept = spawn("/bin/sh", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
-  const released = spawn("/bin/sh", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
-  reaper.stdin.write("+" + kept.pid + "\\n+" + released.pid + "\\n-" + released.pid + "\\n+not-a-pid\\n", () => {
-    process.stdout.write(JSON.stringify({ kept: kept.pid, released: released.pid }) + "\\n");
-  });
-`;
-
-async function startFakeHost(): Promise<{ host: ChildProcess; kept: number; released: number }> {
-  const host = spawn(node, ["-e", FAKE_HOST], {
-    detached: true,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", REAPER_SPAWN: JSON.stringify(PROCESS_GROUP_REAPER_SPAWN) },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  started.push(host.pid!);
-  let output = "";
-  host.stdout!.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-  await vi.waitFor(() => expect(output).toContain("\n"), { timeout: 5_000 });
-  const { kept, released } = JSON.parse(output) as { kept: number; released: number };
-  started.push(kept, released);
-  expect(groupAlive(kept)).toBe(true);
-  return { host, kept, released };
-}
-
-describe.skipIf(process.platform === "win32")("process group reaper", () => {
-  // The case the reaper exists for: the host is SIGKILLed, so nothing in it runs; only the OS closing the pipe reaches the reaper.
-  it("kills a registered detached group when its host is SIGKILLed, and leaves a released group alone", async () => {
-    const { host, kept, released } = await startFakeHost();
-    host.kill("SIGKILL");
-    await once(host, "exit");
-    await vi.waitFor(() => expect(groupAlive(kept)).toBe(false), { timeout: 3_000, interval: 50 });
-    expect(groupAlive(released)).toBe(true);
-  });
-
-  // `kill -9 -<host pgid>` or a terminal's Ctrl-\ signals the host's whole group; the reaper must not be in it.
-  it("survives a kill of the host's whole process group and still kills the registered group", async () => {
-    const { host, kept, released } = await startFakeHost();
-    const exited = once(host, "exit");
-    process.kill(-host.pid!, "SIGKILL");
-    await exited;
-    await vi.waitFor(() => expect(groupAlive(kept)).toBe(false), { timeout: 3_000, interval: 50 });
-    expect(groupAlive(released)).toBe(true);
-  });
-
-  // `kill -- -1` would signal every process the user owns. A stub `kill` records what the script would have signalled.
-  it("never signals group 0 or 1, or a malformed id", () => {
-    const dir = mkdtempSync(join(tmpdir(), "ave-reaper-kill-"));
-    try {
-      const record = join(dir, "kills");
-      execFileSync("/bin/sh", ["-c", `kill() { printf '%s\\n' "$*" >> ${JSON.stringify(record)}; }\n${PROCESS_GROUP_REAPER_SCRIPT}`], {
-        input: "+1\n+0\n+01\n+-5\n+abc\n+\n+4242\n",
-        env: { PATH: "/usr/bin:/bin" },
-      });
-      expect(readFileSync(record, "utf8")).toBe("-s KILL -- -4242\n");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("kills the registered groups when the host shuts the reaper down", async () => {
-    const reaper = createProcessGroupReaper();
-    const child = spawn("/bin/sh", ["-c", "sleep 60"], { detached: true, stdio: "ignore" });
-    started.push(child.pid!);
-    reaper.retain(child.pid!);
-    reaper.shutdown();
-    await vi.waitFor(() => expect(groupAlive(child.pid!)).toBe(false), { timeout: 3_000, interval: 50 });
+describe.skipIf(process.platform === "win32")("process group registration", () => {
+  it("acknowledges the retained group but leaves a replacement alone at host EOF", () => {
+    // The leader was reaped before EOF, with no opportunity to send a release. The number now names a bystander.
+    const output = execFileSync("/bin/sh", ["-c", `kill() { echo "signal $*"; }\n${PROCESS_GROUP_REAPER_SCRIPT}`], {
+      input: "+1\n+0\n+01\n+-5\n+abc\n+\n+4242\n@7:4242\n+4243\n-4243\n@8:4243\n",
+      encoding: "utf8", env: { PATH: "/usr/bin:/bin" },
+    });
+    expect(output).toBe("@7\n");
   });
 });
 
@@ -108,12 +34,16 @@ const GATED_HOST = String.raw`
   const { createProcessGroupReaper, PROCESS_GROUP_REAPER_SPAWN } = await import(reaperPath);
   const reaper = createProcessGroupReaper(target === "registration-written" ? () => {
     const { command, args, options } = PROCESS_GROUP_REAPER_SPAWN;
-    const waitBeforeAck = 'printf() { IFS= read -r unused <&3; command printf "$@"; }\n';
+    const waitBeforeAck = 'printf() { if [ "$2" = 2 ]; then IFS= read -r unused <&3; fi; command printf "$@"; }\n';
     return spawn(command, ["-c", waitBeforeAck + args[1]], { ...options, stdio: [...options.stdio, "pipe"] });
   } : undefined);
   if (target === "registration-written") {
-    const running = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
-    reaper.retain(running.pid);
+    // Keep one released group alive while the next launch is waiting for its acknowledgment.
+    const running = await _spawnGatedManagedProcessForTest(
+      "/bin/sleep", ["60"], { stdio: "ignore" },
+      { label: "companion", onSpawn() {}, assertStillValid() {} },
+      { reaper, onBoundary() {} },
+    );
     process.send({ companion: running.pid });
   }
   let running;

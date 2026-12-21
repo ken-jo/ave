@@ -10,8 +10,8 @@ import {
   isChatSendRequestId,
   isRemoteControllerAuthorityCurrent,
   isUserKeyboardOrigin,
-  mintUserKeyboardIntent,
 } from "../../shared/chat-origin.js";
+import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { normalizeLocalUserContentParts } from "../../main/subscription-attachment-input.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { PERSONA_PROMPT_ID_ALLOWLIST } from "../../main/persona-prompt-store.js";
@@ -546,7 +546,7 @@ export async function handleChatSend(
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
           // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
           // user-keyboard payload without it); main mints the turn's one verified intent from it.
-          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }) } : {}),
+          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }, expectedSessionId, sanitized.input) } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
             ? { requestAnchorRawIntent: input }
@@ -1080,9 +1080,7 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredS
 export function handleChatGetHistory(deps: IpcDeps): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
   const messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
-  const currentListEntry = memoryManager.sessions
-    .listSessions({ kind: "all", limit: Number.POSITIVE_INFINITY })
-    .find((session) => session.id === conversationLoop.getSessionId());
+  const currentListEntry = memoryManager.sessions.getSessionListEntry(conversationLoop.getSessionId());
   return {
     sessionId: conversationLoop.getSessionId(),
     sessionTitle: currentListEntry?.title,
@@ -1141,9 +1139,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): Save
   } catch {
   }
   if (!sessionTitle) {
-    sessionTitle = memoryManager.sessions
-      .listSessions({ kind: "all", limit: Number.POSITIVE_INFINITY })
-      .find((session) => session.id === sessionId)?.title;
+    sessionTitle = memoryManager.sessions.getSessionListEntry(sessionId)?.title;
   }
   return {
     ok: true,

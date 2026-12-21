@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import * as native from "../../main/windows-path-kind-launcher.js";
+import * as native from "../../main/windows-folder-capture.js";
+import * as pathKind from "../../main/windows-path-kind-launcher.js";
 import { FakeVolume } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import * as adapter from "../../marketplace/sources/folder-fs.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
@@ -27,7 +28,7 @@ async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof na
     "C:": "\\Device\\HarddiskVolume1", "X:": "\\??\\Y:\\mapped", "Y:": "\\Device\\Mup\\host\\share",
   } });
   volume.file(`${root}\\plugin.json`, MANIFEST).file(`${root}\\README.md`, "payload");
-  const query = vi.spyOn(native, "queryDosDevice").mockImplementation(volume.queryDosDevice.bind(volume));
+  const query = vi.spyOn(pathKind, "queryDosDevice").mockImplementation(volume.queryDosDevice.bind(volume));
   const stat = async (path: string) => {
     const info = await volume.lstat(path);
     return { ...info, ino: noId ? 0n : info.ino, mtimeNs: 1n, ctimeNs: info.ctimeNs ?? 1n, nlink: info.nlink ?? 1n };

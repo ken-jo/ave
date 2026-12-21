@@ -1,5 +1,5 @@
 import type { WebContents } from "electron";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
 
 /** The one security operation a native input may authorize: the IPC channel and the exact request it carries. */
@@ -17,7 +17,17 @@ export interface SecuritySettingsGestureProof {
   readonly kind: NativeInputKind;
 }
 
+/** The desktop keeps the surface and the receipt. Only this record crosses into the workflow. */
 export interface SecuritySettingsDecision {
+  readonly epoch: string;
+  readonly attestation: {
+    readonly kind: "native-input";
+    readonly inputSeq: number;
+    readonly receivedAt: number;
+  };
+}
+
+interface NativeInputDecision {
   readonly surface: WebContents;
   readonly proof: SecuritySettingsGestureProof;
 }
@@ -44,15 +54,25 @@ function payloadDigest(payload: unknown): string {
  */
 function createSecuritySettingsGestureTracker() {
   const now = () => Date.now();
-  const observed = new WeakSet<WebContents>();
-  const latest = new WeakMap<WebContents, NativeInputReceipt>();
+  let observed: WeakSet<WebContents> | undefined;
+  let latest: WeakMap<WebContents, NativeInputReceipt> | undefined;
+  let epoch: string | undefined;
+  let pending: Map<number, NativeInputDecision> | undefined;
+  const invalidate = (contents: WebContents) => {
+    const receipt = latest?.get(contents);
+    if (receipt) pending?.delete(receipt.sequence);
+    latest?.delete(contents);
+  };
   let sequence = 0;
   const record = (contents: WebContents, kind: NativeInputKind) => {
+    invalidate(contents);
+    latest ??= new WeakMap();
     latest.set(contents, { kind, sequence: ++sequence, receivedAt: now(), spent: false });
   };
   return {
     observe(contents: WebContents): void {
-      if (observed.has(contents)) return;
+      if (observed?.has(contents)) return;
+      observed ??= new WeakSet();
       observed.add(contents);
       contents.on("before-input-event", (_event, input) => {
         if (input.type === "keyDown" && !input.isAutoRepeat) record(contents, "keyboard");
@@ -60,13 +80,13 @@ function createSecuritySettingsGestureTracker() {
       contents.on("before-mouse-event", (_event, input) => {
         if (input.type === "mouseDown" || input.type === "mouseUp") record(contents, "pointer");
       });
-      contents.on("blur", () => latest.delete(contents));
-      contents.on("did-start-navigation", () => latest.delete(contents));
-      contents.on("destroyed", () => latest.delete(contents));
+      contents.on("blur", () => invalidate(contents));
+      contents.on("did-start-navigation", () => invalidate(contents));
+      contents.on("destroyed", () => invalidate(contents));
     },
     /** Spend the latest native input on `operation` if it is fresh, unspent and of the required kind. */
     consume(contents: WebContents, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): SecuritySettingsGestureProof | null {
-      const receipt = latest.get(contents);
+      const receipt = latest?.get(contents);
       if (!receipt || receipt.spent || (requiredKind !== undefined && receipt.kind !== requiredKind)) return null;
       receipt.spent = true;
       const age = now() - receipt.receivedAt;
@@ -77,15 +97,35 @@ function createSecuritySettingsGestureTracker() {
     },
     matches(contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation): boolean {
       const age = now() - proof.receivedAt;
-      return latest.get(contents)?.proof === proof && age >= 0 && age <= USER_GESTURE_LIFETIME_MS
+      return latest?.get(contents)?.proof === proof && age >= 0 && age <= USER_GESTURE_LIFETIME_MS
         && proof.channel === operation.channel && proof.payloadDigest === payloadDigest(operation.payload);
     },
-    redeem(decision: SecuritySettingsDecision | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
+    redeem(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
       if (!decision) return null;
       const { surface, proof } = decision;
-      const receipt = latest.get(surface);
+      const receipt = latest?.get(surface);
       if (!receipt || receipt.redeemed || (requiredKind !== undefined && proof.kind !== requiredKind) || !this.matches(surface, proof, operation)) return null;
       receipt.redeemed = true;
+      return surface;
+    },
+    /** Main redeems the native receipt before forwarding a decision. */
+    attest(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation): SecuritySettingsDecision | undefined {
+      if (!decision || !this.redeem(decision, operation)) return undefined;
+      const { surface, proof } = decision;
+      epoch ??= randomUUID();
+      pending ??= new Map();
+      pending.set(proof.sequence, { surface, proof });
+      return { epoch, attestation: { kind: "native-input", inputSeq: proof.sequence, receivedAt: proof.receivedAt } };
+    },
+    /** The core spends an outstanding (epoch, inputSeq) once. Recovery can outlast the receipt
+     * or its surface, so keep the original live operation check at the point of use. */
+    redeemAttestation(record: SecuritySettingsDecision | undefined, operation: SecuritySettingsOperation): WebContents | null {
+      if (!pending || !epoch || record?.epoch !== epoch || record.attestation?.kind !== "native-input") return null;
+      const { inputSeq, receivedAt } = record.attestation;
+      const decision = pending.get(inputSeq);
+      if (!decision || decision.proof.receivedAt !== receivedAt) return null;
+      const { surface, proof } = decision;
+      if (!this.matches(surface, proof, operation) || !pending.delete(inputSeq)) return null;
       return surface;
     },
   };

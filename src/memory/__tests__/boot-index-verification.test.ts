@@ -1,6 +1,7 @@
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import * as journal from "../session-turn-journal.js";
@@ -20,6 +21,37 @@ describe("MemoryManager boot index verification", () => {
 
   afterEach(async () => {
     await cleanupTmpDir(aveDir);
+  });
+
+  it("restores searchable transcripts when the index opens but its row count fails", async () => {
+    const { sessions } = new MemoryManager({ aveDir });
+    const id = "aaaaaaaa-1111-4222-8333-444444444444";
+    const count = vi.spyOn(SessionSearchIndex.prototype, "rowCount");
+    try {
+      await sessions.saveSession(id, [{ role: "user", content: "recoverable transcript" }]);
+      sessions.closeSearchIndex();
+      await SessionSearchIndex.deleteFile(join(aveDir, "search", "index.db"));
+      count.mockReturnValueOnce(-1);
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(sessions.searchSessions("recoverable")).toHaveLength(1);
+    } finally {
+      count.mockRestore();
+      sessions.closeSearchIndex();
+    }
+  });
+
+  it("repairs a failed count even when the policy-aware store has no transcripts", async () => {
+    const sessions = new WindowsSessionRepository({ aveDir });
+    const count = vi.spyOn(SessionSearchIndex.prototype, "rowCount").mockReturnValueOnce(-1);
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    try {
+      await sessions.verifyOrRebuildSearchIndex();
+      expect(rebuild).toHaveBeenCalledOnce();
+    } finally {
+      rebuild.mockRestore();
+      count.mockRestore();
+      sessions.closeSearchIndex();
+    }
   });
 
   it("does not enumerate session JSONL files when the index is healthy and populated", async () => {
@@ -46,7 +78,7 @@ describe("MemoryManager boot index verification", () => {
     await expect(manager.sessions.verifyOrRebuildSearchIndex()).resolves.toBeUndefined();
 
     expect(listSessionJsonlFiles).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(process.platform === "win32" ? 2 : 1);
   });
 });
 
@@ -67,6 +99,28 @@ describe("queued session index repair", () => {
     expect(repository.searchSessions("searchable")).toHaveLength(2);
     repository.closeSearchIndex();
   }
+
+  it.each(["boot", "pending repair"])("recreates a corrupt FTS index during %s", async mode => {
+    const aveDir = makeDir();
+    await seed(aveDir);
+    const db = new Database(join(aveDir, "search", "index.db"), { fileMustExist: true });
+    try {
+      db.unsafeMode().exec("DROP TABLE sessions_fts_data");
+    } finally {
+      db.close();
+    }
+
+    // Pending repair starts with a delete instead of the boot row count.
+    const marker = join(aveDir, "sessions", ".search-repair.json");
+    if (mode === "pending repair") await writeFile(marker, "true");
+    const repository = new WindowsSessionRepository({ aveDir });
+    await repository.verifyOrRebuildSearchIndex();
+    repository.closeSearchIndex();
+    expect(existsSync(marker)).toBe(false);
+
+    const reopened = new WindowsSessionRepository({ aveDir });
+    expect(reopened.searchSessions("searchable").map(hit => hit.sessionId).sort()).toEqual([sessionId, retainedId]);
+  });
 
   it.each(stores.flatMap(store => mutations.map(mutation => [store, mutation] as const)))(
     "repairs a populated %s index after an acknowledged %s and an interrupted probe", async (store, mutation) => {

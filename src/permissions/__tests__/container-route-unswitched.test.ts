@@ -160,7 +160,8 @@ describe("container route call sites", () => {
       .toEqual(["src/permissions/holder-admission-linux.ts", "src/permissions/mxc-linux.ts",
         "src/permissions/seatbelt-profile.ts", "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bmxc-macos\.[jt]s\b|\bdetectHostMxcMacShellSupport\b/u, "src/permissions/mxc-macos.ts"))
-      .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/mxc-shell-supervisor-service.ts", "src/tools/mxc-posix-shell-launch.ts"]);
+      .toEqual(["scripts/perf/bench-core-a2.ts", "src/boot/steps/sandbox-init.ts",
+        "src/permissions/mxc-shell-supervisor-service.ts", "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bsetContainerShellSubstrate\s*\(/u, "src/permissions/sandbox-capability.ts"))
       .toEqual(["src/boot/steps/sandbox-init.ts"]);
   });
