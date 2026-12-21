@@ -137,7 +137,7 @@ Bun.plugin({
 const { buildBrowserCodeSandboxChild } = await import("../../src/__tests__/support/browser-code-sandbox-bundle.js");
 await buildBrowserCodeSandboxChild(mainDir);
 
-const { runBrowserCodeInChild } = await import("../../src/main/browser/browser-code-sandbox-process.js");
+const { runBrowserCodeInChild } = await import("../../src/__tests__/support/browser-code-runner.js");
 const { createBrowserTools } = await import("../../src/tools/browser-tools.js");
 const { fenceBrowserReadContent } = await import("../../src/tools/browser-tools-execute.js");
 const { browserWorkflowGuidance } = await import("../../src/tools/browser-code-catalog.js");

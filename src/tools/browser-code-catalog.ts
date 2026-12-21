@@ -1,13 +1,13 @@
 import { BROWSER_CODE_METHODS, type BrowserCodeMethod, type BrowserToolName } from "../shared/browser-tools.js";
 import { BROWSER_CODE_SIGNATURES } from "../shared/browser-code-signatures.js";
-import { BROWSER_CODE_LIMITS } from "../main/browser/browser-code-sandbox-protocol.js";
+import { CODE_SANDBOX_LIMITS } from "../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { BROWSER_READ_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
 /** The per-script limits browser_execute enforces, from their single sources. */
 export function browserCodeLimits(): { readonly calls: number; readonly seconds: number; readonly resultTokens: number } {
   return {
-    calls: BROWSER_CODE_LIMITS.maxBrowserCalls,
+    calls: CODE_SANDBOX_LIMITS.maxBrowserCalls,
     seconds: Math.round(TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000),
     resultTokens: BROWSER_READ_RESULT_TOKENS,
   };
