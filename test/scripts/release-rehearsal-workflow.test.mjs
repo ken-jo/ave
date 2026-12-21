@@ -224,8 +224,8 @@ test("keeps tag, dev and ordinary dispatch job definitions byte-equivalent withi
   const baseline = {
     "release-profile": "fc19e94eba334ba144178e8f956bc3571f4dad715fa6e76151899005f33dd45d",
     "dev-plan": "ef437b7abffd0f9e1c34d2272d06cf76b44462e26840ff92149822cb6c05df3f",
-    installers: "7083b2d700094141359e8667e61aaa4f8cc79df0398e3a8583722832b96d42f6",
-    "dev-installers": "fae5affb238e604d4bf122b07db057b90fdf5e23db544cdafaa8dcb44855ccc4",
+    installers: "e0047bcaf323a20432722fc3e401004e8bbe760d180f3b860e7087dbe5bfc083",
+    "dev-installers": "d684b894da81454720daede937535fb798a483a5b16001d3cef5ddd62205221b",
     "publish-release": "67a4d434ca276bf7d4580063ead2b39cac92b5864b805c1bbdfbbbcd25c05449",
     "publish-r2": "78c70bb9064f0c62144504a173f1735b1fae1dfe7e82603b22c571cb9121f6a0",
     "installer-gate": "e6144d6f505ddb0135ef070fba605a2e8703ec5f549fd7271c393a3c30d9db10",
@@ -420,7 +420,7 @@ test("selects the matrix architecture for the audited DMG bundle", () => {
   assert.equal(job.env.INSTALLER_ARCH, `\${{ matrix.arch }}`);
   const launcher = read(".github/scripts/release-rehearsal-smoke.sh");
   assert.match(launcher, /mac_app="\$layout\/mac-\$INSTALLER_ARCH\/Ave\.app"/u);
-  assert.match(launcher, /verify-macos-package-arch\.mjs "\$mac_app"/u);
+  assert.match(launcher, /verify-macos-package-arch\.mjs "\$mac_app" --skip-code-sign/u);
 });
 
 test("downloads the Windows producer receipt without rebuilding helpers", () => {

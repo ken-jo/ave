@@ -337,10 +337,16 @@ jobs:
           # explicitly uses publish=never; other builds use that script default.
           # The separate publisher assembles all platforms for tag releases.
           node scripts/build-installers.mjs "${args[@]}"
-      - &installer-macos-arch
-        name: Verify macOS app and helpers are arm64
+      - name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
-        run: node scripts/verify-macos-package-arch.mjs
+        env:
+          SKIP_CODE_SIGN: ${{ steps.build.outputs.skip_sign }}
+        run: |
+          case "$SKIP_CODE_SIGN" in
+            true) node scripts/verify-macos-package-arch.mjs --skip-code-sign ;;
+            false) node scripts/verify-macos-package-arch.mjs ;;
+            *) echo "Missing build signing decision" >&2; exit 1 ;;
+          esac
       # Unsigned macOS bundles are ineligible for the packaged launch checks.
       - name: Smoke launch packaged app
         if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')
@@ -429,7 +435,10 @@ jobs:
           set -euo pipefail
           node scripts/build-installers.mjs "--$INSTALLER_TARGET" --skip-code-sign --publish never \
             --dev-version "${DEV_VERSION:?missing dev version}" --skip-native-rebuild
-      - *installer-macos-arch
+      - &installer-macos-arch
+        name: Verify macOS app and helpers are arm64
+        if: matrix.target == 'mac'
+        run: node scripts/verify-macos-package-arch.mjs --skip-code-sign
       # Dev macOS builds refresh the ad-hoc signature after writing the fuses.
       - name: Smoke launch packaged app
         if: matrix.target != 'linux'

@@ -3,6 +3,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 
 import { daemonSigningPolicy } from "./lib/daemon-signature.mjs";
@@ -57,12 +58,18 @@ function verifyMacosPackageArch(app, executable, policy) {
   return binaries + 1;
 }
 
+export function verifyMacosPackage(args) {
+  const { values, positionals } = parseArgs({
+    args, allowPositionals: true, options: { "skip-code-sign": { type: "boolean" } },
+  });
+  if (positionals.length > 1) throw new Error("Expected at most one app path");
+  const { build: { productName } } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const policy = daemonSigningPolicy(values["skip-code-sign"] ? "disabled" : "release", process.env.APPLE_TEAM_ID);
+  const app = positionals[0] ?? path.join("release", "mac-arm64", `${productName}.app`);
+  return { app, binaries: verifyMacosPackageArch(app, productName, policy) };
+}
+
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const { build: { productName }, aveRelease } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const team = process.env.APPLE_TEAM_ID;
-  // The unsigned route must match an explicitly disabled pin in the archive.
-  const unsigned = aveRelease?.signing === "unsigned" && !team;
-  const policy = daemonSigningPolicy(unsigned ? "disabled" : "release", team);
-  const app = process.argv[2] ?? path.join("release", "mac-arm64", `${productName}.app`);
-  console.log(`Verified ${verifyMacosPackageArch(app, productName, policy)} arm64 Mach-O files in ${app}`);
+  const { app, binaries } = verifyMacosPackage(process.argv.slice(2));
+  console.log(`Verified ${binaries} arm64 Mach-O files in ${app}`);
 }

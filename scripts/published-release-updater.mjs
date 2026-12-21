@@ -40,7 +40,7 @@ async function observeUnix(target, file, version, directory, env, cleanups, stat
     await run("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, file]);
     cleanups.push(() => run("hdiutil", ["detach", mount]));
     await run("ditto", [join(mount, "Ave.app"), app]);
-    await run(process.execPath, ["scripts/verify-macos-package-arch.mjs", app]);
+    await run(process.execPath, ["scripts/verify-macos-package-arch.mjs", app, "--skip-code-sign"]);
     await verifyRehearsalAppVersion(join(app, "Contents", "Resources", "app.asar"), version);
     state.feedConfig = await readFile(join(app, "Contents", "Resources", "app-update.yml"), "utf8");
     macSignatureInfo = readMacAppSignatureInfo(app);
