@@ -8,6 +8,8 @@ import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
 
 /** A host-issued effect bound to its logical authority destination. */
 const EFFECT_ROOT = Symbol("Ave home authority root");
+const MAX_WRITE_SUBMISSION_BYTES = 1024 * 1024;
+
 export type AveHomeAuthorityEffect = (() => void) & { readonly [EFFECT_ROOT]?: string };
 
 export function bindAveHomeAuthority(path?: string, home?: string): AveHomeAuthorityEffect {
@@ -135,13 +137,13 @@ export function bindAveHomeFiles(destination: string, home?: string) {
       const handle = await open(path, "wx", mode);
       return {
         write: async (bytes: Uint8Array) => {
-          // writeFile can split a batch internally. Admit each submission, including short-write retries.
+          // Admit each bounded submission, including short-write retries; oversized buffers stay within the write length limit.
           const size = bytes.byteLength;
           if (size === 0) return admit();
           let offset = 0;
           while (offset < size) {
             admit();
-            const { bytesWritten } = await handle.write(bytes, offset, size - offset);
+            const { bytesWritten } = await handle.write(bytes, offset, Math.min(MAX_WRITE_SUBMISSION_BYTES, size - offset));
             if (bytesWritten === 0) throw new Error("File write made no progress");
             offset += bytesWritten;
           }
