@@ -18,11 +18,11 @@ import {
 export interface CaptureStitcher {
   decode(png: Buffer, tile: CaptureTilePlacement): Promise<void>;
   encode(): Promise<Buffer>;
-  /** Terminates the child. A job it still owes settles when its exit is confirmed, never earlier. */
+  /** Terminates the child. Outstanding jobs wait for both child exit and any local inflation. */
   stop(): void;
 }
 
-interface StitchJob { expectsPayload: boolean; validating?: boolean; resolve(payload: Buffer): void; reject(error: Error): void }
+interface StitchJob { expectsPayload: boolean; validation?: Promise<boolean>; resolve(payload: Buffer): void; reject(error: Error): void }
 
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const PNG_CHUNK_OVERHEAD = 12;
@@ -88,7 +88,7 @@ function isValidEncodedPng(png: Buffer, width: number, height: number): false | 
 
 /**
  * Composes one capture in a child process, so a decode that never returns is reclaimed
- * with its memory by ending that process. A job settles on its reply or on the confirmed exit.
+ * with its memory by ending that process. Local validation may outlive the child.
  */
 export function startCaptureStitcher(
   width: number, height: number, onProtocolFault?: (error: Error, closed: Promise<void>) => void,
@@ -108,9 +108,11 @@ export function startCaptureStitcher(
     stopped = true;
     termination = forceKillManagedChildProcess(child, "browser-capture-stitch");
   };
-  const settleExit = (): void => {
+  const settleExit = async (): Promise<void> => {
     if (exited) return;
     exited = true;
+    // Keep the tab draining while the inflater still owns its raster, even on a protocol fault.
+    await Promise.allSettled(Array.from(jobs.values(), (job) => job.validation));
     for (const job of jobs.values()) job.reject(failure());
     jobs.clear();
     resolveClosed();
@@ -135,11 +137,11 @@ export function startCaptureStitcher(
     spawned.once("close", async () => {
       // Settle only once a pending tree kill has finished with the child.
       if (termination) await termination;
-      settleExit();
+      await settleExit();
     });
     spawned.once("error", () => {
       if (spawned.pid) stop();
-      else settleExit();
+      else void settleExit();
     });
     const { stdin, stdout } = spawned;
     if (!stdin || !stdout) throw new Error("the capture decoder has no pipes");
@@ -150,12 +152,11 @@ export function startCaptureStitcher(
       }
       const { id, error } = message;
       const job = jobs.get(id);
-      if (!job || job.validating) throw new Error("unexpected capture decoder reply");
+      if (!job || job.validation) throw new Error("unexpected capture decoder reply");
       if (job.expectsPayload && error === undefined) {
         const validation = isValidEncodedPng(payload, width, height);
         if (!validation) throw new Error("invalid capture decoder reply payload");
-        // Keep ownership until validation finishes. A stop leaves settlement to the confirmed child exit.
-        job.validating = true;
+        job.validation = validation;
         void validation.then((valid) => {
           if (stopped || exited) return;
           if (!valid) return protocolFault();
@@ -185,7 +186,7 @@ export function startCaptureStitcher(
     stdin.on("error", stop);
   } catch {
     if (child) stop();
-    else settleExit();
+    else void settleExit();
   }
   const request = (png?: Buffer, tile?: CaptureTilePlacement): Promise<Buffer> => new Promise((resolve, reject) => {
     if (exited || stopped || !input) {
