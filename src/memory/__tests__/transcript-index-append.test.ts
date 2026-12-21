@@ -1,8 +1,9 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
 import { readTurns, release } from "../transcript-index.js";
+import { SESSION_LIMIT } from "../transcript-index-format.js";
 
 const fixture = transcriptFixture();
 
@@ -57,6 +58,38 @@ it("retires only unreferenced segments after the last reader leaves", async () =
   expect(next.stats.treeVisits).toBeGreaterThan(0);
   expect(next.stats.reclaimVisits).toBe(0);
   expect(segments()).toHaveLength(1);
+  expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
+});
+
+it("reclaims a replaced generation before reserving append quota once its last reader leaves", async () => {
+  const { sessions, build, dir } = fixture();
+  await sessions.saveSession(SESSION_ID, [question("old")]);
+  const first = await build();
+  const second = await build();
+  const store = join(dir, "transcript-index");
+  const folder = join(store, readdirSync(store)[0]);
+  const segment = readdirSync(folder).find(name => name.startsWith("s-"));
+  if (!segment) throw new Error("Missing old segment");
+  const rows = [question("new")];
+  await sessions.saveSession(SESSION_ID, rows);
+  const current = await build();
+  expect(current.generation).not.toBe(first.generation);
+  release(first);
+  rows.push(question("while-pinned"));
+  expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
+  const pinned = await build();
+  expect(pinned).toMatchObject({ generation: current.generation, commit: 2 });
+  expect(readdirSync(folder)).toContain(segment);
+  // Account for a full store without allocating a large transcript.
+  truncateSync(join(folder, segment), SESSION_LIMIT);
+  rows.push(question("next"));
+  expect(await sessions.appendSessionProgress(SESSION_ID, rows)).toBe("appended");
+  await expect(build()).rejects.toMatchObject({ code: "resource" });
+  expect(readdirSync(folder)).toContain(segment);
+  release(second);
+  const next = await build();
+  expect(next).toMatchObject({ generation: current.generation, commit: 3, stats: { fullScans: 0, reclaimVisits: 0 } });
+  expect(readdirSync(folder)).not.toContain(segment);
   expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
 });
 

@@ -36,6 +36,7 @@ export interface Snapshot {
 }
 interface Resident {
   references: Map<string, number>;
+  priorReaders?: string[];
   extension?: IndexRoot["sources"][number];
   scope: TranscriptScope; source: TranscriptSource; root: IndexRoot; stamp: string; dir: string;
   stats: BuildStats; receipts: BuildJob["receipts"]; idValidationMs: number;
@@ -133,8 +134,10 @@ function remember(entry: Resident) {
   });
 }
 
+const READER_LEASE = /^p-[a-f0-9]{32}\.lock$/;
+const SEGMENT_FILE = /^s-[a-f0-9]{32}$/;
 function hasReaders(dir: string, entries = readdirSync(dir)) {
-  return entries.some(name => /^p-[a-f0-9]{32}\.lock$/.test(name)
+  return entries.some(name => READER_LEASE.test(name)
     && lockfile.checkSync(join(dir, name.slice(0, -5)), { realpath: false }));
 }
 
@@ -146,19 +149,28 @@ function reclaim(dir: string, root?: IndexRoot, stats?: BuildStats) {
   const entries = readdirSync(dir);
   // A stage has never been published, even when an older root is pinned.
   for (const name of entries) if (ROOT_STAGE.test(name)) unlinkSync(join(dir, name));
-  const pinned = hasReaders(dir, entries);
+  if (hasReaders(dir, entries)) return entries.filter(name => READER_LEASE.test(name));
   const keep = new Set<string>();
-  if (root && !pinned) {
+  if (root) {
     const tree = new Directory(dir, root);
     keep.add(`s-${root.manifest.segment}`);
     for (const name of tree.segments()) keep.add(name);
     if (stats) stats.reclaimVisits += tree.visits;
   }
   for (const name of entries) {
-    if (!/^s-[a-f0-9]{32}$/.test(name)) continue;
-    const path = join(dir, name);
-    if (!pinned && !keep.has(name)) unlinkSync(path);
+    if (SEGMENT_FILE.test(name) && !keep.has(name)) unlinkSync(join(dir, name));
   }
+}
+
+// Only leases present at replacement can protect older generations. A newer
+// reader can still need a zero-count segment from this generation.
+function reclaimPrior(entry: Resident) {
+  const { dir, priorReaders, references } = entry;
+  if (!priorReaders || hasReaders(dir, priorReaders)) return;
+  for (const name of readdirSync(dir)) {
+    if (SEGMENT_FILE.test(name) && !references.has(name.slice(2))) unlinkSync(join(dir, name));
+  }
+  entry.priorReaders = undefined;
 }
 
 function sizes(store: string, dir: string) {
@@ -171,7 +183,7 @@ function sizes(store: string, dir: string) {
     check(lstatSync(folder).isDirectory(), "unavailable");
     let bytes = 0;
     for (const name of readdirSync(folder)) {
-      if (name !== "root" && !ROOT_STAGE.test(name) && !/^s-[a-f0-9]{32}$/.test(name)) continue;
+      if (name !== "root" && !ROOT_STAGE.test(name) && !SEGMENT_FILE.test(name)) continue;
       if (folder === dir && name === "root") hasRoot = true;
       const n = lstatSync(join(folder, name)).size;
       bytes += n;
@@ -233,7 +245,7 @@ async function generate(job: BuildJob, ns: FeatureNamespaceHandle, signal: Abort
           if (message.kind === "result") resolve(message);
           if (message.kind !== "segment") return;
           const { name, data } = message;
-          check(/^s-[a-f0-9]{32}$/.test(name));
+          check(SEGMENT_FILE.test(name));
           available -= data.length;
           check(available >= 0, "resource");
           writing = writeNewNamespaceFile(ns, name, data).then(() => {
@@ -290,6 +302,7 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
   const entry = await withFileLock(join(store.dir, "maintenance"), async () => {
     signal.throwIfAborted();
     check(readRoot(dir)?.stamp === disk?.stamp, "stale");
+    if (resident && resident.stamp === disk?.stamp) reclaimPrior(resident);
     if (!previous) {
       // No in-memory witness survived. Preserve the last visible segments during replacement.
       try { reclaim(dir, disk?.root); } catch (error) {
@@ -318,7 +331,8 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
         check(n >= 0);
         references.set(id, n);
       }
-      const item: Resident = { scope, dir, references, source: { ...source, journal: null }, stamp, root: result.root, receipts: [], idValidationMs: 0,
+      const item: Resident = { scope, dir, references, priorReaders: resident?.priorReaders,
+        source: { ...source, journal: null }, stamp, root: result.root, receipts: [], idValidationMs: 0,
         stats: { ...result.stats, idValidationMs: resident?.idValidationMs ?? 0 } };
       await underLock(async () => {
         signal.throwIfAborted();
@@ -331,7 +345,7 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
         admit(item);
         remember(item);
       });
-      if (replacing) reclaim(dir, result.root, item.stats);
+      if (replacing) item.priorReaders = reclaim(dir, result.root, item.stats);
       else if (!hasReaders(dir)) {
         for (const [id, n] of references) {
           if (n) continue;
