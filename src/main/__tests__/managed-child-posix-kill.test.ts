@@ -59,6 +59,40 @@ describe("POSIX process termination", () => {
     }
   });
 
+  it.each(["queued kill", "emergency", "graceful", "drain", "escalation"])("leaves a replacement group alone at %s", async mode => {
+    vi.useFakeTimers();
+    const child = track(4510, true);
+    const signal = vi.mocked(process.kill);
+    const queued = mode === "queued kill" ? forceKillManagedChildProcess(child, "cancel") : undefined;
+    if (mode === "escalation") {
+      terminateManagedProcessGroup(child, 75);
+      expect(signal).toHaveBeenCalledWith(-4510, "SIGTERM");
+    }
+    // The last member and leader exit between observations. Even a successful probe now sees a different group.
+    signal.mockClear();
+    Object.assign(child, { exitCode: 0 });
+    child.emit("exit", 0, null);
+    if (mode === "emergency") expect(forceKillManagedChildProcesses("shutdown")).toBe(0);
+    if (mode === "graceful") terminateManagedProcessGroup(child, 75);
+    if (mode === "drain") {
+      const drain = forceKillAndDrainManagedChildProcesses("shutdown", 20);
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(drain).resolves.toEqual({ killedCount: 0, unresolvedCount: 1 });
+    }
+    await queued;
+    await vi.advanceTimersByTimeAsync(75);
+    expect(signal.mock.calls.filter(([, kind]) => kind !== 0)).toEqual([]);
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("checks the leader's signal status again at dispatch before the exit listener runs", async () => {
+    const child = track(4511, true);
+    const pending = forceKillManagedChildProcess(child, "stop");
+    Object.assign(child, { signalCode: "SIGTERM" });
+    await pending;
+    expect(vi.mocked(process.kill).mock.calls.every(([, kind]) => kind === 0)).toBe(true);
+  });
+
   it.each(["cancel", "emergency"])("uses only the direct child handle without an owned group during %s", async mode => {
     const child = track(4270);
     const pending = forceKillManagedChildProcess(child, "cancel");

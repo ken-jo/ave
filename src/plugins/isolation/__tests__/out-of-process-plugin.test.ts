@@ -1865,7 +1865,7 @@ describe("the factory's launch reaches the spawn as decided", () => {
   });
 });
 
-it.each(["explicit stop", "clean EOF", "PGID reuse"])("stops a confined POSIX group after leader exit (%s)", async (mode) => {
+it.each(["explicit stop", "clean EOF", "PGID reuse"])("ends group signal authority at confined leader exit (%s)", async (mode) => {
   const roots = spawnableRoots();
   const input = new PassThrough();
   const stdout = new PassThrough();
@@ -1897,20 +1897,16 @@ it.each(["explicit stop", "clean EOF", "PGID reuse"])("stops a confined POSIX gr
     if (mode === "explicit stop") plugin.link.terminate("explicit stop");
     child.exitCode = 0;
     child.emit("exit", 0, null);
-    expect(kill).toHaveBeenCalledWith(-child.pid, "SIGTERM");
     if (mode === "PGID reuse") {
       originalGroupGone = true;
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processGroupPollMs);
       expect(getManagedChildProcessCount()).toBe(before);
       originalGroupGone = false;
-      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs - TOOL_TIMEOUT_POLICY.processGroupPollMs);
-      expect(kill).not.toHaveBeenCalledWith(-child.pid, "SIGKILL");
-    } else {
-      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
-      expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
-        [-child.pid, "SIGTERM"], [-child.pid, "SIGKILL"],
-      ]);
     }
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
+    expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual(
+      mode === "explicit stop" ? [[-child.pid, "SIGTERM"]] : [],
+    );
     expect(child.kill).not.toHaveBeenCalled();
   } finally {
     dispose();

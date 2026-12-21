@@ -685,7 +685,8 @@ describe("private conversion process ownership", () => {
       await vi.advanceTimersByTimeAsync(1);
       await afterQueuedCallbacks();
       expect(verdict).toMatchObject({ code: "engine-termination-unverified", message: "Document engine termination was not confirmed." });
-      expect(group.kill).toHaveBeenCalledWith(-group.pid, "SIGKILL");
+      if (exit === "missing close") expect(group.kill).toHaveBeenCalledWith(-group.pid, "SIGKILL");
+      else expect(group.kill.mock.calls.every(([, kind]) => kind === 0)).toBe(true);
       const holder = residents()[0]?.holder;
       if (!holder) throw new Error("Expected the resident holder file.");
       expect((await stat(holder)).isFile()).toBe(true);

@@ -59,6 +59,13 @@ export interface TrackManagedChildProcessOptions {
 
 const PROCESS_GROUP_LAUNCH_GATE = [
   'IFS= read -r release <&3 && [ -z "$release" ] || exit 0',
+  // Only a member can address this exact group after host death. The watcher keeps the group pinned,
+  // reads no workload streams and inherits no holder channels. In a subshell $$ is the launch leader.
+  "(",
+  "  trap '' HUP INT TERM",
+  "  IFS= read -r disarm <&3 && exit 0",
+  '  kill -0 "$$" && kill -s KILL 0',
+  ") </dev/null >/dev/null 2>&1 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &",
   "exec 3<&-",
   'exec "$@"',
 ].join("\n");
@@ -119,6 +126,7 @@ async function spawnGatedProcess(
   child.once("exit", onExit);
   release?.on("error", onError);
   let tracked = false;
+  let released = false;
   try {
     onSpawn(child);
     const pgid = child.pid;
@@ -141,13 +149,17 @@ async function spawnGatedProcess(
     await new Promise<void>((resolve, reject) => {
       release.write("\n", (error) => { if (error) reject(error); else resolve(); });
     });
+    released = true;
+    // The exec target closes fd 3. Its group-local watcher waits for disarm or host EOF.
+    if (child.exitCode != null || child.signalCode != null) release.destroy();
+    else child.once("exit", () => release.end("\n"));
     if (hooks) await hooks.onBoundary("released", pgid);
     return child;
   } catch (error) {
     if (tracked) void forceKillManagedChildProcess(child, "process group launch failed");
     throw error;
   } finally {
-    release?.destroy();
+    if (!released) release?.destroy();
     child.off("exit", onExit);
     if (tracked) child.off("error", onError);
   }
@@ -224,6 +236,9 @@ function trackChild(
   const dispose = (): void => disposeManagedChildProcess(entry, releaseGroup);
   const onSettled = (): void => {
     entry.exitObserved = true;
+    if (entry.groupForceTimer) clearTimeout(entry.groupForceTimer);
+    releaseGroup?.();
+    releaseGroup = undefined;
     if (entry.processGroupId === undefined && pendingTreeKills.has(child)) return;
     if (entry.processGroupId !== undefined && processExists(-entry.processGroupId)) {
       scheduleProcessGroupDisposal(entry);
@@ -244,11 +259,7 @@ function trackChild(
   child.once("exit", onSettled);
   child.once("close", onSettled);
   child.once("error", onError);
-  // The quit sweep dies with the host, so a host killed by SIGKILL or a crash left the group reparented and running. The reaper also holds the
-  // group and kills it when the host's end of its pipe closes. Disposal releases it: at once when the leader exits with no group left, and
-  // otherwise on the disposal poll (processGroupPollMs, 1 s) that first sees the group gone. The one case the reaper could signal the wrong
-  // group: the leader exited while descendants remained, the last of them exits, and within that poll interval the pgid is reused and the host
-  // dies. A caller that acquired an exit waiter keeps its managed group entry if registration fails.
+  // Registration lasts only through leader exit. Subsequent group probes are cleanup evidence only.
   if (reaperHeldGroup !== undefined) {
     try {
       const reaper = launchReaper ?? hostDeathReaper();
@@ -267,7 +278,7 @@ function trackChild(
       throw error;
     }
   }
-  if (managedChildProcessAdmissionSealed && isKillable(entry)) {
+  if (managedChildProcessAdmissionSealed && isOutstanding(entry)) {
     if (entry.cooperativeStop || process.platform === "win32") {
       void forceKillManagedChildProcess(child, "registered after admission seal");
     } else {
@@ -346,7 +357,7 @@ export function forceKillManagedChildProcesses(reason: string): number {
 
   for (const entry of [...managedChildren]) {
     const { child, label, killProcessGroup } = entry;
-    if (!isKillable(entry)) {
+    if (!isOutstanding(entry) || leaderExited(entry)) {
       entry.dispose();
       continue;
     }
@@ -415,13 +426,15 @@ export async function forceKillAndDrainManagedChildProcesses(
     if (!managedChildren.has(entry)) continue;
     const { child, label, killProcessGroup } = entry;
     // Observed group absence also retires a queued cancellation before the ID can be reused.
-    if (!isKillable(entry) && (entry.processGroupId !== undefined || !pendingTreeKills.has(child))) {
+    if (!isOutstanding(entry) && (entry.processGroupId !== undefined || !pendingTreeKills.has(child))) {
       entry.dispose();
       continue;
     }
+    if (leaderExited(entry)) continue;
     const pid = child.pid;
     const finish = (): void => {
-      if (process.platform === "win32" && !isKillable(entry)) entry.dispose();
+      if (leaderExited(entry)) return;
+      if (process.platform === "win32" && !isOutstanding(entry)) entry.dispose();
       killedCount += 1;
       log.warn(
         { pid: pid ?? null, label, killProcessGroup, reason },
@@ -777,10 +790,11 @@ export function observeManagedWindowsRelayExit(child: ChildProcess, resources: M
 export function forceKillManagedChildProcess(child: ChildProcess, reason: string): void | Promise<void> {
   const pending = pendingTreeKills.get(child);
   const entry = [...managedChildren].find((candidate) => candidate.child === child);
-  if (!pending && entry && !isKillable(entry)) {
+  if (!pending && entry && !isOutstanding(entry)) {
     entry.dispose();
     return;
   }
+  if (!pending && entry && leaderExited(entry)) return;
   if (!pending && !entry && (child.exitCode != null || child.signalCode != null)) return;
 
   const handleError = (err: unknown): void => {
@@ -802,7 +816,7 @@ export function forceKillManagedChildProcess(child: ChildProcess, reason: string
       if (entry.processGroupId !== undefined && processExists(-entry.processGroupId)) {
         // Signal delivery is not proof of termination, including EPERM failures. Keep the original group handle until disappearance is observed.
         scheduleProcessGroupDisposal(entry);
-      } else if (process.platform !== "win32" || !isKillable(entry) || (child.pid ?? 0) <= 0) {
+      } else if (process.platform !== "win32" || !isOutstanding(entry) || (child.pid ?? 0) <= 0) {
         entry.dispose();
       }
     }
@@ -848,7 +862,14 @@ export function __resetManagedChildProcessesForTest(): void {
   managedChildProcessAdmissionSealed = false;
 }
 
-function isKillable(entry: ManagedChildProcess): boolean {
+// Once the leader can have been reaped, even a successful group probe may refer to a replacement.
+// Check the child synchronously at delivery, including after any queued cancellation.
+function leaderExited(entry: ManagedChildProcess): boolean {
+  return entry.processGroupId !== undefined &&
+    (entry.exitObserved === true || entry.child.exitCode != null || entry.child.signalCode != null);
+}
+
+function isOutstanding(entry: ManagedChildProcess): boolean {
   if (entry.processGroupId !== undefined) return processExists(-entry.processGroupId);
   return entry.child.exitCode === null && entry.child.signalCode == null;
 }
@@ -856,7 +877,7 @@ function isKillable(entry: ManagedChildProcess): boolean {
 export function terminateManagedProcessGroup(child: ChildProcess, forceAfterMs: number): void {
   const entry = [...managedChildren].find((candidate) => candidate.child === child && candidate.processGroupId !== undefined);
   const pgid = entry?.processGroupId;
-  if (!entry || pgid === undefined || entry.groupForceTimer) return;
+  if (!entry || pgid === undefined || entry.groupForceTimer || leaderExited(entry)) return;
   try {
     process.kill(-pgid, "SIGTERM");
   } catch (error) {
@@ -884,13 +905,13 @@ function scheduleProcessGroupDisposal(entry: ManagedChildProcess): void {
     }
     const elapsed = Date.now() - (entry.disposalStartedAt ?? Date.now());
     if (elapsed >= PROCESS_GROUP_RETENTION_WARNING_MS && !entry.retentionWarningEmitted) {
-      // Root exit does not end the lifetime of its surviving descendants. Warn once while retaining cancellation and shutdown ownership.
+      // A surviving group blocks verified cleanup even if the leader has exited and signalling is no longer safe.
       entry.retentionWarningEmitted = true;
       log.warn({
         label: entry.label,
         processGroupId: entry.processGroupId,
         elapsedMs: elapsed,
-      }, "managed-child: process group remains live; retaining ownership");
+      }, "managed-child: process group still present; cleanup unverified");
     }
     entry.disposeTimer = setTimeout(poll, DETACHED_PROCESS_GROUP_POLL_MS);
     entry.disposeTimer.unref?.();
@@ -1003,12 +1024,14 @@ function rememberTreeKill(child: ChildProcess, completion: Promise<void>): Promi
 }
 
 function forceKillProcessTreeSync(
-  { child, processGroupId }: ManagedChildProcess,
+  entry: ManagedChildProcess,
   windowsTimeoutMs: number = TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs,
 ): void {
+  const { child, processGroupId } = entry;
   const pid = child.pid;
 
   if (processGroupId !== undefined) {
+    if (leaderExited(entry)) return;
     process.kill(-processGroupId, "SIGKILL");
     return;
   }
@@ -1039,7 +1062,7 @@ function forceKillProcessTreeSync(
 async function killPosixTree(child: ChildProcess, entry?: ManagedChildProcess): Promise<void> {
   // A release or emergency sweep before dispatch retires this exact target.
   await Promise.resolve();
-  if (entry && !managedChildren.has(entry)) return;
+  if (entry && (!managedChildren.has(entry) || leaderExited(entry))) return;
   if (entry?.processGroupId !== undefined) {
     process.kill(-entry.processGroupId, "SIGKILL");
     return;
