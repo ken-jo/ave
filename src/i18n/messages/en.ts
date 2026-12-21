@@ -1100,6 +1100,8 @@ export const en = {
   "be_main.bootstrapStatusVerifyingPluginIntegrity": "Verifying extension integrity...",
   "be_main.bootstrapStatusSyncingMarketplace": "Syncing with marketplace...",
   "be_main.bootstrapStatusOpeningWorkspace": "Opening workspace...",
+  "be_main.ipcLoadErrorTitle": "Ave could not start",
+  "be_main.ipcLoadErrorDetail": "A required desktop component could not load. Restart Ave. If the problem continues, reinstall Ave.",
   "be_main.splashCheckingCerts": "Checking network certificates...",
   "be_main.splashLoadingSettings": "Loading user settings and memory...",
   "be_main.splashOpeningWorkspace": "Opening workspace...",

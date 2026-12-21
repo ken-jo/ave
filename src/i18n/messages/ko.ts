@@ -1102,6 +1102,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_main.bootstrapStatusVerifyingPluginIntegrity": "익스텐션 무결성을 확인하는 중...",
   "be_main.bootstrapStatusSyncingMarketplace": "마켓플레이스와 동기화하는 중...",
   "be_main.bootstrapStatusOpeningWorkspace": "작업 화면을 여는 중...",
+  "be_main.ipcLoadErrorTitle": "Ave를 시작할 수 없습니다",
+  "be_main.ipcLoadErrorDetail": "데스크톱 앱에 필요한 구성 요소를 불러오지 못했습니다. Ave를 다시 시작하세요. 문제가 계속되면 Ave를 다시 설치하세요.",
   "be_main.splashCheckingCerts": "네트워크 인증서를 확인하는 중...",
   "be_main.splashLoadingSettings": "사용자 설정과 메모리를 불러오는 중...",
   "be_main.splashOpeningWorkspace": "작업 화면을 여는 중...",
