@@ -62,7 +62,20 @@ try {
   fixture();
   async function sample() {
     const start = performance.now();
+    // Sample the gaps between event-loop turns, including both edges of setup.
+    // A fully synchronous setup has one gap even when no immediate runs.
+    let previous = start;
+    let maxSyncBlockMs = 0;
+    const recordGap = (now: number) => {
+      maxSyncBlockMs = Math.max(maxSyncBlockMs, now - previous);
+      previous = now;
+    };
+    const tick = () => {
+      recordGap(performance.now());
+      immediate = setImmediate(tick);
+    };
     const sandbox = createSandboxProcessHome();
+    let immediate = setImmediate(tick);
     let setupMs: number;
     let bytes: number;
     try {
@@ -82,15 +95,19 @@ try {
         env, routingPins: policy.routingPins, lookups: posixPolicyLookups(home, true),
       });
       const profile = request.seatbelt.profileOverride;
-      setupMs = performance.now() - start;
+      const ready = performance.now();
+      clearImmediate(immediate);
+      recordGap(ready);
+      setupMs = ready - start;
       bytes = Buffer.byteLength(profile);
       const { stdout } = await run("/usr/bin/sandbox-exec",
         ["-p", profile, "/bin/bash", "--noprofile", "--norc", "-c", command], { cwd: project, env, timeout });
       if (stdout.trim() !== "ready") throw new Error("Unexpected contained shell output");
     } finally {
+      clearImmediate(immediate);
       await sandbox.cleanup({ waitForRemoval: true });
     }
-    return { setupMs, wallMs: performance.now() - start, bytes };
+    return { maxSyncBlockMs, setupMs, wallMs: performance.now() - start, bytes };
   }
 
   await sample();
@@ -98,8 +115,10 @@ try {
   for (let i = 0; i < 7; i++) samples.push(await sample());
   const result = {
     host: `${process.platform}-${process.arch}`, seed: SEED, files: 50_000, warmup: 1, iterations: samples.length,
+    maxSyncBlockMs: spread(samples.map(s => s.maxSyncBlockMs)),
     setupMs: spread(samples.map(s => s.setupMs)), wallMs: spread(samples.map(s => s.wallMs)),
     profileBytes: spread(samples.map(s => s.bytes)),
+    samples,
   };
   console.log(process.argv.includes("--json") ? JSON.stringify(result) : result);
 } finally {
