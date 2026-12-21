@@ -372,7 +372,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   private hasUsableIndex(check: "boot" | "recovery"): boolean {
     return this.withOpenIndex(index => {
-      const rows = index.rowCount();
+      const rows = index.rowCount({ onCorruption: "discard" });
       return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0);
     }) ?? false;
   }
@@ -385,7 +385,7 @@ export class WindowsSessionRepository extends SessionRepository {
         throw new Error("search index could not be opened for repair");
       }
 
-      this.searchIndex.writeRebuiltSessions(this.sessionSearchInputs());
+      this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs());
       this.clearSearchRepairIntent();
       this.pendingSearchWrites.clear();
       this.searchIndexState = "current";

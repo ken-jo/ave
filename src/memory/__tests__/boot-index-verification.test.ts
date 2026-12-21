@@ -1,6 +1,7 @@
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import * as journal from "../session-turn-journal.js";
@@ -98,6 +99,28 @@ describe("queued session index repair", () => {
     expect(repository.searchSessions("searchable")).toHaveLength(2);
     repository.closeSearchIndex();
   }
+
+  it.each(["boot", "pending repair"])("recreates a corrupt FTS index during %s", async mode => {
+    const aveDir = makeDir();
+    await seed(aveDir);
+    const db = new Database(join(aveDir, "search", "index.db"), { fileMustExist: true });
+    try {
+      db.unsafeMode().exec("DROP TABLE sessions_fts_data");
+    } finally {
+      db.close();
+    }
+
+    // Pending repair starts with a delete instead of the boot row count.
+    const marker = join(aveDir, "sessions", ".search-repair.json");
+    if (mode === "pending repair") await writeFile(marker, "true");
+    const repository = new WindowsSessionRepository({ aveDir });
+    await repository.verifyOrRebuildSearchIndex();
+    repository.closeSearchIndex();
+    expect(existsSync(marker)).toBe(false);
+
+    const reopened = new WindowsSessionRepository({ aveDir });
+    expect(reopened.searchSessions("searchable").map(hit => hit.sessionId).sort()).toEqual([sessionId, retainedId]);
+  });
 
   it.each(stores.flatMap(store => mutations.map(mutation => [store, mutation] as const)))(
     "repairs a populated %s index after an acknowledged %s and an interrupted probe", async (store, mutation) => {
