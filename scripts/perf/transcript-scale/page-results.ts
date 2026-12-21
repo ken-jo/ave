@@ -12,7 +12,7 @@ export type PageResult = {
 
 export function pageTable(base: PageResult[], head: PageResult[]) {
   const lines = [
-    "| Scenario | OS | Size | Base median / p90 | PR median / p90 | Speedup | Peak memory | Target | Result |",
+    "| Scenario | OS | Size | Base median / p90 | PR median / p90 (structuredClone harness) | Speedup | Peak memory | Target | Result |",
     "|---|---|---:|---:|---:|---:|---:|---|---|",
   ];
   for (const row of head) {
@@ -36,7 +36,7 @@ export function pageTable(base: PageResult[], head: PageResult[]) {
       const status = !b.values ? b.label : b.values.length < 30 ? "diagnostic"
         : key === "reads" ? (b.values.every(n => n === 1) ? "pass" : "fail")
         : key === "envelope" ? (Math.max(...b.values, row.traversal?.maxEnvelope ?? 0, row.warmup?.envelope ?? 0) <= 524288 ? "pass" : "fail")
-        : key === "receiveMs" ? (b.p90 <= 100 ? "pass" : "fail") : "measured";
+        : key === "receiveMs" ? (b.p90 <= 100 ? "harness pass, IPC gate open" : "harness fail, IPC gate open") : "measured";
       lines.push([ "", name, platform(), `${row.sizeMiB} MiB`, a.label, b.label, speedup, peak, target, status, "" ].join(" | ").trim());
     }
   }

@@ -69,7 +69,8 @@ describe("transcript scale benchmark", () => {
       envelope: i === 29 ? 524289 : 524288, heapMiB: 20, externalMiB: 30, postGcMiB: 18, peakMiB: 70,
     })) };
     const report = pageTable([base], [head]);
-    expect(report).toMatch(/page-receive.*unavailable.*pass/);
+    expect(report).toContain("structuredClone");
+    expect(report).toMatch(/page-receive.*unavailable.*harness pass, IPC gate open/);
     expect(report).toMatch(/page-envelope.*fail/);
     expect(report).toMatch(/page-fan-in.*fail/);
     expect(() => pageTable([base], [{ ...head, digest: "different" }])).toThrow("Fixture mismatch");
