@@ -137,39 +137,37 @@ test("teardown destroys the specified owner", async () => {
   const owner = { isDestroyed: () => destroyed, destroy: () => { destroyed = true; } };
   await destroyCaptureOwner({
     evaluate: async (fn, id) => fn({ BaseWindow: { fromId: key => key === 7 ? owner : null } }, id),
-  }, 7);
+  }, 7, 4242, async () => assert.fail("Unexpected tree termination"));
   assert.ok(destroyed);
 });
 
 for (const disconnected of [true, false]) {
-  test(`teardown waits for fixture exit after ${disconnected ? "lost evaluation" : "ineffective destruction"}`, async () => {
-    const child = Object.assign(new EventEmitter(), {
-      exitCode: null, signalCode: null,
-      kill() {
-        setImmediate(() => {
-          child.exitCode = 1;
-          child.emit("exit", child.exitCode);
-        });
-        return true;
-      },
+  test(`teardown terminates the owner tree after ${disconnected ? "lost evaluation" : "ineffective destruction"} even if the launcher exited`, async t => {
+    let alive = true;
+    const probe = t.mock.method(process, "kill", (pid, signal) => {
+      assert.deepEqual([pid, signal], [4242, 0]);
+      if (!alive) throw Object.assign(new Error("exited"), { code: "ESRCH" });
+      return true;
     });
     await destroyCaptureOwner({
-      process: () => child,
+      process: () => ({ pid: 17, exitCode: 0, signalCode: null }),
       evaluate: async (fn, id) => {
         if (disconnected) throw new Error("disconnected");
         return fn({ BaseWindow: { fromId: () => ({ isDestroyed: () => false, destroy() {} }) } }, id);
       },
-    }, 7);
-    assert.equal(child.exitCode, 1);
+    }, 7, 4242, async (command, args, options) => {
+      assert.deepEqual([command, args, options], ["taskkill", ["/pid", "4242", "/T", "/F"], { windowsHide: true }]);
+      alive = false;
+    });
+    assert.equal(alive, false);
+    assert.equal(probe.mock.calls.at(-1).error.code, "ESRCH");
   });
 }
 
-test("teardown closes the fixture when child termination is refused", async () => {
-  const child = { exitCode: null, signalCode: null, kill: () => false };
-  await destroyCaptureOwner({
+test("a successful tree kill and launcher exit cannot certify a surviving owner", async t => {
+  t.mock.method(process, "kill", () => true);
+  await assert.rejects(destroyCaptureOwner({
     evaluate: async () => { throw new Error("disconnected"); },
-    process: () => child,
-    close: async () => { child.exitCode = 0; },
-  }, 7);
-  assert.equal(child.exitCode, 0);
+    process: () => ({ pid: 17, exitCode: 0, signalCode: null }),
+  }, 7, 4242, async () => {}), /owner 4242 survived/);
 });

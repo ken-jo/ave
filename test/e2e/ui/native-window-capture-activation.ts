@@ -1,6 +1,7 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFile } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import type { ElectronApplication } from "playwright";
 
 async function observe(observer: ChildProcessWithoutNullStreams) {
@@ -70,8 +71,18 @@ export async function captureWithInactiveOwner<T>(
   return result.value;
 }
 
-/** The hosted fixture owns this child. If main-process evaluation is lost, wait for the child itself to exit. */
-export async function destroyCaptureOwner(app: ElectronApplication, windowId: number) {
+function ownerExited(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw error;
+  }
+}
+
+/** The launcher can exit independently. Use the window owner's PID recorded before capture. */
+export async function destroyCaptureOwner(app: ElectronApplication, windowId: number, ownerPid: number, run = promisify(execFile)) {
   try {
     await app.evaluate(({ BaseWindow }, id) => {
       const owner = BaseWindow.fromId(id);
@@ -80,15 +91,9 @@ export async function destroyCaptureOwner(app: ElectronApplication, windowId: nu
       if (!owner.isDestroyed()) throw new Error("Native capture owner survived destruction");
     }, windowId);
   } catch {
-    const child = app.process();
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    try {
-      if (!child.kill()) throw new Error("Could not terminate the native capture fixture");
-      await once(child, "exit");
-    } catch (error) {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      await app.close();
-      if (child.exitCode === null && child.signalCode === null) throw error;
-    }
+    if (ownerExited(ownerPid)) return;
+    const failure = await run("taskkill", ["/pid", String(ownerPid), "/T", "/F"], { windowsHide: true })
+      .then(() => undefined, (error: unknown) => error);
+    if (!ownerExited(ownerPid)) throw new Error(`Native capture owner ${ownerPid} survived termination`, { cause: failure });
   }
 }

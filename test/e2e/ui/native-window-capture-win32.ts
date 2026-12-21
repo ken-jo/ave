@@ -85,7 +85,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
       if (owner.isFocusable() !== focusable) throw new Error("Native capture could not set window focusability");
     }, { windowId: identity.windowId, focusable });
     const startObserver = () => spawn(helper, ["--observe-inactive", windowId, String(before.ownerPid)], { windowsHide: true });
-    return captureWithInactiveOwner(startObserver, setFocusable, () => captureFrame(path), () => destroyCaptureOwner(app, identity.windowId));
+    return captureWithInactiveOwner(startObserver, setFocusable, () => captureFrame(path), () => destroyCaptureOwner(app, identity.windowId, before.ownerPid));
   };
   const assertBackground = (captured: { frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }) => {
     assert.notEqual(captured.frontmostBefore, before.ownerPid);
