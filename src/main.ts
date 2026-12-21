@@ -7,7 +7,6 @@ import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 import { onLocaleChange } from "./i18n/index.js";
-import { registerIpcHandlers } from "./ipc-bridge.js";
 import { localMemoryEmbeddings } from "./ipc/domains/memory-retrieval-embeddings.js";
 import { applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot } from "./ipc/domains/settings.js";
 import { deleteConversations, isConversationHeldByTurn } from "./ipc/domains/chat.js";
@@ -438,7 +437,9 @@ async function main() {
     log.error({ err }, "telegram connection service failed to initialize (continuing boot)");
   }
 
-  // §4.1 IPC Bridge — 반드시 index.html 로드 전에 등록 (renderer useEffect race 방지)
+  // Load the desktop registrars only when needed, before the renderer can send its first request.
+  const { registerIpcHandlers } = await import("./ipc-bridge.js");
+  if (isAppQuitRequested()) return;
   installSecuritySettingsGestureTracking();
   const ipcRegistration = registerIpcHandlers(
     services,
