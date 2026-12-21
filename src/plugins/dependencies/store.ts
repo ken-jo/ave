@@ -10,7 +10,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rm, rmdir, statfs, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, opendir, readdir, readFile, readlink, rm, rmdir, statfs, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
@@ -333,25 +333,27 @@ export class PluginDependencyStore {
     if (left !== null && left.length === 0) await rm(join(this.dependencyRoot, pluginId), { recursive: true, force: true });
   }
 
-  /** Deletes each root whose seal key no receipt row names, checked again under that root's own lock. */
-  async retire(pluginId: string): Promise<string[]> {
+  /** Counts roots removed after rechecking live references under lock, without retaining their paths. */
+  async retire(pluginId: string): Promise<number> {
     return this.retireRoots(pluginId);
   }
 
-  private async retireRoots(pluginId: string, abandoned?: ReadonlySet<string>): Promise<string[]> {
+  private async retireRoots(pluginId: string, abandoned?: ReadonlySet<string>): Promise<number> {
     const pluginDir = join(this.dependencyRoot, pluginId);
     assertPluginId(pluginId);
-    const removed: string[] = [];
-    const list = (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (abandoned && error.code !== "ENOENT") throw error;
-      return [];
-    });
-    const dependencyDirs = await list(pluginDir);
-    for (const dependencyDir of dependencyDirs) {
+    let removed = 0;
+    async function* list(dir: string) {
+      try {
+        yield* await opendir(dir);
+      } catch (error) {
+        if (abandoned && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    for await (const dependencyDir of list(pluginDir)) {
       if (!dependencyDir.isDirectory()) continue;
-      const roots = await list(join(pluginDir, dependencyDir.name));
-      for (const root of roots) {
-        const dependencyId = dependencyDir.name;
+      const dependencyId = dependencyDir.name;
+      const dir = join(pluginDir, dependencyId);
+      for await (const root of list(dir)) {
         const sealKey = root.name;
         const key = this.rootKey(pluginId, dependencyId, sealKey);
         await this.mutex.run([key, this.receiptKey(pluginId)], async () => {
@@ -372,11 +374,11 @@ export class PluginDependencyStore {
           }
           this.verifiedThisBoot.delete(path);
           this.mismatched.delete(path);
-          removed.push(path);
+          removed += 1;
         });
       }
-      const left = await readdir(join(pluginDir, dependencyDir.name)).catch(() => null);
-      if (left !== null && left.length === 0) await rmdir(join(pluginDir, dependencyDir.name)).catch(() => undefined);
+      // Only an empty directory can be removed. Avoid listing all surviving roots again.
+      await rmdir(dir).catch(() => undefined);
     }
     return removed;
   }

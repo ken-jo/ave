@@ -173,7 +173,7 @@ describe("PluginDependencyStore", () => {
     const retiring = store.retire("demo");
     release();
     await sealing;
-    expect(await retiring).toEqual([]);
+    expect(await retiring).toBe(0);
     expect(await store.hasRoot("demo", "tool", pin.sealKey)).toBe(true);
   });
 
@@ -187,7 +187,7 @@ describe("PluginDependencyStore", () => {
     // Update announced and sealed, not yet activated.
     await store.announce("demo", [{ dependencyId: "tool", sealKey: v2.sealKey }]);
     const r2 = await store.seal("demo", v2, async () => v2Bytes);
-    expect(await store.retire("demo")).toEqual([]);
+    expect(await store.retire("demo")).toBe(0);
     expect(await store.hasRoot("demo", "tool", v1.sealKey)).toBe(true);
     expect(await store.hasRoot("demo", "tool", v2.sealKey)).toBe(true);
 
@@ -202,6 +202,16 @@ describe("PluginDependencyStore", () => {
     await store.commit("demo", [r2]);
     expect(await store.hasRoot("demo", "tool", v1.sealKey)).toBe(false);
     expect(await store.hasRoot("demo", "tool", v2.sealKey)).toBe(true);
+  });
+
+  it("counts obsolete roots across directory batches and keeps the committed root", async () => {
+    const current = await store.seal("demo", selected(bytes), async () => bytes);
+    await store.commit("demo", [current]);
+    const dir = join(store.dependencyRoot, "demo", "tool");
+    for (let i = 0; i < 65; i += 1) await mkdir(join(dir, i.toString(16).padStart(64, "0")));
+
+    expect(await store.retire("demo")).toBe(65);
+    expect(await readdir(dir)).toEqual([current.sealKey]);
   });
 
   it("retries retirement after a committed update on the next installed boot", async () => {
