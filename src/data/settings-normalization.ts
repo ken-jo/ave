@@ -1263,6 +1263,9 @@ export function normalizeFeatureFlags(input: unknown): FeatureFlags {
   if (typeof obj.idleMemoryConsolidation === "boolean") {
     result.idleMemoryConsolidation = obj.idleMemoryConsolidation;
   }
+  if (typeof obj.memoryRetrievalEmbeddings === "boolean") {
+    result.memoryRetrievalEmbeddings = obj.memoryRetrievalEmbeddings;
+  }
   if (typeof obj.suggestedRepliesEnabled === "boolean") {
     result.suggestedRepliesEnabled = obj.suggestedRepliesEnabled;
   }

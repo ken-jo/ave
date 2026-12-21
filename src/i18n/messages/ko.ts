@@ -1970,6 +1970,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatTab.experimentalDescription": "설정 즉시 반영됩니다.",
   "chatTab.idleRefreshLabel": "idle 선호도 자동 갱신",
   "chatTab.idleRefreshHint": "유휴 상태일 때 선호도 소스를 설정한 모델에 보내 프로필을 갱신합니다.",
+  "chatTab.memoryRetrievalEmbeddingsLabel": "의미로 기억 불러오기",
+  "chatTab.memoryRetrievalEmbeddingsHint": "메모리 임베딩에서 설정한 로컬 모델을 단어 일치에 더해, 메시지와 다르게 표현된 기억도 불러옵니다. 기억은 백그라운드에서 임베딩하며, 모델이 없으면 단어 일치만 사용합니다.",
   "chatTab.idleMemoryConsolidationLabel": "유휴 상태에서 장기 기억 통합",
   "chatTab.idleMemoryConsolidationHint": "유휴 상태일 때 전역·현재 프로젝트 기억을 설정한 모델에 보내 개요를 갱신합니다. Roles의 수동 통합은 계속 사용할 수 있습니다.",
   "chatTab.automaticSkillMemoryLabel": "스킬 메모리 자동 개선",

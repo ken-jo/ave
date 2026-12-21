@@ -1968,6 +1968,8 @@ export const en = {
   "chatTab.experimentalDescription": "Changes take effect immediately.",
   "chatTab.idleRefreshLabel": "Auto-refresh idle preferences",
   "chatTab.idleRefreshHint": "When idle, sends eligible preference sources to the configured model to refresh your profile.",
+  "chatTab.memoryRetrievalEmbeddingsLabel": "Recall memories by meaning",
+  "chatTab.memoryRetrievalEmbeddingsHint": "Adds the local model set up in Memory embeddings to word matching, so a memory phrased differently from your message can still be recalled. Notes are embedded in the background; without the model, recall uses word matching only.",
   "chatTab.idleMemoryConsolidationLabel": "Consolidate long-term memory while idle",
   "chatTab.idleMemoryConsolidationHint": "When idle, sends eligible global and current-project memories to the configured model to update their overviews. Manual consolidation in Roles stays available.",
   "chatTab.automaticSkillMemoryLabel": "Automatically improve skill memory",

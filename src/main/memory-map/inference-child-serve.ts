@@ -4,7 +4,7 @@ import type { MemoryMapProgress } from '../../shared/memory-map.js';
 import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
 import type { LocalModelBytes } from './embedding.js';
 import { MemoryMapHostError } from './errors.js';
-import { checkedInferenceFrameBytes, INFERENCE_ACCOUNT_RELAY_ARG, INFERENCE_PREFIX_BYTES, writeInferenceAccountExitReceipt } from './inference-request.js';
+import { checkedInferenceFrameBytes, checkedSessionTaskFrameBytes, INFERENCE_ACCOUNT_RELAY_ARG, INFERENCE_PREFIX_BYTES, writeInferenceAccountExitReceipt } from './inference-request.js';
 import type { MemoryInferenceTask } from './worker-client.js';
 
 export type InferenceHandler = (task: MemoryInferenceTask, files: LocalModelBytes, onProgress: (progress: MemoryMapProgress) => void) => Promise<unknown>;
@@ -39,6 +39,82 @@ async function readRequest(input: Readable): Promise<{ task: MemoryInferenceTask
     };
   }
   throw new Error('The inference request ended early');
+}
+
+/** One session frame, or `undefined` when the host closed the pipe between frames. */
+async function readSessionFrame(input: Readable, loaded: boolean): Promise<{ task: MemoryInferenceTask; files?: LocalModelBytes } | undefined> {
+  const prefix = Buffer.alloc(INFERENCE_PREFIX_BYTES);
+  let prefixBytes = 0;
+  let payload: Buffer | undefined;
+  let payloadBytes = 0;
+  for await (const data of input.iterator({ destroyOnReturn: false })) {
+    const chunk = data as Buffer;
+    let offset = 0;
+    if (payload === undefined) {
+      offset = chunk.copy(prefix, prefixBytes);
+      prefixBytes += offset;
+      if (prefixBytes < prefix.length) continue;
+      const lengths = [prefix.readUInt32BE(0), prefix.readUInt32BE(4), prefix.readUInt32BE(8), prefix.readUInt32BE(12)];
+      // The host sends the model once; every later frame is a task alone.
+      const payloadSize = (loaded ? checkedSessionTaskFrameBytes(lengths) : checkedInferenceFrameBytes(lengths)) - prefix.length;
+      // The host writes the next frame only after this one's reply, so a chunk never runs past the frame.
+      if (chunk.length - offset > payloadSize) throw new MemoryMapHostError('invalid-input');
+      payload = Buffer.allocUnsafe(payloadSize);
+    }
+    if (payloadBytes + chunk.length - offset > payload.length) throw new MemoryMapHostError('invalid-input');
+    payloadBytes += chunk.copy(payload, payloadBytes, offset);
+    if (payloadBytes !== payload.length) continue;
+    const modelAt = prefix.readUInt32BE(0);
+    const task = JSON.parse(payload.subarray(0, modelAt).toString('utf8')) as MemoryInferenceTask;
+    if (loaded) return { task };
+    const tokenizerAt = modelAt + prefix.readUInt32BE(4);
+    const configAt = tokenizerAt + prefix.readUInt32BE(8);
+    return { task, files: { model: payload.subarray(modelAt, tokenizerAt), tokenizer: payload.subarray(tokenizerAt, configAt), tokenizerConfig: payload.subarray(configAt) } };
+  }
+  if (prefixBytes !== 0) throw new Error('The inference request ended early');
+  return undefined;
+}
+
+export interface InferenceSessionHandler<M> {
+  /** Load the model from the first frame's verified bytes. */
+  open(files: LocalModelBytes): Promise<M>;
+  run(model: M, task: MemoryInferenceTask, onProgress: (progress: MemoryMapProgress) => void): Promise<unknown>;
+  close(model: M): Promise<void>;
+}
+
+/**
+ * The child's side of a session over stdio (macOS and Linux holders): one reply line per frame, the model loaded once
+ * from the first frame, until the host closes the pipe. A frame that cannot be read ends the session.
+ */
+export async function serveInferenceSession<M>(handler: InferenceSessionHandler<M>, input: Readable = process.stdin, output: Writable = process.stdout): Promise<void> {
+  const send = (message: object) => new Promise<void>(resolve => { output.write(`${JSON.stringify(message)}\n`, () => resolve()); });
+  let model: M | undefined;
+  try {
+    for (;;) {
+      let frame: Awaited<ReturnType<typeof readSessionFrame>>;
+      try {
+        frame = await readSessionFrame(input, model !== undefined);
+      } catch (error) {
+        await send({ kind: 'error', error: error instanceof MemoryMapHostError ? error.code : 'graph-build-failed' });
+        return;
+      }
+      if (!frame) return;
+      try {
+        if (model === undefined) {
+          if (!frame.files) throw new MemoryMapHostError('invalid-input');
+          model = await handler.open(frame.files);
+        }
+        const value = await handler.run(model, frame.task, progress => { void send({ kind: 'progress', progress }); });
+        await send({ kind: 'result', value });
+      } catch (error) {
+        await send({ kind: 'error', error: error instanceof MemoryMapHostError ? error.code : 'graph-build-failed' });
+        // A model that failed to load is not retried in this process.
+        if (model === undefined) return;
+      }
+    }
+  } finally {
+    if (model !== undefined) await handler.close(model);
+  }
 }
 
 async function serve(input: Readable, output: Writable, handle: InferenceHandler): Promise<void> {

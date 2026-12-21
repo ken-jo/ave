@@ -1,9 +1,11 @@
-import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, watch, type FSWatcher } from "node:fs";
+import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { errorMessage } from "../shared/error-message.js";
 import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
-import { isMissingPathError } from "../lib/atomic-file.js";
+import { isMissingPathError, PRIVATE_DIR_MODE } from "../lib/atomic-file.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
+import { AVE_HOME_TRUST_MANIFEST_NAME } from "../shared/windows-home-boundary.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
   AveHomeInputSizeLimitError,
@@ -46,9 +48,23 @@ import {
   type FileSnapshot,
   type SessionNamespace,
 } from "./session-repository.js";
+import { MemoryIndexUnavailableError, MemoryRetrievalIndex, type IndexedNote, type IndexedNoteMeta, type RankOptions } from "./retrieval/memory-retrieval-index.js";
+import { createTextNormalizer, DEFAULT_TEXT_NORMALIZER_ID } from "./retrieval/text-normalizer.js";
+import type { MemoryEmbeddingsOption } from "./retrieval/embedding-provider.js";
 
 
 const log = createLogger("memory");
+
+/** Identity and change stamp of one file, or "absent"; nanosecond times so two writes within a millisecond still differ. */
+function fileSignature(path: string): string {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    if (isMissingPathError(error)) return "absent";
+    throw error;
+  }
+}
 
 /** A home document (AGENTS.md, user-preferences.md, memories/MEMORY.md) is read as one verified buffer: one
  * pending review in the home content trust manifest is not injected and reads as absent. Other paths read as before. */
@@ -102,6 +118,8 @@ export interface MemoryNoteReadmission {
 export interface MemoryManagerOptions {
   aveDir?: string;
   createSessionRepository?: (aveDir: string) => SessionRepository;
+  /** Retrieval settings; embeddings are off unless `embeddings.isEnabled()` is true, and then load lazily. */
+  retrieval?: { embeddings?: MemoryEmbeddingsOption };
 }
 
 export interface NoteEntry {
@@ -293,6 +311,15 @@ export interface MemoryReadOptions extends ProjectScopedMemoryOptions {
 export interface MemorySelectionOptions extends ProjectScopedMemoryOptions {
   tokenBudget?: number;
   maxEntries?: number;
+  /** Earlier turns of the conversation, oldest first; relevance is judged from the last two plus the query. */
+  previousTurns?: readonly string[];
+}
+
+/** The text a turn's memory selection is judged from: the current message and the conversation's earlier turns. */
+export interface MemoryTurnQuery {
+  text: string;
+  /** Earlier turns, oldest first; the selection uses the last two. */
+  previousTurns: readonly string[];
 }
 
 export interface MemorySelection {
@@ -520,6 +547,8 @@ export interface PromptMemorySource {
   getPromptMemoryIndex(): string;
   getPromptLongTermMemoryOverview(options?: ProjectScopedMemoryOptions): string;
   selectRelevantMemories(query: string, options?: MemorySelectionOptions): MemorySelection;
+  /** Async work a selection for this query can use (the query vector when embeddings are on); a no-op otherwise. */
+  prepareMemoryQuery(query: string, options?: Pick<MemorySelectionOptions, "previousTurns">, signal?: AbortSignal): Promise<void>;
   /** Grows whenever memory text leaves the store or a user rewrites it; prompt snapshots taken before it are stale. */
   getPromptMemoryRemovalGeneration?(): number;
 }
@@ -530,11 +559,14 @@ export class MemoryManager implements PromptMemorySource {
   private readonly files: ReturnType<typeof bindAveHomeFilesSync>;
   readonly sessions: SessionRepository;
   private readonly history: MemoryHistory;
+  private readonly retrieval: MemoryRetrievalIndex;
   private persistentContextWatchers: FSWatcher[] = [];
   private persistentContextReloadTimer: ReturnType<typeof setTimeout> | undefined;
   private persistentContextPollTimer: ReturnType<typeof setInterval> | undefined;
   private persistentContextFileState = new Map<string, number>();
 
+  /** The last reason the query vector was unavailable, so a recurring reason is logged once. */
+  private queryEmbeddingFailure: string | undefined;
   private agentsMd: string = "";
   private promptMemoryRemovalGeneration = 0;
   private memoryIndex: string = "";
@@ -545,6 +577,16 @@ export class MemoryManager implements PromptMemorySource {
     this.memoryDir = join(this.aveDir, "memories");
     this.history = new MemoryHistory(this.memoryDir);
     this.files = bindAveHomeFilesSync(this.aveDir);
+    this.retrieval = new MemoryRetrievalIndex({
+      dbPath: join(this.aveDir, "search", "memory-index.db"),
+      memoryDir: this.memoryDir,
+      ensureDir: (dir) => { this.files.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE }); },
+      normalizer: createTextNormalizer(DEFAULT_TEXT_NORMALIZER_ID),
+      isNoteFilename: isMemoryNoteFilename,
+      readNote: (filename) => this.readIndexedNote(filename),
+      admissionSignature: () => fileSignature(join(this.aveDir, "config", AVE_HOME_TRUST_MANIFEST_NAME)),
+      ...(options?.retrieval?.embeddings ? { embeddings: options.retrieval.embeddings } : {}),
+    });
     this.preparePromptMemory(() => {
       this.files.mkdir(this.aveDir, { recursive: true });
       this.migrateLegacyDirectory("memory", "memories");
@@ -707,6 +749,7 @@ export class MemoryManager implements PromptMemorySource {
     const input = this.assertManagedMemoryInput(title, content);
     const indexPath = join(this.memoryDir, "MEMORY.md");
     let result: MemoryConsolidationUpsertResult = { status: "sources-changed" };
+    let written: string | undefined;
 
     await withAveHomeAuthorityLock(indexPath, async () => {
       const current = this.getConsolidationSnapshotForScope(snapshot.scope);
@@ -742,6 +785,7 @@ export class MemoryManager implements PromptMemorySource {
         visibleContent,
       ].join("\n");
       this.writeNote(join(this.memoryDir, filename), storedContent);
+      written = filename;
       // Keep generated overviews out of navigation indexes and ordinary memory selection.
       this.removeMemoryIndexEntryLocked(filename, indexPath);
       result = {
@@ -751,6 +795,7 @@ export class MemoryManager implements PromptMemorySource {
     });
 
     this.memoryIndex = this.readMemoryIndex();
+    if (written !== undefined) this.memoryNoteChanged(written);
     return result;
   }
 
@@ -815,11 +860,19 @@ export class MemoryManager implements PromptMemorySource {
   selectRelevantMemories(query: string, options: MemorySelectionOptions = {}): MemorySelection {
     const tokenBudget = Math.max(1, Math.min(options.tokenBudget ?? DEFAULT_MEMORY_SELECTION_TOKEN_BUDGET, 8_000));
     const maxEntries = Math.max(1, Math.min(options.maxEntries ?? DEFAULT_MEMORY_SELECTION_MAX_ENTRIES, 24));
-    const ranked = this.rankPromptVisibleMemories(query, options, { includeUnmatchedPinned: true });
+    let ranked: Iterable<NoteEntry>;
+    try {
+      ranked = this.rankPromptVisibleMemories(query, options, { includeUnmatchedPinned: true, pruneWeakMatches: true });
+    } catch (error) {
+      if (!(error instanceof MemoryIndexUnavailableError)) throw error;
+      // Fail closed: with no index there is no relevance judgement, so nothing is injected; the notes stay on disk.
+      log.error({ reason: error.reason, err: error.cause }, "memory selection skipped: the retrieval index is unavailable");
+      return { entries: [], context: "", usedTokens: 0 };
+    }
 
     const selected: NoteEntry[] = [];
     const sections: string[] = [];
-    for (const { entry } of ranked) {
+    for (const entry of ranked) {
       if (selected.length >= maxEntries) break;
       const separator = sections.length > 0 ? "\n\n---\n\n" : "";
       const existing = sections.join("\n\n---\n\n");
@@ -839,6 +892,54 @@ export class MemoryManager implements PromptMemorySource {
     const context = sections.join("\n\n---\n\n");
     return { entries: selected, context, usedTokens: context ? estimateTokens(context) : 0 };
   }
+
+  async prepareMemoryQuery(query: string, options: Pick<MemorySelectionOptions, "previousTurns"> = {}, signal?: AbortSignal): Promise<void> {
+    try {
+      await this.retrieval.prepareQuery({ query, previousTurns: options.previousTurns }, signal);
+      this.queryEmbeddingFailure = undefined;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // The embedder is an optional local model that can be missing, refused or slow; selection then ranks by BM25 alone.
+      // The same reason on every turn is logged once, until it changes or a turn succeeds.
+      const reason = errorMessage(error);
+      if (reason === this.queryEmbeddingFailure) log.debug({ err: error }, "memory query vector unavailable again; lexical ranking only");
+      else log.warn({ err: error }, "memory query vector unavailable; this turn's memory selection uses lexical ranking only");
+      this.queryEmbeddingFailure = reason;
+    }
+  }
+
+  /** Attach or replace the optional embeddings source after construction (boot wiring); `undefined` detaches it. */
+  setMemoryEmbeddings(embeddings: MemoryEmbeddingsOption | undefined): void {
+    this.retrieval.setEmbeddings(embeddings);
+  }
+
+  /**
+   * With embeddings on, embed the notes that have no vector yet, in the background; the promise settles when this pass
+   * ends. A failure is logged and the notes keep ranking lexically. Turns never wait for it.
+   */
+  startMemoryEmbeddingBackfill(): Promise<void> {
+    return this.retrieval.startBackfill();
+  }
+
+  /** Stop embedding: abort the backfill and release the embeddings source's resources (its warm inference child). */
+  stopMemoryEmbeddings(): void {
+    this.retrieval.stopEmbeddings();
+  }
+
+  /**
+   * Bring the retrieval index up to date for one note file after it was written, updated, restored or deleted. Ave's
+   * own memory writers call this; another writer of `memories/*.md` should call it too (files written behind Ave's back
+   * are still picked up by the next selection). A failure leaves the note write standing and is logged.
+   */
+  memoryNoteChanged(filename: string): void {
+    try {
+      this.retrieval.noteChanged(filename);
+    } catch (error) {
+      if (!(error instanceof MemoryIndexUnavailableError)) throw error;
+      log.warn({ reason: error.reason, filename }, "memory index update failed; the next selection reconciles it from the note files");
+    }
+  }
+
   // Recall shares prompt eligibility and scoring, but unmatched pinned notes do not become search results.
   searchModelVisibleMemories(query: string, options: ProjectScopedMemoryOptions = {}): NoteEntry[] {
     if (memoryTextTerms(query).length === 0) {
@@ -846,7 +947,9 @@ export class MemoryManager implements PromptMemorySource {
         String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? ""))
         || left.filename.localeCompare(right.filename));
     }
-    return this.rankPromptVisibleMemories(query, options, { includeUnmatchedPinned: false }).map(({ entry }) => entry);
+    // Search keeps every substring hit of the plain matcher it replaced (part of a word, a short Korean fragment) after the ranked hits.
+    const substring = { terms: memoryTextTerms(query), phrase: query.normalize("NFKC").trim().toLocaleLowerCase() };
+    return [...this.rankPromptVisibleMemories(query, options, { includeUnmatchedPinned: false, pruneWeakMatches: false, substring })];
   }
 
   private listPromptVisibleMemories(options: ProjectScopedMemoryOptions): NoteEntry[] {
@@ -857,36 +960,41 @@ export class MemoryManager implements PromptMemorySource {
     }).filter((entry) => this.isPromptVisibleMemory(entry, options));
   }
 
+  /**
+   * Visible notes for the query, best first, read lazily: the retrieval index ranks from its stored metadata and only
+   * the notes the caller consumes are opened. Each is re-read from disk and re-checked against the same visibility rule,
+   * so a note changed since the index saw it is judged on its current file.
+   */
   private rankPromptVisibleMemories(
     query: string,
-    options: ProjectScopedMemoryOptions,
-    policy: { includeUnmatchedPinned: boolean },
-  ): Array<{ entry: NoteEntry; score: number }> {
-    const terms = memoryTextTerms(query);
-    const normalizedQuery = query.normalize("NFKC").trim().toLocaleLowerCase();
-    return this.listPromptVisibleMemories(options)
-      .flatMap((entry) => {
-        const title = entry.title.normalize("NFKC").toLocaleLowerCase();
-        const content = entry.content.normalize("NFKC").toLocaleLowerCase();
-        let matched = 0;
-        if (terms.length === 0) {
-          return entry.pinned && policy.includeUnmatchedPinned ? [{ entry, score: 8 }] : [];
+    options: MemorySelectionOptions,
+    policy: Pick<RankOptions, "includeUnmatchedPinned" | "pruneWeakMatches" | "substring">,
+  ): Iterable<NoteEntry> {
+    // Ranked eagerly, so an unavailable index throws here; read lazily, so unconsumed notes are never opened.
+    const filenames = this.retrieval.rank(
+      { query, previousTurns: options.previousTurns },
+      {
+        visible: (meta) => this.promptVisibility(meta, options),
+        includeUnmatchedPinned: policy.includeUnmatchedPinned,
+        pruneWeakMatches: policy.pruneWeakMatches,
+        ...(policy.substring ? { substring: policy.substring } : {}),
+      },
+    );
+    const read = (filename: string) => {
+      const entry = this.readMarkdownEntry(this.memoryDir, filename);
+      // Ranked but no longer readable (held out, deleted or invalid since it was indexed): drop its indexed text now.
+      if (entry === null) this.memoryNoteChanged(filename);
+      return entry;
+    };
+    const visible = (entry: NoteEntry | null): entry is NoteEntry => entry !== null && this.isPromptVisibleMemory(entry, options);
+    return {
+      *[Symbol.iterator]() {
+        for (const filename of filenames) {
+          const entry = read(filename);
+          if (visible(entry)) yield entry;
         }
-        for (const term of terms) {
-          if (title.includes(term)) matched += 18;
-          if (content.includes(term)) matched += 5;
-        }
-        if (normalizedQuery.length >= 2 && title.includes(normalizedQuery)) matched += 12;
-        if (normalizedQuery.length >= 2 && content.includes(normalizedQuery)) matched += 4;
-        if (matched === 0 && !(entry.pinned && policy.includeUnmatchedPinned)) return [];
-        return [{ entry, score: matched + (entry.pinned ? 8 : 0) }];
-      })
-      .sort((left, right) =>
-        right.score - left.score
-        || Number(right.entry.pinned === true) - Number(left.entry.pinned === true)
-        || String(right.entry.updatedAt ?? "").localeCompare(String(left.entry.updatedAt ?? ""))
-        || left.entry.filename.localeCompare(right.entry.filename),
-      );
+      },
+    };
   }
 
   // `actor` is who is saving now; it is recorded in the change history and never inferred from stored metadata.
@@ -951,6 +1059,7 @@ export class MemoryManager implements PromptMemorySource {
     });
 
     this.memoryIndex = this.readMemoryIndex();
+    this.memoryNoteChanged(filename);
     if (previousBody !== undefined && actor === "user") this.promptMemoryRemovalGeneration += 1;
     return {
       op: previousBody === undefined ? "created" : "updated",
@@ -1059,6 +1168,7 @@ export class MemoryManager implements PromptMemorySource {
       });
     });
     this.memoryIndex = this.readMemoryIndex();
+    if (updated) this.memoryNoteChanged(updated.filename);
     if (actor === "user") this.promptMemoryRemovalGeneration += 1;
     return { op: "updated", entry: updated!, fileDigest, ...(priorContent !== undefined ? { priorContent } : {}) };
   }
@@ -1138,6 +1248,7 @@ export class MemoryManager implements PromptMemorySource {
     this.memoryIndex = this.readMemoryIndex();
     this.promptMemoryRemovalGeneration += 1;
     if (!result) throw new Error("retireMemoryById: memory not found");
+    this.memoryNoteChanged(result.entry.filename);
     return result;
   }
 
@@ -1163,6 +1274,7 @@ export class MemoryManager implements PromptMemorySource {
       updated = this.entryFromMemoryMetadata(found.filename, found.title, visibleContent, metadata, new Date().toISOString());
     });
     if (!updated) throw new Error("setMemoryExpiresAt: memory not found");
+    this.memoryNoteChanged(updated.filename);
     return updated;
   }
 
@@ -1267,6 +1379,7 @@ export class MemoryManager implements PromptMemorySource {
     });
     this.memoryIndex = this.readMemoryIndex();
     if (!restored) throw new Error("restoreRetiredMemory: memory not found");
+    this.memoryNoteChanged(restored.filename);
     return { entry: restored };
   }
 
@@ -1402,6 +1515,7 @@ export class MemoryManager implements PromptMemorySource {
       if (deletedId) await this.history.record({ memoryId: deletedId, op: "deleted", actor });
     });
     this.memoryIndex = this.readMemoryIndex();
+    this.memoryNoteChanged(safeFilename);
     this.promptMemoryRemovalGeneration += 1;
     return { priorContent, ...(deletedEntry ? { entry: deletedEntry } : {}) };
   }
@@ -1455,6 +1569,7 @@ export class MemoryManager implements PromptMemorySource {
     });
     if (outcome === "restored") {
       this.memoryIndex = this.readMemoryIndex();
+      this.memoryNoteChanged(safeFilename);
       this.promptMemoryRemovalGeneration += 1;
     }
     return outcome;
@@ -1484,6 +1599,7 @@ export class MemoryManager implements PromptMemorySource {
     });
     if (outcome === "deleted") {
       this.memoryIndex = this.readMemoryIndex();
+      this.memoryNoteChanged(safeFilename);
       this.promptMemoryRemovalGeneration += 1;
     }
     return outcome;
@@ -1538,7 +1654,10 @@ export class MemoryManager implements PromptMemorySource {
       }
       outcome = "restored";
     });
-    if (outcome === "restored") this.memoryIndex = this.readMemoryIndex();
+    if (outcome === "restored") {
+      this.memoryIndex = this.readMemoryIndex();
+      this.memoryNoteChanged(safeFilename);
+    }
     return outcome;
   }
 
@@ -1743,31 +1862,8 @@ export class MemoryManager implements PromptMemorySource {
     return readdirIfPresent(dir)
       .filter((filename) => isMemoryNoteFilename(filename))
       .flatMap((filename) => {
-        const path = join(dir, filename);
-        const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
-        if (!snapshot || snapshot.tooLarge) return [];
-        // Only a note Ave wrote reaches prompts, recall, consolidation or the memory map (owner decision 2026-12-21).
-        if (this.isHeldOutNote(path, snapshot.content)) return [];
-        if (this.hasMemoryMarker(snapshot.content) && snapshot.size > MAX_MANAGED_MEMORY_FILE_BYTES) return [];
-        const parsed = this.parseMemoryNote(snapshot.content);
-        if (parsed.invalidMetadata || (options.excludeMarkedMemory && this.hasMemoryMarker(snapshot.content))) return [];
-        const titleMatch = parsed.content.match(/^#\s+([^\r\n]+)/);
-        const entry = parsed.metadata
-          ? this.entryFromMemoryMetadata(
-              filename,
-              titleMatch?.[1]?.trim() || filename.replace(/\.md$/i, ""),
-              parsed.content,
-              parsed.metadata,
-              snapshot.mtime.toISOString(),
-            )
-          : {
-              filename,
-              title: titleMatch?.[1]?.trim() || filename.replace(/\.md$/i, ""),
-              content: parsed.content,
-              updatedAt: snapshot.mtime.toISOString(),
-              ...(parsed.legacyProject.projectRoot ? { projectRoot: parsed.legacyProject.projectRoot } : {}),
-              ...(parsed.legacyProject.projectName ? { projectName: parsed.legacyProject.projectName } : {}),
-            };
+        const entry = this.readMarkdownEntry(dir, filename, options);
+        if (!entry) return [];
         if (options.includeOtherProjects) return options.includeExpired || !noteIsExpired(entry) ? [entry] : [];
         return this.matchesMemoryRead(entry, options) ? [entry] : [];
       })
@@ -1775,6 +1871,56 @@ export class MemoryManager implements PromptMemorySource {
         new Date(right.updatedAt ?? 0).getTime() - new Date(left.updatedAt ?? 0).getTime()
         || left.filename.localeCompare(right.filename),
       );
+  }
+
+  /**
+   * One note file parsed into an entry, with no scope filter; `null` when missing, too large, invalid or held out. The one read
+   * point for listings, the retrieval index and the re-check of every selected note, so a held-out note is never indexed or injected.
+   */
+  private readMarkdownEntry(dir: string, filename: string, options: { excludeMarkedMemory?: boolean } = {}): NoteEntry | null {
+    const path = join(dir, filename);
+    const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
+    if (!snapshot || snapshot.tooLarge) return null;
+    // Only a note Ave wrote reaches prompts, recall, consolidation or the memory map (owner decision 2026-12-21).
+    if (this.isHeldOutNote(path, snapshot.content)) return null;
+    if (this.hasMemoryMarker(snapshot.content) && snapshot.size > MAX_MANAGED_MEMORY_FILE_BYTES) return null;
+    const parsed = this.parseMemoryNote(snapshot.content);
+    if (parsed.invalidMetadata || (options.excludeMarkedMemory && this.hasMemoryMarker(snapshot.content))) return null;
+    const titleMatch = parsed.content.match(/^#\s+([^\r\n]+)/);
+    return parsed.metadata
+      ? this.entryFromMemoryMetadata(
+          filename,
+          titleMatch?.[1]?.trim() || filename.replace(/\.md$/i, ""),
+          parsed.content,
+          parsed.metadata,
+          snapshot.mtime.toISOString(),
+        )
+      : {
+          filename,
+          title: titleMatch?.[1]?.trim() || filename.replace(/\.md$/i, ""),
+          content: parsed.content,
+          updatedAt: snapshot.mtime.toISOString(),
+          ...(parsed.legacyProject.projectRoot ? { projectRoot: parsed.legacyProject.projectRoot } : {}),
+          ...(parsed.legacyProject.projectName ? { projectName: parsed.legacyProject.projectName } : {}),
+        };
+  }
+
+  /** What the retrieval index stores for one note file: the visibility inputs and the text to search. */
+  private readIndexedNote(filename: string): IndexedNote | null {
+    const entry = this.readMarkdownEntry(this.memoryDir, filename);
+    if (!entry) return null;
+    return {
+      filename,
+      ...(entry.id !== undefined ? { id: entry.id } : {}),
+      ...(entry.projectRoot !== undefined ? { projectRoot: entry.projectRoot } : {}),
+      ...(entry.projectName !== undefined ? { projectName: entry.projectName } : {}),
+      derived: this.isDerivedMemory(entry),
+      pinned: entry.pinned === true,
+      ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt } : {}),
+      updatedAt: entry.updatedAt ?? "",
+      title: entry.title,
+      body: this.memoryBodyForPrompt(entry),
+    };
   }
 
   private searchEntries(entries: NoteEntry[], query: string): NoteEntry[] {
@@ -1868,11 +2014,16 @@ export class MemoryManager implements PromptMemorySource {
   }
 
   private isPromptVisibleMemory(entry: NoteEntry, options: MemorySelectionOptions): boolean {
-    if (this.isDerivedMemory(entry) || noteIsExpired(entry)) return false;
-    if (!options.projectRoot) return entry.id !== undefined ? !entry.projectRoot : !entry.projectRoot;
-    if (entry.id !== undefined && !entry.projectRoot) return true;
-    return projectRootEquals(entry.projectRoot, options.projectRoot)
-      || (options.includeUnscoped === true && !entry.projectRoot);
+    return this.promptVisibility({ ...entry, derived: this.isDerivedMemory(entry) }, options);
+  }
+
+  // The one prompt-visibility rule, for notes read from disk and for the retrieval index's stored metadata alike.
+  private promptVisibility(note: Pick<IndexedNoteMeta, "id" | "projectRoot" | "expiresAt" | "derived">, options: ProjectScopedMemoryOptions): boolean {
+    if (note.derived || noteIsExpired(note)) return false;
+    if (!options.projectRoot) return !note.projectRoot;
+    if (note.id !== undefined && !note.projectRoot) return true;
+    return projectRootEquals(note.projectRoot, options.projectRoot)
+      || (options.includeUnscoped === true && !note.projectRoot);
   }
 
   private memoryBodyForPrompt(entry: NoteEntry): string {
@@ -2413,6 +2564,8 @@ export class MemoryManager implements PromptMemorySource {
       const readmitted = completeAveHomeMemoryNoteReadmissionSync(vouched);
       result = { readmitted, heldOut: this.listHeldOutMemoryNotes() };
     });
+    // Re-admitted notes keep their bytes, so the retrieval index re-reads every note to pick them up.
+    if (result?.readmitted) this.retrieval.recheckAllNotes();
     return result;
   }
 

@@ -115,7 +115,9 @@ async function session(variant: { consolidation: boolean; saveMidSession: boolea
     const row: GenericMessage = { role: "user", content: input };
     rows.push(row);
     const start = performance.now();
-    const items = builder.turnContextItems(input, null);
+    // The turn query became `{ text, previousTurns }` with the 3-turn retrieval; accept both so this bench runs on either side.
+    const memoryQuery = ("prepareMemoryQuery" in builder ? { text: input, previousTurns: [] } : input) as unknown as Parameters<typeof builder.turnContextItems>[0];
+    const items = builder.turnContextItems(memoryQuery, null);
     const rendered = renderTurnContext(items, turnContextBaseline(hostContextBaseline(rows)));
     assemblyMs.push(performance.now() - start);
     const selection = manager.selectRelevantMemories(input, { ...project, includeUnscoped: false });
