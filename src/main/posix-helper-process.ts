@@ -122,13 +122,18 @@ function startMacHelper(path: string, check: (pid: number) => void) {
   const spawnSuspended = lib.func("int posix_spawn(int *, const char *, void *, void *, const char **, const char **)");
   const pair = lib.func("int socketpair(int, int, int, int *)");
   const setFlags = lib.func("int posix_spawnattr_setflags(void *, short)");
+  const setGroup = lib.func("int posix_spawnattr_setpgroup(void *, int)");
+  const setDefault = lib.func("int posix_spawnattr_setsigdefault(void *, const unsigned int *)");
+  const setMask = lib.func("int posix_spawnattr_setsigmask(void *, const unsigned int *)");
   const dup = lib.func("int posix_spawn_file_actions_adddup2(void *, int, int)");
   const chdir = lib.func("int posix_spawn_file_actions_addchdir_np(void *, const char *)");
   const wait = lib.func("int waitpid(int, int *, int)");
   const destroyActions = lib.func("int posix_spawn_file_actions_destroy(void *)");
   const destroyAttributes = lib.func("int posix_spawnattr_destroy(void *)");
   const POSIX_SPAWN_START_SUSPENDED = 0x0080;
-  const POSIX_SPAWN_SETSID = 0x0400;
+  const POSIX_SPAWN_SETPGROUP = 0x0002;
+  const POSIX_SPAWN_SETSIGDEF = 0x0004;
+  const POSIX_SPAWN_SETSIGMASK = 0x0008;
   const POSIX_SPAWN_CLOEXEC_DEFAULT = 0x4000;
   const requireSuccess = (status: number) => {
     if (status !== 0) throw new Error("Cannot prepare suspended helper");
@@ -183,7 +188,13 @@ function startMacHelper(path: string, check: (pid: number) => void) {
   try {
     requireSuccess(lib.func("int posix_spawnattr_init(void *)")(attributes));
     try {
-      requireSuccess(setFlags(attributes, POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT));
+      // A stopped group orphaned in the parent's session receives SIGHUP and
+      // SIGCONT even before the child can install its own parent watcher.
+      requireSuccess(setGroup(attributes, 0));
+      requireSuccess(setDefault(attributes, new Uint32Array([1]))); // SIGHUP
+      requireSuccess(setMask(attributes, new Uint32Array([0])));
+      requireSuccess(setFlags(attributes, POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETPGROUP |
+        POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT));
       requireSuccess(lib.func("int posix_spawn_file_actions_init(void *)")(actions));
       try {
         requireSuccess(chdir(actions, "/"));

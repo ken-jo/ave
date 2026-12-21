@@ -196,15 +196,26 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     await ended;
   });
 
-  it("exits when its authenticated parent is killed", async () => {
+  it.each(mac ? ["suspended", "authenticated"] : ["authenticated"])("exits when its parent is killed while %s", async phase => {
     const bundle = buildSync({
       stdin: { resolveDir: process.cwd(), contents: `
         import { launchHelperDaemon } from "./src/main/helper-daemon.ts";
-        launchHelperDaemon(process.argv[2], process.argv[3]).then(session => process.send(session.pid));
+        import { holdPosixHelper } from "./src/main/posix-helper-process.ts";
+        if (process.argv[4] === "suspended") {
+          const kill = process.kill;
+          process.kill = (pid, signal) => {
+            if (signal !== "SIGCONT") return kill(pid, signal);
+            process.send(pid);
+            return true;
+          };
+          holdPosixHelper(process.argv[2], process.argv[3], false).start();
+        } else {
+          launchHelperDaemon(process.argv[2], process.argv[3]).then(session => process.send(session.pid));
+        }
       ` },
       bundle: true, platform: "node", format: "cjs", write: false, external: ["koffi"], logLevel: "silent",
     }).outputFiles[0].text;
-    const parent = spawn(process.execPath, ["-", image, digest], { stdio: ["pipe", "ignore", "inherit", "ipc"] });
+    const parent = spawn(process.execPath, ["-", image, digest, phase], { stdio: ["pipe", "ignore", "inherit", "ipc"] });
     cleanup.push(() => parent.kill("SIGKILL"));
     parent.stdin?.end(bundle);
     const [pid] = await Promise.race([once(parent, "message"), once(parent, "exit").then(() => {
@@ -221,6 +232,7 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
       }
       await delay(20);
     }
+    process.kill(pid, "SIGKILL");
     throw new Error("Orphaned helper");
   });
 });

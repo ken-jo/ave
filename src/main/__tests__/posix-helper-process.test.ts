@@ -15,6 +15,8 @@ vi.mock("node:fs", async importOriginal => ({
 const platform = process.platform;
 const ffi = createRequire(import.meta.url)("koffi") as typeof import("koffi");
 const digest = createHash("sha256").update(bytes).digest("hex");
+vi.mock("../../../scripts/lib/macho-image-digest.mjs", () => ({ machoImageDigest: () => digest }));
+vi.mock("../../../scripts/lib/daemon-signature.mjs", () => ({ verifyDaemonSignature: () => "a".repeat(40) }));
 
 afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform });
@@ -64,4 +66,32 @@ it("closes a sealed non-executable image on an older kernel", () => {
   access.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error("Not executable"); });
   expect(() => holdPosixHelper("/helper", digest, false)).toThrow(/Not executable/);
   expect(close).toHaveBeenCalledWith(5);
+});
+
+it("prepares a suspended child group in the host session for orphan signalling", () => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  const group = vi.fn(() => 0);
+  const flags = vi.fn((_attributes: Buffer, _mask: number) => 0);
+  const defaults = vi.fn(() => 0);
+  const mask = vi.fn(() => 0);
+  vi.spyOn(ffi, "load").mockReturnValue({
+    func(name: string) {
+      if (name.includes("setpgroup")) return group;
+      if (name.includes("setflags")) return flags;
+      if (name.includes("setsigdefault")) return defaults;
+      if (name.includes("setsigmask")) return mask;
+      if (name.includes("file_actions_init")) return () => 1;
+      return () => 0;
+    },
+  } as unknown as ReturnType<typeof ffi.load>);
+  const held = holdPosixHelper("/helper", digest, false);
+  try {
+    expect(held.start).toThrow(/prepare suspended/);
+    expect(group).toHaveBeenCalledWith(expect.any(Buffer), 0);
+    expect(defaults).toHaveBeenCalledWith(expect.any(Buffer), new Uint32Array([1]));
+    expect(mask).toHaveBeenCalledWith(expect.any(Buffer), new Uint32Array([0]));
+    expect(flags.mock.calls[0][1] & 0x448e).toBe(0x408e);
+  } finally {
+    held.close();
+  }
 });
