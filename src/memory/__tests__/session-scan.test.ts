@@ -5,6 +5,7 @@ import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
 import { SessionRepository } from "../session-repository.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
+import { SessionSearchIndex } from "../session-search-index.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
@@ -216,98 +217,108 @@ describe("sequential session scan", () => {
     expect(vi.mocked(openSync).mock.calls.filter(([file]) => file === snapshot)).toHaveLength(0);
   });
 
-  it.skipIf(process.platform === "win32").each([false, true])(
-    "keeps healthy sessions searchable with a looping checkpoint (recovery needed: %s)", async needed => {
-      write([needed ? boundary : { role: "user", content: "present" }]);
-      const [{ snapshot }] = prepareCheckpoints(1);
-      symlinkSync(snapshot, snapshot);
-      writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
-      if (needed) {
-        expect(() => sessions.loadSession(ID)).toThrow(expect.objectContaining({ code: "ELOOP" }));
-        expect(() => sessions.scanSession(ID, { onMessage: vi.fn() })).toThrow(expect.objectContaining({
-          message: expect.stringContaining(ID), cause: expect.objectContaining({ code: "ELOOP" }),
-        }));
-      } else {
-        expect(sessions.loadSession(ID)).toHaveLength(1);
-      }
-      await sessions.verifyOrRebuildSearchIndex();
-      expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
-      if (needed) {
-        expect(sessions.searchSessions("summary")).toEqual([]);
-        expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
-      } else {
-        expect(sessions.searchSessions("present")).toMatchObject([{ sessionId: ID }]);
-        expect(warn).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it.skipIf(process.platform === "win32")("ignores a looping checkpoint only while the transcript has a user", async () => {
+    write([{ role: "user", content: "present" }]);
+    const [{ snapshot }] = prepareCheckpoints(1);
+    symlinkSync(snapshot, snapshot);
+    expect(compare().messageCount).toBe(1);
+    await sessions.verifyOrRebuildSearchIndex();
+    expect(sessions.searchSessions("present")).toMatchObject([{ sessionId: ID }]);
+    expect(warn).not.toHaveBeenCalled();
+
+    write([boundary]);
+    const loop = expect.objectContaining({ code: "ELOOP" });
+    expect(() => sessions.loadSession(ID)).toThrow(loop);
+    const onMessage = vi.fn();
+    expect(() => sessions.scanSession(ID, { onMessage })).toThrow(loop);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])("detects a recovery checkpoint changing during emission (present: %s)", present => {
     write([boundary]);
     const [{ snapshot }] = prepareCheckpoints(1);
     if (present) writeFileSync(snapshot, JSON.stringify({ role: "user", content: "old" }));
+    expect(compare().messageCount).toBe(present ? 2 : 1);
     expect(() => sessions.scanSession(ID, { onMessage() {
       writeFileSync(snapshot, JSON.stringify({ role: "user", content: "replacement" }));
     } })).toThrow(/changed/i);
   });
 
-  it.each([
-    { store: "standard", open: () => new SessionRepository({ aveDir: dirname(dir) }) },
-    { store: "policy-aware", open: () => new WindowsSessionRepository({ aveDir: dirname(dir) }) },
-    { store: "recovery-enabled", open: () => new WindowsSessionRepository({
-      aveDir: dirname(dir), getSearchIndexPolicy: () => "enabled-with-recovery",
-    }) },
-  ])("repairs a failed checkpoint on reopen in the $store store", async ({ open }) => {
-    sessions = open();
-    write([boundary, { role: "assistant", content: "unrecovered" }]);
-    const [{ snapshot }] = prepareCheckpoints(1);
-    mkdirSync(snapshot);
-    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "healthy" }));
-    expect(() => sessions.loadSession(ID)).toThrow();
-    const onMessage = vi.fn();
-    expect(() => sessions.scanSession(ID, { onMessage })).toThrow(/checkpoint/i);
-    expect(onMessage).not.toHaveBeenCalled();
-    const initialScan = vi.spyOn(sessions, "scanSession");
+  it("skips a listed transcript already missing when the full loader reaches it", async () => {
+    class ListedRepository extends SessionRepository {
+      protected override listSessionJsonlFiles() { return [`${OTHER_ID}.jsonl`, `${ID}.jsonl`]; }
+    }
+    sessions = new ListedRepository({ aveDir: dirname(dir) });
+    write([{ role: "user", content: "remaining" }]);
+    expect(sessions.loadSession(OTHER_ID)).toBeNull();
+    expect(sessions.loadSession(ID)).toMatchObject([{ content: "remaining" }]);
+    const remove = vi.spyOn(SessionSearchIndex.prototype, "deleteSession");
     await sessions.verifyOrRebuildSearchIndex();
-    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
-    expect(sessions.searchSessions("unrecovered")).toEqual([]);
-    expect(initialScan).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), expect.stringMatching(/checkpoint/i));
-    sessions.closeSearchIndex();
-
-    rmdirSync(snapshot);
-    const user = { role: "user", content: "restored question" };
-    writeFileSync(snapshot, JSON.stringify(user));
-    sessions = open();
-    expect(sessions.loadSession(ID)).toMatchObject([boundary, user, { content: "unrecovered" }]);
-    expect(compare().messageCount).toBe(3);
-    await sessions.verifyOrRebuildSearchIndex();
-    expect(sessions.searchSessions(user.content)).toMatchObject([{ sessionId: ID }]);
-    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
-    const scan = vi.spyOn(sessions, "scanSession");
-    await sessions.verifyOrRebuildSearchIndex();
-    expect(scan).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(sessions.searchSessions("remaining")).toMatchObject([{ sessionId: ID }]);
   });
 
-  it("keeps healthy rows and pending repairs when a retry rolls back", async () => {
+  it.each([
+    { store: "standard", operation: "boot" },
+    { store: "standard", operation: "detach" },
+    { store: "policy-aware", operation: "boot" },
+    { store: "policy-aware", operation: "detach" },
+    { store: "recovery-enabled", operation: "boot" },
+  ])("matches full-loader rebuild failure on $store $operation", async ({ store, operation }) => {
+    const aveDir = dirname(dir);
+    const firstId = "00000000-1111-4222-8333-444444444444";
+    // Make the failure second regardless of the filesystem's enumeration order.
+    class OrderedRepository extends SessionRepository {
+      protected override listSessionJsonlFiles() { return super.listSessionJsonlFiles().sort(); }
+    }
+    sessions = store === "standard" ? new OrderedRepository({ aveDir }) : new WindowsSessionRepository({
+      aveDir, getSearchIndexPolicy: () => store === "recovery-enabled" ? "enabled-with-recovery" : "enabled",
+    });
+    writeFileSync(join(dir, `${firstId}.jsonl`), JSON.stringify({ role: "user", content: "earlier" }));
     write([boundary]);
     const [{ snapshot }] = prepareCheckpoints(1);
-    mkdirSync(snapshot);
-    const other = join(dir, `${OTHER_ID}.jsonl`);
-    const healthy = JSON.stringify({ role: "user", content: "healthy" });
-    writeFileSync(other, healthy);
-    await sessions.verifyOrRebuildSearchIndex();
+    writeFileSync(snapshot, JSON.stringify({ role: "user", content: "question" }));
+    const later = join(dir, `${OTHER_ID}.jsonl`);
+    writeFileSync(later, JSON.stringify({ role: "user", content: "later" }));
 
-    rmdirSync(snapshot);
-    writeFileSync(snapshot, JSON.stringify({ role: "user", content: "restored question" }));
-    writeFileSync(other, JSON.stringify({ role: "user" }));
-    await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toThrow(/missing/i);
-    expect(sessions.searchSessions("healthy")).toMatchObject([{ sessionId: OTHER_ID }]);
-    expect(sessions.searchSessions("restored question")).toEqual([]);
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const denied = Object.assign(new Error("checkpoint denied"), { code: "EACCES" });
+    vi.mocked(readFileSync).mockImplementation((file, options) => {
+      if (file === snapshot) throw denied;
+      return fs.readFileSync(file, options);
+    });
+    vi.mocked(openSync).mockImplementation((...args) => {
+      if (args[0] === snapshot) throw denied;
+      return fs.openSync(...args);
+    });
+    try {
+      expect(() => sessions.loadSession(ID)).toThrow(denied);
+      if (operation === "detach") {
+        await expect(sessions.detachSessionsFromProject(aveDir)).rejects.toMatchObject({
+          code: "SESSION_SEARCH_INDEX_REPAIR_FAILED", cause: denied,
+        });
+      } else if (store === "recovery-enabled") {
+        await expect(sessions.verifyOrRebuildSearchIndex()).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith({ error: denied }, "could not update session search index state");
+      } else {
+        await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toBe(denied);
+      }
+      expect(vi.mocked(readFileSync).mock.calls.some(([file]) => file === later)).toBe(false);
+      expect(vi.mocked(openSync).mock.calls.some(([file]) => file === later)).toBe(false);
+    } finally {
+      vi.mocked(readFileSync).mockReset();
+      vi.mocked(openSync).mockReset();
+    }
 
-    writeFileSync(other, healthy);
-    await sessions.verifyOrRebuildSearchIndex();
-    expect(sessions.searchSessions("restored question")).toMatchObject([{ sessionId: ID }]);
+    // Inspect the committed rows without triggering another policy admission.
+    const index = new SessionSearchIndex(aveDir);
+    expect(index.open()).toBe(true);
+    try {
+      expect(index.rowCount()).toBe(store === "standard" ? 1 : 0);
+      if (store === "standard") expect(index.query("earlier")).toMatchObject([{ sessionId: firstId }]);
+    } finally {
+      index.close();
+    }
   });
 
   it("preserves exact duplicate ownership after spilling a large id table", () => {
@@ -338,15 +349,6 @@ describe("sequential session scan", () => {
     const denied = Object.assign(new Error("denied"), { code: "EACCES" });
     vi.mocked(readFileSync).mockImplementationOnce(() => { throw denied; });
     expect(scan).toThrow(denied);
-  });
-
-  it("refuses to publish even a completed prefix when a later search source fails", async () => {
-    write([{ role: "user", content: "first transcript" }]);
-    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user" }));
-    await expect(sessions.verifyOrRebuildSearchIndex()).rejects.toThrow(/missing/i);
-    writeFileSync(join(dir, `${OTHER_ID}.jsonl`), JSON.stringify({ role: "user", content: "second transcript" }));
-    await sessions.verifyOrRebuildSearchIndex();
-    expect(sessions.searchSessions("transcript")).toHaveLength(2);
   });
 
   it("detects a journal appearing while its parent is being scanned", () => {
@@ -397,8 +399,18 @@ describe("sequential session scan", () => {
     write([boundary, schedule, { role: "user", content: [{ type: "text", text: "multipart search" }] },
       calls, result("b"), result("a"), { role: "user", content: "Title" }]);
     const load = vi.spyOn(sessions, "loadSession");
+    const upsert = vi.spyOn(SessionSearchIndex.prototype, "upsertSessionAdmitted");
+    await sessions.saveSessionMetadata(ID, { sessionKind: "main", projectRoot: dir });
+    expect(load).toHaveBeenCalledWith(ID);
+    expect(upsert).toHaveBeenCalledOnce();
+    const [[expected]] = upsert.mock.calls;
+    sessions.closeSearchIndex();
+    await SessionSearchIndex.deleteFile(join(dirname(dir), "search", "index.db"));
+    load.mockClear();
+    upsert.mockClear();
     await sessions.verifyOrRebuildSearchIndex();
     expect(load).not.toHaveBeenCalled();
+    expect(upsert.mock.calls).toStrictEqual([[expected]]);
     expect(sessions.searchSessions("multipart")).toMatchObject([{ sessionId: ID, title: "Title" }]);
     expect(sessions.searchSessions("Daily")).toEqual([]);
   });

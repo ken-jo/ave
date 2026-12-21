@@ -61,7 +61,6 @@ describe("MemoryManager boot index verification", () => {
       searchIndex: {
         open(): boolean;
         rowCount(): number;
-        hasPendingRepairs(): boolean;
         close(): void;
       };
       listSessionJsonlFiles(): string[];
@@ -69,7 +68,6 @@ describe("MemoryManager boot index verification", () => {
     internals.searchIndex = {
       open: vi.fn(() => true),
       rowCount: vi.fn(() => 3),
-      hasPendingRepairs: vi.fn(() => false),
       close,
     };
     const listSessionJsonlFiles = vi.fn(() => {

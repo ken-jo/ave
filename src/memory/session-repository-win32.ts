@@ -373,7 +373,6 @@ export class WindowsSessionRepository extends SessionRepository {
   private hasUsableIndex(check: "boot" | "recovery"): boolean {
     return this.withOpenIndex(index => {
       const rows = index.rowCount({ onCorruption: "discard" });
-      if (rows < 0 || index.hasPendingRepairs()) return false;
       return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0);
     }) ?? false;
   }
@@ -413,11 +412,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   override verifyOrRebuildSearchIndex(): Promise<void> {
     return this.answerFromSearchIndex((admit) => {
-      const checked = this.searchIndexChecked;
-      if (!this.canUseSearchIndex("read", admit)) return;
-      // Admission may have just checked or rebuilt the index, including any pending repairs.
-      if (!checked && this.searchIndexChecked) return;
-      if (!this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
+      if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
     });
   }
 

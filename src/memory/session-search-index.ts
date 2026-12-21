@@ -47,8 +47,6 @@ export interface IndexedSessionInput {
   title?: string;
 }
 
-export type SessionRebuildInput = IndexedSessionInput | { failedSessionId: string };
-
 export interface SessionSearchIndexQueryOptions {
   kind?: SessionKind | "all";
   routineId?: string;
@@ -159,8 +157,7 @@ export class SessionSearchIndex {
           projectRoot UNINDEXED,
           title UNINDEXED,
           tokenize='trigram'
-        );
-        CREATE TABLE IF NOT EXISTS session_rebuild_failures (sessionId TEXT PRIMARY KEY) WITHOUT ROWID;`,
+        );`,
       );
       this.db = db;
       try {
@@ -214,11 +211,6 @@ export class SessionSearchIndex {
       }
       return -1;
     }
-  }
-
-  hasPendingRepairs(): boolean {
-    if (!this.db) throw new Error("search index must be open for verification");
-    return this.db.prepare("SELECT 1 FROM session_rebuild_failures LIMIT 1").get() !== undefined;
   }
 
   hasSession(sessionId: string): boolean {
@@ -331,7 +323,7 @@ export class SessionSearchIndex {
     }
   }
 
-  writeRebuiltSessions(inputs: () => Iterable<SessionRebuildInput>): void {
+  writeRebuiltSessions(inputs: () => Iterable<IndexedSessionInput>): void {
     try {
       this.replaceRows(inputs());
     } catch (error) {
@@ -344,19 +336,14 @@ export class SessionSearchIndex {
     }
   }
 
-  private replaceRows(inputs: Iterable<SessionRebuildInput>): void {
+  private replaceRows(inputs: Iterable<IndexedSessionInput>): void {
     const db = this.db;
     if (!db) throw new Error("search index must be open for rebuild");
     db.transaction(() => {
-      // Publish missing session ids and searchable rows in the same transaction.
-      db.exec("DELETE FROM sessions_fts; DELETE FROM session_rebuild_failures");
+      db.exec("DELETE FROM sessions_fts");
       const insert = db.prepare(INSERT_SESSION_ROW);
       let expectedRows = 0;
       for (const input of inputs) {
-        if ("failedSessionId" in input) {
-          db.prepare("INSERT INTO session_rebuild_failures VALUES (?)").run(input.failedSessionId);
-          continue;
-        }
         insertSessionRow(insert, input);
         expectedRows += 1;
       }

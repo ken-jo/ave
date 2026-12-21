@@ -45,7 +45,7 @@ import {
 } from "../shared/tool-result-stub.js";
 import { countLines } from "../shared/tool-result-trim.js";
 import { estimateTokens } from "../shared/token-estimate.js";
-import { SessionSearchIndex, type IndexedSessionInput, type SessionRebuildInput } from "./session-search-index.js";
+import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -504,16 +504,6 @@ function latestCheckpointNumber(metadata: SessionMetadata | null) {
   return metadata?.checkpoints?.reduce<number | undefined>((latest, { compactNum }) =>
     compactNum !== undefined && Number.isInteger(compactNum) && compactNum >= 0
       && (latest === undefined || compactNum > latest) ? compactNum : latest, undefined);
-}
-
-class CheckpointRecoveryError extends Error {}
-
-function withCheckpointRecovery<T>(sessionId: string, read: () => T): T {
-  try {
-    return read();
-  } catch (cause) {
-    throw new CheckpointRecoveryError(`Checkpoint recovery failed for ${sessionId}: ${errorMessage(cause)}`, { cause });
-  }
 }
 
 function findLatestRenderableUserRecord(messages: readonly unknown[]): unknown | null {
@@ -1237,12 +1227,16 @@ export class SessionRepository {
 
   // The search schema still requires one text value. Retain only that projection, never
   // the transcript or a full message array, and refuse a value the engine cannot represent.
-  private rebuildSearchInput(sessionId: string): IndexedSessionInput | null {
+  private rebuildSearchInput(sessionId: string): IndexedSessionInput | null | undefined {
+    // A directory listing can outlive the transcript. The full loader returns null in that case.
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const version = fileVersion(path);
+    if (version === undefined) return undefined;
     let firstUser = "";
     let firstContent = "";
     let length = 0;
     const parts: string[] = [];
-    const { metadata } = this.scanSession(sessionId, {
+    const { metadata } = this.scanSessionFile(sessionId, path, version, {
       onMessage(message) {
         const text = extractSearchableContent([message]);
         if (text) {
@@ -1262,19 +1256,11 @@ export class SessionRepository {
     return this.searchInput(sessionId, metadata, parts.join("\n"), title);
   }
 
-  protected *sessionSearchInputs(files = this.listSessionJsonlFiles().sort()): Iterable<SessionRebuildInput> {
-    for (const file of files) {
+  protected *sessionSearchInputs(): Iterable<IndexedSessionInput> {
+    for (const file of this.listSessionJsonlFiles().sort()) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      let input: IndexedSessionInput | null;
-      try {
-        input = this.rebuildSearchInput(sessionId);
-      } catch (error) {
-        if (!(error instanceof CheckpointRecoveryError)) throw error;
-        log.warn({ sessionId, error }, "scheduling search repair after checkpoint recovery failed");
-        yield { failedSessionId: sessionId };
-        continue;
-      }
+      const input = this.rebuildSearchInput(sessionId);
       if (input) yield input;
     }
   }
@@ -1295,7 +1281,17 @@ export class SessionRepository {
         throw new Error("search index could not be opened after reset");
       }
 
-      this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs());
+      let expectedRows = 0;
+      for (const input of this.sessionSearchInputs()) {
+        this.searchIndex.upsertSession(input);
+        expectedRows += 1;
+      }
+      const actualRows = this.searchIndex.rowCount();
+      if (actualRows !== expectedRows) {
+        throw new Error(
+          `search index row count mismatch (expected ${expectedRows}, got ${actualRows})`,
+        );
+      }
     } catch (cause) {
       throw Object.assign(
         new Error("workspace session search index repair failed"),
@@ -1309,27 +1305,29 @@ export class SessionRepository {
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
     this.closeSearchIndex();
-    const status = this.withOpenIndex(index => {
-      const rows = index.rowCount();
-      return { rows, incomplete: rows >= 0 && index.hasPendingRepairs() };
-    });
+    const rows = this.withOpenIndex(index => index.rowCount());
     // Skip transcript enumeration for healthy populated indexes.
-    if (status && status.rows > 0 && !status.incomplete) return;
+    if (rows !== undefined && rows > 0) return;
     const sessionFiles = this.listSessionJsonlFiles();
-    if (status && this.reuseIndex) this.searchIndex.close();
-    if (status?.rows === 0 && !status.incomplete && !sessionFiles.length) return;
+    if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
+    if (rows === 0 && !sessionFiles.length) return;
     log.info("search index rebuild starting (%d session file(s))", sessionFiles.length);
-    // Retry incomplete projections in place so rollback preserves the healthy rows and repair intent.
-    if (!status?.incomplete) await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
+    await SessionSearchIndex.deleteFile(this.searchIndex.getDbPath());
     if (!this.searchIndex.open()) {
       log.warn("search index rebuild failed: could not reopen index after reset");
       return;
     }
     try {
-      // Keep the boot store's plain-id filter and publish the rebuilt rows together.
-      const files = sessionFiles.filter(file => /^[0-9a-f-]{8,}\.jsonl$/i.test(file));
-      this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs(files));
-      log.info("search index rebuild committed (%d row(s))", this.searchIndex.rowCount());
+      const UUID_RE = /^[0-9a-f-]{8,}$/i;
+      for (const file of sessionFiles) {
+        const stem = file.replace(".jsonl", "");
+        if (!UUID_RE.test(stem) || !isValidSessionId(stem)) continue;
+        // Keep one index handle across the bulk rebuild.
+        const input = this.rebuildSearchInput(stem);
+        if (input) this.searchIndex.upsertSession(input);
+        else if (input === null) this.searchIndex.deleteSession(stem);
+      }
+      log.info("search index rebuild complete (%d row(s))", this.searchIndex.rowCount());
     } finally {
       this.searchIndex.close();
     }
@@ -1420,20 +1418,26 @@ export class SessionRepository {
   scanSession(sessionId: string, visitor: SessionVisitor) {
     if (!isValidSessionId(sessionId)) throw new TypeError("Invalid session id");
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    return this.scanSessionFile(sessionId, path, fileVersion(path), visitor);
+  }
+
+  private scanSessionFile(sessionId: string, path: string, transcriptVersion: string | undefined, visitor: SessionVisitor) {
     const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
     const journalPath = turnInflightPath(this.sessionsDir, sessionId);
     const live = this.isTurnJournalLive(sessionId);
-    const versions = new Map([path, metaPath, journalPath].map(file => [file, fileVersion(file)]));
+    const versions = new Map([[path, transcriptVersion], [metaPath, fileVersion(metaPath)], [journalPath, fileVersion(journalPath)]]);
     const metadata = this.readScanMetadata(sessionId);
     const journal = this.orphanedTurn(sessionId, "throw");
     const compactNum = latestCheckpointNumber(metadata);
-    const checkpoint = compactNum !== undefined && !hasTranscriptUser(path) ? withCheckpointRecovery(sessionId, () => {
+    let checkpointUser: unknown;
+    if (compactNum !== undefined && !hasTranscriptUser(path)) {
       const snapshot = join(this.checkpointsDir, sessionId, `${compactNum}.jsonl`);
       const version = fileVersion(snapshot);
-      return { snapshot, version, user: version ? scanCheckpointUser(snapshot, sessionId) : undefined };
-    }) : undefined;
+      versions.set(snapshot, version);
+      if (version) checkpointUser = scanCheckpointUser(snapshot, sessionId);
+    }
     const scan = scanSessionRows({
-      path, sessionId, journal, checkpointUser: checkpoint?.user,
+      path, sessionId, journal, checkpointUser,
       deriveId: seed => derivedRowId(sessionId, seed),
       legacyId: (index, taken) => legacyRowId(sessionId, index, taken),
       normalizeCapture: message => this.normalizeStoredOutputCapture(sessionId, message),
@@ -1441,11 +1445,6 @@ export class SessionRepository {
     if (live !== this.isTurnJournalLive(sessionId)
       || [...versions].some(([file, version]) => fileVersion(file) !== version)) {
       throw new Error("Session source changed during scan");
-    }
-    if (checkpoint) {
-      withCheckpointRecovery(sessionId, () => {
-        if (fileVersion(checkpoint.snapshot) !== checkpoint.version) throw new Error("Checkpoint changed during scan");
-      });
     }
     return { ...scan, metadata };
   }
