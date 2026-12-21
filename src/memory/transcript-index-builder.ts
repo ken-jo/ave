@@ -38,6 +38,55 @@ function posting(table: "tools" | "ids" | "claims" | "navigation", id: string, i
   return b;
 }
 
+// The scanner already validated the row. Record only byte positions of direct members,
+// never a copy of the body, tool id or private review text. Last duplicate key wins.
+function resultFields(index: number, bytes: Buffer) {
+  const fields = record("resultFields", index);
+  function object(start: number, visit: (key: string, value: number) => void) {
+    if (bytes[start] !== 123) return;
+    let depth = 1;
+    for (let i = start + 1; i < bytes.length && depth; i++) {
+      const c = bytes[i];
+      if (c === 123 || c === 91) depth++;
+      if (c === 125 || c === 93) depth--;
+      if (c !== 34) continue;
+      const end = stringEnd(i);
+      if (depth === 1 && end - i <= 128) {
+        const colon = next(end);
+        if (bytes[colon] === 58) visit(JSON.parse(bytes.toString("utf8", i, end)), next(colon + 1));
+      }
+      i = end - 1;
+    }
+  }
+  function next(i: number) {
+    while (bytes[i] <= 32) i++;
+    return i;
+  }
+  function stringEnd(i: number) {
+    while (++i < bytes.length) {
+      if (bytes[i] === 92) i++;
+      else if (bytes[i] === 34) return i + 1;
+    }
+    throw new TranscriptIndexError("corrupt");
+  }
+  function save(offset: number, start: number) {
+    fields.writeUInt32LE(start, offset);
+    fields.writeUInt32LE(bytes[start] === 34 ? stringEnd(start) : start, offset + 4);
+  }
+  let meta = -1, review = -1;
+  object(next(0), (key, start) => {
+    if (key === "toolUseId") save(8, start);
+    if (key === "meta") meta = start;
+  });
+  object(meta, (key, start) => { if (key === "permissionReview") review = start; });
+  object(review, (key, start) => {
+    if (key === "status") save(16, start);
+    if (key === "verdictLevel") save(24, start);
+    if (key === "reason") save(32, start);
+  });
+  return fields;
+}
+
 // Exact UTF-16 keys stay in worker memory. Runs written to disk contain only hash/position pairs.
 class Owners implements ScanOwners {
   private offsets = new Uint32Array(2048);
@@ -403,6 +452,10 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
         const time = message.role === "tool_result" ? NaN : meta.requestOnly === true ? Infinity
           : typeof meta.createdAt === "number" ? meta.createdAt : NaN;
         row.writeDoubleLE(time, 72);
+        if (message.role === "tool_result" && span.source === "transcript" && span.end - span.start > BLOCK) {
+          account(span.start, span.end);
+          push("resultFields", resultFields(index, readAt(source.path, span.start, span.end - span.start, current)));
+        }
         push("rows", row);
         push("ids", owner);
         if (displaced) push("claims", posting("claims", displaced, index));
@@ -411,7 +464,7 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
   }, { onMessage() {} });
   finishTurn(scan.messageCount);
   scratch.flush();
-  const truncate = { rows: first, turns: restartRank,
+  const truncate = { rows: first, resultFields: first, turns: restartRank,
     blocks: Math.floor(offset / BLOCK), skipped: offset, schedules: first };
   for (const table of tables) {
     const tree = trees[table];

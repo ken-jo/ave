@@ -9,7 +9,7 @@ import { isScheduleRunRecord, storedSchedule } from "./session-scan.js";
 import type { SessionRepository } from "./session-repository.js";
 import { type RangeReader, ROW_FLAGS, toolIds } from "./transcript-cursor.js";
 import { accessTranscript, type Snapshot } from "./transcript-index.js";
-import { check, fingerprint, get, readAt, sourceVersion } from "./transcript-index-format.js";
+import { BLOCK, check, fingerprint, get, readAt, sourceVersion } from "./transcript-index-format.js";
 
 const TARGET = 256 * 1024;
 const HEADER = 2048;
@@ -131,6 +131,28 @@ function displayMessage(raw: unknown, ordinal: number) {
   return message;
 }
 
+// Large stored results have a sparse field directory. Read verified slices only,
+// and keep masking at display time so a cached index never freezes a privacy policy.
+function resultProjection(reader: RangeReader, row: Buffer) {
+  const start = get(row, 8), end = get(row, 16);
+  const flags = row.readUInt16LE(64);
+  if (!(flags & ROW_FLAGS.result) || flags & ROW_FLAGS.journal || end - start <= BLOCK) return;
+  const fields = reader.dir.at("resultFields", get(row, 0));
+  let bytes = 0;
+  function field(offset: number, limit: number): string | undefined {
+    const a = start + fields.readUInt32LE(offset), b = start + fields.readUInt32LE(offset + 4);
+    check(a <= b && b <= end);
+    if (a === b || b - a > limit) return;
+    bytes += b - a;
+    const value = JSON.parse(reader.span(a, b));
+    check(typeof value === "string");
+    return value;
+  }
+  const toolUseId = field(8, 6 * 1024 + 2);
+  const permissionReview = { status: field(16, 128), verdictLevel: field(24, 64), reason: field(32, BLOCK) };
+  return { bytes, raw: { role: "tool_result", content: "", toolUseId, meta: { permissionReview } } };
+}
+
 // Stream postings in original order. A result without a start creates a fallback row in restored history.
 // The first verdict owns the slot even when a later verdict replaces its contents.
 function dependencies(reader: RangeReader, limit: number) {
@@ -145,9 +167,12 @@ function dependencies(reader: RangeReader, limit: number) {
       const ordinal = get(link, 8);
       if (ordinal >= limit) continue;
       const b = reader.dir.at("rows", ordinal);
-      remaining -= get(b, 16) - get(b, 8);
-      if (++visited > 1024 || remaining < 0 || get(b, 16) - get(b, 8) > MAX_ROW) return;
-      const raw = reader.message(b);
+      if (++visited > 1024) return;
+      const projection = resultProjection(reader, b);
+      const cost = projection?.bytes ?? get(b, 16) - get(b, 8);
+      remaining -= cost;
+      if (remaining < 0 || cost > MAX_ROW || (projection && !projection.raw.toolUseId)) return;
+      const raw = projection?.raw ?? reader.message(b);
       if (!toolIds(raw).includes(toolUseId)) continue;
       result.hasRow = true;
       result.revision = ordinal;
@@ -218,9 +243,19 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
     function encode(row: Buffer) {
       const ordinal = get(row, 0), group = get(row, 48);
       const position = { ordinal, turn: get(row, 32), order: get(row, 56), ...(group ? { group: group - 1 } : {}) };
-      const large = (reason: Extract<Entry, { kind: "large-block" }>["reason"]) =>
-        JSON.stringify({ ...position, kind: "large-block", reason });
-      if (get(row, 16) - get(row, 8) > MAX_ROW) return large("content");
+      const large = (reason: Extract<Entry, { kind: "large-block" }>["reason"], links?: Dependency[]) => {
+        const descriptor = { ...position, kind: "large-block", reason };
+        if (links?.length && fits(links, MAX_ROW - 256)) {
+          const parsed = pageEntry.safeParse({ ...descriptor, dependencies: links });
+          if (parsed.success) return JSON.stringify(parsed.data);
+        }
+        return JSON.stringify(descriptor);
+      };
+      if (get(row, 16) - get(row, 8) > MAX_ROW) {
+        const id = resultProjection(reader, row)?.raw.toolUseId;
+        const link = id && dependency(id);
+        return large("content", link ? [link] : undefined);
+      }
       const stored = reader.message(row);
       const raw = child ? child.childDisplayMessage(reader.source.sessionId, stored, hydrate) : stored;
       const message = displayMessage(raw, ordinal);
@@ -232,9 +267,9 @@ export function projectPage(snapshot: Snapshot, range: PageRange, child?: Sessio
         links.push(link);
       }
       const value = { ...position, kind: "message", message, dependencies: links };
-      if (!fits(value, MAX_ROW)) return large("content");
+      if (!fits(value, MAX_ROW)) return large("content", links);
       const parsed = pageEntry.safeParse(value);
-      return parsed.success ? JSON.stringify(parsed.data) : large("metadata");
+      return parsed.success ? JSON.stringify(parsed.data) : large("metadata", links);
     }
     const entries: string[] = [];
     let size = 0;

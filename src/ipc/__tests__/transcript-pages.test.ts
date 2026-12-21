@@ -126,6 +126,24 @@ it("joins verdict-first, duplicate calls, late verdict and no-start fallback acr
   }
 });
 
+it("keeps a small start and its masked verdict across an oversized result body", async () => {
+  const toolUseId = "tool-한";
+  const secret = "abcdef0123456789";
+  fixture().write([question("q"), { role: "assistant", content: "", meta: { messageId: "start" },
+    toolCalls: [{ name: "read", id: toolUseId, input: {} }] },
+    { role: "tool_result", content: ('"meta":{}\\').repeat(PAGE_BYTES), toolUseId,
+      meta: { messageId: "result", permissionReview: { status: "failed", verdictLevel: "high", reason: `Blocked Bearer ${secret}` } } }]);
+  const view = client(), binding = await view.open();
+  const result = decode(await view.invoke("read", { ...binding, requestId: randomId(), range: latest }));
+  const start = decode(await view.invoke("read", { ...binding, requestId: randomId(),
+    range: { direction: "before", cursor: result.before } }));
+  const dependencies = [{ toolUseId, hasRow: true, firstReview: 2, lastReview: 2, revision: 2,
+    verdict: { status: "failed", verdictLevel: "high", reason: expect.stringContaining("Blocked") } }];
+  expect(start.entries.at(-1)).toMatchObject({ kind: "message", message: { messageId: "start" }, dependencies });
+  expect(result.entries).toMatchObject([{ kind: "large-block", ordinal: 2, dependencies }]);
+  expect(JSON.stringify([start, result])).not.toContain(secret);
+});
+
 it("masks whole secrets across source blocks, round-trips Unicode and describes oversized metadata", async () => {
   initPiiRedactionPolicy(() => true);
   const secret = "abcdef0123456789";

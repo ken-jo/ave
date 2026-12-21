@@ -93,7 +93,8 @@ const dependency = z.strictObject({
 const position = { ordinal: count, turn: count, group: count.optional(), order: count };
 export const pageEntry = z.discriminatedUnion("kind", [
   z.strictObject({ ...position, kind: z.literal("message"), message, dependencies: z.array(dependency).max(PAGE_ENTRIES) }),
-  z.strictObject({ ...position, kind: z.literal("large-block"), reason: z.enum(["content", "metadata", "dependencies"]) }),
+  z.strictObject({ ...position, kind: z.literal("large-block"), reason: z.enum(["content", "metadata", "dependencies"]),
+    dependencies: z.array(dependency).max(PAGE_ENTRIES).optional() }),
 ]);
 export const pageSchema = z.strictObject({
   ...binding, requestId: token, start: count, end: count, before: token.optional(), after: token.optional(),
