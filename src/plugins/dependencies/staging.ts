@@ -1,10 +1,10 @@
-/** Boot removes interrupted runtime-dependency staging before any install can run. Kept apart from the store so the boot path
- * loads one `rm`, not the extractor, decoder and parsers. */
-import { rm } from "node:fs/promises";
+/** Boot clears interrupted staging without loading the extractor, decoder or parsers. */
 import { join } from "node:path";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 
 export const DEPENDENCY_STAGING_DIR = ".staging";
 
 export async function sweepDependencyStaging(runtimeRoot: string): Promise<void> {
-  await rm(join(runtimeRoot, DEPENDENCY_STAGING_DIR), { recursive: true, force: true });
+  const path = join(runtimeRoot, DEPENDENCY_STAGING_DIR);
+  await bindAveHomeFiles(path).remove(path, { recursive: true, force: true });
 }

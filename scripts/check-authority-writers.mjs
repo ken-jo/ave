@@ -291,7 +291,8 @@ const authorityAdapters = new Set([
 ]);
 const candidates = globSync("src/**/*.{ts,tsx,mts,cts}", { exclude: ["**/__tests__/**", "**/*.test.ts", "**/*.test.tsx"] })
   .map((path) => path.replaceAll("\\", "/"));
-const namedBoundaries = new Set(authorityModules);
+// Staging helpers can receive work from the store without importing an authority API.
+const namedBoundaries = new Set([...authorityModules, ...candidates.filter((file) => file.startsWith("src/plugins/dependencies/"))]);
 const paths = [...new Set([...authorityModules, ...candidates])].sort();
 const sources = parseSourceFiles(paths.map((file) => resolve(file)));
 const importsByFile = new Map(paths.map((file) => {

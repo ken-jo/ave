@@ -1,16 +1,18 @@
 import AdmZip from "adm-zip";
 import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { FileRange } from "../file-range.js";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, type MarketplaceArtifactLimits } from "../../marketplace-artifact-limits.js";
 import type { PluginDependencyArtifact } from "../../public-contract.js";
 import { extractVerifiedArtifact } from "../archive.js";
-import { decodeXz } from "../xz.js";
+import { withDecodedXz } from "../xz.js";
 import { sha256Hex as sha } from "../../../lib/hex-digest-equal.js";
+import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
+import { DEPENDENCY_STAGING_DIR, sweepDependencyStaging } from "../staging.js";
 import { TAR_XZ_SONAME, XZ_BLOCKS_LP2, XZ_PLAIN_SHA256, XZ_TWO_STREAMS } from "./xz-fixtures.js";
 
 /** One ustar member: enough header to exercise every type the extractor must judge. */
@@ -65,17 +67,8 @@ async function scratch() {
 async function decode(bytes: Buffer, cap: number) {
   const dir = await scratch();
   const source = join(dir, "input.xz");
-  const target = join(dir, "output");
   await writeFile(source, bytes);
-  const input = await open(source, "r");
-  const output = await open(target, "wx+");
-  try {
-    await decodeXz(new FileRange(input.fd, bytes.length), output, cap, async () => {});
-  } finally {
-    await input.close();
-    await output.close();
-  }
-  return readFile(target);
+  return withDecodedXz(source, bytes.length, cap, async () => {}, (path) => readFile(path));
 }
 
 async function extract(bytes: Buffer, overrides: Partial<PluginDependencyArtifact> = {}, limits: Partial<MarketplaceArtifactLimits> = {}, allowSymlinks = true) {
@@ -91,7 +84,7 @@ async function extract(bytes: Buffer, overrides: Partial<PluginDependencyArtifac
   });
 }
 
-describe("decodeXz", () => {
+describe("withDecodedXz", () => {
   it("decodes blocks whose dictionaries start at unaligned offsets with lc=2 lp=2 pb=2", async () => {
     const out = await decode(Buffer.from(XZ_BLOCKS_LP2, "base64"), 1 << 20);
     expect(out.length).toBe(2000);
@@ -113,6 +106,37 @@ describe("decodeXz", () => {
     const bytes = Buffer.from(XZ_BLOCKS_LP2, "base64");
     bytes[200] = bytes[200] ^ 0x55;
     await expect(decode(bytes, 1 << 20)).rejects.toMatchObject({ code: "dependency-archive-invalid" });
+  });
+});
+
+describe.runIf(process.platform === "win32")("staging write admission", () => {
+  useConfigurationOwner();
+
+  it.each(["file", "tar.xz"] as const)("stops %s output when home permissions change after open", async (archive) => {
+    const fixture = bootWindowsHomeDriftFixture(await scratch());
+    try {
+      const staging = join(fixture.home, DEPENDENCY_STAGING_DIR);
+      await mkdir(staging);
+      const verifiedPath = join(staging, "download");
+      const bytes = archive === "file" ? randomBytes(384 * 1024) : Buffer.from(TAR_XZ_SONAME, "base64");
+      const target = archive === "file" ? join(staging, "bin/tool") : `${verifiedPath}.tar`;
+      await writeFile(verifiedPath, bytes);
+      let accepted = 0;
+      const result = extractVerifiedArtifact({
+        dependencyId: "tool", artifact: artifact({ archive, size: bytes.length }), verifiedPath, staging,
+        limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: false,
+        requireSpace: async (size) => {
+          if (archive === "file" && accepted === 0) accepted = size;
+          else fixture.restamp();
+        },
+      });
+      await expect(result).rejects.toMatchObject({ cause: { reason: "permissions", path: target } });
+      expect((await readFile(target)).equals(bytes.subarray(0, accepted))).toBe(true);
+      await expect(sweepDependencyStaging(fixture.home)).rejects.toMatchObject({ reason: "permissions", path: staging });
+      expect((await readFile(verifiedPath)).equals(bytes)).toBe(true);
+    } finally {
+      fixture.close();
+    }
   });
 });
 

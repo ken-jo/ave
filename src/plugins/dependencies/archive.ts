@@ -1,14 +1,13 @@
 /** Stream verified artifacts into private staging. Links are created only after validating the whole tree. */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { mkdir, open, rm } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { crc32, createGunzip, createInflateRaw } from "node:zlib";
 import { zipEntries } from "./zip-directory.js";
 import { entries } from "tar";
+import { bindAveHomeFiles, openReadOnlyFile, streamReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { FileRange } from "./file-range.js";
-import { decodeXz } from "./xz.js";
+import { withDecodedXz } from "./xz.js";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
 import type { PluginDependencyArtifact } from "../public-contract.js";
 import { canonicalZipEntryPathIdentity, sanitizeArchiveEntryPath } from "../zip-entry-path.js";
@@ -68,9 +67,10 @@ class TreeBuilder {
     const path = this.add({ name, kind: "file", size });
     if (!path) throw invalid(this.dependencyId, "missing file path");
     const target = join(this.staging, path);
-    await mkdir(dirname(target), { recursive: true, mode: 0o755 });
+    const files = bindAveHomeFiles(target);
+    await files.mkdir(dirname(target), { recursive: true, mode: 0o755 });
     const digest = createHash("sha256");
-    const output = await open(target, "wx", 0o600);
+    const output = await files.createExclusive(target, 0o600);
     try {
       let actual = 0;
       for await (const chunk of chunks) {
@@ -78,7 +78,7 @@ class TreeBuilder {
         if (actual > size) throw invalid(this.dependencyId, `entry ${name} exceeds its declared size`);
         await this.requireSpace(chunk.byteLength);
         digest.update(chunk);
-        await output.writeFile(chunk);
+        await output.write(chunk);
       }
       if (actual !== size) throw invalid(this.dependencyId, `entry ${name} is truncated`);
     } finally {
@@ -204,7 +204,7 @@ class TreeBuilder {
 }
 
 async function readZip(dependencyId: string, path: string, builder: TreeBuilder, limits: Readonly<MarketplaceArtifactLimits>): Promise<void> {
-  const source = await open(path, "r");
+  const source = await openReadOnlyFile(path);
   try {
     const file = new FileRange(source.fd, (await source.stat()).size);
     for (const entry of zipEntries(file, limits.maxEntryCount)) {
@@ -246,7 +246,7 @@ async function readZip(dependencyId: string, path: string, builder: TreeBuilder,
       }
       if (compressed === 0) await consume([]);
       else {
-        const data = createReadStream(path, { start, end: start + compressed - 1 });
+        const data = (await openReadOnlyFile(path)).createReadStream({ start, end: start + compressed - 1 });
         if (entry.method === 8) await pipeline(data, createInflateRaw(), consume);
         else await pipeline(data, consume);
       }
@@ -310,14 +310,14 @@ export async function extractVerifiedArtifact(input: {
       case "file": {
         const [relPath] = Object.values(artifact.executables);
         if (relPath === undefined) throw invalid(dependencyId, "missing executable");
-        await pipeline(createReadStream(verifiedPath), (chunks) => builder.file(relPath, artifact.size, chunks));
+        await pipeline(streamReadOnlyFile(verifiedPath), (chunks) => builder.file(relPath, artifact.size, chunks));
         break;
       }
       case "zip":
         await readZip(dependencyId, verifiedPath, builder, limits);
         break;
       case "tar.gz": {
-        await pipeline(createReadStream(verifiedPath), createGunzip(), async (source) => {
+        await pipeline(streamReadOnlyFile(verifiedPath), createGunzip(), async (source) => {
           async function* bounded() {
             let decoded = 0;
             for await (const chunk of source) {
@@ -334,20 +334,8 @@ export async function extractVerifiedArtifact(input: {
         break;
       }
       case "tar.xz": {
-        const path = `${verifiedPath}.tar`;
-        const source = await open(verifiedPath, "r");
-        try {
-          const tar = await open(path, "wx+", 0o600);
-          try {
-            await decodeXz(new FileRange(source.fd, artifact.size), tar, tarCap, requireSpace);
-          } finally {
-            await tar.close();
-          }
-          await pipeline(createReadStream(path), (chunks) => readTar(dependencyId, chunks, builder));
-        } finally {
-          await source.close();
-          await rm(path, { force: true });
-        }
+        await withDecodedXz(verifiedPath, artifact.size, tarCap, requireSpace, (path) =>
+          pipeline(streamReadOnlyFile(path), (chunks) => readTar(dependencyId, chunks, builder)));
         break;
       }
     }

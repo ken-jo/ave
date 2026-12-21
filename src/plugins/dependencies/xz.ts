@@ -4,8 +4,8 @@
  * layout of XZ Embedded; block checks (CRC32, CRC64, SHA-256) and the index are verified, so a decoder fault cannot pass silently.
  */
 import { createHash } from "node:crypto";
-import type { FileHandle } from "node:fs/promises";
-import { FileRange } from "./file-range.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { type FileRange, withFileRange } from "./file-range.js";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { PluginDependencyError } from "./errors.js";
 
@@ -110,22 +110,19 @@ class Reader {
  * A chunk has at most 21 bits of output length, regardless of the dictionary property. */
 class Output {
   readonly buf = new Uint8Array(8 << 20);
-  readonly history: FileRange;
   pos = 0;
   base = 0;
   private written = 0;
 
   constructor(
-    private readonly file: FileHandle,
-    private readonly cap: number,
+    readonly history: FileRange,
+    private readonly write: (chunk: Uint8Array) => Promise<void>,
     private readonly requireSpace: (bytes: number) => Promise<unknown>,
-  ) {
-    this.history = new FileRange(file.fd, cap);
-  }
+  ) {}
 
   async reserve(extra: number): Promise<void> {
-    if (this.pos + extra > this.cap) {
-      throw new PluginDependencyError("dependency-archive-limit", `xz: decoded output passes ${this.cap} bytes`);
+    if (this.pos + extra > this.history.length) {
+      throw new PluginDependencyError("dependency-archive-limit", `xz: decoded output passes ${this.history.length} bytes`);
     }
     await this.requireSpace(extra);
     if (this.pos + extra - this.base > this.buf.length) {
@@ -140,7 +137,7 @@ class Output {
   }
 
   async flush(): Promise<void> {
-    await this.file.writeFile(this.buf.subarray(this.written - this.base, this.pos - this.base));
+    await this.write(this.buf.subarray(this.written - this.base, this.pos - this.base));
     this.written = this.pos;
   }
 }
@@ -570,11 +567,7 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
   reader.pos += 2;
 }
 
-/** Decodes every concatenated stream; refuses as soon as the output would pass `maxOutputBytes`. */
-export async function decodeXz(
-  input: FileRange, file: FileHandle, maxOutputBytes: number, requireSpace: (bytes: number) => Promise<unknown>,
-): Promise<void> {
-  const out = new Output(file, maxOutputBytes, requireSpace);
+async function decodeXz(input: FileRange, out: Output): Promise<void> {
   const reader = new Reader(input, 0);
   let streams = 0;
   while (reader.pos < input.length) {
@@ -589,4 +582,25 @@ export async function decodeXz(
     streams += 1;
   }
   if (streams === 0) throw invalid("no stream");
+}
+
+/** The read-only history window spans the output limit. Each flush goes through the bound writer. */
+export async function withDecodedXz<T>(
+  verifiedPath: string, size: number, tarCap: number, requireSpace: (bytes: number) => Promise<unknown>,
+  consume: (path: string) => Promise<T>,
+): Promise<T> {
+  const path = `${verifiedPath}.tar`;
+  const files = bindAveHomeFiles(path);
+  const tar = await files.createExclusive(path, 0o600);
+  try {
+    try {
+      await withFileRange(verifiedPath, size, (input) =>
+        withFileRange(path, tarCap, (history) => decodeXz(input, new Output(history, tar.write, requireSpace))));
+    } finally {
+      await tar.close();
+    }
+    return await consume(path);
+  } finally {
+    await files.remove(path, { force: true });
+  }
 }

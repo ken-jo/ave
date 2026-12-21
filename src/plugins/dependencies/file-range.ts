@@ -1,4 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, readSync } from "node:fs";
+import { openReadOnlyFile, openReadOnlyFileSync } from "../../shared/ave-home-authority.js";
 
 const PAGE_BYTES = 128 * 1024;
 
@@ -37,9 +38,18 @@ export class FileRange {
   }
 }
 
+export async function withFileRange(path: string, length: number, consume: (range: FileRange) => Promise<void>): Promise<void> {
+  const file = await openReadOnlyFile(path);
+  try {
+    await consume(new FileRange(file.fd, length));
+  } finally {
+    await file.close();
+  }
+}
+
 export function inspectBinary<T>(source: Buffer | { file: string }, parse: (data: Buffer | FileRange) => T): T {
   if (Buffer.isBuffer(source)) return parse(source);
-  const fd = openSync(source.file, "r");
+  const fd = openReadOnlyFileSync(source.file);
   try {
     return parse(new FileRange(fd, fstatSync(fd).size));
   } finally {

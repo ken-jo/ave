@@ -50,6 +50,8 @@ const EXISTING_WRITERS = [
 ];
 
 const AUTHORITY_WRITER_PROBES = [
+  ["src/plugins/dependencies/archive.ts", 'import { open } from "node:fs/promises";', "node:fs/promises: open"],
+  ["src/plugins/dependencies/decoder/output.ts", 'import { writeSync } from "node:fs";', "node:fs: writeSync"],
   ["src/marketplace/content/future-cleanup.ts", 'import { rm as discard } from "node:fs/promises"; discard("fixture", { recursive: true });', "in place of rm"],
   ["src/marketplace/sources/future-repair.ts", 'import * as fs from "node:fs/promises"; fs["rename"]("source", "trash");', "in place of rename"],
   ["src/ipc/domains/git-marketplace.ts", 'import { bindAveHomeFiles } from "../../shared/ave-home-authority.js"; bindAveHomeFiles("asset").remove("asset");', "in place of remove"],
