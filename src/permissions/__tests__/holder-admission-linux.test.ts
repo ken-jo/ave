@@ -2,7 +2,7 @@
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
 import { sandboxQuarantineRoot } from "../sandbox-quarantine.js";
@@ -122,23 +122,26 @@ describe("a Linux holder start that fails after its ready byte", () => {
     fake.releaseForeignClaims.mockImplementation(async () => {});
   });
 
-  const start = (sealedImageIdentity?: string) => startLinuxContainerHolder({
+  const start = (sealedImageIdentity?: string, executable = "/bin/sh") => startLinuxContainerHolder({
     ...(sealedImageIdentity ? { sealedImageIdentity } : {}),
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
     rows: { model: {} as never, lookups: { canonical: (path: string) => path } as never,
       gitControlSnapshot: fake.writeRoots.length === 0 ? undefined : snapshotSandboxGitControls(fake.writeRoots), writeRoots: fake.writeRoots },
     staging: { folder },
-    argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
+    argv: [executable], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
   });
 
-  it("executes the private descriptor mount while retaining the original name for verification", async () => {
-    const holder = await start("verified");
+  it("keeps the descriptor mount at the executable so $ORIGIN/../lib resolves inside the package", async () => {
+    const executable = "/sealed/encoder/bin/worker";
+    const holder = await start("verified", executable);
     try {
-      const mount = fake.argv.mock.calls[0]?.[0][0];
-      expect(mount).toMatch(/^\/\.ave-worker-/u);
-      expect(fake.image).toHaveBeenCalledWith({ path: "/bin/sh", identity: "verified", mount });
+      const command = fake.argv.mock.calls[0]?.[0][0];
+      if (!command) throw new Error("Missing worker command");
+      expect(command).toBe(executable);
+      expect(fake.image).toHaveBeenCalledWith({ path: executable, identity: "verified" });
+      expect(posix.resolve(posix.dirname(command), "../lib")).toBe("/sealed/encoder/lib");
     } finally {
       await holder.dispose();
     }

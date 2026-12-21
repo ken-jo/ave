@@ -449,11 +449,10 @@ vi.mock("../../main/managed-child-processes.js", async importOriginal => ({
 it.each(["before release", "after release"])("binds the sealed image across replacement %s", async when => {
   const dir = mkdtempSync(join(tmpdir(), "holder-image-"));
   const path = join(dir, "worker");
-  const mount = "/.ave-worker-test";
   const body = "\x7fELF-original";
   const checked = checkBwrapCall(parseBwrapRecord(record(call, fds)), request);
-  const options = linuxHolderReplay(checked, mount).descriptors.get(LINUX_HOLDER_OPTIONS_FD)?.toString().split("\0");
-  expect(options?.slice(-4)).toEqual(["--ro-bind-fd", "8", mount, ""]);
+  const options = linuxHolderReplay(checked, path).descriptors.get(LINUX_HOLDER_OPTIONS_FD)?.toString().split("\0");
+  expect(options?.slice(-4)).toEqual(["--ro-bind-fd", "8", path, ""]);
   const launcher = vi.spyOn(admission, "measurePosixExecutableIdentity").mockReturnValue("launcher");
   const replaceImage = () => {
     renameSync(path, join(dir, "original"));
@@ -474,7 +473,7 @@ it.each(["before release", "after release"])("binds the sealed image across repl
     });
     await expect(startLinuxHolder(checked, {
       label: "sealed", bwrap: { path: "/launcher", identity: "launcher" }, cwd: dir, online: false,
-      sealedImage: { path, identity, mount }, admittedDigest: "current", assertStillValid: () => {},
+      sealedImage: { path, identity }, admittedDigest: "current", assertStillValid: () => {},
       currentDigest: () => {
         if (when === "before release") replaceImage();
         return "current";

@@ -472,7 +472,6 @@ export interface LinuxHolder {
 interface SealedLinuxImage {
   readonly path: string;
   readonly identity: string;
-  readonly mount: string;
 }
 
 function assertSealedImage(image: SealedLinuxImage, fd: number): void {
@@ -629,7 +628,9 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
   if (!isMainThread) throw new MxcProcessContractError("A Linux holder must be started from the main thread");
   const reader = options.processReader ?? procReader;
   const image = options.sealedImage;
-  const replay = linuxHolderReplay(call, image?.mount);
+  // Overlay the admitted executable itself after the read-only package mount.
+  // The loader then resolves $ORIGIN against the original package layout.
+  const replay = linuxHolderReplay(call, image?.path);
   let observed: ReturnType<typeof observeManagedProcessGroup> | undefined;
   let spawned: ChildProcess | undefined;
   // The caller's copies of the holder's output, from the spawn on. Node drains a child's unread stdout and stderr when it

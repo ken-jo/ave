@@ -1,7 +1,6 @@
 // The Linux half of row-2 holder admission: the proven route, the holder's rows, its staging folder and the native
 // start, for the orchestration in `confined-child.ts`. A Linux holder runs on the system bwrap with the call the pinned
 // launcher made for its request (`mxc-linux-holder-launch.ts`); nothing here reaches the old wrap.
-import { randomUUID } from "node:crypto";
 import { constants as osConstants } from "node:os";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, posix } from "node:path";
@@ -192,13 +191,8 @@ export async function startLinuxContainerHolder(input: {
   try {
     input.assertGrants(hold.grants);
     const executable = input.argv[0] as string;
-    // Only the private mount is executed. The original name remains the subject of admission.
-    const sealedImage = input.sealedImageIdentity === undefined ? undefined : {
-      path: executable, identity: input.sealedImageIdentity, mount: `/.ave-worker-${randomUUID()}`,
-    };
-    const argv = sealedImage ? [sealedImage.mount, ...input.argv.slice(1)] : input.argv;
     const request = buildBubblewrapHolderRequest({
-      grants: hold.grants, lookups: rows.lookups, argv, cwd: input.cwd, env: input.env,
+      grants: hold.grants, lookups: rows.lookups, argv: input.argv, cwd: input.cwd, env: input.env,
       proxySocket: input.proxySocket === "offline" ? "offline" : stagingProxySockets(staging), helper: route.programs.helper,
     });
     const requestPath = posix.join(staging.folder, "request.json");
@@ -226,7 +220,9 @@ export async function startLinuxContainerHolder(input: {
     const holder = await startLinuxHolder(call, {
       label: input.label, bwrap: route.bwrap, cwd: request.process.cwd, admittedDigest: admitted, currentDigest: digest,
       online: input.proxySocket !== "offline",
-      ...(sealedImage ? { sealedImage } : {}),
+      ...(input.sealedImageIdentity === undefined ? {} : {
+        sealedImage: { path: executable, identity: input.sealedImageIdentity },
+      }),
       assertStillValid: () => {
         const check = (): void => {
           input.recheck();
