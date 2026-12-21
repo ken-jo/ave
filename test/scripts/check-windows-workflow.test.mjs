@@ -12,6 +12,7 @@ import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
+import { installerArguments } from "./probes/installer-workflow.mjs";
 
 // GitHub expression text as it appears in workflow YAML.
 const ghExpr = (expression) => `\${{ ${expression} }}`;
@@ -493,13 +494,11 @@ it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
     ["push", "", true],
     ["pull_request", action.inputs["skip-code-sign"].default, true],
   ]) {
-    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input, INSTALLER_ARCH: action.inputs.arch.default },
+    const args = installerArguments(build.run, {
+      GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input,
+      INSTALLER_TARGET: "linux", INSTALLER_ARCH: action.inputs.arch.default,
     });
-    assert.ifError(run.error);
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+    assert.deepEqual(args, [
       "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
       ...(skipSigning ? ["--skip-code-sign"] : []),
     ], `${event} with skip-code-sign=${input}`);

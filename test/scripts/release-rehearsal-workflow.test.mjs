@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 import { recordDraftRequests, requireRehearsalSource, verifyRehearsalAssets } from "../../scripts/release-rehearsal-ci.mjs";
+import { installerArguments } from "./probes/installer-workflow.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const workflow = parse(read(".github/workflows/build-installers.yml"));
@@ -258,20 +259,11 @@ test("keeps reachable rehearsal actions and artifacts scoped to read-only and th
         assert.deepEqual(invocation, ['node scripts/upload-release-r2.mjs --dir release-staging --tag "$virtualTag" --dry-run > rehearsal-plan/r2-dry-run.json']);
       }
       if (step.run?.includes("scripts/build-installers.mjs")) {
-        const installArch = context.matrix.arch;
-        const command = spawnSync("bash", ["-c", `
-          node() {
-            if [ "$1" = -p ]; then printf '%s' "$INSTALLER_ARCH"
-            else printf '%s\\n' "$@"; fi
-          }
-          ${step.run}
-        `], { encoding: "utf8", env: { ...process.env,
-          GITHUB_EVENT_NAME: "workflow_dispatch", INSTALLER_ARCH: installArch,
+        const args = installerArguments(step.run, {
+          GITHUB_EVENT_NAME: "workflow_dispatch", INSTALLER_ARCH: context.matrix.arch,
           INSTALLER_TARGET: context.matrix.target, DEV_VERSION: context.inputs?.["dev-version"] ?? "",
           SKIP_CODE_SIGN: context.inputs?.["skip-code-sign"] ?? "",
-        } });
-        assert.equal(command.status, 0, command.stderr);
-        const args = command.stdout.trim().split(/\r?\n/u);
+        });
         assert.ok(args.includes("--skip-code-sign"));
         assert.equal(args[args.indexOf("--publish") + 1], "never");
         assert.ok(!args.some((arg) => ["--dev-version", "--fast"].includes(arg)));

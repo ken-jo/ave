@@ -9,6 +9,7 @@ import { GenericProvider } from "electron-updater/out/providers/GenericProvider.
 import { parse } from "yaml";
 import { parseArgs } from "../../scripts/build-installers.mjs";
 import { devBuild, pruneDevBuilds } from "../../scripts/lib/dev-release.mjs";
+import { installerArguments } from "./probes/installer-workflow.mjs";
 
 const WORKFLOW = parse(readFileSync(".github/workflows/build-installers.yml", "utf8"));
 const PACKAGE = JSON.parse(readFileSync("package.json", "utf8"));
@@ -65,16 +66,11 @@ test("dev Linux uses the native shared action and packages the prerelease unsign
   const build = action.runs.steps.find(({ name }) => name === "Build Linux installers");
   assert.equal(build.env.DEV_VERSION, `\${{ inputs.dev-version }}`);
   for (const event of ["schedule", "workflow_dispatch"]) {
-    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
-      encoding: "utf8",
-      env: {
-        PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version,
-        INSTALLER_ARCH: action.inputs.arch.default,
-      },
+    const args = installerArguments(build.run, {
+      GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version,
+      INSTALLER_TARGET: "linux", INSTALLER_ARCH: action.inputs.arch.default,
     });
-    assert.ifError(run.error);
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+    assert.deepEqual(args, [
       "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
       "--skip-code-sign", "--dev-version", BUILD.version,
     ]);
