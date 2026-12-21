@@ -80,6 +80,7 @@ export function removeTurnInflightRecord(path: string): void {
 export interface AppendedTranscriptState {
   size: number;
   mtimeMs: number;
+  appendedBytes: number;
 }
 
 // Write a missing final newline before appending; a torn fragment must not swallow the next durable record.
@@ -97,7 +98,7 @@ export async function appendJsonlRecords(path: string, records: readonly unknown
     await handle.appendFile(payload, { encoding: "utf-8" });
     await handle.datasync();
     const after = await handle.stat();
-    return { size: after.size, mtimeMs: after.mtimeMs };
+    return { size: after.size, mtimeMs: after.mtimeMs, appendedBytes: Buffer.byteLength(payload) };
   } finally {
     await handle.close();
   }

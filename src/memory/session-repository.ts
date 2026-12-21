@@ -84,9 +84,15 @@ interface ArtifactReferences {
 }
 
 // Include replacement and change identity so a same-size rewrite with a restored mtime invalidates ownership.
-function fileVersion(path: string): string | undefined {
+function fileState(path: string) {
   const file = statSync(path, { bigint: true, throwIfNoEntry: false });
-  if (file) return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
+  if (!file) return;
+  const identity = `${file.dev}:${file.ino}`;
+  return { identity, size: Number(file.size), version: `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${identity}` };
+}
+
+function fileVersion(path: string): string | undefined {
+  return fileState(path)?.version;
 }
 
 export interface FileSnapshot {
@@ -822,6 +828,7 @@ export function sessionMetadataInProject(parsed: Record<string, unknown>, projec
 
 export class SessionRepository {
   protected readonly sessionsDir: string;
+  private emptySchedule?: { path: string; version: string };
   private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
   private readonly toolOutputArtifacts: ToolOutputArtifactStore;
   protected readonly unpublishedOutputCaptures: Map<string, Set<string>>;
@@ -1080,16 +1087,24 @@ export class SessionRepository {
   ): Promise<void> {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
     const cached = this.artifactReferences.get(targetPath);
-    const extend = cached && cached.version === fileVersion(targetPath);
+    const before = fileState(targetPath);
+    const extend = cached && cached.version === before?.version;
+    const empty = before && this.emptySchedule?.path === targetPath && this.emptySchedule.version === before.version;
     const after = await appendJsonlRecords(targetPath, prepared.messages);
-    transcriptWriteStates.set(targetPath, { ids, ...after });
+    transcriptWriteStates.set(targetPath, { ids, size: after.size, mtimeMs: after.mtimeMs });
     // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
+    if (!before || !(extend || empty)) return;
+    const current = fileState(targetPath);
+    // An external append can race either the write or the final stat, even while we own the transcript lock.
+    if (!current || current.identity !== before.identity || current.size !== after.size ||
+        current.size !== before.size + after.appendedBytes) return;
+    if (empty && !prepared.messages.some(isScheduleRunRecord)) {
+      this.emptySchedule = { path: targetPath, version: current.version };
+    }
     if (extend) {
-      const version = fileVersion(targetPath);
-      if (!version) return;
       for (const id of prepared.keepCaptureIds) cached.captureIds.add(id);
       for (const key of prepared.keepArtifactKeys) cached.resultKeys.add(key);
-      cached.version = version;
+      cached.version = current.version;
     }
   }
 
@@ -1360,7 +1375,12 @@ export class SessionRepository {
 
   listScheduleRunRecords(sessionId: string): ScheduleRunRecord[] {
     if (!isValidSessionId(sessionId)) return [];
-    return this.readScheduleRunRecords(readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`)));
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const version = fileVersion(path);
+    if (this.emptySchedule?.path === path && this.emptySchedule.version === version) return [];
+    const records = this.readScheduleRunRecords(readUtf8FileIfPresent(path));
+    if (records.length === 0 && version && version === fileVersion(path)) this.emptySchedule = { path, version };
+    return records;
   }
 
   async appendScheduleRunRecord(sessionId: string, title: string, run: RoutineRun): Promise<boolean> {
