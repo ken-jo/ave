@@ -11,14 +11,15 @@ const binary = join(resources, "windows-path-kind", process.arch, "ave-path-kind
 Object.assign(globalThis, { __AVE_WINDOWS_PATH_KIND_SHA256__: windowsPeImageDigest(readFileSync(binary)) });
 
 let spawns = 0;
-let dacls = 0;
+// Only one-shot --dacl children are observable here. Worker requests do not spawn a child.
+let oneShotDaclHelperInvocations = 0;
 let systemQueries = 0;
 function counted<T extends typeof childProcess.spawnSync | typeof childProcess.execFileSync>(call: T): T {
   return new Proxy(call, {
     apply(target, receiver, args) {
       if (typeof args[0] === "string" && args[0].endsWith("\\ave-path-kind.exe")) {
         spawns++;
-        if (args[1]?.[0] === "--dacl") dacls++;
+        if (args[1]?.[0] === "--dacl") oneShotDaclHelperInvocations++;
         if (args[1]?.[0] === "--system-directory") systemQueries++;
       }
       return Reflect.apply(target, receiver, args);
@@ -32,10 +33,10 @@ const { mock } = require("bun:test") as { mock: { module(name: string, factory: 
 mock.module("node:child_process", () => instrumented);
 
 function sample(run: () => void) {
-  spawns = dacls = systemQueries = 0;
+  spawns = oneShotDaclHelperInvocations = systemQueries = 0;
   const start = performance.now();
   run();
-  return { ms: performance.now() - start, spawns, dacls, systemQueries };
+  return { ms: performance.now() - start, spawns, oneShotDaclHelperInvocations, systemQueries };
 }
 
 function warm(run: () => void) {
@@ -45,7 +46,7 @@ function warm(run: () => void) {
     const sorted = rows.map(row => row[key]).sort((a, b) => a - b);
     return { median: sorted[3], p90: sorted[6] };
   }
-  return { ms: summarize("ms"), spawns: summarize("spawns"), dacls: summarize("dacls"), systemQueries: summarize("systemQueries"), rows };
+  return { ms: summarize("ms"), spawns: summarize("spawns"), oneShotDaclHelperInvocations: summarize("oneShotDaclHelperInvocations"), systemQueries: summarize("systemQueries"), rows };
 }
 
 const fixture = mkdtempSync(join(tmpdir(), "ave-bench-"));
@@ -77,8 +78,8 @@ try {
     enabled = !enabled;
     writeAveHomeAuthorityFile(path, JSON.stringify({ system: { hardwareAcceleration: enabled } }));
   };
-  const cold = sample(save);
-  if (!cold.dacls) throw new Error("Expected a gated fixture write");
+  const firstWriteAfterFixtureSetup = sample(save);
+  if (!firstWriteAfterFixtureSetup.oneShotDaclHelperInvocations) throw new Error("Expected a one-shot DACL helper invocation in this fixture");
   const settingsWrite = warm(save);
 
   // A literal native vector the shell grammar admits, followed by a root admission.
@@ -92,7 +93,7 @@ try {
     else assertAveHomeRootWritable(home);
   });
   const pin = warm(() => withWindowsPathKindHelper(() => {}));
-  console.log(JSON.stringify({ arch: process.arch, cold, [probeOnly ? "daclOnly" : "settingsWrite"]: settingsWrite, preSpawn, pin }, null, process.argv.includes("--json") ? 0 : 2));
+  console.log(JSON.stringify({ arch: process.arch, firstWriteAfterFixtureSetup, [probeOnly ? "daclOnly" : "settingsWrite"]: settingsWrite, preSpawn, pin }, null, process.argv.includes("--json") ? 0 : 2));
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }
