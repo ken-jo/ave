@@ -8,6 +8,7 @@ import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
+import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -115,6 +116,7 @@ function makeLoop(opts: {
     toolRegistry,
     memoryManager: {
       sessions: {
+        ...makeTurnJournalStore(),
         saveSession: () => {},
         listSessions: () => [],
       },

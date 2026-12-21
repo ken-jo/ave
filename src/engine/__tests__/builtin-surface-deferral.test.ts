@@ -13,6 +13,7 @@ import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.j
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 
 /** Records every request's tools exactly as the provider receives them: names and serialized bytes. */
@@ -85,7 +86,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
     systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource() }),
     toolRegistry,
     permissionManager: new PermissionManager(),
-    memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
+    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [] } },
     headless: opts.headless,
     approvalSurface: opts.approvalSurface,
   } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);

@@ -2,7 +2,8 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import type { ConversationLoopDeps } from "../../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../../llm/types.js";
-import { afterEach } from "vitest";
+import type { TurnJournal } from "../../turn/turn-journal.js";
+import { afterEach, vi } from "vitest";
 import { join } from "node:path";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../../permissions/approval-gate.js";
@@ -47,6 +48,16 @@ export class ScriptedTurnProvider implements LLMProvider {
   }
 }
 
+export function makeTurnJournalStore() {
+  return {
+    beginTurnJournal: vi.fn(async () => undefined),
+    appendSessionProgress: vi.fn(async () => "appended" as const),
+    writeTurnPartial: vi.fn(async () => undefined),
+    endTurnJournal: vi.fn(),
+    clearTurnJournal: vi.fn(),
+  } satisfies ConstructorParameters<typeof TurnJournal>[0]["sessions"];
+}
+
 export function makeBasicConversationLoopDeps(
   overrides: Record<string, unknown> = {},
 ): ConversationLoopDeps {
@@ -54,7 +65,7 @@ export function makeBasicConversationLoopDeps(
     settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry: new ToolRegistry(),
-    memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
+    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [] } },
     ...makeConversationPermissionDeps(),
     ...overrides,
   } as unknown as ConversationLoopDeps;

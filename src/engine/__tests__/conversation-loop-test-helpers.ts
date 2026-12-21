@@ -6,7 +6,7 @@ import type { GenericMessage, LLMVendor, StreamEvent } from "../llm/types.js";
 import type { CompactWithBoundaryResult } from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { makeConversationPermissionDeps } from "./support/conversation-loop-fixtures.js";
+import { makeConversationPermissionDeps, makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 
 export function makeConversationLoopSettings(
   autoCompact = true,
@@ -35,6 +35,7 @@ export function makeConversationLoopMemoryManager(
   return {
     ...makePromptMemorySource(),
     sessions: {
+      ...makeTurnJournalStore(),
       listSessions: () => Object.keys(sessions).map((id) => ({ id, modifiedAt: new Date() })),
       loadSession: (id: string) => sessions[id] ?? null,
       loadSessionMetadata: vi.fn(() => null),
