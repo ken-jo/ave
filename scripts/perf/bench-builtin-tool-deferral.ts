@@ -3,8 +3,10 @@
  *
  *   bun scripts/perf/bench-builtin-tool-deferral.ts [--json]
  *
- * Registers the desktop builtin set the way boot does (shell, file and memory tools, then `registerBuiltinTools` with
- * terminal and browser deps, then the request_plugin and tool_search meta tools) on a fresh `ToolRegistry`. Window
+ * Registers a subset of the desktop builtins the way boot does (shell and file tools, then `registerBuiltinTools` with
+ * terminal and browser deps, then the request_plugin and tool_search meta tools) on a fresh `ToolRegistry`. Memory,
+ * background-shell, skill, routine, task and MCP-resource tools need live stores and are left out, so read the deltas as
+ * absolute numbers; percentages are of this set only. Window
  * state comes from stub deps: a hosted session in window 1, with or without a browser tab in that window, and with or
  * without the conversation bound to a host terminal pane.
  *

@@ -5,6 +5,7 @@ import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js
 import { ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
@@ -116,6 +117,14 @@ describe("surface-gated builtin deferral", () => {
     await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
 
     expect(provider.request(0).names).toContain("surface_act");
+  });
+
+  it("keeps an unattended stage's turn and its children eager, whatever the loop's own headless flag", () => {
+    const loop = makeLoop(new RecordingProvider([]), { open: false, executed: 0 });
+    expect(loop.resolveToolScope("hello").deferredBuiltinNames).toBeDefined();
+    for (const policy of [{ allowExternalHooks: false, unattendedStage: true as const }, { allowExternalHooks: false, headless: true }]) {
+      expect(turnExtensionPolicyContext.run(policy, () => loop.resolveToolScope("hello")).deferredBuiltinNames).toBeUndefined();
+    }
   });
 
   it("keeps it eager where tool_search is not offered, so it is never unreachable", async () => {

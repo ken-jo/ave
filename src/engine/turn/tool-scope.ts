@@ -7,6 +7,7 @@ import {
 } from "../../shared/tool-exposure-policy.js";
 import { estimateTokens } from "../auto-compact.js";
 import { createLogger } from "../../lib/logger.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import type { ConversationLoopDeps, ToolScope } from "./types.js";
 
 const log = createLogger("ave");
@@ -143,11 +144,12 @@ export function resolveToolScope(
   }
 
 // A surface-gated builtin starts the turn deferred while its window surface is absent. Only where tool_search can load it,
-// never headless (an unattended stage refuses calls it was not shown), and never again once loaded in this conversation, so
-// the cached tools block only grows.
+// never headless or in an unattended stage or its children (they refuse calls they were not shown), and never again once
+// loaded in this conversation, so the cached tools block never shrinks.
 function withDeferredBuiltins(deps: ConversationLoopDeps, loadedBefore: ReadonlySet<string> | null, workspace?: string, sessionId?: string,
 ): { deferredBuiltinNames?: Set<string> } {
-  if (deps.headless === true || sessionId === undefined) return {};
+  const policy = turnExtensionPolicyContext.getStore();
+  if (deps.headless === true || policy?.headless === true || policy?.unattendedStage || sessionId === undefined) return {};
   const visible = deps.toolRegistry.getModelVisibleTools(workspace);
   if (!visible.some((tool) => tool.name === TOOL_SEARCH_TOOL_NAME)) return {};
   const names = new Set<string>();
