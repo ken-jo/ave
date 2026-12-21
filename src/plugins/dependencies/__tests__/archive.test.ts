@@ -187,6 +187,17 @@ describe("extractVerifiedArtifact", () => {
       .rejects.toThrow(/unsupported type/);
   });
 
+  it("charges shared parents once even when listed after their children", async () => {
+    const tar = gzipSync(tarOf(tarMember("bin/tool", "0"), tarMember("bin/sub/a", "0"), tarMember("bin/", "5")));
+    await expect(extract(tar, {}, { maxEntryCount: 3 })).rejects.toMatchObject({ code: "dependency-archive-limit" });
+    expect((await extract(tar, {}, { maxEntryCount: 4 })).entries.size).toBe(4);
+  });
+
+  it("bounds directory depth before expanding implicit parents", async () => {
+    const tar = gzipSync(tarOf(tarMember("bin/tool", "0"), tarMember("././@LongLink", "L", Buffer.from(`${"a/".repeat(129)}\0`)), tarMember("a", "5")));
+    await expect(extract(tar)).rejects.toMatchObject({ code: "dependency-archive-limit" });
+  });
+
   it("refuses case-colliding folders that the archive lists only implicitly", async () => {
     await expect(extract(gzipSync(tarOf(tarMember("bin/tool", "0", Buffer.from("x")), tarMember("Lib/a", "0", Buffer.from("x")), tarMember("lib/b", "0", Buffer.from("y"))))))
       .rejects.toThrow(/collides/);

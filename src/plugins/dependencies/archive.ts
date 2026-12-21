@@ -24,6 +24,8 @@ export interface DependencyTree {
   entries: ReadonlyMap<string, DependencyTreeEntry>;
 }
 
+const MAX_PATH_BYTES = 4096;
+const MAX_PATH_DEPTH = 128;
 const MAX_LINK_HOPS = 40;
 // Tar adds a 512-byte header per entry plus block padding; allow that overhead above the content cap.
 const TAR_OVERHEAD_PER_ENTRY = 1024;
@@ -45,7 +47,8 @@ interface RawEntry {
 
 class TreeBuilder {
   private readonly entries = new Map<string, DependencyTreeEntry>();
-  private readonly identities = new Map<string, string>();
+  private readonly identities = new Set<string>();
+  private readonly implicit = new Set<string>();
   private totalBytes = 0;
 
   constructor(
@@ -80,8 +83,15 @@ class TreeBuilder {
     this.entries.set(path, { kind: "file", path, data: { file: target, sha256: digest.digest("hex") } });
   }
 
+  private reserve(path: string): void {
+    const identity = canonicalZipEntryPathIdentity(path);
+    if (this.identities.has(identity)) throw invalid(this.dependencyId, `entry ${path} collides with another entry`);
+    if (this.identities.size >= this.limits.maxEntryCount) throw limit(this.dependencyId, `more than ${this.limits.maxEntryCount} entries`);
+    this.identities.add(identity);
+  }
+
   add(raw: RawEntry): string | undefined {
-    if (this.entries.size >= this.limits.maxEntryCount) throw limit(this.dependencyId, `more than ${this.limits.maxEntryCount} entries`);
+    if (Buffer.byteLength(raw.name) > MAX_PATH_BYTES) throw limit(this.dependencyId, "entry path is too long");
     let path: string | null;
     try {
       path = sanitizeArchiveEntryPath(this.dependencyId, raw.name);
@@ -95,9 +105,22 @@ class TreeBuilder {
       throw invalid(this.dependencyId, `entry ${raw.name} sits above stripComponents ${this.strip}`);
     }
     path = segments.slice(this.strip).join("/");
-    const identity = canonicalZipEntryPathIdentity(path);
-    if (this.identities.has(identity)) throw invalid(this.dependencyId, `entry ${raw.name} collides with another entry`);
-    this.identities.set(identity, path);
+    if (segments.length - this.strip > MAX_PATH_DEPTH) throw limit(this.dependencyId, "entry path is too deep");
+    // Reserve every ancestor before writing a file. A later directory header can claim its implicit entry once.
+    for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+      const parent = path.slice(0, slash);
+      const existing = this.entries.get(parent);
+      if (existing?.kind === "directory") continue;
+      if (existing) {
+        const kind = existing.kind === "symlink" ? "symbolic link" : "file";
+        throw invalid(this.dependencyId, `entry ${path} sits below the ${kind} ${parent}`);
+      }
+      this.reserve(parent);
+      this.implicit.add(parent);
+      this.entries.set(parent, { kind: "directory", path: parent });
+    }
+    if (raw.kind === "directory" && this.implicit.delete(path)) return;
+    this.reserve(path);
     if (raw.kind === "symlink") {
       if (!this.allowSymlinks) throw invalid(this.dependencyId, `entry ${raw.name} is a symbolic link, which Windows refuses`);
       if (raw.target === undefined) throw new Error(`archive reader contract: symbolic link ${raw.name} has no target`);
@@ -121,27 +144,7 @@ class TreeBuilder {
   }
 
   finish(executables: Readonly<Record<string, string>>): DependencyTree {
-    // Parents an archive does not list are implicit directories.
-    for (const entry of [...this.entries.values()]) {
-      const segments = entry.path.split("/");
-      for (let i = 1; i < segments.length; i += 1) {
-        const parent = segments.slice(0, i).join("/");
-        if (this.entries.has(parent)) continue;
-        const identity = canonicalZipEntryPathIdentity(parent);
-        const other = this.identities.get(identity);
-        if (other !== undefined && other !== parent) throw invalid(this.dependencyId, `folder ${parent} collides with ${other}`);
-        this.identities.set(identity, parent);
-        this.entries.set(parent, { kind: "directory", path: parent });
-      }
-    }
     for (const entry of this.entries.values()) {
-      // No entry may sit below a symbolic link: writing it would follow the link.
-      const segments = entry.path.split("/");
-      for (let i = 1; i < segments.length; i += 1) {
-        const parent = this.entries.get(segments.slice(0, i).join("/"));
-        if (parent?.kind === "symlink") throw invalid(this.dependencyId, `entry ${entry.path} sits below the symbolic link ${parent.path}`);
-        if (parent?.kind === "file") throw invalid(this.dependencyId, `entry ${entry.path} sits below the file ${parent.path}`);
-      }
       if (entry.kind === "symlink") this.resolveLink(entry);
     }
     for (const [name, relPath] of Object.entries(executables)) {
