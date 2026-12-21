@@ -758,7 +758,8 @@ describe("bootstrap() integration lock", () => {
     mkdirSync(legacySealPath, { recursive: true });
     const win = fakeWindow();
     vi.mocked(onSandboxStatusChanged).mockClear();
-    services = await bootWithWindow(win, "interactive");
+    services = await bootstrap(`${h.root}/project`, win, () => win, "interactive", createIntegrationHost(),
+      undefined, () => h.rec("desktopImports"));
   }, 180_000);
 
   afterAll(() => {
@@ -948,6 +949,8 @@ describe("bootstrap() integration lock", () => {
     assertBefore("sandboxGateDecided", "startPlugins");
     // Spawns are refused from the start of boot until that decision.
     assertBefore("sandboxGatePending", "sandboxGateDecided");
+    assertBefore("conversationLoop", "desktopImports");
+    assertBefore("desktopImports", "sandboxGateDecided");
     // Kept terminal output is swept once, inside boot, against the layout settings loaded: IPC, and with it any window's layout save, comes after
     // boot returns. The step tells the user of a failed sweep through the notification service, which exists by then.
     assertBefore("core", "terminalScrollback");

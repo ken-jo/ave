@@ -7,7 +7,7 @@ import * as ts from "typescript/unstable/ast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
-import { DesktopIpcLoadError, loadMainStartupDependencies } from "../startup-dependencies.js";
+import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "../startup-dependencies.js";
 import { showNativeError } from "../desktop-approval-presentation.js";
 import { getLocale, setLocale, t, tryLoadLocaleMessages } from "../../i18n/index.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
@@ -69,6 +69,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
     log: { error: vi.fn() },
     bootstrapErrorForLog: (error: unknown) => error,
     showConfigurationBootError,
+    DesktopImportError,
     DesktopIpcLoadError,
     showNativeError,
     t,
@@ -85,7 +86,18 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
   return { handle, quit, showProviderError, context, controller, retireWindowsDesktopPathFacts, main: main.getText() };
 }
 
-async function pendingDesktopStartup(recovery = false) {
+const DESKTOP_BOOT = "./desktop-boot.js";
+const DESKTOP_CONNECTIONS = "./main/desktop-connections.js";
+const IPC_BRIDGE = "./ipc-bridge.js";
+
+function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, splash, preLockHomeUnavailable = false, hostReady, servicesReady }: {
+  recovery?: boolean;
+  pendingImport?: typeof DESKTOP_BOOT | typeof DESKTOP_CONNECTIONS | typeof IPC_BRIDGE;
+  splash?: Promise<void>;
+  preLockHomeUnavailable?: boolean;
+  hostReady?: Promise<void>;
+  servicesReady?: Promise<void>;
+} = {}) {
   const boot = bootstrapFailureHandler();
   const pending = deferred<Error | undefined>();
   const win = { isDestroyed: () => false };
@@ -98,47 +110,57 @@ async function pendingDesktopStartup(recovery = false) {
     memoryManager: { setMemoryEmbeddings: vi.fn(), startMemoryEmbeddingBackfill: vi.fn() },
     startRoutinesScheduler,
   };
+  const connections = {
+    createConversationSurfaceRuntime: () => ({}), createConversationCommandPort: vi.fn(),
+    loadTailnetObserverConfig: () => ({}), telegramConversationDigest: vi.fn(),
+    createTelegramConnectionStore: () => ({ open: vi.fn() }), createNetworkOnlineSource: vi.fn(),
+    createTelegramConnectionService: () => ({ dispose: vi.fn(), resumeStoredConnection: vi.fn() }),
+    createTailnetObserverConfigService: vi.fn(), localMemoryEmbeddings: vi.fn(),
+    applySettingsPatchFromMain: vi.fn(), broadcastSettingsFromMain: vi.fn(),
+    maybeStartLocalApiServer: vi.fn(), maybeStartTailnetObserverServer: vi.fn(), maybeStartRemoteA2AReceiverServer: vi.fn(),
+    stopLocalApiServer: vi.fn(), stopTailnetObserverServer: vi.fn(), stopTelegramBridgeServer: vi.fn(), stopRemoteA2AReceiverServer: vi.fn(),
+  };
+  const bootstrap = vi.fn(async (...args: unknown[]) => {
+    await hostReady;
+    const preload = args[6];
+    if (typeof preload === "function") preload();
+    await servicesReady;
+    return services;
+  });
+  const waitingForImport = vi.fn();
   const loadModule = vi.fn(async (path: string) => {
-    if (path === "./desktop-boot.js") return { bootstrap: () => services };
-    if (path !== "./ipc-bridge.js") throw new Error(`Unexpected startup dependency ${path}`);
-    const failure = await pending.promise;
-    if (failure) throw failure;
-    return { registerIpcHandlers };
+    if (path === pendingImport) {
+      waitingForImport(path);
+      const failure = await pending.promise;
+      if (failure) throw failure;
+    }
+    if (path === DESKTOP_BOOT) return { bootstrap };
+    if (path === DESKTOP_CONNECTIONS) return connections;
+    if (path === IPC_BRIDGE) return { registerIpcHandlers };
+    throw new Error(`Unexpected startup dependency ${path}`);
   });
   // Run the whole startup function so an earlier renderer handoff is observable.
   const script = transformSync(`(${boot.main.replaceAll("import(", "loadModule(")})()`, {
     loader: "ts", target: "es2022",
   }).code;
   const context = Object.assign(boot.context, {
-    join, loadModule, loadMainStartupDependencies, preLockHomeUnavailable: false, pluginSmokeIds: null,
+    join, loadModule, loadMainStartupDependencies, observeStartupImport, preLockHomeUnavailable, pluginSmokeIds: null,
     projectRoot: import.meta.dirname, desktopResourcePath: vi.fn(), installSideBrowserPartitionPolicy: vi.fn(),
     resourceStartupPromise: null, configureNativeWindowCoordinator: vi.fn(), showOrCreateMainWindow: vi.fn(),
     openNewMainWindow: vi.fn(), onLocaleChange: vi.fn(), readStartupLaunchState: () => ({}),
-    createWindow: () => win, getMainWindow: () => win, getAppWindows: () => [win], showStartupSplash: vi.fn(),
+    createWindow: () => win, getMainWindow: () => win, getAppWindows: () => [win], showStartupSplash: vi.fn(() => splash),
     updateSplashStatus: vi.fn(), ensureCorporateCaInjected: vi.fn(), readPersistedCorpCaConfigSync: vi.fn(),
-    registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
-    createConversationSurfaceRuntime: () => ({}), installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(),
-    createConversationCommandPort: vi.fn(), loadTailnetObserverConfig: () => ({}), telegramConversationDigest: vi.fn(),
-    createTelegramConnectionStore: () => ({ open: vi.fn() }), createNetworkOnlineSource: vi.fn(),
-    createTelegramConnectionService: () => ({ dispose: vi.fn(), resumeStoredConnection: vi.fn() }),
-    installSecuritySettingsGestureTracking: vi.fn(), createTailnetObserverConfigService: vi.fn(),
-    localMemoryEmbeddings: vi.fn(), maybeStartLocalApiServer: vi.fn(), applySettingsPatchFromMain: vi.fn(),
-    broadcastSettingsFromMain: vi.fn(), maybeStartTailnetObserverServer: vi.fn(), desktopSecretEncryption: {},
-    maybeStartRemoteA2AReceiverServer: vi.fn(), refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
+    registerTransportShutdown: vi.fn(), registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
+    installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(), installSecuritySettingsGestureTracking: vi.fn(),
+    desktopSecretEncryption: {}, refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
     setRendererReloadReady, reconcileOsIntegrationOnBoot: vi.fn(), isPendingRendererReload: () => recovery,
     waitForMinimumBootstrapSplash: vi.fn(), activateWindowsDesktopPathFacts: vi.fn(), loadInitialMainInterface,
     getPendingAveUri: vi.fn(),
   });
   const startup = (runInNewContext(script, context) as Promise<void>).catch(boot.handle);
-  await afterQueuedCallbacks();
-  expect(context.log.error).not.toHaveBeenCalled();
-  expect(loadModule).toHaveBeenLastCalledWith("./ipc-bridge.js");
-  expect(registerIpcHandlers).not.toHaveBeenCalled();
-  expect(setRendererReloadReady).not.toHaveBeenCalled();
-  expect(startRoutinesScheduler).not.toHaveBeenCalled();
-  expect(loadInitialMainInterface).not.toHaveBeenCalled();
   return {
-    ...boot, win, registerIpcHandlers, loadInitialMainInterface, startRoutinesScheduler, setRendererReloadReady,
+    ...boot, context, bootstrap, waitingForImport, connections, registerTransportShutdown: context.registerTransportShutdown,
+    win, registerIpcHandlers, loadInitialMainInterface, startRoutinesScheduler, setRendererReloadReady,
     settle(failure?: Error) {
       pending.resolve(failure);
       return startup;
@@ -146,12 +168,71 @@ async function pendingDesktopStartup(recovery = false) {
   };
 }
 
-describe("deferred desktop IPC startup", () => {
+async function pendingDesktopStartup(options: Parameters<typeof startDesktopStartup>[0] = {}) {
+  const boot = startDesktopStartup(options);
+  const { context, registerIpcHandlers, setRendererReloadReady, startRoutinesScheduler, loadInitialMainInterface } = boot;
+  await afterQueuedCallbacks();
+  expect(context.log.error).not.toHaveBeenCalled();
+  expect(boot.waitingForImport).toHaveBeenCalledExactlyOnceWith(options.pendingImport ?? IPC_BRIDGE);
+  expect(registerIpcHandlers).not.toHaveBeenCalled();
+  expect(setRendererReloadReady).not.toHaveBeenCalled();
+  expect(startRoutinesScheduler).not.toHaveBeenCalled();
+  expect(loadInitialMainInterface).not.toHaveBeenCalled();
+  return boot;
+}
+
+describe("deferred desktop startup", () => {
+  it("loads both desktop modules during bootstrap without starting connections or IPC", async () => {
+    const hostReady = deferred<void>();
+    const servicesReady = deferred<void>();
+    const boot = startDesktopStartup({ hostReady: hostReady.promise, servicesReady: servicesReady.promise });
+    await afterQueuedCallbacks();
+    expect(boot.bootstrap).toHaveBeenCalledOnce();
+    expect(boot.context.loadModule.mock.calls).toEqual([[DESKTOP_BOOT]]);
+    hostReady.resolve();
+    await afterQueuedCallbacks();
+    expect(boot.context.loadModule.mock.calls).toEqual([[DESKTOP_BOOT], [DESKTOP_CONNECTIONS], [IPC_BRIDGE]]);
+    expect(boot.registerTransportShutdown).not.toHaveBeenCalled();
+    expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
+    const startup = boot.settle(new Error("early import failure"));
+    await afterQueuedCallbacks();
+    expect(boot.context.log.error).not.toHaveBeenCalled();
+    servicesReady.resolve();
+    await startup;
+    expect(boot.context.setServices).toHaveBeenCalledBefore(boot.registerTransportShutdown);
+    expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
+    expect(boot.quit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["quit", "unavailable home"])("stays on the splash during %s", async (reason) => {
+    const splash = deferred<void>();
+    const boot = startDesktopStartup({ splash: splash.promise, preLockHomeUnavailable: reason === "unavailable home" });
+    await afterQueuedCallbacks();
+    if (reason === "quit") {
+      boot.context.isAppQuitRequested = () => true;
+      boot.controller.abort();
+    } else {
+      expect(boot.context.loadModule).not.toHaveBeenCalled();
+    }
+    splash.resolve();
+    await boot.settle();
+    expect(boot.context.ensureCorporateCaInjected).not.toHaveBeenCalled();
+    expect(boot.bootstrap).not.toHaveBeenCalled();
+    expect(boot.context.log.error).not.toHaveBeenCalled();
+    expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("registers before opening the renderer (recovery: %s)", async (recovery) => {
-    const boot = await pendingDesktopStartup(recovery);
+    const boot = await pendingDesktopStartup({ recovery });
     await boot.settle();
     expect(boot.context.log.error).not.toHaveBeenCalled();
     expect(boot.registerIpcHandlers).toHaveBeenCalledOnce();
+    const { stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer } = boot.connections;
+    expect(boot.registerTransportShutdown).toHaveBeenCalledExactlyOnceWith({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
+    expect(boot.registerTransportShutdown).toHaveBeenCalledBefore(boot.connections.maybeStartLocalApiServer);
+    expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.connections.maybeStartLocalApiServer);
     expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.startRoutinesScheduler);
     expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.setRendererReloadReady);
     expect(boot.registerIpcHandlers).toHaveBeenCalledBefore(boot.loadInitialMainInterface);
@@ -159,6 +240,18 @@ describe("deferred desktop IPC startup", () => {
       boot.win, recovery ? "bootstrap-recovery" : "bootstrap-complete",
     );
     expect(boot.quit).not.toHaveBeenCalled();
+  });
+
+  it("stops desktop startup when quit arrives during listener startup", async () => {
+    const boot = await pendingDesktopStartup();
+    boot.connections.maybeStartLocalApiServer.mockImplementation(() => {
+      boot.context.isAppQuitRequested = () => true;
+    });
+    await boot.settle();
+    expect(boot.connections.maybeStartLocalApiServer).toHaveBeenCalledOnce();
+    expect(boot.connections.maybeStartTailnetObserverServer).not.toHaveBeenCalled();
+    expect(boot.setRendererReloadReady).not.toHaveBeenCalled();
+    expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -181,18 +274,48 @@ describe("deferred desktop IPC startup", () => {
     expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
   });
 
-  it.each(["resolve", "reject"])("leaves shutdown in charge when quit precedes import %s", async (outcome) => {
-    const boot = await pendingDesktopStartup();
-    boot.context.isAppQuitRequested = () => true;
-    await boot.settle(outcome === "reject" ? new Error("late load failure") : undefined);
-    expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
-    expect(boot.setRendererReloadReady).not.toHaveBeenCalled();
-    expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
+  it.each([false, true])("reports a boot import failure before quit (quit during certificate setup: %s)", async (quitDuringSetup) => {
+    const certificates = deferred<void>();
+    const boot = startDesktopStartup({ pendingImport: DESKTOP_BOOT });
+    boot.context.ensureCorporateCaInjected.mockReturnValue(certificates.promise);
+    await afterQueuedCallbacks();
+    expect(boot.waitingForImport).toHaveBeenCalledExactlyOnceWith(DESKTOP_BOOT);
+    const failure = new Error("boot module failed");
+    const startup = boot.settle(failure);
+    await afterQueuedCallbacks();
     expect(boot.context.log.error).not.toHaveBeenCalled();
-    expect(dialog.showErrorBox).not.toHaveBeenCalled();
-    expect(boot.quit).not.toHaveBeenCalled();
-    expect(boot.context.guiBootstrapFailed).toBe(false);
-    expect(boot.context.process.exitCode).toBeUndefined();
+    if (quitDuringSetup) {
+      boot.context.isAppQuitRequested = () => true;
+      boot.controller.abort();
+    }
+    certificates.resolve();
+    await startup;
+    expect(boot.bootstrap).not.toHaveBeenCalled();
+    expect(boot.context.log.error).toHaveBeenCalledExactlyOnceWith({ err: failure }, "bootstrap failed");
+    expect(boot.context.guiBootstrapFailed).toBe(true);
+    expect(boot.context.process.exitCode).toBe(GUI_BOOT_FAILURE_EXIT_CODE);
+    expect(boot.quit).toHaveBeenCalledOnce();
+  });
+
+  describe.each([DESKTOP_BOOT, DESKTOP_CONNECTIONS, IPC_BRIDGE] as const)("quit during %s import", (pendingImport) => {
+    it.each(["resolve", "reject"])("leaves shutdown in charge on late %s", async (outcome) => {
+      const boot = await pendingDesktopStartup({ pendingImport });
+      boot.context.isAppQuitRequested = () => true;
+      await boot.settle(outcome === "reject" ? new Error("late load failure") : undefined);
+      if (pendingImport === DESKTOP_BOOT) expect(boot.bootstrap).not.toHaveBeenCalled();
+      expect(boot.registerTransportShutdown).toHaveBeenCalledTimes(pendingImport === IPC_BRIDGE ? 1 : 0);
+      expect(boot.connections.maybeStartLocalApiServer).not.toHaveBeenCalled();
+      expect(boot.connections.maybeStartTailnetObserverServer).not.toHaveBeenCalled();
+      expect(boot.connections.maybeStartRemoteA2AReceiverServer).not.toHaveBeenCalled();
+      expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
+      expect(boot.setRendererReloadReady).not.toHaveBeenCalled();
+      expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
+      expect(boot.context.log.error).not.toHaveBeenCalled();
+      expect(dialog.showErrorBox).not.toHaveBeenCalled();
+      expect(boot.quit).not.toHaveBeenCalled();
+      expect(boot.context.guiBootstrapFailed).toBe(false);
+      expect(boot.context.process.exitCode).toBeUndefined();
+    });
   });
 });
 

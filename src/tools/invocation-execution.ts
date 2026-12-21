@@ -1,3 +1,4 @@
+import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -182,6 +183,8 @@ export interface ExecutionStageContext {
   services: InvocationRunnerServices;
   tool: Tool;
   pluginRuntimeInstance?: RuntimePlugin;
+  /** The batch keeps this object across hook input replacements. */
+  originalToolUse: ToolUseBlock;
   toolUse: ToolUseBlock;
   source: ToolSource;
   trust: TrustLevel;
@@ -266,7 +269,7 @@ export interface ExecutionStageContext {
   hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin?: string | null;
-  stepBasePermissionContext?: ToolPermissionContext;
+  stepBasePermissionContext: ToolPermissionContext;
   parentEffectLedger: EffectLedger | undefined;
   effectLedger: EffectLedger;
   targetFilePath: string | undefined;
@@ -499,6 +502,14 @@ export async function executeAuthorizedToolInvocation(
       durationMs,
     });
   }
+  const canonicalBrowser = isCanonicalBrowserTool(tool);
+  const runTrust = canonicalBrowser && tool.name === BROWSER_TOOL.execute
+    ? new RunTrustCell(invocationPermissionContext.trustOrigin)
+    : undefined;
+  const withRunTrust = (result: ToolResult): ToolResult =>
+    runTrust && runTrust.current !== invocationPermissionContext.trustOrigin
+      ? runTrust.markResult(result, context.originalToolUse)
+      : result;
   let content: string;
   let isError = false;
   let handlerRefused = false;
@@ -837,7 +848,7 @@ export async function executeAuthorizedToolInvocation(
   };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
-    ...(isCanonicalBrowserTool(tool) ? {
+    ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
         const openedCards: ApprovalRequestInput[] = [];
         try {
@@ -919,7 +930,7 @@ export async function executeAuthorizedToolInvocation(
           if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
         });
       },
-      ...(tool.name === BROWSER_TOOL.execute ? (() => {
+      ...(runTrust ? (() => {
         let stepIndex = 0;
         const stepCallbacks = callbacks
           ? {
@@ -941,7 +952,7 @@ export async function executeAuthorizedToolInvocation(
             ...(abortSignal ? [abortSignal] : []),
             ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
           ]);
-          const stepResult = await services.executeReplay(
+          const stepResult = await runTrust.replay(
             { id, name: stepToolName, input: stepInput },
             {
               ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
@@ -966,8 +977,9 @@ export async function executeAuthorizedToolInvocation(
               toolResultTokenCap: resultTokenCap,
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
               executionCwd,
-              ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
+              permissionContext: stepBasePermissionContext,
             },
+            services.executeReplay,
           );
           return {
             content: stepResult.content,
@@ -1613,6 +1625,7 @@ export async function executeAuthorizedToolInvocation(
   };
   const outcome = await executeAdmittedHandler().finally(() => liveOutputRelay?.end());
   if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
+  if (runTrust) await runTrust.finish({ handlerPending: outcome.settlement !== undefined });
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&
@@ -1977,13 +1990,13 @@ export async function executeAuthorizedToolInvocation(
           completePluginAuthFailure(
             new Error(RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT),
           );
-          return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs });
+          return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs }));
         }
         callbacks?.onToolEnd?.(toolUse.name, displayContent, true, meta, undefined, durationMs);
       }
       completePluginAuthFailure(new Error(content));
       outputArtifactDelivered = outputArtifact !== undefined;
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content, is_error: true, durationMs, ...(outputArtifact ? { outputArtifact } : {}) });
+      return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content, is_error: true, durationMs, ...(outputArtifact ? { outputArtifact } : {}) }));
     } catch (error) {
       completePluginAuthFailure(error);
       if (operationExecutionDomain && resolvedPluginOperation) {
@@ -2105,7 +2118,7 @@ export async function executeAuthorizedToolInvocation(
       completePluginAuthFailure(
         new Error(RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT),
       );
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs });
+      return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs }));
     }
   }
   if (pendingReadReceipt) {
@@ -2145,7 +2158,7 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return completedResult;
+  return withRunTrust(completedResult);
   } catch (error) {
     completePluginAuthFailure(error);
     if (operationExecutionDomain && resolvedPluginOperation) {

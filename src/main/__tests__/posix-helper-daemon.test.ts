@@ -104,6 +104,7 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
   it("authenticates both receipts and drains before closing", async () => {
     const session = await launchHelperDaemon(image, digest);
     await session.shutdown();
+    expect(session.requests).toBeUndefined();
     expect(await session.closed).toBe(0);
   });
 

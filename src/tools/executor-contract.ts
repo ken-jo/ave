@@ -15,6 +15,7 @@ import type { PluginOperationPrincipal } from "../permissions/plugin-operation-g
 import type { PermissionReviewEvent } from "../shared/permission-review-status.js";
 import type { ApprovalMemory } from "../shared/permissions-events.js";
 import type { ToolOutputCaptureFactory } from "../shared/tool-output-artifact.js";
+import type { RationaleEligibilityProvenance } from "./pipeline/rationale-control.js";
 import type { RationaleExecutorControlOutcome } from "./pipeline/rationale-pr1-contract.js";
 import type { RationaleHostRuntime } from "./pipeline/rationale-orchestrator.js";
 import type { RationaleResumeHostRuntime } from "./pipeline/rationale-resume-runner.js";
@@ -59,6 +60,8 @@ export interface ToolResult {
   tool_use_id: string;
   content: string;
   is_error?: boolean;
+  /** Only the original host-marked result carries evidence of inner calls. */
+  readonly trustOriginAfter?: ToolTrustOrigin;
   /** Host refusal evidence for workflow verdicts. Tool output cannot set this field. */
   hostRefused?: true;
   uiPayload?: McpUiPayload;
@@ -92,6 +95,7 @@ export interface ToolExecutorCallbacks {
 export interface ToolPermissionContext {
   /** The host prepared a request-scoped rationale runtime for this invocation. */
   rationaleAvailable?: boolean;
+  rationaleProvenance?: RationaleEligibilityProvenance;
   /** A fresh user-requested replay still passes every admission and forced floor. */
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */

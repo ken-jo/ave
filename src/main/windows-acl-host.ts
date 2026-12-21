@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 // Keep runtime imports independent of child-process code: spawn fixtures load this module inside their factory.
+import { decodeWindowsNativeReply, windowsHelper } from "../shared/windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
 // The host exits after this long without a request; the next one starts a fresh host.
@@ -21,7 +22,7 @@ export interface WindowsAclHostLaunch {
   readonly args: readonly string[];
   readonly options: { readonly windowsHide: true; readonly env: Readonly<Record<string, string>> };
   // Synchronous launch callbacks hold the verified image and its parents across process creation.
-  readonly spawnFacts?: (spawn: WindowsAclHostSpawn) => ChildProcess;
+  readonly spawnFacts?: <T>(spawn: WindowsAclHostSpawn<T>) => T;
   readonly spawnClaim?: (spawn: WindowsAclHostSpawn) => ChildProcess;
   readonly packageFamily?: string;
 }
@@ -38,7 +39,7 @@ export interface WindowsAclTransport {
   discard(): void;
 }
 
-export type WindowsAclHostSpawn = (command: string, args: readonly string[], options: WindowsAclHostLaunch["options"]) => ChildProcess;
+export type WindowsAclHostSpawn<T = ChildProcess> = (command: string, args: readonly string[], options: WindowsAclHostLaunch["options"]) => T;
 
 // Fixtures install a request-level transport through the guarded setter. Product callers can only read the seam.
 let transportOverride: WindowsAclTransport | undefined;
@@ -66,6 +67,7 @@ interface PendingRequest {
   readonly resolve: (line: string) => void;
   readonly reject: (error: unknown) => void;
   timer?: NodeJS.Timeout;
+  expiresAt?: number;
   readonly timeoutMs: number;
   readonly line: string;
   readonly maxBytes: number;
@@ -312,9 +314,28 @@ export class WindowsAclHost implements WindowsAclTransport {
     }
     const id = ++this.factsRequestId;
     const data = Buffer.from(operand, "utf16le").toString("hex");
-    void host.requestLine(id, `${id} ${operation} ${data}`, {
-      command: "", args: [], options: launch.options,
-    }, { timeoutMs: pending.timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES }).then(
+    const readFact = async () => {
+      const remaining = () => {
+        const ms = Math.floor((pending.expiresAt ?? 0) - performance.now());
+        if (this.pending !== pending || ms <= 0) throw new WindowsAclHostError("Windows ACL request expired");
+        return ms;
+      };
+      const helper = windowsHelper;
+      let timeoutMs = pending.timeoutMs;
+      if (!facts.claimRequested && helper?.available) {
+        const native = await launch.spawnFacts?.(() => helper.read(remaining()).exec([`--${operation}`, operand], MAX_DESCRIPTOR_REPLY_BYTES));
+        timeoutMs = remaining();
+        if (native) {
+          const line = decodeWindowsNativeReply(native.stdout);
+          if (native.status !== 0 || native.stderr.length || !/^[^\r\n]+\r\n$/u.test(line)) throw new WindowsAclHostError("Invalid Windows ACL fact");
+          return line.slice(0, -2);
+        }
+      }
+      return host.requestLine(id, `${id} ${operation} ${data}`, {
+        command: "", args: [], options: launch.options,
+      }, { timeoutMs, maxBytes: MAX_DESCRIPTOR_REPLY_BYTES });
+    };
+    void readFact().then(
       (reply) => {
         if (operation === "package" && !isPackageFactReply(reply)) {
           this.fail(child, new WindowsAclHostError("Windows ACL package fact reply is invalid"));
@@ -346,6 +367,7 @@ export class WindowsAclHost implements WindowsAclTransport {
   private writeRequest(child: ChildProcess): void {
     const pending = this.pending!;
     try {
+      pending.expiresAt = performance.now() + pending.timeoutMs;
       child.stdin!.write(pending.line, (error) => {
         if (error) this.fail(child, error);
       });

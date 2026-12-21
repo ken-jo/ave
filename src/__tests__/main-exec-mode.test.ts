@@ -13,7 +13,7 @@ const windowSource = readFileSync(resolve(process.cwd(), "src/main/main-window.t
   .replace(/\r\n/g, "\n");
 const bootSource = readFileSync(resolve(process.cwd(), "src/boot.ts"), "utf-8")
   .replace(/\r\n/g, "\n");
-const shutdownSource = readFileSync(resolve(process.cwd(), "src/main/app-shutdown.ts"), "utf-8")
+const shutdownSource = readFileSync(resolve(process.cwd(), "src/main/app-quit.ts"), "utf-8")
   .replace(/\r\n/g, "\n");
 
 function beforeQuitHandlerSource(): string {
@@ -166,7 +166,7 @@ describe("main.ts — headless exec branch", () => {
     expect(mainSource).toContain("if (win) await showStartupSplash(win);");
     // Both consumers must use the same derived execution-mode value.
     expect(mainSource).toContain(
-      "bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null)",
+      "bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null,",
     );
   });
 

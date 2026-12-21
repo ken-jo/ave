@@ -53,7 +53,7 @@ export async function startDesktopHelper(host: BootHost): Promise<void> {
   };
   const started = superviseHelperDaemon(launch, report);
   const close = host.close.bind(host);
-  host.close = async () => {
+  const closeWithHelper = async () => {
     try {
       const stop = await started;
       await stop();
@@ -63,10 +63,11 @@ export async function startDesktopHelper(host: BootHost): Promise<void> {
       await close();
     }
   };
+  host.close = closeWithHelper;
   try {
     await started;
   } catch (error) {
-    report(error);
+    if (host.close === closeWithHelper) host.close = close;
     throw error;
   }
 }

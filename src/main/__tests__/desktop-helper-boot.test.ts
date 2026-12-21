@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrap } from "../../desktop-boot.js";
 
-const { host, start } = vi.hoisted(() => ({ host: {}, start: vi.fn() }));
-vi.mock("../../boot.js", () => ({ bootstrap: async () => ({ ready: true }) }));
+const { host, start, error } = vi.hoisted(() => ({ host: {}, start: vi.fn(), error: vi.fn() }));
+vi.mock("../../lib/logger.js", () => ({ createLogger: () => ({ error }) }));
+vi.mock("../../boot.js", () => ({ bootstrap: vi.fn(async () => ({ ready: true })) }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => host }));
 vi.mock("../../shared/ave-home.js", () => ({ getWindowsDesktopHomeSeal: vi.fn() }));
 vi.mock("../../shared/windows-boot-path-facts.js", () => ({
@@ -18,6 +19,18 @@ afterEach(() => {
   Object.defineProperty(process, "platform", { value: originalPlatform });
   vi.unstubAllEnvs();
   start.mockClear();
+  error.mockClear();
+});
+
+it("forwards the sandbox check callback when starting the desktop helper", async () => {
+  Object.defineProperty(process, "platform", { value: "linux" });
+  vi.stubEnv("AVE_HELPER_DAEMON", "1");
+  const { bootstrap: bootstrapHost } = await import("../../boot.js");
+  const onSandboxCheckStarted = vi.fn();
+  const getMainWindow = () => null;
+  await bootstrap(".", null, getMainWindow, "interactive", undefined, false, onSandboxCheckStarted);
+  expect(bootstrapHost).toHaveBeenLastCalledWith(".", null, getMainWindow, "interactive", host, undefined, onSandboxCheckStarted);
+  expect(start).toHaveBeenCalledWith(host);
 });
 
 it.each([
@@ -40,4 +53,25 @@ it.each([
   await expect(bootstrap(".", null, () => null, launch)).resolves.toEqual({ ready: true });
   expect(start).toHaveBeenCalledTimes(calls);
   if (calls) expect(start).toHaveBeenCalledWith(host);
+});
+
+it("reports optional helper failure and returns the initialized services", async () => {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.stubEnv("AVE_HELPER_DAEMON", "1");
+  const failure = new Error("Handshake failed");
+  start.mockRejectedValueOnce(failure);
+  await expect(bootstrap(".", null, () => null, "interactive")).resolves.toEqual({ ready: true });
+  expect(error).toHaveBeenCalledWith({ err: failure }, expect.any(String));
+});
+
+it("preserves boot cancellation during helper startup", async () => {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  vi.stubEnv("AVE_HELPER_DAEMON", "1");
+  const controller = new AbortController();
+  const reason = new Error("Startup cancelled");
+  start.mockImplementationOnce(async () => {
+    controller.abort(reason);
+    throw new Error("Handshake interrupted");
+  });
+  await expect(bootstrap(".", null, () => null, "interactive", controller.signal)).rejects.toBe(reason);
 });

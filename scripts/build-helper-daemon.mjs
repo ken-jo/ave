@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertSystemImports, assertWindowsPathKindInputDigests, assertWindowsPathKindLinkInputs, assertWindowsPathKindMachine,
-  windowsPathKindCompiler, windowsPathKindSystemEnvironment,
+  windowsPathKindCrateFiles, windowsPathKindCompiler, windowsPathKindSystemEnvironment,
 } from "./lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./lib/windows-path-kind-image-digest.mjs";
 import { macosHolderSweepToolchain } from "./build-macos-holder-sweep.mjs";
@@ -15,7 +15,7 @@ import { machoImageDigest } from "./lib/macho-image-digest.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SOURCES = ["native/Cargo.toml", "native/Cargo.lock", "native/ave-core/Cargo.toml",
-  "native/ave-core/src/main.rs", "native/ave-core/src/windows.rs", "native/ave-core/src/unix.rs"];
+  "native/ave-core/src/main.rs", "native/ave-core/src/windows.rs", "native/ave-core/src/service.rs", "native/ave-core/src/unix.rs"];
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 
 function posixCompiler(root, arch) {
@@ -42,7 +42,7 @@ function posixCompiler(root, arch) {
     profile: "release", profileSettings: {}, rustflags: [`--remap-path-prefix=${home}=/ave/rustup-home`] };
 }
 
-export function buildHelperDaemon(root = ROOT, arch = process.arch) {
+export function buildHelperDaemon(root = ROOT, arch = process.arch, outDir = join(root, "resources", "ave-core", arch)) {
   const windows = process.platform === "win32";
   const identity = windows ? windowsPathKindCompiler(root, arch) : posixCompiler(root, arch);
   const staging = mkdtempSync(join(realpathSync(tmpdir()), "ave-core-"));
@@ -52,7 +52,8 @@ export function buildHelperDaemon(root = ROOT, arch = process.arch) {
       if (dirname(dir) === dir) break;
     }
     const sources = {};
-    for (const path of SOURCES) {
+    const inputs = windows ? [...SOURCES, ...windowsPathKindCrateFiles(root)] : SOURCES;
+    for (const path of inputs) {
       const destination = join(staging, path);
       mkdirSync(dirname(destination), { recursive: true });
       copyFileSync(join(root, path), destination);
@@ -87,7 +88,7 @@ export function buildHelperDaemon(root = ROOT, arch = process.arch) {
     if (process.platform === "linux" && parseElfHeader(bytes)?.machine !== archSpec(arch).machine) {
       throw new Error("Wrong helper daemon architecture");
     }
-    const exe = join(root, "resources", "ave-core", arch, name);
+    const exe = join(outDir, name);
     const imageSha256 = windows ? windowsPeImageDigest(bytes) : process.platform === "darwin" ? machoImageDigest(bytes) : sha256(bytes);
     const receipt = { arch, sources, identity, imageSha256, binarySha256: sha256(bytes) };
     mkdirSync(dirname(exe), { recursive: true });
@@ -101,4 +102,6 @@ export function buildHelperDaemon(root = ROOT, arch = process.arch) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) buildHelperDaemon();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  buildHelperDaemon(ROOT, process.arch, process.argv[2]);
+}

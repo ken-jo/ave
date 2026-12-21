@@ -2,12 +2,14 @@
 import { t as translate } from "../../../i18n/runtime.js";
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
-import { withTz, userEntry } from "../../../__tests__/test-helpers.js";
-import { fireEvent, render } from "@testing-library/react";
+import { deferred, withTz, userEntry } from "../../../__tests__/test-helpers.js";
+import { act, fireEvent, render, within } from "@testing-library/react";
 import type React from "react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { TranscriptRenderer, type TurnSummary } from "../components/TranscriptRenderer.js";
-import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { appendUserEntry, applyReasoningDelta, applyUserMessageFrame, commitAssistantRound, type ChatEntry } from "../../../lib/chat-stream-state.js";
+import * as browserControl from "../preview/agent-browser-bridge.js";
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
@@ -51,6 +53,20 @@ const completedTurnSummary = (): Map<number, TurnSummary> => new Map([[
 describe("transcript file locations", () => {
   const reference = { path: "src/example.ts", startLine: 3, endLine: 5, turnId: "source-turn", hunkId: "change" };
   const text = `Please inspect ${formatFileMentionReference(1, reference)} next.`;
+
+  it("keeps the focused file location when the host acknowledges the prompt", () => {
+    const pending = appendUserEntry([], text);
+    const show = (entries: ChatEntry[]) => <TooltipProvider>
+      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
+    </TooltipProvider>;
+    const view = render(show(pending));
+    const button = view.getByRole("button", { name: "src/example.ts:3-5" });
+    button.focus();
+    expect(button).toHaveFocus();
+    view.rerender(show(applyUserMessageFrame(pending, { text, messageId: "saved" })));
+    expect(button).toHaveFocus();
+    expect(view.getByRole("button", { name: "src/example.ts:3-5" })).toBe(button);
+  });
 
   it("opens a persisted location through the preview callback after reload", () => {
     const onPreviewTarget = vi.fn();
@@ -736,6 +752,28 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
     expect(card.closest("[data-chat-entry-index]")?.getAttribute("data-chat-entry-index")).toBe("2");
   });
 
+  it("updates an expanded earlier tool row when its review arrives in another turn", () => {
+    const entries = [userEntry("first"), toolGroup(), assistant("done"), userEntry("next")];
+    const show = (tail: ChatEntry[]) => (
+      <TooltipProvider>
+        <TranscriptRenderer entries={[...entries, ...tail]} streaming={false} currentSessionId="s1" />
+      </TooltipProvider>
+    );
+    const view = render(show([]));
+    const group = within(view.getByTestId("work-group"));
+    fireEvent.click(group.getByRole("button"));
+    expect(group.queryByTestId("permission-review-status-card")).toBeNull();
+
+    view.rerender(show([review("t1", { status: "reviewing" })]));
+    expect(group.getByTestId("permission-review-status-card")).toHaveAttribute("data-status", "reviewing");
+    view.rerender(show([review("t1")]));
+    const verdict = group.getByTestId("permission-review-status-card");
+    expect(verdict).toHaveAttribute("data-status", "auto_approved");
+    expect(verdict.closest("[data-chat-entry-index]")).toHaveAttribute("data-chat-entry-index", "1");
+    view.rerender(show([]));
+    expect(group.queryByTestId("permission-review-status-card")).toBeNull();
+  });
+
   it("keeps the standalone card while no tool row carries that tool call", () => {
     const entries = [userEntry("q"), review("pending", { status: "needs_approval" }), assistant("done")];
     const { getByTestId } = renderCore(
@@ -1009,6 +1047,183 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
     );
     expect(queryByTestId("user-message-origin-badge")).toBeNull();
   });
+});
+
+describe("transcript row identity", () => {
+  const records: ScheduleRunRecord[] = [{
+    kind: "schedule-run", id: "digest", title: "Daily digest", recordedAt: 200,
+    run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+  }];
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "Check", messageId: "check", createdAt: 100 },
+    assistant("Checking", { phase: "work", messageId: "work", createdAt: 300 }),
+    toolGroup(),
+    assistant("Checked", { phase: "final", messageId: "checked", createdAt: 400 }),
+    { kind: "user", text: "Explain", messageId: "explain", createdAt: 500 },
+    assistant("Preparing", { phase: "work", messageId: "prepare", createdAt: 600 }),
+    { kind: "reasoning", text: "Details" },
+    assistant("[Result](https://example.org/result)", { phase: "final", messageId: "result", createdAt: 700 }),
+  ];
+  const next: ChatEntry = { kind: "user", text: "Next", messageId: "next", createdAt: 800 };
+  const onOpenRoutine = vi.fn();
+
+  interface Timeline {
+    rows?: ChatEntry[];
+    streaming?: boolean;
+    level?: "tools" | "reasoning";
+    scheduled?: boolean;
+  }
+
+  function show({ rows = entries, streaming = false, level = "tools", scheduled }: Timeline) {
+    return (
+      <TooltipProvider>
+        <TranscriptRenderer entries={rows} streaming={streaming} processingDisplayLevel={level} currentSessionId="s1"
+          scheduleRunRecords={scheduled ? records : undefined} onOpenRoutine={onOpenRoutine} />
+      </TooltipProvider>
+    );
+  }
+
+  it("keeps the active work header when leading reasoning commits a tool round", () => {
+    const live = applyReasoningDelta([next], "Looking");
+    const view = render(show({ rows: live, streaming: true }));
+    const header = within(view.getByTestId("work-group")).getByRole("button");
+    const updated = applyReasoningDelta(live, "Looking up files");
+    view.rerender(show({ rows: updated, streaming: true }));
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
+    const committed = commitAssistantRound(updated, {
+      type: "assistant_round", text: "Reading", hasToolCalls: true, messageId: "read",
+    }, "");
+    view.rerender(show({ rows: committed, streaming: true }));
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
+  });
+
+  it("reuses completed browser page lines during live updates", () => {
+    const control = vi.spyOn(browserControl, "useBrowserControlState");
+    try {
+      const view = render(show({ streaming: true }));
+      expect(control).toHaveBeenCalled();
+      control.mockClear();
+      view.rerender(show({ rows: applyReasoningDelta(entries, "Thinking"), streaming: true }));
+      expect(control).not.toHaveBeenCalled();
+    } finally {
+      control.mockRestore();
+    }
+  });
+
+  // The first turn has a manually expanded group. The second has a filterable group before its final link.
+  function checkTransitions(initial: Timeline, updates: Timeline[]) {
+    for (const focus of ["reply", "group"]) {
+      const view = render(show(initial));
+      const group = view.getAllByTestId("work-group")[0];
+      const toggle = within(group).getByRole("button");
+      fireEvent.click(toggle);
+      const reply = view.getByRole("link", { name: "Result" });
+      const target = focus === "reply" ? reply : toggle;
+      const prompt = view.getByText("Check");
+      const tool = group.querySelector("[data-chat-entry-index]");
+      expect(tool).toBeTruthy();
+      target.focus();
+      expect(target).toHaveFocus();
+      for (const update of updates) {
+        view.rerender(show(update));
+        expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(update.scheduled ? 1 : 0);
+        expect(view.getAllByTestId("work-group")).toHaveLength(update.streaming || update.level === "reasoning" ? 2 : 1);
+        expect(target).toHaveFocus();
+        expect(view.getByRole("link", { name: "Result" })).toBe(reply);
+        expect(view.getByText("Check")).toBe(prompt);
+        expect(view.getAllByTestId("work-group")[0]).toBe(group);
+        expect(group.querySelector("[data-chat-entry-index]")).toBe(tool);
+        expect(group.querySelector("button")).toBe(toggle);
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+      }
+      view.unmount();
+    }
+  }
+
+  it("keeps focus when an empty work group disappears at turn end", () => {
+    checkTransitions({ streaming: true }, [{}]);
+  });
+
+  it("keeps focus when switching from Reasoning to Tools", () => {
+    checkTransitions({ level: "reasoning" }, [{}]);
+  });
+
+  it.each(["insert", "remove"])("keeps focus through schedule %s with and without late work timestamps", (change) => {
+    const pending = entries.map(entry => entry.kind === "assistant" && entry.phase === "work"
+      ? { ...entry, createdAt: undefined } : entry);
+    const scheduled = change === "remove";
+    checkTransitions({ scheduled }, [{ scheduled: !scheduled }]);
+    checkTransitions({ rows: pending, scheduled }, [{ scheduled: !scheduled }]);
+  });
+
+  it("keeps focus when a new prompt arrives during streaming", () => {
+    checkTransitions({ streaming: true }, [{ rows: [...entries, next], streaming: true }]);
+  });
+});
+
+it.each(["insert", "remove"])("keeps work expanded after an async schedule %s between the prompt and work", async (change) => {
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "First", createdAt: 100 },
+    assistant("Checking files", { phase: "work", createdAt: 300 }),
+    toolGroup(),
+    assistant("Done", { createdAt: 400 }),
+  ];
+  const records: ScheduleRunRecord[] = [{
+    kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+    run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+  }];
+  const onOpenRoutine = vi.fn();
+  const show = (scheduleRunRecords: ScheduleRunRecord[]) => (
+    <TooltipProvider>
+      <TranscriptRenderer currentSessionId="s1" streaming={false} entries={entries}
+        scheduleRunRecords={scheduleRunRecords} onOpenRoutine={onOpenRoutine} />
+    </TooltipProvider>
+  );
+  const view = render(show(change === "remove" ? records : []));
+  const refresh = deferred<ScheduleRunRecord[]>();
+  const updated = refresh.promise.then((next) => view.rerender(show(next)));
+  const group = view.getByTestId("work-group");
+  const toggle = within(group).getByRole("button");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(change === "remove" ? 1 : 0);
+
+  refresh.resolve(change === "insert" ? records : []);
+  await updated;
+  expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(change === "insert" ? 1 : 0);
+  const current = view.getByTestId("work-group");
+  expect(current.querySelector("button")).toHaveAttribute("aria-expanded", "true");
+  expect(current).toBe(group);
+});
+
+it("keeps a trailing schedule run pending across the next prompt and shows its eventual error", async () => {
+  const run = deferred<{ ok: boolean }>();
+  const onRunRoutine = vi.fn(() => run.promise);
+  const show = (entries: ChatEntry[]) => (
+    <TooltipProvider>
+      <TranscriptRenderer currentSessionId="s1" streaming={false} entries={entries}
+        scheduleRunRecords={[{
+          kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+          run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+        }]}
+        onOpenRoutine={vi.fn()} onRunRoutine={onRunRoutine} runnableRoutineIds={new Set(["digest"])} />
+    </TooltipProvider>
+  );
+  const entries: ChatEntry[] = [{ kind: "user", text: "First", createdAt: 100 }, assistant("Done", { createdAt: 150 })];
+  const view = render(show(entries));
+  const runNow = () => view.getByRole("button", { name: translate("schedulePanel.chipRunNow") });
+  fireEvent.click(runNow());
+  expect(runNow()).toBeDisabled();
+  view.rerender(show([...entries, { kind: "user", text: "Next", createdAt: 300 }]));
+  expect(runNow()).toBeDisabled();
+  fireEvent.click(runNow());
+  expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest", "s1");
+
+  await act(async () => run.resolve({ ok: false }));
+  expect(runNow()).toBeEnabled();
+  expect(view.getByRole("alert")).toHaveTextContent(translate("schedulePanel.errorActionFailed"));
+  view.rerender(show(entries));
+  expect(view.getByRole("alert")).toHaveTextContent(translate("schedulePanel.errorActionFailed"));
 });
 
 it.each([150, 250])("shows one host schedule record around the original assistant reply at %d", (replyAt) => {
