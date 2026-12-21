@@ -933,8 +933,8 @@ function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (cano
     if (owner === undefined) return undefined;
     if (folded === owner.key) return owner.root;
     const segments = folded.slice(owner.key.length + 1).split("/");
-    // Only the exact host-selected root can use the worker row, even across alternate home spellings.
-    const bound = selectedRoot && foldPath(path) === selectedRoot && foldPath(folded) === selectedRoot ? dependency : undefined;
+    // Match both spellings against the pin before NFC folding can conflate distinct Windows paths.
+    const bound = selectedRoot && foldPath(path) === selectedRoot && foldPath(resolvePathForPolicy(path)) === selectedRoot ? dependency : undefined;
     if (!isAveHomeReadReallowed(segments, process.platform, bound)) return owner.root;
     // Beneath `worktrees` the ceiling row is open only to the session this composition is for, and only for the stage workspace it is bound to.
     return segments[0] === "worktrees" && !isBoundStageWorkspacePath(sessionId, resolvePathForPolicy(path)) ? owner.root : undefined;
