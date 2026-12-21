@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildSync } from "esbuild";
 import { afterEach, beforeAll, describe, expect, inject, it, vi } from "vitest";
@@ -126,9 +127,9 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
 
   it("rejects a fifth inherited fd before reading the key", async () => {
     const child = connect(true);
-    const error = once(child.errors, "data");
-    expect(await child.closed).toBe(1);
-    expect(String((await error)[0])).toContain("descriptor");
+    const [code, diagnostic] = await Promise.all([child.closed, text(child.errors)]);
+    expect(code).toBe(1);
+    expect(diagnostic).toContain("Unexpected inherited descriptor");
   });
 
   it("authenticates both receipts and drains before closing", async () => {
