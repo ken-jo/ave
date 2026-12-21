@@ -345,7 +345,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     }
   };
 
-  const installCandidate = (): { ok: false; reason: string } | { ok: true; u: UpdaterLike; version: string } => {
+  const installCandidate = (): { ok: false; reason: string } | { ok: true; u: UpdaterLike; download: Extract<UpdateState, { kind: "downloaded" }> } => {
     if (isAppRelaunchRequested()) return { ok: false, reason: "relaunch-in-progress" };
     const u = loadUpdater();
     if (!u) return { ok: false, reason: "updater-unavailable" };
@@ -365,13 +365,14 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       broadcast({ kind: "idle" });
       return { ok: false, reason: "update-skipped" };
     }
-    return { ok: true, u, version: lastState.version };
+    return { ok: true, u, download: lastState };
   };
 
   const installDownloadedUpdate = async (): Promise<{ ok: boolean; reason?: string }> => {
     const candidate = installCandidate();
     if (!candidate.ok) return candidate;
-    const { u, version } = candidate;
+    const { u, download } = candidate;
+    const { version } = download;
     log.info("user-initiated install for v%s", version);
     // Open the Ave homepage update guide (test-seamed). Wrapped so a missing shell binding can never turn the fallback into an unhandled throw.
     const openUpdateGuide = (): void => {
@@ -394,7 +395,8 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       }
       const current = installCandidate();
       if (!current.ok) return current;
-      if (current.version !== version) return { ok: false, reason: "update-check-failed" };
+      // Each completed download publishes a fresh state, even for the same version.
+      if (current.download !== download) return { ok: false, reason: "update-check-failed" };
     }
     if (!selfInstallable) {
       log.info("self-install unsupported (unsigned build) — opening update guide for v%s", version);

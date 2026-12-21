@@ -516,7 +516,7 @@ describe("auto-updater", () => {
     expect(updater.installs).toBe(1);
   });
 
-  it.each(["relaunch", "replacement", "skip", "plugin", "stop", "error"])("rechecks %s before using a pending signature", async (change) => {
+  it.each(["relaunch", "replacement", "same-version replacement", "skip", "plugin", "stop", "error"])("rechecks %s before using a pending signature", async (change) => {
     const updater = fakeUpdater();
     const signature = deferred<boolean>();
     const openExternal = vi.fn();
@@ -529,6 +529,7 @@ describe("auto-updater", () => {
     try {
       if (change === "relaunch") setAppRelaunchRequested(true);
       if (change === "replacement") updater.emit("update-downloaded", { version: "3.1.0" });
+      if (change === "same-version replacement") updater.emit("update-downloaded", { version: "3.0.0" });
       if (change === "skip") await svc._testOnly.skipVersion();
       if (change === "stop") svc.stop();
       if (change === "error") updater.emit("error", new Error("update failed"));
