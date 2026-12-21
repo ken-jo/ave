@@ -29,6 +29,15 @@ describe("file listing text", () => {
       .toBe("/r\t*\ttruncated\nsrc/a b.ts");
   });
 
+  it("keeps the partial scan notice in the header and out of the parsed paths", () => {
+    const text = renderGlobFilesText({
+      root: "/r", pattern: "*", relativePaths: ["a.ts"], truncated: true,
+      skippedUnreadable: { count: 0, paths: [], scope: "scanned portion only" },
+    });
+    expect(text.split("\n")[0]).toContain("Results cover the scanned portion only. Later directories were not checked.");
+    expect(parseGlobFilesText(text)).toEqual(["/r/a.ts"]);
+  });
+
   it("renders a pre-1970 modification time", () => {
     const text = renderListFilesText({
       root: "/r", entries: [{ relativePath: "old.txt", type: "file", size: 1, mtimeMs: -86_400_000 }],
