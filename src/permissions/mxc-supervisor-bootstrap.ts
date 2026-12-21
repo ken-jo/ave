@@ -15,7 +15,7 @@ import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import type { MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
-import { mxcRuntimeWriters, holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
+import { holdMxcSealedDependencyImage, holdMxcSupervisorImage, mxcBootDrive, mxcRuntimeWriters, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 declare const __AVE_MXC_DEV_HOLDER__: boolean;
 
@@ -169,8 +169,13 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
       if (devStagedImage && managedPythonImage === undefined && dependency === undefined) return devStagedImage(command);
       const installRoot = devStagedImage ? winPath.dirname(process.execPath) : findMachineInstallRoot(ffi, process.execPath, system);
       if (installRoot === undefined) throw new MxcImagePathUnverifiedError();
-      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage,
-        managedPythonImageSha256, undefined, dependency && { ...dependency, trustedWriters: mxcRuntimeWriters(ffi, kernel, advapi) });
+      const bootDrive = mxcBootDrive(kernel);
+      if (dependency !== undefined) {
+        if (managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
+        return holdMxcSealedDependencyImage(kernel, command, installRoot, readImageDacl, bootDrive,
+          { ...dependency, trustedWriters: mxcRuntimeWriters(ffi, kernel, advapi) });
+      }
+      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, bootDrive, managedPythonImage, managedPythonImageSha256);
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     async prepareApprovedReadDirectoryHold() {

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
 import { isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
-import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+import { holdMxcSealedDependencyImage } from "../mxc-supervisor-image-hold.js";
 import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
 
 const ordinary = vi.hoisted(() => vi.fn((): object | undefined => ({})));
@@ -97,9 +97,9 @@ describe("sealed image and sibling holds", () => {
       },
     };
     const kernel = { func: (sig: string) => calls[sig.split("__stdcall ")[1].split("(")[0]] } as Ffi.LibraryHandle;
-    const hold = () => holdMxcSupervisorImage(kernel, image, "C:\\Ave", handle => ({
+    const hold = () => holdMxcSealedDependencyImage(kernel, image, "C:\\Ave", handle => ({
       owner: scenario === "untrusted" && names.get(Number(handle)) === dll ? "other" : "user", nullDacl: false, aces: [],
-    }), "C:\\", undefined, undefined, undefined,
+    }), "C:\\",
     { root, image, treeDigest: digest, executables: ["bin/tool.exe"], trustedWriters: new Set(["user"]) });
     if (scenario === "valid") {
       const held = hold();
