@@ -341,7 +341,7 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     stdio: WORKER_STDIO,
     shell: false,
     env: baseEnv,
-  }, { label: `worker:${safePlugin}:${safeWorker}` });
+  }, { label: `worker:${safePlugin}:${safeWorker}`, requireProcessGroupReaper: false });
   return await openHandle(child, control, label);
 }
 

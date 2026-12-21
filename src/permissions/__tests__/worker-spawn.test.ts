@@ -51,7 +51,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
     spawnMock(cmd, args, opts),
 }));
 
-import { __resetManagedChildProcessesForTest, forceKillManagedChildProcesses } from "../../main/managed-child-processes.js";
+import { __resetManagedChildProcessesForTest, assertProcessGroupReaperAvailable, forceKillManagedChildProcesses } from "../../main/managed-child-processes.js";
 
 // Module imports AFTER the mocks.
 import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
@@ -218,9 +218,13 @@ describe("spawnWorker — gate OFF (default)", () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it.each(["linux", "darwin"] as const)("targets the ordinary worker and its subprocess together at emergency shutdown on %s", async platform => {
+  it.each(["linux", "darwin"] as const)("starts and tracks an ordinary worker group during reaper recovery on %s", async platform => {
     setProcessPlatform(platform);
-    const child = new StubWorkerChild();
+    vi.useFakeTimers();
+    spawnMock.mockImplementationOnce(() => { throw new Error("Cannot start reaper"); });
+    expect(() => assertProcessGroupReaperAvailable()).toThrow(/reaper is unavailable/);
+    spawnMock.mockClear();
+    const child = Object.assign(new StubWorkerChild(), { spawnfile: workerCommand() });
     spawnMock.mockReturnValueOnce(child);
     const signal = vi.spyOn(process, "kill").mockReturnValue(true);
     try {

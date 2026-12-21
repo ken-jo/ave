@@ -53,6 +53,7 @@ export function assertManagedChildProcessAdmissionOpen(label: string): void {
 export interface TrackManagedChildProcessOptions {
   label?: string;
   killProcessGroup?: boolean;
+  /** Explicit false keeps the group local. Omission registers it without requiring continued availability. */
   requireProcessGroupReaper?: boolean;
   cooperativeStop?: () => void;
 }
@@ -260,7 +261,7 @@ function trackChild(
   child.once("close", onSettled);
   child.once("error", onError);
   // Registration lasts only through leader exit. Subsequent group probes are cleanup evidence only.
-  if (reaperHeldGroup !== undefined) {
+  if (reaperHeldGroup !== undefined && options.requireProcessGroupReaper !== false) {
     try {
       const reaper = launchReaper ?? hostDeathReaper();
       reaper.retain(reaperHeldGroup);
