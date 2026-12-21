@@ -441,9 +441,9 @@ export interface ChatSettings {
   /** Host progress nudges report rounds, elapsed time, and failures at a policy-controlled cadence; zero disables them.
    * Nudges are transient wire guidance, with progress.nudge recording the decision rather than persisting stale numbers. */
   progressNudgeRounds: number;
-  /** Interactive main chats on the Claude route ask for a one-hour prompt-cache lifetime on every breakpoint but the
-   * newest, so a pause between turns longer than five minutes still reads the cache. Headless and exec runs, unattended
-   * stages, routines and sub-agents always keep the provider's default five minutes. */
+  /** Interactive main chats on Anthropic's own endpoint ask for a one-hour prompt-cache lifetime on every breakpoint but
+   * the newest, so a pause between turns longer than five minutes still reads the cache. A custom base URL, headless and
+   * exec runs, unattended stages, routines and sub-agents always keep the provider's default five minutes. */
   promptCacheExtendedTtl: boolean;
 }
 

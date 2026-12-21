@@ -65,6 +65,8 @@ class RecordingProvider implements LLMProvider {
   readonly script: Array<StreamEvent[] | "fail"> = [];
   /** Report prompt-cache use on every answer, as a Claude route with caching does. */
   reportCache = false;
+  /** Report part of the cache write as one-hour entries, as Anthropic does when a request's ttl was honoured. */
+  cacheWrite1h = false;
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     this.requests.push(structuredClone({ systemPrompt: input.systemPrompt, messages: input.messages, tools: input.tools }));
@@ -76,7 +78,7 @@ class RecordingProvider implements LLMProvider {
     if (next === "fail") throw new Error("provider connection reset");
     for (const event of next) {
       yield this.reportCache && event.type === "message_complete"
-        ? { ...event, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50 } }
+        ? { ...event, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50, ...(this.cacheWrite1h ? { cacheWrite1hTokens: 30 } : {}) } }
         : event;
     }
   }
@@ -240,6 +242,30 @@ describe("request history is append-only", () => {
     delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
     vi.mocked(compactWithBoundary).mockReset();
     await cleanupTmpDir(dir);
+  });
+
+  it("withholds replayed thinking when the system prompt rebuilt after an in-turn compaction differs from the one sent", async () => {
+    let agents = "# Agents\nfirst rules";
+    const provider = new RecordingProvider();
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, true, { host: { agentsMd: () => agents } });
+    await loop.resetAndResume(SESSION_ID);
+    const thinking = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    provider.script.push(thinking(answer("noted"), "first"));
+    await loop.runTurn("watch the rules", undefined, undefined, { ...userKeyboardTurn() });
+    const projected = (loop as unknown as { lastRoundInputProjection: { totalTokens: number } }).lastRoundInputProjection.totalTokens;
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(projected + 400);
+    // AGENTS.md changes while the turn's first tool runs; the large result then compacts before the next request.
+    toolHooks.tick = () => { agents = "# Agents\nedited mid-turn"; };
+    const decisions: TurnDecisionEvent[] = [];
+    provider.script.push(thinking(toolCall("toolu_tick", "tick"), "tick"), toolCall("toolu_probe", "probe"), toolCall("toolu_small", "small"), answer("done"));
+    await loop.runTurn("check them again", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+
+    expect(vi.mocked(compactWithBoundary)).toHaveBeenCalled();
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: "system_prompt.changed", branch: "compaction" }));
+    const last = provider.requests.at(-1);
+    expect(last?.systemPrompt).toContain("edited mid-turn");
+    expect(last?.messages.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0)).toBe(false);
   });
 
   it("writes the turn context again after a compaction inside the turn summarizes the row that carried it", async () => {
@@ -749,7 +775,47 @@ describe("the system prompt is frozen per conversation, and the cache lifetime f
     ]);
   });
 
-  it("asks an interactive turn for the one-hour cache on every request, and keeps the prefix warm for the hour", async () => {
+  it.each([
+    ["changed while the session was closed", "# Agents\nedited rules", true],
+    ["unchanged", "# Agents\nfirst rules", false],
+  ] as const)("on the first turn after a resume, withholds replayed thinking only when AGENTS.md %s", async (_label, reopened, withholds) => {
+    let agents = "# Agents\nfirst rules";
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    let loop = makeLoop(repository, provider, false, { host: { agentsMd: () => agents } });
+    await loop.resetAndResume(SESSION_ID);
+    const thinking = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    provider.script.push(thinking(toolCall("toolu_a", "small"), "a"), thinking(answer("one"), "a-answer"));
+    await loop.runTurn("first", undefined, undefined, { ...userKeyboardTurn() });
+
+    const sessionId = loop.sessionId;
+    agents = reopened;
+    loop = makeLoop(repository, provider, false, { host: { agentsMd: () => agents } });
+    await loop.resetAndResume(sessionId);
+    const decisions: TurnDecisionEvent[] = [];
+    provider.script.push(answer("two"));
+    await loop.runTurn("second", { onDecision: (event) => decisions.push(event) }, undefined, { ...userKeyboardTurn() });
+    const sendsThinking = provider.requests.at(-1)?.messages.some((row) => row.role === "assistant" && (row.thinkingBlocks?.length ?? 0) > 0);
+    expect(sendsThinking).toBe(!withholds);
+    expect(decisions.some((event) => event.kind === "system_prompt.changed" && event.branch === "turn-start")).toBe(withholds);
+  });
+
+  it("asks an interactive turn for the one-hour cache on every request, and keeps the prefix warm for the hour the provider wrote", async () => {
+    const provider = new RecordingProvider();
+    provider.reportCache = true;
+    provider.cacheWrite1h = true;
+    const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, { promptCacheExtendedTtl: true });
+    await loop.resetAndResume(SESSION_ID);
+    const startedAt = Date.now();
+    provider.script.push(toolCall("toolu_small", "small"), answer("done"));
+    await loop.runTurn("first", undefined, undefined, { ...userKeyboardTurn() });
+    expect(provider.cacheTtls).toEqual(["1h", "1h"]);
+    expect(loop.promptCacheWarmUntil).toBe(startedAt + 60 * 60 * 1000);
+    expect(loop.lastCachedChatRequest?.writtenCacheTtl).toBe("1h");
+  });
+
+  it("judges the cache by five minutes when a one-hour request reports no one-hour write (a route that drops the ttl)", async () => {
     const provider = new RecordingProvider();
     provider.reportCache = true;
     const loop = makeLoop(new SessionRepository({ aveDir: dir }), provider, false, { promptCacheExtendedTtl: true });
@@ -758,7 +824,8 @@ describe("the system prompt is frozen per conversation, and the cache lifetime f
     provider.script.push(toolCall("toolu_small", "small"), answer("done"));
     await loop.runTurn("first", undefined, undefined, { ...userKeyboardTurn() });
     expect(provider.cacheTtls).toEqual(["1h", "1h"]);
-    expect(loop.promptCacheWarmUntil).toBe(startedAt + 60 * 60 * 1000);
+    expect(loop.promptCacheWarmUntil).toBe(startedAt + 5 * 60 * 1000);
+    expect(loop.lastCachedChatRequest?.writtenCacheTtl).toBeUndefined();
   });
 
   it.each([

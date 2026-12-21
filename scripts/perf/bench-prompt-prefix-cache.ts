@@ -51,8 +51,9 @@ type StreamTurnParams = import("../../src/engine/llm/types.js").StreamTurnParams
 type Ttl = "5m" | "1h";
 
 const TURNS = 10;
-// Tool rounds per turn: 3 by default; --tool-rounds=N models longer agentic turns, whose next-turn read of the turn's first
-// entry depends on the provider's 20-block lookback.
+// Tool rounds per turn: 3 by default. --tool-rounds=N models longer agentic turns: the more blocks a turn adds, the
+// further the next turn's breakpoints sit from an entry written early in the turn, beyond the provider's 20-block
+// lookback (the comparison layout 1h-round0 loses its hit that way; the shipped 1h-older layout does not).
 const TOOL_ROUNDS = Number(process.argv.find((arg) => arg.startsWith("--tool-rounds="))?.split("=")[1] ?? 3);
 if (!Number.isInteger(TOOL_ROUNDS) || TOOL_ROUNDS < 0) throw new Error("bench: --tool-rounds must be a non-negative integer");
 // Filler builtins bring the tools array near the measured floor of a real session (about 14K tokens).

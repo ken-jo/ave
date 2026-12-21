@@ -465,6 +465,8 @@ export interface CachedChatRequest {
   /** The route identity the request was sent on (contextBudgetForCurrentRuntime().identity). */
   identity: string;
   sentAt: number;
+  /** The cache lifetime the provider confirmed for this request (writtenPromptCacheTtl); unset means five minutes. */
+  writtenCacheTtl?: import("../llm/types.js").PromptCacheTtl;
   /** The held history rows the request carried, to prove later that none of them changed. */
   heldRows: import("../conversation-history.js").HeldRowsSnapshot;
   /** Summary-input keys of the rows the request carried: `id:<messageId>` and `run:<scheduleRunId>`. */

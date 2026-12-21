@@ -5,7 +5,7 @@
 // like any other row (append-only between compactions), so they are cached the same way.
 // Keep the system block whole so bounded lookback can reach earlier cached content.
 import type { ModelMessage, SystemModelMessage, tool } from "ai";
-import type { PromptCacheLifetime, PromptCacheTtl } from "../types.js";
+import type { PromptCacheLifetime, PromptCacheTtl, TokenUsage } from "../types.js";
 
 // Each breakpoint asks for a lifetime: unset, Anthropic's ephemeral cache lives 5 minutes, refreshed on each hit; "1h"
 // costs 2x base input to write instead of 1.25x and is refreshed the same way. With PromptCacheTtl "1h", every breakpoint
@@ -25,6 +25,18 @@ const LIFETIME_MS: Record<PromptCacheLifetime, number> = { "5m": 5 * 60 * 1000, 
  */
 export function promptCacheLifetimeMs(ttl: PromptCacheTtl | undefined): number {
   return LIFETIME_MS[earlierLifetime(ttl)];
+}
+
+/**
+ * The lifetime a request's cache entries were actually written with: one hour only when the request asked for it and
+ * the provider reported a one-hour write. A route that drops the ttl field silently writes five-minute entries, and
+ * judging those warm for an hour would reuse a cold prefix.
+ */
+export function writtenPromptCacheTtl(
+  requested: PromptCacheTtl | undefined,
+  usage: Pick<TokenUsage, "cacheWrite1hTokens"> | undefined,
+): PromptCacheTtl | undefined {
+  return requested === "1h" && (usage?.cacheWrite1hTokens ?? 0) > 0 ? "1h" : undefined;
 }
 
 type SdkTool = ReturnType<typeof tool>;

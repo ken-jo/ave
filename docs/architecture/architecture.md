@@ -1483,7 +1483,12 @@ minutes, however many tool rounds the turn ran. Only the newest message, read
 within seconds, is written at the five-minute price (1.25x base input against
 2x), and the provider's rule that one-hour entries come before five-minute ones
 holds. Headless and exec runs, unattended stages, routines and sub-agents keep
-five minutes on every breakpoint: nobody comes back to them after a pause.
+five minutes on every breakpoint: nobody comes back to them after a pause. The
+one-hour lifetime goes only to Anthropic's own endpoint. A custom base URL (a
+gateway or proxy) may reject the `ttl` field or drop it, so it keeps five
+minutes. The host also trusts the hour only when the provider reports a
+one-hour write (`cache_creation.ephemeral_1h_input_tokens`); otherwise the
+request counts as five minutes (`writtenPromptCacheTtl`).
 
 The system prompt holds only resident sections: role, safety, AGENTS.md, tool
 strategy, the loaded tool listing, environment and the continuity guard. Two
@@ -1493,7 +1498,11 @@ it. The tool listing follows the tool scope, as the tools array does, and the
 tools array is first in the provider's order. The system prompt changes only
 on a resident change (AGENTS.md, locale, tool scope, environment). When it
 changes, the turn stops replaying every signed thinking block, because each
-block is bound to the prefix before it (`system_prompt.changed`).
+block is bound to the prefix before it (`system_prompt.changed`). The check runs
+at turn start and after an in-turn compaction rebuilds the system prompt. The
+hash of the system prompt sent is stored on the newest row whenever it differs
+from the latest one in history (`systemPromptSha256`). So the first turn after a
+resume also catches a change made while the session was closed.
 
 Host text for a round (the turn context, a progress notification, skill
 memory) is written into history before the first request that carries it, in
@@ -1612,9 +1621,10 @@ uncached anyway, once the measured request reaches half the preflight
 threshold; or, with the cache warm, once it reaches the threshold itself, where
 the alternative is compaction now. The cache counts as lapsed when the last
 request the provider reported cache use for was sent longer ago than the cache
-lifetime. That lifetime is the one the request's older message breakpoint
-asked for (`promptCacheLifetimeMs` in `prompt-cache.ts`): Anthropic's default 5
-minutes, or one hour in an interactive main chat, refreshed on each hit. The
+lifetime. That lifetime is the one the request's older message breakpoint was
+written with (`promptCacheLifetimeMs` in `prompt-cache.ts`): Anthropic's default
+5 minutes, or one hour in an interactive main chat when the provider reported a
+one-hour write, refreshed on each hit. The
 loop keeps the latest end among such requests (`promptCacheWarmUntil`). The
 cache also counts as lapsed when no request since the session started or
 resumed reported any. A pass resets the calibrated context fill to

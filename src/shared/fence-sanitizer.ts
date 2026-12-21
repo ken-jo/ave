@@ -14,6 +14,7 @@ export type FenceTag =
   | "ave-agents-merge-source"
   | "ave-memory-consolidation-source"
   | "ave-long-term-memory-overview"
+  | "indexed-knowledge"
   | "ave-parent-directive"
   | "ave-stage-input"
   | "prior-context-summary"

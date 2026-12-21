@@ -334,7 +334,7 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
   const budget = contextBudgetForCurrentRuntime(self);
   if (request.identity !== budget.identity || request.params.promptCacheKey !== self.sessionId) return undefined;
-  if (Date.now() - request.sentAt > promptCacheLifetimeMs(request.params.promptCacheTtl)) return undefined;
+  if (Date.now() - request.sentAt > promptCacheLifetimeMs(request.writtenCacheTtl)) return undefined;
   if (!self.history.holdsUnchanged(request.heldRows)) return undefined;
   const prefixTokens = self.projectProviderRequestInput({
     systemPrompt: request.params.systemPrompt,

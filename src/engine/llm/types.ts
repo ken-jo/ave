@@ -191,6 +191,11 @@ export interface MessageMeta {
    * still in history, so a compacted-away copy is emitted again.
    */
   hostContextState?: Record<string, string>;
+  /**
+   * SHA-256 of the system prompt a request ending on this row was sent with, written when it differs from the latest
+   * one in history. A resumed session compares its first system prompt against it.
+   */
+  systemPromptSha256?: string;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
   /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */
@@ -549,6 +554,11 @@ export interface TokenUsage {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /**
+   * The part of `cacheWriteTokens` written with a one-hour lifetime, when the provider splits the write by lifetime
+   * (Anthropic `cache_creation.ephemeral_1h_input_tokens`). It is what proves a requested one-hour entry was written.
+   */
+  cacheWrite1hTokens?: number;
   /**
    * The reasoning part of `outputTokens` (AI SDK
    * `outputTokenDetails.reasoningTokens`), when the provider reported it.
