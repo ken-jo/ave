@@ -23,9 +23,9 @@ import { extractVerifiedArtifact, type DependencyTree } from "./archive.js";
 import type { SelectedDependencyArtifact } from "./declaration.js";
 import { PluginDependencyError } from "./errors.js";
 import { assertRelocatable } from "./relocatability.js";
+import { DEPENDENCY_STAGING_DIR, sweepDependencyStaging } from "./staging.js";
 
-export const PLUGIN_DEPENDENCY_ROOT_DIR = "plugin-deps";
-export const DEPENDENCY_STAGING_DIR = ".staging";
+const PLUGIN_DEPENDENCY_ROOT_DIR = "plugin-deps";
 const RECEIPT_FILE = "receipt.json";
 const SEAL_MIRROR_FILE = ".ave-seal.json";
 const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
@@ -45,6 +45,8 @@ export interface DependencySealRecord {
 export interface PendingDependencySeal {
   dependencyId: string;
   sealKey: string;
+  /** Set once the root is sealed, so the generation being activated resolves it before commit. */
+  record?: DependencySealRecord;
 }
 
 export interface DependencyReceipt {
@@ -62,6 +64,8 @@ export interface PluginDependencyStoreOptions {
   allowSymlinks?: boolean;
   /** Called before any directory under the runtime root is created; production checks the runtime boundary. */
   assertRuntimeBoundary?: () => void;
+  /** An unreferenced root that could not be removed now; the next retirement tries again. */
+  onRetireFailure?: (path: string, error: unknown) => void;
 }
 
 /** Fetches the declared artifact; the store checks size and digest itself. */
@@ -93,8 +97,13 @@ function parseReceipt(pluginId: string, text: string): DependencyReceipt {
     throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" has an unknown shape`);
   }
   const committed = value.committed.map(parseRecord);
-  const pending = value.pending.map((item) => (isRecord(item) && typeof item.dependencyId === "string" && typeof item.sealKey === "string"
-    && SHA256_HEX.test(item.sealKey) ? { dependencyId: item.dependencyId, sealKey: item.sealKey } : null));
+  const pending = value.pending.map((item): PendingDependencySeal | null => {
+    if (!isRecord(item) || typeof item.dependencyId !== "string" || typeof item.sealKey !== "string" || !SHA256_HEX.test(item.sealKey)) return null;
+    if (item.record === undefined) return { dependencyId: item.dependencyId, sealKey: item.sealKey };
+    const record = parseRecord(item.record);
+    return record !== null && record.dependencyId === item.dependencyId && record.sealKey === item.sealKey
+      ? { dependencyId: item.dependencyId, sealKey: item.sealKey, record } : null;
+  });
   if (committed.includes(null) || pending.includes(null)) {
     throw new PluginDependencyError("dependency-seal-mismatch", `the dependency receipt of "${pluginId}" has a malformed row`);
   }
@@ -156,7 +165,7 @@ export class PluginDependencyStore {
 
   /** Boot step, under the host-instance lock and before any install: interrupted staging never survives a restart. */
   async sweepStaging(): Promise<void> {
-    await rm(this.stagingRoot, { recursive: true, force: true });
+    await sweepDependencyStaging(this.options.runtimeRoot);
   }
 
   async readReceipt(pluginId: string): Promise<DependencyReceipt> {
@@ -188,9 +197,33 @@ export class PluginDependencyStore {
     });
   }
 
-  /** Announce the seal keys an install or update is about to seal, before it seals them. */
+  /** Announce the seal keys an install, update or repair is about to seal, before it seals them; earlier announcements stay. */
   async announce(pluginId: string, pending: readonly PendingDependencySeal[]): Promise<void> {
-    await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, pending: [...pending] }));
+    await this.updateReceipt(pluginId, (receipt) => {
+      const rows = [...receipt.pending];
+      for (const row of pending) {
+        if (!rows.some((item) => item.dependencyId === row.dependencyId && item.sealKey === row.sealKey)) rows.push({ dependencyId: row.dependencyId, sealKey: row.sealKey });
+      }
+      return { ...receipt, pending: rows };
+    });
+  }
+
+  /** Attach a sealed record to its announced row. */
+  async recordSealed(pluginId: string, record: DependencySealRecord): Promise<void> {
+    await this.updateReceipt(pluginId, (receipt) => {
+      const index = receipt.pending.findIndex((row) => row.dependencyId === record.dependencyId && row.sealKey === record.sealKey);
+      if (index < 0) throw new Error(`lock contract: ${record.dependencyId}/${record.sealKey} was sealed without an announcement`);
+      const pending = [...receipt.pending];
+      pending[index] = { dependencyId: record.dependencyId, sealKey: record.sealKey, record };
+      return { ...receipt, pending };
+    });
+  }
+
+  /** The sealed record of this exact artifact entry, from the committed rows or a sealed announcement. */
+  async sealedRecord(pluginId: string, dependencyId: string, sealKey: string): Promise<DependencySealRecord | undefined> {
+    const receipt = await this.readReceipt(pluginId);
+    return receipt.committed.find((row) => row.dependencyId === dependencyId && row.sealKey === sealKey)
+      ?? receipt.pending.find((row) => row.dependencyId === dependencyId && row.sealKey === sealKey)?.record;
   }
 
   /** Activation: the new seals become the committed set, the announcement ends, and unreferenced roots retire. */
@@ -207,6 +240,9 @@ export class PluginDependencyStore {
 
   /** Uninstall: drops every reference, then removes the roots that no receipt names. The plugin's data/ is elsewhere and untouched. */
   async removePlugin(pluginId: string): Promise<void> {
+    assertPluginId(pluginId);
+    // Nothing was ever installed for this plugin: write no receipt and create no folder.
+    if ((await readdir(join(this.dependencyRoot, pluginId)).catch(() => null)) === null) return;
     await this.updateReceipt(pluginId, (receipt) => ({ ...receipt, committed: [], pending: [] }));
     await this.retire(pluginId);
     const left = await readdir(join(this.dependencyRoot, pluginId)).catch(() => null);
@@ -231,8 +267,14 @@ export class PluginDependencyStore {
             || receipt.pending.some((row) => row.dependencyId === dependencyId && row.sealKey === sealKey);
           if (live) return;
           const path = join(pluginDir, dependencyId, sealKey);
-          await this.makeWritable(path);
-          await rm(path, { recursive: true, force: true });
+          try {
+            await this.makeWritable(path);
+            await rm(path, { recursive: true, force: true });
+          } catch (error) {
+            // A file still open (Windows) keeps the root until the next retirement; nothing references it.
+            this.options.onRetireFailure?.(path, error);
+            return;
+          }
           this.verifiedThisBoot.delete(path);
           this.mismatched.delete(path);
           removed.push(path);
@@ -368,11 +410,10 @@ export class PluginDependencyStore {
    * The sealed executable for a worker of this plugin, from this plugin's own receipt. The first resolution of each root per boot
    * recomputes its tree digest; a mismatch marks it and refuses, and nothing repairs it in place.
    */
-  async resolveExecutable(pluginId: string, dependencyId: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
-    const receipt = await this.readReceipt(pluginId);
-    const record = receipt.committed.find((row) => row.dependencyId === dependencyId);
-    if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}"`);
-    const relPath = Object.hasOwn(record.executables, executable) ? record.executables[executable]! : undefined;
+  async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
+    const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
+    if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}" for its current declaration`);
+    const relPath = Object.hasOwn(record.executables, executable) ? record.executables[executable] : undefined;
     if (relPath === undefined) throw new PluginDependencyError("dependency-executable-unknown", `dependency "${dependencyId}" declares no executable "${executable}"`);
     const root = this.rootOf(pluginId, dependencyId, record.sealKey);
     await this.verifyRoot(pluginId, record, root);

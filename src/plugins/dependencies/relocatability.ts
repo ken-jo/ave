@@ -66,7 +66,7 @@ const DT_RUNPATH = 29;
 const PT_LOAD = 1;
 const PT_DYNAMIC = 2;
 
-export function isElf(data: Buffer): boolean {
+function isElf(data: Buffer): boolean {
   return data.length >= 52 && data[0] === 0x7f && data[1] === 0x45 && data[2] === 0x4c && data[3] === 0x46;
 }
 
@@ -105,7 +105,8 @@ export function parseElfDynamic(data: Buffer): ElfDynamic | null {
   const needsStrings = raw.some((entry) => entry.tag === DT_NEEDED || entry.tag === DT_RPATH || entry.tag === DT_RUNPATH);
   if (!needsStrings) return { needed: [], runPaths: [] };
   if (strtab === null) throw new RangeError("dynamic section names strings but has no DT_STRTAB");
-  const segment = loads.find((load) => strtab! >= load.vaddr && strtab! < load.vaddr + load.filesz);
+  const strtabAddress = strtab;
+  const segment = loads.find((load) => strtabAddress >= load.vaddr && strtabAddress < load.vaddr + load.filesz);
   if (!segment) throw new RangeError("DT_STRTAB is outside every loaded segment");
   const strtabOffset = segment.offset + (strtab - segment.vaddr);
   const result: ElfDynamic = { needed: [], runPaths: [] };
@@ -117,6 +118,7 @@ export function parseElfDynamic(data: Buffer): ElfDynamic | null {
 }
 
 function originRelative(component: string): boolean {
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the dynamic loader's literal ${ORIGIN} token, not a template
   return component === "$ORIGIN" || component === "${ORIGIN}" || component.startsWith("$ORIGIN/") || component.startsWith("${ORIGIN}/");
 }
 
@@ -312,8 +314,7 @@ function peProblems(tree: DependencyTree, executables: readonly string[]): Reloc
     const appDir = posix.dirname(executable);
     const seen = new Set<string>();
     const queue = [executable];
-    while (queue.length > 0) {
-      const file = queue.shift()!;
+    for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
       if (seen.has(file)) continue;
       seen.add(file);
       const entry = tree.entries.get(file) as Extract<DependencyTreeEntry, { kind: "file" }> | undefined;

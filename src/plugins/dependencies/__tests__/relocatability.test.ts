@@ -15,8 +15,8 @@ function elf64(input: { needed?: string[]; runpath?: string }): Buffer {
   const strOff = 64 + 2 * 56;
   const dynOff = Math.ceil((strOff + strtab.length) / 8) * 8;
   const dyn: Array<[number, number]> = [];
-  (input.needed ?? []).forEach((_, index) => dyn.push([1, offsets[index + 1]!]));
-  if (input.runpath !== undefined) dyn.push([29, offsets[strings.length - 1]!]);
+  for (let index = 0; index < (input.needed ?? []).length; index += 1) dyn.push([1, offsets[index + 1]]);
+  if (input.runpath !== undefined) dyn.push([29, offsets[strings.length - 1]]);
   dyn.push([5, strOff], [0, 0]);
   const total = dynOff + dyn.length * 16;
   const out = Buffer.alloc(total);

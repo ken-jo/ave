@@ -68,7 +68,7 @@ describe("PluginDependencyStore", () => {
     const pin = selected(bytes);
     await expect(store.seal("demo", pin, async () => Buffer.concat([bytes, Buffer.from("x")]))).rejects.toMatchObject({ code: "dependency-size-mismatch" });
     const tampered = Buffer.from(bytes);
-    tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 1;
+    tampered[tampered.length - 1] = tampered[tampered.length - 1] ^ 1;
     await expect(store.seal("demo", pin, async () => tampered)).rejects.toMatchObject({ code: "dependency-digest-mismatch" });
     expect(await store.hasRoot("demo", "tool", pin.sealKey)).toBe(false);
     expect(await readdir(store.stagingRoot).catch(() => [])).toEqual([]);
@@ -180,16 +180,16 @@ describe("PluginDependencyStore", () => {
     const record = await store.seal("demo", pin, async () => bytes);
     await store.commit("demo", [record]);
     const fresh = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: true });
-    const resolved = await fresh.resolveExecutable("demo", "tool", "tool");
+    const resolved = await fresh.resolveExecutable("demo", "tool", pin.sealKey, "tool");
     expect(resolved.path).toBe(join(store.rootOf("demo", "tool", pin.sealKey), "bin", "tool"));
-    await expect(fresh.resolveExecutable("demo", "tool", "missing")).rejects.toMatchObject({ code: "dependency-executable-unknown" });
-    await expect(fresh.resolveExecutable("demo", "other", "tool")).rejects.toMatchObject({ code: "dependency-not-ready" });
+    await expect(fresh.resolveExecutable("demo", "tool", pin.sealKey, "missing")).rejects.toMatchObject({ code: "dependency-executable-unknown" });
+    await expect(fresh.resolveExecutable("demo", "other", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-not-ready" });
 
     const lib = join(store.rootOf("demo", "tool", pin.sealKey), "lib", "libtool.so");
     await chmod(lib, 0o644);
     await writeFile(lib, "swapped");
     const later = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: true });
-    await expect(later.resolveExecutable("demo", "tool", "tool")).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+    await expect(later.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
     expect(later.isMismatched("demo", "tool", pin.sealKey)).toBe(true);
   });
 

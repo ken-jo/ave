@@ -13,9 +13,9 @@ import type {
 import { PluginDependencyError } from "./errors.js";
 
 /** The first app release that installs runtime dependencies; older hosts reject the manifest key. */
-export const RUNTIME_DEPENDENCIES_FIRST_APP_VERSION = "0.17.0";
+const RUNTIME_DEPENDENCIES_FIRST_APP_VERSION = "0.17.0";
 
-export const PLUGIN_DEPENDENCY_PLATFORMS: readonly PluginDependencyPlatform[] = Object.freeze([
+const PLUGIN_DEPENDENCY_PLATFORMS: readonly PluginDependencyPlatform[] = Object.freeze([
   "win32-x64", "win32-arm64", "darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64",
 ]);
 
@@ -180,7 +180,7 @@ export function dependencySealKey(artifact: PluginDependencyArtifact): string {
 }
 
 /** The declared URL's host, lower case; redirect hops never count. */
-export function dependencyOrigin(artifact: Pick<PluginDependencyArtifact, "url">): string {
+function dependencyOrigin(artifact: Pick<PluginDependencyArtifact, "url">): string {
   return new URL(artifact.url).host.toLowerCase();
 }
 
@@ -215,7 +215,7 @@ export function dependencyOriginChanges(
   const knownHosts = new Set(Object.values(installed));
   const changes: DependencyOriginChange[] = [];
   for (const [dependencyId, after] of Object.entries(next).sort(([a], [b]) => a.localeCompare(b))) {
-    const before = Object.hasOwn(installed, dependencyId) ? installed[dependencyId]! : null;
+    const before = Object.hasOwn(installed, dependencyId) ? installed[dependencyId] : null;
     if (before === after) continue;
     if (before === null && knownHosts.has(after)) continue;
     changes.push({ dependencyId, before, after });

@@ -1,16 +1,20 @@
 import AdmZip from "adm-zip";
-import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, type MarketplaceArtifactLimits } from "../../marketplace-artifact-limits.js";
 import type { PluginDependencyArtifact } from "../../public-contract.js";
 import { extractVerifiedArtifact } from "../archive.js";
 import { decodeXz } from "../xz.js";
+import { sha256Hex as sha } from "../../../lib/hex-digest-equal.js";
 import { TAR_XZ_SONAME, XZ_BLOCKS_LP2, XZ_PLAIN_SHA256, XZ_TWO_STREAMS } from "./xz-fixtures.js";
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
 /** One ustar member: enough header to exercise every type the extractor must judge. */
+function zipEntry(zip: AdmZip, name: string): AdmZip.IZipEntry {
+  const entry = zip.getEntry(name);
+  if (entry === null) throw new Error(`fixture has no ${name}`);
+  return entry;
+}
+
 function tarMember(name: string, type: string, data: Buffer = Buffer.alloc(0), linkname = ""): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, 100, "utf8");
@@ -77,7 +81,7 @@ describe("decodeXz", () => {
 
   it("refuses a corrupted block instead of returning wrong bytes", async () => {
     const bytes = Buffer.from(XZ_BLOCKS_LP2, "base64");
-    bytes[200] = bytes[200]! ^ 0x55;
+    bytes[200] = bytes[200] ^ 0x55;
     await expect(decodeXz(bytes, 1 << 20)).rejects.toMatchObject({ code: "dependency-archive-invalid" });
   });
 });
@@ -167,14 +171,14 @@ describe("extractVerifiedArtifact", () => {
     const zip = new AdmZip();
     zip.addFile("bin/tool", Buffer.from("x"));
     zip.addFile("bin/tool-link", Buffer.from("tool"));
-    zip.getEntry("bin/tool-link")!.attr = symlinkAttr;
+    zipEntry(zip, "bin/tool-link").attr = symlinkAttr;
     const tree = await extract(zip.toBuffer(), { archive: "zip" });
     expect(tree.entries.get("bin/tool-link")).toMatchObject({ kind: "symlink", target: "tool" });
 
     const bad = new AdmZip();
     bad.addFile("bin/tool", Buffer.from("x"));
     bad.addFile("bin/out", Buffer.from("../../x"));
-    bad.getEntry("bin/out")!.attr = symlinkAttr;
+    zipEntry(bad, "bin/out").attr = symlinkAttr;
     await expect(extract(bad.toBuffer(), { archive: "zip" })).rejects.toThrow(/resolves outside the root/);
   });
 

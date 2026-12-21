@@ -1,7 +1,7 @@
 /** Typed failures of the plugin runtime-dependency install phase; every refusal names its rule. */
 import type { PluginRuntimeDependencyState } from "../public-contract.js";
 
-export type PluginDependencyUnavailableReason = Extract<PluginRuntimeDependencyState, { state: "unavailable" }>["reason"];
+type PluginDependencyUnavailableReason = Extract<PluginRuntimeDependencyState, { state: "unavailable" }>["reason"];
 
 export type PluginDependencyErrorCode =
   | PluginDependencyUnavailableReason
@@ -24,8 +24,4 @@ export class PluginDependencyError extends Error {
     super(`${code}: ${message}`, options);
     this.name = "PluginDependencyError";
   }
-}
-
-export function isPluginDependencyError(error: unknown, code?: PluginDependencyErrorCode): error is PluginDependencyError {
-  return error instanceof PluginDependencyError && (code === undefined || error.code === code);
 }

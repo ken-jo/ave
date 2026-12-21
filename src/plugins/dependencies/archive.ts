@@ -3,6 +3,9 @@
  * portable in-root paths, no case collisions, no devices, FIFOs or hard links, and symbolic links only when relative and resolving,
  * through every other link, to an entry inside the root. Decompression runs on verified bytes only and stops at the output caps.
  */
+import AdmZip from "adm-zip";
+import { entriesSync } from "tar";
+import { decodeXz } from "./xz.js";
 import { posix } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { MarketplaceArtifactLimits } from "../marketplace-artifact-limits.js";
@@ -71,14 +74,16 @@ class TreeBuilder {
     this.identities.set(identity, path);
     if (raw.kind === "symlink") {
       if (!this.allowSymlinks) throw invalid(this.dependencyId, `entry ${raw.name} is a symbolic link, which Windows refuses`);
-      this.entries.set(path, { kind: "symlink", path, target: raw.target! });
+      if (raw.target === undefined) throw new Error(`archive reader contract: symbolic link ${raw.name} has no target`);
+      this.entries.set(path, { kind: "symlink", path, target: raw.target });
       return;
     }
     if (raw.kind === "directory") {
       this.entries.set(path, { kind: "directory", path });
       return;
     }
-    const data = raw.data!;
+    const data = raw.data;
+    if (data === undefined) throw new Error(`archive reader contract: file ${raw.name} has no bytes`);
     if (data.byteLength > this.limits.maxEntryUncompressedBytes) {
       throw limit(this.dependencyId, `entry ${raw.name} is over ${this.limits.maxEntryUncompressedBytes} bytes`);
     }
@@ -132,8 +137,7 @@ class TreeBuilder {
     let pending = [...(parent === "." ? [] : parent.split("/")), ...target.split("/")];
     const resolved: string[] = [];
     let hops = 0;
-    while (pending.length > 0) {
-      const segment = pending.shift()!;
+    for (let segment = pending.shift(); segment !== undefined; segment = pending.shift()) {
       if (segment === "" || segment === ".") continue;
       if (segment === "..") {
         if (resolved.length === 0) throw invalid(this.dependencyId, `symbolic link ${link.path} resolves outside the root`);
@@ -160,7 +164,6 @@ class TreeBuilder {
 }
 
 async function readZip(dependencyId: string, bytes: Buffer, builder: TreeBuilder, limits: Readonly<MarketplaceArtifactLimits>): Promise<void> {
-  const { default: AdmZip } = await import("adm-zip");
   let zip: InstanceType<typeof AdmZip>;
   try {
     zip = new AdmZip(bytes);
@@ -198,7 +201,6 @@ async function readZip(dependencyId: string, bytes: Buffer, builder: TreeBuilder
 }
 
 async function readTar(dependencyId: string, tar: Buffer, builder: TreeBuilder): Promise<void> {
-  const { entriesSync } = await import("tar");
   try {
     for (const entry of entriesSync(tar)) {
       const name = entry.path;
@@ -252,7 +254,8 @@ export async function extractVerifiedArtifact(input: {
   switch (artifact.archive) {
     case "file": {
       const [relPath] = Object.values(artifact.executables);
-      builder.add({ name: relPath!, kind: "file", data: verifiedBytes });
+      if (relPath === undefined) throw new Error(`declaration contract: file dependency "${dependencyId}" names no executable`);
+      builder.add({ name: relPath, kind: "file", data: verifiedBytes });
       break;
     }
     case "zip":
@@ -273,7 +276,6 @@ export async function extractVerifiedArtifact(input: {
       break;
     }
     case "tar.xz": {
-      const { decodeXz } = await import("./xz.js");
       const tar = await decodeXz(verifiedBytes, tarCap);
       checkRatio(tar.byteLength);
       await readTar(dependencyId, tar, builder);

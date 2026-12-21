@@ -30,7 +30,7 @@ const CRC32_TABLE = (() => {
 
 function crc32(bytes: Uint8Array, start: number, end: number): number {
   let crc = 0xffffffff;
-  for (let i = start; i < end; i += 1) crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
+  for (let i = start; i < end; i += 1) crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }
 
@@ -60,9 +60,9 @@ function crc64(bytes: Uint8Array, start: number, end: number): Buffer {
   let lo = 0xffffffff;
   let hi = 0xffffffff;
   for (let i = start; i < end; i += 1) {
-    const index = (lo ^ bytes[i]!) & 0xff;
-    lo = (((lo >>> 8) | (hi << 24)) ^ CRC64_TABLE.lo[index]!) >>> 0;
-    hi = ((hi >>> 8) ^ CRC64_TABLE.hi[index]!) >>> 0;
+    const index = (lo ^ bytes[i]) & 0xff;
+    lo = (((lo >>> 8) | (hi << 24)) ^ CRC64_TABLE.lo[index]) >>> 0;
+    hi = ((hi >>> 8) ^ CRC64_TABLE.hi[index]) >>> 0;
   }
   const out = Buffer.alloc(8);
   out.writeUInt32LE((lo ^ 0xffffffff) >>> 0, 0);
@@ -75,7 +75,7 @@ class Reader {
 
   byte(): number {
     if (this.pos >= this.bytes.length) throw invalid("input ends early");
-    return this.bytes[this.pos++]!;
+    return this.bytes[this.pos++];
   }
 
   /** Multibyte integer: 7 bits per byte, at most 9 bytes, no redundant trailing zero byte. */
@@ -264,26 +264,26 @@ class Lzma2Decoder {
   // ── range decoder ──────────────────────────────────────────────────
   private nextInput(): number {
     if (this.inPos >= this.inEnd) throw invalid("LZMA chunk reads past its compressed size");
-    return this.input[this.inPos++]!;
+    return this.input[this.inPos++];
   }
 
   private normalize(): void {
     const rc = this.rc;
-    if (rc[0]! < 0x01000000) {
-      rc[0] = rc[0]! << 8;
-      rc[1] = (rc[1]! << 8) | this.nextInput();
+    if (rc[0] < 0x01000000) {
+      rc[0] = rc[0] << 8;
+      rc[1] = (rc[1] << 8) | this.nextInput();
     }
   }
 
   private bit(probs: Uint16Array, index: number): number {
     const rc = this.rc;
-    if (rc[0]! < 0x01000000) {
-      rc[0] = rc[0]! << 8;
-      rc[1] = (rc[1]! << 8) | this.nextInput();
+    if (rc[0] < 0x01000000) {
+      rc[0] = rc[0] << 8;
+      rc[1] = (rc[1] << 8) | this.nextInput();
     }
-    const prob = probs[index]!;
-    const bound = (rc[0]! >>> 11) * prob;
-    if (rc[1]! < bound) {
+    const prob = probs[index];
+    const bound = (rc[0] >>> 11) * prob;
+    if (rc[1] < bound) {
       rc[0] = bound;
       probs[index] = prob + ((2048 - prob) >>> 5);
       return 0;
@@ -315,14 +315,14 @@ class Lzma2Decoder {
     const rc = this.rc;
     let result = 0;
     for (let i = 0; i < bits; i += 1) {
-      if (rc[0]! < 0x01000000) {
-        rc[0] = rc[0]! << 8;
-        rc[1] = (rc[1]! << 8) | this.nextInput();
+      if (rc[0] < 0x01000000) {
+        rc[0] = rc[0] << 8;
+        rc[1] = (rc[1] << 8) | this.nextInput();
       }
-      rc[0] = rc[0]! >>> 1;
+      rc[0] = rc[0] >>> 1;
       let b = 0;
-      if (rc[1]! >= rc[0]!) {
-        rc[1] -= rc[0]!;
+      if (rc[1] >= rc[0]) {
+        rc[1] -= rc[0];
         b = 1;
       }
       result = ((result << 1) | b) >>> 0;
@@ -372,11 +372,11 @@ class Lzma2Decoder {
       const posState = (pos - this.dictStart) & pbMask;
       const state = this.state;
       if (this.bit(this.isMatch, state * POS_STATES_MAX + posState) === 0) {
-        const prev = pos > this.dictStart ? buf[pos - 1]! : 0;
+        const prev = pos > this.dictStart ? buf[pos - 1] : 0;
         const offset = 0x300 * ((((pos - this.dictStart) & lpMask) << this.lc) + (prev >>> (8 - this.lc)));
         let symbol = 1;
         if (state >= 7) {
-          let matchByte = buf[pos - this.rep0 - 1]!;
+          let matchByte = buf[pos - this.rep0 - 1];
           do {
             const matchBit = (matchByte >>> 7) & 1;
             matchByte <<= 1;
@@ -405,7 +405,7 @@ class Lzma2Decoder {
         if (this.bit(this.isRepG0, state) === 0) {
           if (this.bit(this.isRep0Long, state * POS_STATES_MAX + posState) === 0) {
             this.state = state < 7 ? 9 : 11;
-            buf[pos] = buf[pos - this.rep0 - 1]!;
+            buf[pos] = buf[pos - this.rep0 - 1];
             out.pos = pos + 1;
             continue;
           }
@@ -433,7 +433,7 @@ class Lzma2Decoder {
       if (len > end - pos) throw invalid("match runs past the chunk");
       let from = pos - distance;
       let to = pos;
-      for (let i = 0; i < len; i += 1) buf[to++] = buf[from++]!;
+      for (let i = 0; i < len; i += 1) buf[to++] = buf[from++];
       out.pos = to;
     }
     this.normalize();
@@ -508,7 +508,7 @@ async function decodeStream(reader: Reader, out: Output): Promise<void> {
     if (declaredCompressed !== null && declaredCompressed !== compressed) throw invalid("block compressed size mismatch");
     if (declaredUncompressed !== null && declaredUncompressed !== uncompressed) throw invalid("block uncompressed size mismatch");
     while ((body.pos - blockStart) % 4 !== 0) if (body.byte() !== 0) throw invalid("block padding is not zero");
-    const checkSize = CHECK_SIZES[checkType]!;
+    const checkSize = CHECK_SIZES[checkType];
     if (body.pos + checkSize > bytes.length) throw invalid("block check ends early");
     if (checkType !== 0) verifyCheck(checkType, out.buf, outStart, out.pos, bytes.subarray(body.pos, body.pos + checkSize));
     reader.pos = body.pos + checkSize;
