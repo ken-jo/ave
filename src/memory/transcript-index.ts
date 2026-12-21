@@ -35,6 +35,7 @@ export interface Snapshot {
   readonly stats: Readonly<BuildStats>;
 }
 interface Resident {
+  references: Map<string, number>;
   extension?: IndexRoot["sources"][number];
   scope: TranscriptScope; source: TranscriptSource; root: IndexRoot; stamp: string; dir: string;
   stats: BuildStats; receipts: BuildJob["receipts"]; idValidationMs: number;
@@ -139,7 +140,7 @@ function hasReaders(dir: string, entries = readdirSync(dir)) {
 
 // The store maintenance lock excludes competing builders. Reader leases keep an older
 // manifest reachable throughout each snapshot lifetime, including across processes.
-function reclaim(dir: string, root?: IndexRoot) {
+function reclaim(dir: string, root?: IndexRoot, stats?: BuildStats) {
   const entries = readdirSync(dir);
   const pinned = hasReaders(dir, entries);
   const keep = new Set<string>();
@@ -147,6 +148,7 @@ function reclaim(dir: string, root?: IndexRoot) {
     const tree = new Directory(dir, root);
     keep.add(`s-${root.manifest.segment}`);
     for (const name of tree.segments()) keep.add(name);
+    if (stats) stats.reclaimVisits += tree.visits;
   }
   for (const name of entries) {
     if (!/^s-[a-f0-9]{32}$/.test(name)) continue;
@@ -192,7 +194,7 @@ function reserve(size: ReturnType<typeof sizes>, dir: string, written: number, r
   check(total <= 8 * SESSION_LIMIT, "resource");
 }
 
-type Result = { root: IndexRoot; stats: BuildStats };
+type Result = { root: IndexRoot; stats: BuildStats; references: Map<string, number> };
 type Reply = { kind: "result" } & Result | { kind: "progress"; bytes: number }
   | { kind: "segment"; name: string; data: Uint8Array; scratch: boolean }
   | { kind: "error"; code: IndexCode };
@@ -304,7 +306,13 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
       const bytes = encodeRoot(result.root);
       const stamp = digest(bytes);
       new Directory(dir, result.root);
-      const item: Resident = { scope, dir, source: { ...source, journal: null }, stamp, root: result.root, receipts: [], idValidationMs: 0,
+      const references = new Map(replacing ? undefined : resident?.references);
+      for (const [id, delta] of result.references) {
+        const n = (references.get(id) ?? 0) + delta;
+        check(n >= 0);
+        references.set(id, n);
+      }
+      const item: Resident = { scope, dir, references, source: { ...source, journal: null }, stamp, root: result.root, receipts: [], idValidationMs: 0,
         stats: { ...result.stats, idValidationMs: resident?.idValidationMs ?? 0 } };
       await underLock(async () => {
         signal.throwIfAborted();
@@ -317,7 +325,14 @@ async function prepare(scope: TranscriptScope, signal: AbortSignal, progress: (b
         admit(item);
         remember(item);
       });
-      if (replacing || result.root.commit % 64 === 0) reclaim(dir, result.root);
+      if (replacing) reclaim(dir, result.root, item.stats);
+      else if (!hasReaders(dir)) {
+        for (const [id, n] of references) {
+          if (n) continue;
+          unlinkSync(join(dir, `s-${id}`));
+          references.delete(id);
+        }
+      }
       return item;
     } finally {
       if (!published) for (const name of staged) scratch.add(name);

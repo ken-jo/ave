@@ -172,6 +172,13 @@ export function readRoot(dir: string) {
 }
 
 export class Segments {
+  // Reference deltas belong to one unpublished root. Never retire a segment
+  // just because one of its immutable blocks was replaced.
+  readonly references = new Map<string, number>();
+  private count(id: string, delta: number) {
+    this.references.set(id, (this.references.get(id) ?? 0) + delta);
+  }
+  retire(p: Pointer) { this.count(p.segment, -1); }
   private id = randomId();
   private bytes = Buffer.allocUnsafe(SEGMENT);
   private used = 0;
@@ -189,6 +196,7 @@ export class Segments {
     const p = { segment: this.id, offset: this.used, length: data.length, digest: digest(data) };
     data.copy(this.bytes, this.used);
     this.used += data.length;
+    this.count(p.segment, 1);
     this.written += data.length;
     check(this.written <= SESSION_LIMIT, "resource");
     return p;
@@ -274,6 +282,7 @@ export class Directory {
   private cache = new Map<string, Buffer>();
   private decoded = new WeakMap<Buffer, Buffer[]>();
   bytes = 0;
+  visits = 0;
   constructor(private readonly dir: string, root?: IndexRoot) {
     if (!root) return;
     const b = this.load(root.manifest);
@@ -301,6 +310,7 @@ export class Directory {
     return b;
   }
   children(c: Branch): Branch[] {
+    this.visits++;
     const b = this.load(c);
     const n = counts(b, KINDS.indexOf(c.table), c.level, CHILD);
     check(n > 0 && c.level > 0);
@@ -314,6 +324,7 @@ export class Directory {
       && c.totals.every((v, i) => v === actual.totals[i]));
   }
   leaf(c: Branch) {
+    this.visits++;
     const b = this.load(c);
     const cached = this.decoded.get(b);
     if (cached) return cached;
@@ -351,6 +362,7 @@ export class Directory {
     } else {
       yield `s-${c.segment}`;
       if (c.level) for (const child of this.children(c)) yield* this.segments(child);
+      else this.visits++;
     }
   }
 }
@@ -399,6 +411,9 @@ export class TreeWriter {
     const dropped = new Set(drops);
     const edit = (node: Branch, updates: Buffer[]): Branch[] => {
       if (!updates.length && (truncate === undefined || node.last < truncate)) return [node];
+      this.sink.retire(node);
+      // Leave descendants of a wholesale cut conservatively counted until
+      // reconstruction. Never descend into a discarded subtree to reclaim it.
       if (!updates.length && truncate !== undefined && node.first >= truncate) return [];
       if (node.level) {
         const children = dir.children(node);

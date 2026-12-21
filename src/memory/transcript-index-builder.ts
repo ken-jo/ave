@@ -21,10 +21,10 @@ export interface BuildJob {
 }
 export interface BuildStats {
   fullScans: number; sourceBytes: number; indexBytes: number; written: number; idValidationMs: number;
-  ranges: [number, number][]; spills: number;
+  ranges: [number, number][]; spills: number; treeVisits: number; reclaimVisits: number;
 }
 export function emptyStats(): BuildStats {
-  return { fullScans: 0, sourceBytes: 0, indexBytes: 0, written: 0, idValidationMs: 0, ranges: [], spills: 0 };
+  return { fullScans: 0, sourceBytes: 0, indexBytes: 0, written: 0, idValidationMs: 0, ranges: [], spills: 0, treeVisits: 0, reclaimVisits: 0 };
 }
 
 function record(table: Table, ...values: number[]) {
@@ -429,6 +429,7 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
       tree.finish(dir);
     }
   }
+  if (previous) sink.retire(previous.manifest);
   const pointer = manifest(dir, sink);
   sink.flush();
   current.complete = current.provisional = scan.lastCompleteOffset;
@@ -440,5 +441,6 @@ function construct(job: BuildJob, save: (name: string, bytes: Buffer, scratch: b
   };
   stats.written = sink.written;
   stats.indexBytes = dir.bytes;
-  return { root: built, stats };
+  stats.treeVisits = dir.visits;
+  return { root: built, stats, references: sink.references };
 }

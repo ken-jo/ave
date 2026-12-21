@@ -44,6 +44,7 @@ async function measure(home: string, size: number, trials: number) {
   const names = ["index-cold", "index-latest16", "index-navigation", "index-append1", "index-recover"];
   const samples = new Map(names.map(name => [name, [] as Sample[]]));
   const ranges: [number, number][][] = [];
+  const boundary: { commit: number; treeVisits: number; reclaimVisits: number }[] = [];
   const record = (name: string, ms: number, stats: Record<string, number>) => {
     const memory = process.memoryUsage();
     samples.get(name)?.push({ ms, ...stats, peakMiB: process.resourceUsage().maxRSS / 1024,
@@ -91,26 +92,40 @@ async function measure(home: string, size: number, trials: number) {
       } finally { release(snapshot); }
     }
 
-    for (let i = -1; i < trials; i++) {
+    // Include both sides of the former sweep boundary in the measured window.
+    for (let i = trials - 64; i < trials; i++) {
       const prior = await ensureIndex(scope);
       release(prior);
-      const start = performance.now();
-      await extend(1);
-      const written = performance.now();
-      const next = await ensureIndex(scope);
-      const published = performance.now();
+      let next: Awaited<ReturnType<typeof ensureIndex>> | undefined;
       try {
+        await repository.beginTurnJournal(SESSION_ID, turns);
+        await repository.writeTurnPartial(SESSION_ID, turns,
+          { content: "pending", messageId: `m${4 * turns + 3}`, updatedAt: turns });
+        const start = performance.now();
+        await extend(1);
+        const written = performance.now();
+        next = await ensureIndex(scope);
+        const published = performance.now();
         const page = await readTurns(next, latest, 1);
         verify(page.messages, turns - 1, 1);
         assert.equal(next.commit, prior.commit + 1);
         assert.equal(next.generation, prior.generation);
         assert.equal(next.stats.fullScans, 0);
         assert(next.stats.sourceBytes < size * MIB);
+        const { treeVisits, reclaimVisits } = next.stats;
+        assert(treeVisits > 0);
+        assert.equal(reclaimVisits, 0);
+        if (next.commit >= 63) boundary.push({ commit: next.commit, treeVisits, reclaimVisits });
+        if (i < -1) continue;
         ranges.push(next.stats.ranges);
         record(names[3], published - start, { publishMs: published - written, idValidationMs: next.stats.idValidationMs,
-          fullScans: next.stats.fullScans, sourceBytes: next.stats.sourceBytes, writes: next.stats.written,
+          fullScans: next.stats.fullScans, treeVisits, reclaimVisits, sourceBytes: next.stats.sourceBytes, writes: next.stats.written,
           indexBytes: next.stats.indexBytes, commit: next.commit, amplification: next.stats.written / STRIDE });
-      } finally { release(next); }
+      } finally {
+        if (next) release(next);
+        repository.endTurnJournal(SESSION_ID);
+        repository.clearTurnJournal(SESSION_ID);
+      }
     }
     await verifyFile();
     for (let i = -1; i < trials; i++) {
@@ -156,7 +171,7 @@ async function measure(home: string, size: number, trials: number) {
     for (const group of samples.values()) if (group.length !== trials + 1) group.push({ error: "index verification failed" });
   } finally { repository.closeSearchIndex(); }
   const stages: Record<string, Stage> = {};
-  for (const [name, group] of samples) stages[name] = { ...summarize(group, trials), ...{ samples: group, ...(name === names[3] ? { ranges } : {}) } };
+  for (const [name, group] of samples) stages[name] = { ...summarize(group, trials), ...{ samples: group, ...(name === names[3] ? { ranges, boundary } : {}) } };
   return stages;
 }
 

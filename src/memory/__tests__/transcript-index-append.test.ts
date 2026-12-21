@@ -1,6 +1,8 @@
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
-import { readTurns } from "../transcript-index.js";
+import { readTurns, release } from "../transcript-index.js";
 
 const fixture = transcriptFixture();
 
@@ -31,6 +33,31 @@ it("extends durable history through live partial updates and journal retirement"
     sessions.clearTurnJournal(SESSION_ID);
   }
   expect(await build()).toMatchObject({ generation: idle.generation, commit: idle.commit + 2 });
+});
+
+it("retires only unreferenced segments after the last reader leaves", async () => {
+  const { sessions, build, dir } = fixture();
+  const rows = [question("first")];
+  await sessions.saveSession(SESSION_ID, rows);
+  const first = await build();
+  const store = join(dir, "transcript-index");
+  const folder = join(store, readdirSync(store)[0]);
+  const segments = () => readdirSync(folder).filter(name => name.startsWith("s-"));
+  const original = segments();
+  expect(original).toHaveLength(1);
+  rows.push(question("second"));
+  await sessions.appendSessionProgress(SESSION_ID, rows);
+  const second = await build();
+  expect(segments()).toContain(original[0]);
+  release(first);
+  release(second);
+  rows.push(question("third"));
+  await sessions.appendSessionProgress(SESSION_ID, rows);
+  const next = await build();
+  expect(next.stats.treeVisits).toBeGreaterThan(0);
+  expect(next.stats.reclaimVisits).toBe(0);
+  expect(segments()).toHaveLength(1);
+  expect((await readTurns(next, { kind: "latest" })).messages).toEqual(rows);
 });
 
 it("advances one commit without replaying the prefix", async () => {
