@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { toUSVString } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import type { startHelperProcess } from "./helper-process.js";
 
@@ -54,6 +55,7 @@ function* exchange(child: Child, key: Buffer, id: number, body: Buffer): Generat
 
 function operands(args: readonly string[], input?: Buffer) {
   if (args.some(arg => arg.includes("\0"))) throw new Error("Invalid helper operand");
+  if (args.some(arg => toUSVString(arg) !== arg)) return;
   const bytes = Buffer.from(args.join("\0"), "utf16le");
   if (bytes.length > 65534 || (input?.length ?? 0) > 1024 * 1024 + 4) return;
   const length = Buffer.alloc(4);
@@ -187,6 +189,7 @@ export function helperRequests(child: Child, key: Buffer) {
   }
   return {
     sync, stream, exec,
+    get available() { return !busy && !stopped; },
     get count() { return id - 1; },
     seal() {
       if (busy) abort();

@@ -313,6 +313,21 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
       expect(await files.remove(directory, "entry.txt", () => true, stop, stamp)).toBe("removed");
       expect(await files.stamp(directory, "entry.txt")).toBeNull();
       expect(session.requests.count).toBe(7);
+      const { createWindowsPinScope } = await import("../../shared/windows-boot-path-facts.js");
+      let current = true;
+      const scope = createWindowsPinScope(undefined, () => {
+        if (!current) throw new Error("Observation owner changed");
+      }, image);
+      try {
+        expect(scope.run(() => pinWindowsPaths([root]))[0]?.directory).toBe(true);
+        expect(() => scope.run(() => {
+          current = false;
+          return pinWindowsPaths([root]);
+        })).toThrow("Observation owner changed");
+        expect(session.requests.count).toBe(8);
+      } finally {
+        await scope.close();
+      }
     } finally {
       await session.shutdown();
       rmSync(root, { recursive: true, force: true });
