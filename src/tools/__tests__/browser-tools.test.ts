@@ -1,4 +1,12 @@
-import { BROWSER_CODE_PAGE_LOAD_GUARANTEE, browserWorkflowGuidance, searchBrowserCodeCatalog } from "../browser-code-catalog.js";
+import {
+  BROWSER_CODE_COMPUTE_IN_SCRIPT,
+  BROWSER_CODE_EVAL_BODY,
+  BROWSER_CODE_MULTI_PAGE_EXAMPLE,
+  BROWSER_CODE_PAGE_LOAD_GUARANTEE,
+  browserWorkflowGuidance,
+  searchBrowserCodeCatalog,
+} from "../browser-code-catalog.js";
+import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -3154,6 +3162,63 @@ describe("browser tools", () => {
       await loadLocaleMessages(prev);
       setLocale(prev);
     }
+  });
+
+  it("teaches one script to read several pages and total them there, with an eval body parsed once, and its example runs as written", async () => {
+    // Measured on a 5-page total: the model put JSON.stringify inside the eval expression and parsed the body once, got a
+    // string back, and its one-script page loop stopped after page 1; it then added the numbers in its reply and asked for bash.
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const execute = harness().modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        expect(execute, locale).toContain(BROWSER_CODE_EVAL_BODY);
+        expect(execute, locale).not.toContain("eval and fetch bodies are text to parse");
+        expect(execute, locale).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
+        expect(execute, locale).toContain(BROWSER_CODE_MULTI_PAGE_EXAMPLE);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+    expect(BROWSER_CODE_EVAL_BODY).toContain("no JSON.stringify there");
+    expect(BROWSER_CODE_COMPUTE_IN_SCRIPT).toContain("not in your reply or with another tool");
+    expect(browserWorkflowGuidance()).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
+    expect(searchBrowserCodeCatalog({ method: "eval" }).text).toContain("print(JSON.parse(title.body));");
+
+    // The example as the model reads it, with eval bodies shaped as browser_execute returns them (the JSON of the value).
+    const pages: Record<string, { amounts: string[]; next: string | null }> = {
+      "https://example.com/list?page=1": { amounts: ["1,200", "30"], next: "https://example.com/list?page=2" },
+      "https://example.com/list?page=2": { amounts: ["5"], next: null },
+    };
+    let current = "";
+    const calls: string[] = [];
+    const { value } = await runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`, async (method, args) => {
+      calls.push(method);
+      if (method === "navigate") current = String(args.url);
+      const body = method === "eval" ? JSON.stringify(pages[current]) : "";
+      return { ok: true, result: { ok: true, isError: false, header: { tabId: "tab-1", url: current }, body, raw: "", hasImage: false } };
+    });
+    expect(value).toBe(1235);
+    expect(calls).toEqual(["navigate", "eval", "navigate", "eval"]);
+  });
+
+  it("hands a script an eval body that one JSON.parse turns into the page value, and a failed call's reason in body", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/dashboard");
+    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/dashboard", "this-site");
+    const res = await h.run(BROWSER_TOOL.execute, {
+      code: `
+        const ev = await browser.eval({ tabId: ${JSON.stringify(tab.handle)}, expression: "({ n: 1 })" });
+        const failed = await browser.scroll({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1", direction: "down", pixels: 99999 });
+        return { evaluated: JSON.parse(ev.body).evaluated, failedOk: failed.ok, reason: failed.body };
+      `,
+    });
+    expect(res.isError).toBe(false);
+    expect(res.output).toContain('"evaluated":"({ n: 1 })"');
+    // The description promises the reason in body; a script that reports r.body on failure must not get "".
+    expect(res.output).toContain('"failedOk":false,"reason":"scroll needs a direction and 1 to 2000 pixels"');
   });
 
   it("requires the exact option value from the snapshot in both select descriptions", async () => {

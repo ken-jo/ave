@@ -1307,6 +1307,19 @@ function makeSandboxRecord(entries?: ReadonlyArray<readonly [string, unknown]>):
   return obj;
 }
 
+/** Number(value) for sandbox values: primitives convert as in JavaScript; arrays and records go through their string form. */
+function toSandboxNumber(value: unknown): number {
+  if (value === null || value === undefined || typeof value === "number" || typeof value === "boolean" || typeof value === "string" || typeof value === "bigint") {
+    return Number(value);
+  }
+  return Number(safeToString(value));
+}
+
+/** The namespace record of a callable host global (Number), or undefined for any other value. */
+function callableNamespace(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "function" && Object.hasOwn(value, "__ns") ? (value as unknown as { __ns: Record<string, unknown> }).__ns : undefined;
+}
+
 function safeToString(value: unknown): string {
   if (typeof value === "string") return value;
   if (
@@ -1553,7 +1566,9 @@ class Interpreter {
     root.declare("Math", mathNs, true);
     root.declare("Object", objectNs, true);
     root.declare("Array", arrayNs, true);
-    root.declare("Number", numberNs, true);
+    // Callable like JavaScript's Number, with its helpers read through the namespace record.
+    const numberFn = Object.freeze(Object.assign(markFn((...args: unknown[]) => (args.length === 0 ? 0 : toSandboxNumber(args[0]))), { __ns: numberNs }));
+    root.declare("Number", numberFn, true);
     root.declare("Promise", promiseNs, true);
     root.declare("String", markFn((...args: unknown[]) => (args.length === 0 ? "" : safeToString(args[0]))), true);
     root.declare("Boolean", markFn((v: unknown) => Boolean(v)), true);
@@ -1930,6 +1945,8 @@ class Interpreter {
       const allowedUrlProps = new Set(["href", "origin", "protocol", "hostname", "host", "port", "pathname", "search", "searchParams", "hash"]);
       return typeof key === "string" && allowedUrlProps.has(key) ? (obj as unknown as Record<string, unknown>)[key] : undefined;
     }
+    const namespace = callableNamespace(obj);
+    if (namespace) return this.readMember(namespace, key, optional);
     if (typeof obj === "object") {
       const k = String(key);
       assertSafePropertyName(k);
@@ -2239,6 +2256,8 @@ class Interpreter {
       throw new BrowserCodeSandboxError("sandbox-type-error", `URL.${propName} is not supported in browser sandbox`);
     }
 
+    const namespace = callableNamespace(receiver);
+    if (namespace) return this.evalMethodCall(namespace, propName, args, optional);
     if (typeof receiver === "object") {
       const fn = Object.hasOwn(receiver, propName) ? (receiver as Record<string, unknown>)[propName] : undefined;
       if (fn === undefined && optional) return undefined;

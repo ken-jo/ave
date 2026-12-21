@@ -185,6 +185,9 @@ function parseInnerCodeCallPayload(content: string, isError: boolean, hasImage: 
       }
     }
   }
+  // A failed call's fence carries its reason as the { error } header line and no body; the script reads the reason in body,
+  // as the browser_execute description states.
+  if (isError && body === "" && typeof header?.error === "string") body = header.error;
   return {
     ok: !isError,
     isError,

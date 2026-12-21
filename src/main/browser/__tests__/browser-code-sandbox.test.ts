@@ -103,6 +103,22 @@ describe("browser-code-sandbox AST interpreter", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("calls Number like JavaScript and keeps its helpers, so a script can add page values", async () => {
+    // A measured multi-page script failed with "non-callable" on Number(m[1]); Number was a namespace only.
+    const dispatch = fakeDispatch();
+    const run = async (code: string) => (await runBrowserCodeInSandbox(code, dispatch)).value;
+    expect(await run("return Number('12') + Number(' 3 ');")).toBe(15);
+    expect(await run("return Number();")).toBe(0);
+    expect(await run("return Number.isNaN(Number('abc'));")).toBe(true);
+    expect(await run("return Number(true) + Number(null);")).toBe(1);
+    expect(await run("return Number([7]);")).toBe(7);
+    expect(await run("return ['1', '2', '3'].map(Number).reduce((sum, v) => sum + v, 0);")).toBe(6);
+    expect(await run("return [Number.parseFloat('1.5'), Number.parseInt('42', 10), Number.isFinite(3), Number.isNaN(Number('x')), Number.isInteger(2)];"))
+      .toEqual([1.5, 42, true, true, true]);
+    await expect(runBrowserCodeInSandbox("return Number.constructor;", dispatch)).rejects.toBeInstanceOf(BrowserCodeSandboxError);
+    expect(await run("return Number.missing === undefined;")).toBe(true);
+  });
+
   it("blocks prototype-chain access statically and dynamically across dot, bracket, and JSON payloads", async () => {
     const dispatch = fakeDispatch();
     const probes = [
