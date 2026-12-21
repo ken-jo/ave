@@ -149,6 +149,7 @@ describe("main bundle budget", () => {
       "src/memory/skill-memory-service.ts",
       "src/tools/shell-tools.ts", "src/tools/invocation-ledger.ts", "src/engine/turn/turn-journal.ts",
       "src/observation/document-engine-host.ts", "src/main/subscription-runtime-service.ts",
+      "src/data/settings-store.ts",
     ];
     const emitted = new Set<string>();
     const eager = new Set<string>();
@@ -162,6 +163,8 @@ describe("main bundle budget", () => {
     }
     expect(deferred.filter(name => eager.has(name))).toEqual([]);
     expect(deferred.filter(name => !emitted.has(name))).toEqual([]);
+    expect(eager).toContain("src/data/settings-file-path.ts");
+    expect(eager).toContain("src/i18n/messages/en.ts");
     const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
     expectDesktopIpcOrder(main);
   });

@@ -25,7 +25,7 @@ import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { normalizeLocale } from "../i18n/index.js";
 import { DEFAULT_SETTINGS } from "../data/settings-defaults.js";
-import { settingsFilePath } from "../data/settings-store.js";
+import { settingsFilePath } from "../data/settings-file-path.js";
 import { isRecord } from "../shared/is-record.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
