@@ -1,3 +1,4 @@
+import { helperRequests } from "./helper-requests.js";
 import { startHelperProcess } from "./helper-process.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { encodeFrame } from "../core-protocol/framing.js";
@@ -10,7 +11,7 @@ interface HelperSession {
   shutdown(): Promise<void>;
 }
 
-// This private sidecar speaks only the two lifecycle methods. The tag belongs inside the payload.
+// Lifecycle receipts have fixed payloads and are compared in their entirety.
 function frame(key: Buffer, id: number, payload: object, method?: string): Buffer {
   const encode = (data: object) => method === undefined
     ? encodeFrame({ jsonrpc: "2.0", id, result: data }, "core")
@@ -19,7 +20,7 @@ function frame(key: Buffer, id: number, payload: object, method?: string): Buffe
   return Buffer.from(`${encode({ ...payload, auth })}\n`);
 }
 
-export async function launchHelperDaemon(image: string, digest: string, verifyLocation?: () => void): Promise<HelperSession & { pid: number }> {
+export async function launchHelperDaemon(image: string, digest: string, verifyLocation?: () => void): Promise<HelperSession & { pid: number; requests: ReturnType<typeof helperRequests> }> {
   let held: ReturnType<typeof lockWindowsExecutable>;
   try {
     held = lockWindowsExecutable(image);
@@ -51,10 +52,16 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
     };
     const protocol = { protocolVersion: 1, capabilities: {} };
     await exchange(1, "initialize", protocol, { ...protocol, ...binding });
+    const requests = helperRequests(child, key);
     return {
-      closed, pid: child.pid,
+      closed, pid: child.pid, requests,
       async shutdown() {
-        await exchange(2, "core/shutdown", {}, { receipt: { drained: true } });
+        const id = requests.seal();
+        if (id === undefined) {
+          await closed;
+          return;
+        }
+        await exchange(id, "core/shutdown", {}, { receipt: { drained: true } });
         child.closeOwner();
         const timer = setTimeout(abort, TOOL_TIMEOUT_POLICY.helperDaemonHandshakeMs);
         try {

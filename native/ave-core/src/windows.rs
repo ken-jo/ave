@@ -20,7 +20,7 @@ struct StartupInfo {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetFileInformationByHandleEx(file: Handle, class: u32, info: Handle, len: u32) -> i32;
+    fn GetFileInformationByHandleEx(file: Handle, class: i32, info: Handle, len: u32) -> i32;
     fn GetStartupInfoW(info: *mut StartupInfo);
     fn GetFileType(file: Handle) -> u32;
     fn SetHandleInformation(file: Handle, mask: u32, flags: u32) -> i32;
@@ -31,7 +31,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetTokenInformation(
         token: Handle,
-        class: u32,
+        class: i32,
         buffer: Handle,
         len: u32,
         used: *mut u32,
@@ -48,7 +48,7 @@ unsafe extern "system" {
     ) -> i32;
     fn BCryptHash(
         alg: Handle,
-        key: *const u8,
+        key: Handle,
         key_len: u32,
         data: *const u8,
         len: u32,
@@ -69,7 +69,7 @@ pub fn authenticate(key: &[u8; 32], data: &[u8]) -> io::Result<[u8; 32]> {
         }
         let status = BCryptHash(
             alg,
-            key.as_ptr(),
+            key.as_ptr().cast_mut().cast(),
             32,
             data.as_ptr(),
             data.len() as u32,

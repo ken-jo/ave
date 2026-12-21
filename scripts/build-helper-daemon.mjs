@@ -6,13 +6,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertSystemImports, assertWindowsPathKindInputDigests, assertWindowsPathKindLinkInputs, assertWindowsPathKindMachine,
-  windowsPathKindCompiler, windowsPathKindSystemEnvironment,
+  windowsPathKindCrateFiles, windowsPathKindCompiler, windowsPathKindSystemEnvironment,
 } from "./lib/windows-path-kind-build.mjs";
 import { windowsPeImageDigest } from "./lib/windows-path-kind-image-digest.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SOURCES = ["native/Cargo.toml", "native/Cargo.lock", "native/ave-core/Cargo.toml",
-  "native/ave-core/src/main.rs", "native/ave-core/src/windows.rs"];
+  "native/ave-core/src/main.rs", "native/ave-core/src/windows.rs", "native/ave-core/src/service.rs"];
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 
 export function buildHelperDaemon(root = ROOT, arch = process.arch) {
@@ -25,7 +25,7 @@ export function buildHelperDaemon(root = ROOT, arch = process.arch) {
       if (dirname(dir) === dir) break;
     }
     const sources = {};
-    for (const path of SOURCES) {
+    for (const path of [...SOURCES, ...windowsPathKindCrateFiles(root)]) {
       const destination = join(staging, path);
       mkdirSync(dirname(destination), { recursive: true });
       copyFileSync(join(root, path), destination);

@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { helperProcessApi, startHelperProcess } from "../helper-process.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { lockWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
@@ -223,6 +224,21 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
       probe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("authenticates ordered native replies, including split frames and refusals", async () => {
+    const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
+    try {
+      const { sync, exec } = session.requests;
+      const args = ["--pin", ...Array<string>(50).fill(image)];
+      const reply = sync(args, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 8 * 1024 * 1024);
+      expect(reply?.status).toBe(0);
+      expect(JSON.parse(reply!.stdout.toString())).toHaveLength(50);
+      expect((await exec(["--dacl", "--invalid"], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 4096))?.status).toBe(2);
+      expect((await exec(["--system-directory"], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 4096))?.status).toBe(0);
+    } finally {
+      await session.shutdown();
     }
   });
 
