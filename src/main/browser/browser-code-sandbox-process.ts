@@ -625,13 +625,7 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const stopChild = (): void => {
-    localAbort.abort();
-    callAbort.abort();
-    if (child) releaseAfterFailure(child);
-  };
-  // A host refusal that waits for the calls still in flight before it ends the run.
-  let refusal: Error | undefined;
+  let stopError: Error | undefined;
 
   const standbyRun = options.standbyKey === undefined ? undefined : beginBrowserCodeStandbyRun(options.standbyKey);
   const run = new Promise<RunCodeOutcome>((resolve, reject) => {
@@ -640,32 +634,32 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
       if (startupTimer) { clearTimeout(startupTimer); startupTimer = undefined; }
       if (budgetTimer) { clearTimeout(budgetTimer); budgetTimer = undefined; }
     };
-    const finish = (err: Error): void => {
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const rejectStop = (): void => {
+      if (settled || !stopError) return;
       settled = true;
-      cleanupTimers();
+      clearTimeout(drainTimer);
       detachAbort();
-      stopChild();
-      reject(err);
+      reject(stopError);
     };
-    const fail = (err: Error): void => {
-      if (settled) return;
-      // While a refusal waits for in-flight calls, any other failure is intentionally ignored: the refusal already ends the
-      // run once they settle. Only the caller's own abort (options.signal, which also aborts them) ends it early.
-      if (refusal) {
-        if (options.signal?.aborted) finish(err);
-        return;
-      }
-      finish(err);
+    const finishStop = (): void => {
+      if (settled || !stopError) return;
+      // A refusal lets acting calls finish. Once cancelled, a stalled dispatch
+      // cannot keep the run open past the holder's stop budget.
+      if (inFlightCalls === 0) rejectStop();
+      else if (callSignal.aborted) drainTimer ??= setTimeout(rejectStop, containerHolderStopMs());
     };
-    // Stop the child now (no further call starts, the script cannot catch it) and end the run once in-flight calls settle.
-    const refuse = (err: Error): void => {
-      if (settled || refusal) return;
-      refusal = err;
+    const stop = (err: Error, abortCalls: boolean): void => {
+      if (settled || stopError) return;
+      stopError = err;
       cleanupTimers();
       localAbort.abort();
+      if (abortCalls) callAbort.abort();
       if (child) releaseAfterFailure(child);
-      if (inFlightCalls === 0) finish(err);
+      finishStop();
     };
+    const fail = (err: Error): void => stop(err, true);
+    const refuse = (err: Error): void => stop(err, false);
     const snapshotStartup = (exitCode?: number): StartupDiagnostic => {
       const now = performance.now();
       const status = startupProcess?.workerStatus;
@@ -749,7 +743,10 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
       const error = new BrowserCodeSandboxProcessError("sandbox-aborted", "Browser code execution was cancelled");
       // After done, cleanup already owns the holder. Cancel only the pending result.
       if (settled) reject(error);
-      else if (ready) fail(error);
+      else if (stopError) {
+        stopError = error;
+        finishStop();
+      } else if (ready) fail(error);
       else failStartup("cancelled", error);
     };
 
@@ -764,6 +761,29 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
         failStartup("launch-timeout", new BrowserCodeSandboxProcessError("sandbox-startup-timeout", "Code sandbox holder launch timed out"));
       }, TOOL_TIMEOUT_POLICY.browserCodeMxcLaunchMs);
     } else startReadyTimer();
+
+    const dispatchCall = async (id: number, method: CodeSandboxMethod, args: Record<string, unknown>): Promise<void> => {
+      if (inFlightCalls === 0) pauseBudget();
+      inFlightCalls++;
+      let res: Awaited<ReturnType<RunCodeOptions["dispatch"]>>;
+      try {
+        res = await options.dispatch(method, args, callSignal);
+      } catch (err) {
+        fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-dispatch-failed", String(err)));
+        return;
+      } finally {
+        inFlightCalls--;
+        finishStop();
+      }
+      if (stopError) return;
+      if (!res.ok && res.hostRefused) {
+        refuse(new BrowserCodeHostRefusalError(res.error));
+        return;
+      }
+      resumeBudget();
+      if (res.ok) sendToChild({ type: "call-result", id, ok: true, result: res.result });
+      else sendToChild({ type: "call-result", id, ok: false, error: res.error });
+    };
 
     const handleChildMessage = (raw: unknown): void => {
       if (settled || combinedSignal.aborted || !child) return;
@@ -825,38 +845,7 @@ export async function runCodeInChild(options: RunCodeOptions): Promise<RunCodeOu
           fail(new BrowserCodeSandboxProcessError("sandbox-limit", `Exceeded ${CODE_SANDBOX_LIMITS.maxBrowserCalls} browser calls per execution`));
           return;
         }
-        const callId = raw.id;
-        const method = raw.method;
-        const args = raw.args;
-        if (inFlightCalls === 0) pauseBudget();
-        inFlightCalls++;
-        void options.dispatch(method, args, callSignal).then(
-          (res) => {
-            inFlightCalls--;
-            if (settled) return;
-            if (refusal) {
-              if (inFlightCalls === 0) finish(refusal);
-              return;
-            }
-            if (!res.ok && res.hostRefused) {
-              // Immediately kill the confined child without returning control to script catch blocks.
-              refuse(new BrowserCodeHostRefusalError(res.error));
-              return;
-            }
-            resumeBudget();
-            if (res.ok) sendToChild({ type: "call-result", id: callId, ok: true, result: res.result });
-            else sendToChild({ type: "call-result", id: callId, ok: false, error: res.error });
-          },
-          (err: unknown) => {
-            inFlightCalls--;
-            if (settled) return;
-            if (refusal) {
-              if (inFlightCalls === 0) finish(refusal);
-              return;
-            }
-            fail(err instanceof Error ? err : new BrowserCodeSandboxProcessError("sandbox-dispatch-failed", String(err)));
-          },
-        );
+        void dispatchCall(raw.id, raw.method, raw.args);
         return;
       }
       fail(new BrowserCodeSandboxProcessError("sandbox-protocol", "Unknown message type from sandbox"));

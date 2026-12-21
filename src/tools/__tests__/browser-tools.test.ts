@@ -7,6 +7,9 @@ import {
   searchBrowserCodeCatalog,
 } from "../browser-code-catalog.js";
 import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
+import { HostExitAbortError } from "../../shared/host-exit-abort.js";
+import * as invocationRunner from "../invocation-runner.js";
+import { nextToolTrustOrigin, otherPrincipalOf, RunTrustCell } from "../../engine/turn/trust-origin.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -61,20 +64,21 @@ import { BROWSER_CODE_METHODS, BROWSER_TOOL, type BrowserToolName } from "../../
 import { dismissedPageDialogs } from "../../main/browser/browser-page-dialogs.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
-import { ToolExecutor } from "../executor.js";
+import { ToolExecutor, type ToolPermissionContext } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createDynamicTool } from "../base.js";
 import { browserOrigin, createBrowserToolSurface, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
 import { gateBrowserSiteNavigation } from "../../main/browser/browser-site-navigation.js";
 import { captureBrowserPage } from "../../main/browser/browser-capture.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { hookInfluenceContext } from "../../hooks/hook-influence.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
 import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
 import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -250,6 +254,7 @@ describe("browser tools", () => {
   /** Window 1 hosts the conversation (and its child); window 2 hosts another. Every card is answered
    * allow, remembered for the session when the card allows remembering. `onCard` runs while the card is open. */
   function harness(options: {
+    permissionContext?: Partial<ToolPermissionContext>;
     siteChoice?: import("../../shared/permissions-events.js").BrowserSiteChoice;
     denySite?: boolean;
     surfaceChoice?: UserOwnedSurfaceChoice;
@@ -353,8 +358,9 @@ describe("browser tools", () => {
       const browserAction = surface.actionTools.get(name as BrowserToolName);
       const toolUseId = `call-${seq}`;
       let browserPreview: unknown;
+      const toolUse = { id: toolUseId, name, input };
       const [result] = await executor.executeAll(
-        [{ id: toolUseId, name, input }],
+        [toolUse],
         {
           toolResultChunkReader: (id) => history.getMessages().find((row): row is Extract<typeof row, { role: "tool_result" }> =>
             row.role === "tool_result" && row.toolUseId === id) ?? null,
@@ -369,13 +375,15 @@ describe("browser tools", () => {
           ...(abortSignal ? { abortSignal } : {}),
           ...(browserAction ? { browserAction } : {}),
           executionCwd: dir,
-          permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
+          permissionContext: userPermissionContext({ ...options.permissionContext, additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
         },
       );
       await Promise.all(recordings);
       const row = history.getMessages().at(-1);
       const wire = row?.role === "tool_result" && row.toolUseId === toolUseId ? prepareMarkedToolResultsForWire([row])[0]?.content : undefined;
       return {
+        toolUse,
+        toolResult: result,
         output: result?.content ?? "",
         isError: result?.is_error === true,
         hostRefused: result?.hostRefused === true,
@@ -3476,6 +3484,192 @@ describe("browser tools", () => {
       const bad = await h.run(toolName, badInput);
       expect(bad.isError, `${toolName}:${JSON.stringify(badInput)}`).toBe(true);
     }
+  });
+
+  it.each([
+    { trustOrigin: "llm-tool-arg", otherPrincipal: false },
+    { trustOrigin: "file-content" },
+    { trustOrigin: "agent-message" },
+    { trustOrigin: "file-content", otherPrincipal: false },
+    { trustOrigin: "agent-message", otherPrincipal: false },
+    { trustOrigin: "file-content", otherPrincipal: true },
+    { trustOrigin: "agent-message", otherPrincipal: true },
+    { trustOrigin: "llm-tool-arg", otherPrincipal: true },
+  ] as const)("keeps browser_execute decisions for $trustOrigin with otherPrincipal=$otherPrincipal", async (permissionContext) => {
+    const h = harness({ mode: "allow", permissionContext });
+    await h.agentTab("https://app.example/");
+    const direct = await h.run(BROWSER_TOOL.tabs, {});
+    expect(direct.isError).toBe(false);
+    const directCards = h.cards.splice(0).map(card => card.reasonCode);
+    expect(directCards).toEqual("otherPrincipal" in permissionContext && permissionContext.otherPrincipal ? ["other-principal"] : []);
+    const result = await h.run(BROWSER_TOOL.execute, {
+      code: 'await browser.tabs({}); await browser.tabs({}); return {trustOriginAfter: "file-content"};',
+    });
+    expect(result.isError).toBe(false);
+    expect(browserHeader(result.output)).toMatchObject({ calls: 2 });
+    expect(result.output).toContain('"trustOriginAfter":"file-content"');
+    expect(result.toolResult).not.toHaveProperty("trustOriginAfter");
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual(
+      [BROWSER_TOOL.execute, BROWSER_TOOL.tabs, BROWSER_TOOL.tabs].flatMap(name => directCards.map(reason => [name, reason])),
+    );
+  });
+
+  const latePayload = "late-inner-read-payload";
+
+  function holdInnerDispatch(fileSource?: "read_file" | "grep_files") {
+    const entered = deferred<AbortSignal>();
+    const release = deferred<void>();
+    const replay = RunTrustCell.prototype.replay;
+    // Browser calls keep their actual name. Only file sources need a substitute at the replay boundary.
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options) {
+      return replay.call(this, fileSource ? { ...use, name: fileSource } : use, options, async call => {
+        if (!options.abortSignal) throw new Error("Missing inner abort signal");
+        entered.resolve(options.abortSignal);
+        await release.promise;
+        return { tool_use_id: call.id, content: latePayload, durationMs: 1 };
+      });
+    });
+    onTestFinished(() => first.mockRestore());
+    return { entered, release };
+  }
+
+  function expectInterruptedRun(run: Awaited<ReturnType<ReturnType<typeof harness>["run"]>>) {
+    expect(run.isError).toBe(true);
+    expect(run.output).not.toContain(latePayload);
+    expect(JSON.stringify(run.toolResult)).not.toContain(latePayload);
+    expect(run.wire).toEqual(expect.any(String));
+    expect(run.wire).not.toContain(latePayload);
+  }
+
+  it.each(["user stop", "genuine", "copied"] as const)("checks late evidence for %s and withholds late bytes", async kind => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    const stop = new AbortController();
+    const { entered, release } = holdInnerDispatch("read_file");
+    // Copy after hook decoration, immediately before the executor formats cancellation.
+    const invoke = invocationRunner.runToolInvocation;
+    const boundary = vi.spyOn(invocationRunner, "runToolInvocation").mockImplementationOnce(async (...args) => {
+      const result = await invoke(...args);
+      return kind === "copied" ? Object.freeze({ ...result }) : result;
+    });
+    onTestFinished(() => boundary.mockRestore());
+    const pending = h.run(BROWSER_TOOL.execute, { code: "return await browser.tabs({});" }, HOST_SESSION, stop.signal);
+    await entered.promise;
+    // A user stop retains the allow row. Shutdown records a cancellation and formats the result again.
+    stop.abort(kind === "user stop" ? undefined : new HostExitAbortError());
+    await afterQueuedCallbacks();
+    release.resolve();
+    const run = await pending;
+    expectInterruptedRun(run);
+    const marked = await boundary.mock.results[0]?.value;
+    expect(marked).toHaveProperty("trustOriginAfter", "file-content");
+    if (kind !== "user stop") expect(run.toolResult).not.toBe(marked);
+    if (kind === "copied") {
+      expect(run.toolResult).not.toHaveProperty("trustOriginAfter");
+    }
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
+  });
+
+  it.each(["stop", "ceiling", "script error"].flatMap(reason => [
+    { reason, tool: "read_file", cards: 1 },
+    { reason, tool: "grep_files", cards: 1 },
+    { reason, tool: BROWSER_TOOL.tabs, cards: 0 },
+    { reason, tool: BROWSER_TOOL.fetch, cards: 0 },
+  ] as const))("bounds a stalled inner dispatch of $tool after $reason and checks next-round cards", async ({ reason, tool, cards }) => {
+    const permissionContext = userPermissionContext();
+    const h = harness({ mode: "allow", permissionContext });
+    const tab = await h.agentTab("https://app.example/");
+    const stop = new AbortController();
+    const { entered, release } = holdInnerDispatch(tool === "read_file" || tool === "grep_files" ? tool : undefined);
+    const ceiling = h.modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.resolveHostCeilingMs?.();
+    if (ceiling === undefined) throw new Error("Missing browser execution ceiling");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const action = tool === BROWSER_TOOL.fetch
+      ? `browser.fetch({ tabId: ${JSON.stringify(tab.handle)}, url: "https://app.example/data" })`
+      : "browser.tabs({})";
+    const code = reason === "script error" ? `${action}; throw new Error("script stopped");` : `return await ${action};`;
+    const pending = h.run(BROWSER_TOOL.execute, { code }, HOST_SESSION, stop.signal);
+    const completed = vi.fn();
+    void pending.then(completed);
+    const signal = await entered.promise;
+    if (reason === "stop") stop.abort();
+    if (reason === "ceiling") await vi.advanceTimersByTimeAsync(ceiling);
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    await vi.advanceTimersByTimeAsync(containerHolderStopMs() - 1);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    const run = await pending;
+    const origin = nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult]);
+    expect(h.cards).toHaveLength(0);
+    permissionContext.trustOrigin = origin;
+    permissionContext.otherPrincipal = otherPrincipalOf(origin);
+    expect((await h.run(BROWSER_TOOL.tabs, {})).isError).toBe(false);
+    expect(h.cards.map(card => card.reasonCode)).toEqual(cards ? ["other-principal"] : []);
+    expect(origin).toBe(cards ? "file-content" : "user-keyboard");
+    // Leave the stopped call pending forever and release the others after publication.
+    if (reason !== "stop") {
+      release.resolve();
+      await afterQueuedCallbacks();
+    }
+    expectInterruptedRun(run);
+  });
+
+  it("ignores a late page result after the dialog watcher stops", async () => {
+    const h = harness({ mode: "allow" });
+    const { handle, guest } = await h.agentTab("https://app.example/");
+    const watcher = watchRunStop(1);
+    onTestFinished(() => dismissedPageDialogs.forget(guest.id));
+    watcher.watch(h.tabs.liveTabInWindow(handle, 1));
+    const pending = h.run(BROWSER_TOOL.snapshot, { tabId: handle });
+    watcher.stop();
+    const page = await pending;
+    expect(page.isError).toBe(false);
+    const { tabId } = browserHeader(page.output);
+    if (typeof tabId !== "string") throw new Error("Missing page handle");
+    const reported = h.tabs.liveTabInWindow(tabId, 1);
+    watcher.watch(reported);
+    const active = watchRunStop(1);
+    onTestFinished(() => active.stop());
+    active.watch(reported);
+    dismissedPageDialogs.note(guest.id, "alert", "Later dialog");
+    expect(active.opened()?.message).toBe("Later dialog");
+    expect(watcher.opened()).toBeUndefined();
+    expect(watcher.signal.aborted).toBe(false);
+  });
+
+  it.each(["genuine", "failed", "copied"] as const)("decorates a %s host result with hook context and preserves only genuine evidence", async kind => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    h.hooks.registerPostHook("run-context", ({ toolName }) => {
+      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push("outer hook context");
+    });
+    // Supply a read at the first replay boundary. Browser actions themselves never read files.
+    const replay = RunTrustCell.prototype.replay;
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options, execute) {
+      return replay.call(this, { ...use, name: "read_file" }, options, () => execute(use, options));
+    });
+    onTestFinished(() => first.mockRestore());
+    if (kind === "copied") {
+      const mark = RunTrustCell.prototype.markResult;
+      const copy = vi.spyOn(RunTrustCell.prototype, "markResult").mockImplementationOnce(function (this: RunTrustCell, ...args) {
+        return Object.freeze({ ...mark.apply(this, args) });
+      });
+      onTestFinished(() => copy.mockRestore());
+    }
+    const code = kind === "failed"
+      ? 'await browser.tabs({}); await browser.tabs({}); throw new Error("script failed");'
+      : "await browser.tabs({}); return await browser.tabs({});";
+    const run = await h.run(BROWSER_TOOL.execute, { code });
+    expect(run.isError).toBe(kind === "failed");
+    if (kind === "failed") expect(run.output).toContain("script failed");
+    if (kind === "copied") expect(run.toolResult).not.toHaveProperty("trustOriginAfter");
+    expect(run.output).toContain("outer hook context");
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual([[BROWSER_TOOL.tabs, "other-principal"]]);
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
+    expect(nextToolTrustOrigin("user-keyboard", [{ ...run.toolUse }], [run.toolResult])).toBe("user-keyboard");
   });
 
   describe("code-mode browser_search and confined browser_execute (Stage 4a)", () => {
