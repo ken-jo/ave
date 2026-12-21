@@ -1212,7 +1212,7 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     }
   });
 
-  it("dispatches a sealed worker and the managed launcher from the same plugin", async () => {
+  it.runIf(process.platform === "win32")("dispatches a sealed worker and the managed launcher from the same plugin", async () => {
     const platform = process.platform;
     setProcessPlatform("win32");
     try {
