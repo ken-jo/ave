@@ -2900,6 +2900,21 @@ it.each(["ko", "en"] as const)("nests child rows with localized controls and the
   } finally { cleanup(); view.restore(); }
 });
 
+it.each([false, true])("keeps a selected conversation's branch open when a view opens (rail in between=%s)", (folded) => {
+  const parent = sessionRow({ id: "view-parent", title: "Parent", modifiedAt: new Date().toISOString() });
+  const child = sessionRow({ id: "view-child", title: "Child", modifiedAt: new Date().toISOString(), family: "subagent", sessionKind: "subagent", originSessionId: parent.id });
+  const view = renderSidebar({ sessions: [parent, child], currentSessionId: parent.id });
+  try {
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
+    if (folded) view.rerenderSidebar({ collapsed: true });
+    view.rerenderSidebar({ activeView: "plugin:notes:panel" });
+    if (folded) view.rerenderSidebar({ collapsed: false });
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(view.getByTestId(`sidebar-session-toggle-${parent.id}`));
+    expect(view.getByTestId(`sidebar-row-session-${parent.id}`)).toHaveAttribute("aria-expanded", "false");
+  } finally { cleanup(); view.restore(); }
+});
+
 it.each([false, true])("keeps a branching parent's status and pending badge outside the expander (working=%s)", (working) => {
   const parent = sessionRow({ id: "status-parent", title: "Parent", modifiedAt: new Date().toISOString() });
   const child = sessionRow({ id: "status-child", title: "Child", modifiedAt: new Date().toISOString(), family: "subagent", sessionKind: "subagent", originSessionId: parent.id });

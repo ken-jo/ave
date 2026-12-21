@@ -794,6 +794,8 @@ export function Sidebar({
   // Folding the list snaps the layout's width and slides the card's content out (docs/DESIGN.md, Motion row 19); the card
   // stays mounted, inert, only for that exit.
   const cardMotion = useEnterExit(!collapsed, { still: restoring });
+  // The tree unmounts with the card on the rail; the branches the person opened or closed outlive it.
+  const sessionBranches = useState<Readonly<Record<string, boolean>>>({});
   const attachCard = useCallback((node: HTMLDivElement | null) => {
     cardRef.current = node;
     cardMotion.ref(node);
@@ -1318,6 +1320,7 @@ export function Sidebar({
                   projectName={projectName}
                   isProjectExpanded={isProjectExpanded}
                   onSetProjectExpanded={onSetProjectExpanded}
+                  sessionBranches={sessionBranches}
                   addFlow={addFlow}
                   sessions={sessions}
                   sessionsLoaded={sessionsLoaded}

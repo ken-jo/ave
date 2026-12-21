@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type ReactNode, type SetStateAction } from "react";
 import { ChevronDown, ChevronRight, MessageSquareText, MoreHorizontal, Pin, Plus } from "lucide-react";
 import { isValidSessionId } from "../../../../shared/session-id.js";
 import { Button } from "../../../../components/ui/button.js";
@@ -479,6 +479,8 @@ export interface ProjectTreeProps {
   projectName: (project: ProjectIdentity) => string;
   isProjectExpanded: (root: string) => boolean;
   onSetProjectExpanded: (root: string, expanded: boolean) => void;
+  /** Which conversation branches the person opened or closed, kept by the sidebar so the rail does not reset them. */
+  sessionBranches?: readonly [Readonly<Record<string, boolean>>, Dispatch<SetStateAction<Readonly<Record<string, boolean>>>>];
   addFlow: SidebarAddFlow;
   sessions: SessionSummary[];
   /** Main answered the first session query: the rows before it are a loading list, the first ones after it restored. */
@@ -550,6 +552,7 @@ export function ProjectTree({
   projectName,
   isProjectExpanded,
   onSetProjectExpanded,
+  sessionBranches,
   addFlow,
   sessions,
   sessionsLoaded,
@@ -605,7 +608,8 @@ export function ProjectTree({
   const [showArchived, setShowArchived] = useState(false);
   // How many rows each list shows; a list not listed shows its first page.
   const [shownByScope, setShownByScope] = useState<Readonly<Record<string, number>>>({});
-  const [expandedSessions, setExpandedSessions] = useState<Readonly<Record<string, boolean>>>({});
+  const localBranches = useState<Readonly<Record<string, boolean>>>({});
+  const [expandedSessions, setExpandedSessions] = sessionBranches ?? localBranches;
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
   const keyActions = useRef(new Map<string, RowKeyActions>());
@@ -657,6 +661,10 @@ export function ProjectTree({
   const shownRecent = shownByScope.project ?? TREE_RECENT_LIMIT;
 
   const selectedId = activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
+  // A branch shown open for the selected conversation stays open once another view takes the selection; only the person closes it.
+  useEffect(() => {
+    if (selectedId !== undefined) setExpandedSessions((current) => selectedId in current ? current : { ...current, [selectedId]: true });
+  }, [selectedId, setExpandedSessions]);
   // Main projects at least a full page for a project's list even while the tree shows fewer rows: the rest of the window reads
   // the same list (a pane's title, the project chats view, search).
   const rootLimits = Object.fromEntries(Object.entries(shownByScope).map(([scope, count]) => [
