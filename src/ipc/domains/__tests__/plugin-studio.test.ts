@@ -24,7 +24,7 @@ import { studioExportFiles } from "../../../studio/package.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
-import * as windowsPathKind from "../../../main/windows-path-kind-launcher.js";
+import * as windowsCapture from "../../../main/windows-folder-capture.js";
 import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
@@ -793,8 +793,8 @@ it.runIf(process.platform === "win32").each(["previewInstallFromFile", "importPa
       if (target === parent) return Promise.reject(denied);
       return actual.readdir(target, options);
     });
-    const hold = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection");
-    const read = vi.spyOn(windowsPathKind, "readWindowsFolderFile");
+    const hold = vi.spyOn(windowsCapture, "holdWindowsFolderSelection");
+    const read = vi.spyOn(windowsCapture, "readWindowsFolderFile");
     try {
       vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
       const result = await invoke(CHANNELS.pluginStudio[action], hostFrameEvent());
@@ -816,12 +816,12 @@ it.runIf(process.platform === "win32")("previews a ZIP using its held file when 
   const zip = new AdmZip();
   zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
   await writeFile(path, zip.toBuffer());
-  const hold = windowsPathKind.holdWindowsFolderSelection;
-  const selection = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+  const hold = windowsCapture.holdWindowsFolderSelection;
+  const selection = vi.spyOn(windowsCapture, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
     const held = await hold(...args);
     return { ...held, stat: { ...held.stat, ino: 0n } };
   });
-  const reopen = vi.spyOn(windowsPathKind, "readWindowsFolderFile");
+  const reopen = vi.spyOn(windowsCapture, "readWindowsFolderFile");
   try {
     vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
     await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
@@ -839,9 +839,9 @@ it.runIf(process.platform === "win32")("refuses a ZIP preview when the held hand
   const zip = new AdmZip();
   zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
   await writeFile(path, zip.toBuffer());
-  const hold = windowsPathKind.holdWindowsFolderSelection;
+  const hold = windowsCapture.holdWindowsFolderSelection;
   const names: string[] = [];
-  const selection = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+  const selection = vi.spyOn(windowsCapture, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
     const held = await hold(...args);
     names.push(held.name);
     return { ...held, name: "._kit.zip" };
@@ -887,8 +887,8 @@ it.runIf(process.platform === "win32")("refuses Windows ZIP bytes when the held 
   const zip = new AdmZip();
   zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
   await writeFile(path, zip.toBuffer());
-  const hold = windowsPathKind.holdWindowsFolderSelection;
-  const probe = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+  const hold = windowsCapture.holdWindowsFolderSelection;
+  const probe = vi.spyOn(windowsCapture, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
     const selection = await hold(...args);
     return args[0] === path ? { ...selection, stat: { ...selection.stat, ino: selection.stat.ino ^ (1n << 100n) } } : selection;
   });

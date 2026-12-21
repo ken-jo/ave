@@ -127,6 +127,9 @@ vi.mock("node:fs/promises", async original => {
 vi.mock("../../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../../main/windows-path-kind-launcher.js")>(),
   queryDosDevice: async (drive: string) => drive === SUBST_DRIVE.slice(0, 2) ? `\\??\\${WORKSPACE}` : "\\Device\\HarddiskVolume1",
+}));
+
+vi.mock("../../../main/windows-folder-capture.js", () => ({
   listWindowsFolder: async (path: string) => readdirSync(fixturePath(path)),
   statWindowsFolderEntry: async (path: string) => {
     const stat = lstatSync(path, { bigint: true });
