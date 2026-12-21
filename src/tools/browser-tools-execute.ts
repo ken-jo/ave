@@ -11,7 +11,7 @@ import { BrowserCaptureTimeout } from "../main/browser/browser-capture-operation
 import { markHostRefusal } from "./host-refusal.js";
 import { searchBrowserCodeCatalog } from "./browser-code-catalog.js";
 import type { BrowserCodeCallPayload } from "../main/browser/browser-code-sandbox-protocol.js";
-import { neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
+import { escapeJsonForFence, neutralizeFenceClose, neutralizeFenceOpen } from "../shared/fence-sanitizer.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
 import {
@@ -131,6 +131,11 @@ export function fenceBrowserContent(header: unknown, body?: string): string {
 
 function fenced(header: unknown, body?: string): ToolExecutionResult {
   return { output: fenceBrowserContent(header, body), isError: false };
+}
+
+// Escape serialized values before budgeting so plain-text fence neutralization cannot change JSON strings.
+function fenceBrowserJsonContent(header: Record<string, unknown>, value: unknown): string {
+  return fenceBrowserReadContent(header, escapeJsonForFence(JSON.stringify(value) ?? "null"));
 }
 
 // Bound both the host's raw result and its escaped transport form with shared estimation and headroom.
@@ -954,7 +959,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             ...(evalResult.truncated ? { truncated: true } : {}),
           });
           return {
-            output: fenceBrowserReadContent(header, JSON.stringify(evalResult.value) ?? "null"),
+            output: fenceBrowserJsonContent(header, evalResult.value),
             isError: false,
           };
         } finally {
@@ -1199,10 +1204,10 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
               : metadata(await invoke());
           },
         });
-        const payloadText = JSON.stringify({
+        const payload = {
           value: outcome.value ?? null,
           ...(outcome.logs.length > 0 ? { logs: outcome.logs } : {}),
-        });
+        };
         const page = pageOfRun();
         const header = {
           done: BROWSER_TOOL.execute,
@@ -1214,7 +1219,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         };
         const browserPreview = page ? await previewOfRun(page) : undefined;
         return {
-          output: fenceBrowserReadContent(header, payloadText),
+          output: fenceBrowserJsonContent(header, payload),
           isError: false,
           ...(captures.image ? { image: captures.image } : {}),
           ...(browserPreview ? { browserPreview } : {}),
