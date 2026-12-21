@@ -22,7 +22,7 @@ import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentit
 import { policyFloorRow } from "../permissions/policy-model.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { prepareSandboxBareRepositoryCleanup } from "../permissions/sandbox-bare-repository-cleanup.js";
-import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicyAsync, buildSeatbeltSandboxWritePolicy, restrictSandboxGitControlSnapshot } from "../permissions/sandbox-write-policy.js";
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { errorMessage } from "../shared/error-message.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
@@ -84,10 +84,10 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const admittedPath = (path: string) => inRuntime(path) === undefined && aveHomeReadBoundaryCovering(path) === undefined;
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
-  const mandatory = await runWithSandboxWritePreflight(lifecycle.signal, () => {
+  const mandatory = await runWithSandboxWritePreflight(lifecycle.signal, async () => {
     const allowWrite = input.allowWrite.filter(admittedPath);
-    if (!linux) return { ...buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths), gitControlSnapshot: undefined };
-    const policy = buildMandatorySandboxWritePolicy(allowWrite, undefined, routingPaths,
+    if (!linux) return { ...await buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths), gitControlSnapshot: undefined };
+    const policy = await buildMandatorySandboxWritePolicyAsync(allowWrite, undefined, routingPaths,
       routingPaths.filter(path => path.startsWith("/") && !/[*?[\]]/u.test(path)));
     return {
       ...policy,
