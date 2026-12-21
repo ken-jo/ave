@@ -25,6 +25,22 @@ function program(dir: string, name: string, body: string): string {
   return path;
 }
 
+it.each(["/usr/bin/env runtime", "/bin/sh", "runtime"])("refuses the external interpreter %s without consulting PATH", line => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sealed-")));
+  try {
+    const script = program(dir, "worker", `#!${line}\n`);
+    const assertSealed = (path: string) => {
+      if (path !== script) throw new Error("Unsealed interpreter");
+    };
+    const lookup = vi.fn(() => dir);
+    expect(() => resolvePosixHolderLaunch(script, { get PATH() { return lookup(); } }, assertSealed))
+      .toThrow(line === "runtime" ? expect.objectContaining({ code: "executable-not-admissible" }) : "Unsealed interpreter");
+    expect(lookup).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe.runIf(process.platform === "darwin" || process.platform === "linux")("POSIX holder executable admission", () => {
   beforeAll(() => {
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "phl-")));
@@ -58,6 +74,17 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("P
       }
     },
   );
+
+  it("runs a sealed script through its own sealed native interpreter", () => {
+    const interpreter = join(bin, "fake-node");
+    const script = program(bin, "sealed", `#!${interpreter} -e\n`);
+    const assertSealed = (file: string) => {
+      if (file !== script && file !== interpreter) throw new Error("Unsealed interpreter");
+    };
+    expect(resolvePosixHolderLaunch(script, {}, assertSealed)).toEqual({
+      command: interpreter, prefix: ["-e", script], files: [script, interpreter],
+    });
+  });
 
   it("runs a binary as itself, with no prefix", () => {
     const launch = resolvePosixHolderLaunch(join(bin, "fake-node"), { PATH: bin });

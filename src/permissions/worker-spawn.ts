@@ -410,7 +410,7 @@ async function spawnContainedWorker(
     holder = await spawnMxcBundledHolder({
       ...(managedPython !== undefined ? { managedPython } : {}),
       ...(dependency === undefined ? {} : { dependency }),
-      ...(sealed ? { assertStillValid: () => sealed.assertExecutable(spec.command) } : {}),
+      ...(sealed ? { assertSealedExecutable: sealed.assertExecutable } : {}),
       label,
       command: spec.command,
       args,
