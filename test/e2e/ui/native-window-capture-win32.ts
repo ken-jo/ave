@@ -42,7 +42,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
       bounds: owner.getBounds(), content: owner.getContentBounds(), zoom: chrome.getZoomFactor(),
       // Physical pixels per DIP on the display the window is on; Chromium includes the Windows text scale here.
       pixelsPerDip: screen.getDisplayMatching(owner.getBounds()).scaleFactor,
-      focused: owner.isFocused(), focusedContentsId: webContents.getFocusedWebContents()?.id ?? null,
+      focusable: owner.isFocusable(), focused: owner.isFocused(), focusedContentsId: webContents.getFocusedWebContents()?.id ?? null,
     };
   }, identity);
   // The helper refuses a window this process does not own, so the HWND check binds the capture to the Electron main process.
@@ -62,7 +62,7 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
   // On Windows the media source id carries the top-level HWND.
   const windowId = /^window:(\d+):/.exec(before.mediaSourceId)?.[1];
   assert(windowId, "Native capture requires an exact native window id");
-  const capture = async (path: string) => {
+  const captureFrame = async (path: string) => {
     const captured = await run(helper, [windowId, String(before.ownerPid), String(before.bounds.width), String(before.bounds.height), path]).catch((error: unknown) => {
       const detail = error instanceof Error && "stdout" in error ? String(error.stdout).trim() : "";
       throw new Error(`WGC unavailable: native window capture failed${detail ? `: ${detail}` : ""}`, { cause: error });
@@ -70,6 +70,25 @@ export async function captureNativeWindowWin32(app: ElectronApplication, page: P
     return JSON.parse(captured.stdout) as Win32CaptureGeometry & {
       windowId: number; ownerPid: number; frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean; onScreen: boolean;
     };
+  };
+  // Some desktops reject WS_EX_NOACTIVATE in CreateForWindow. Match the plain window's inactive but focusable
+  // presentation only on the isolated runner, for the lifetime of each helper call. Never focus or raise the window.
+  const capture = async (path: string) => {
+    if (process.env.RUNNER_ENVIRONMENT !== "github-hosted" || before.focusable) return captureFrame(path);
+    const setFocusable = (focusable: boolean) => app.evaluate(({ BaseWindow }, { windowId, focusable }) => {
+      const owner = BaseWindow.fromId(windowId);
+      if (!owner || owner.isDestroyed()) throw new Error("Native capture owner is unavailable");
+      const focused = owner.isFocused();
+      if (!focusable || !focused) owner.setFocusable(focusable);
+      if (focused || owner.isFocused()) throw new Error("Native capture must not activate its owner");
+      if (owner.isFocusable() !== focusable) throw new Error("Native capture could not set window focusability");
+    }, { windowId: identity.windowId, focusable });
+    try {
+      await setFocusable(true);
+      return await captureFrame(path);
+    } finally {
+      await setFocusable(false);
+    }
   };
   const assertBackground = (captured: { frontmostBefore: number; frontmostAfter: number; targetActivatedDuringCapture: boolean }) => {
     assert.notEqual(captured.frontmostBefore, before.ownerPid);
