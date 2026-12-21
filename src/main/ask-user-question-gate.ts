@@ -248,7 +248,7 @@ export class AskUserQuestionGate {
         dismissed: true,
       });
     }
-    const recipient = registeredSurface(this.resolveSurface(req.sessionId));
+    const recipient = this.recipientFor(req);
     if (!recipient) {
       return Promise.resolve({ requestId: req.id, dismissed: true });
     }
@@ -279,7 +279,7 @@ export class AskUserQuestionGate {
         // Nothing here may throw: the caller resolves the gate right after, and a throw would leave the asking turn waiting forever.
         const targets = new Set<SurfaceRef | null>(deliveredTo);
         try {
-          targets.add(registeredSurface(this.resolveSurface(req.sessionId)));
+          targets.add(this.recipientFor(req));
         } catch {
           // resolver failed — the renderers it reached are still told
         }
@@ -333,9 +333,10 @@ export class AskUserQuestionGate {
     });
   }
 
-  resolve(response: AskUserQuestionResponse): boolean {
+  resolve(response: AskUserQuestionResponse, surface: SurfaceRef): boolean {
     const entry = this.pending.get(response.requestId);
-    if (!entry) return false;
+    const recipient = registeredSurface(surface);
+    if (!entry || !recipient || recipient !== this.recipientFor(entry.request)) return false;
     const normalized = normalizeResponse(entry.request, response);
     if (!normalized) return false;
     entry.cleanup();
@@ -352,13 +353,19 @@ export class AskUserQuestionGate {
   }
 
   // Late-loading renderers replay pending questions for their owned sessions so window closure cannot strand the turn.
-  listPending(surface?: SurfaceRef): AskUserQuestionRequest[] {
+  listPending(surface: SurfaceRef): AskUserQuestionRequest[] {
     const recipient = registeredSurface(surface);
-    if (surface && !recipient) return [];
-    const entries = [...this.pending.values()];
-    // The reader now holds a copy of each card; it is told when they end.
-    if (recipient) for (const entry of entries) entry.deliveredTo.add(recipient);
-    return entries.map((entry) => entry.request);
+    const requests: AskUserQuestionRequest[] = [];
+    if (recipient) for (const { request, deliveredTo } of this.pending.values()) {
+      if (this.recipientFor(request) !== recipient) continue;
+      deliveredTo.add(recipient);
+      requests.push(request);
+    }
+    return requests;
+  }
+
+  private recipientFor(request: AskUserQuestionRequest): SurfaceRef | null {
+    return registeredSurface(this.resolveSurface(request.sessionId));
   }
 
   get pendingCount(): number {

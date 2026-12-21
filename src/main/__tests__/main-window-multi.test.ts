@@ -816,10 +816,12 @@ describe("main windows", () => {
     );
     expect(second.webContents.send).not.toHaveBeenCalled();
 
-    // Both stay listed for a renderer that loads later (a window opened after the one that drew them closed).
-    expect(gate.listPending().map((req) => req.sessionId)).toEqual(["session-b", "session-z"]);
+    const a = testSurface(first.webContents);
+    const b = testSurface(second.webContents);
+    expect(gate.listPending(a).map((req) => req.sessionId)).toEqual(["session-z"]);
+    expect(gate.listPending(b).map((req) => req.sessionId)).toEqual(["session-b"]);
     gate.disposeAll();
-    expect(gate.listPending()).toEqual([]);
+    expect(gate.listPending(b)).toEqual([]);
   });
 
   it("quits from the last window only when the close preference says quit", () => {

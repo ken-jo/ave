@@ -2545,12 +2545,13 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
           };
         })
       : undefined;
-    if (!surfaceForContents(e.sender)) return UNAUTHORIZED_FRAME;
+    const surface = surfaceForContents(e.sender);
+    if (!surface) return UNAUTHORIZED_FRAME;
     const accepted = askUserQuestionGate.resolve({
       requestId,
       answers,
       dismissed: r.dismissed === true,
-    });
+    }, surface);
     return accepted ? { ok: true } : { ok: false, error: "invalid-answer" };
   });
   return { memoryRetrievalEmbedder: memoryGraph.retrievalEmbedder };
