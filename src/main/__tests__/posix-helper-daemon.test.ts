@@ -1,9 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, copyFileSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildSync } from "esbuild";
 import { afterEach, beforeAll, describe, expect, inject, it, vi } from "vitest";
@@ -27,8 +29,23 @@ function request(body: string, key: Buffer) {
   return `${JSON.stringify(frame)}\n`;
 }
 
+// Raw protocol fixtures bypass the production launcher. Keep only the
+// descriptors under test, including any deliberately invalid extra socket.
+function rawCommand(count = 4): [string, ...string[]] {
+  if (mac) return [image];
+  return ["/bin/bash", "-ec", `
+    for path in /proc/self/fd/*; do
+      fd=\${path##*/}
+      if (( fd >= $1 )); then exec {fd}>&-; fi
+    done
+    shift
+    exec "$@"
+  `, "helper-fixture", String(count), image];
+}
+
 function connect(extra = false) {
-  const child = spawn(image, [String(process.pid)], {
+  const [command, ...args] = rawCommand(extra ? 5 : 4);
+  const child = spawn(command, [...args, String(process.pid)], {
     env: {}, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe", ...(extra ? ["pipe" as const] : [])],
   });
   cleanup.push(() => child.kill("SIGKILL"));
@@ -44,6 +61,18 @@ function connect(extra = false) {
 
 const INITIALIZE = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"capabilities":{}}}';
 const SHUTDOWN = '{"jsonrpc":"2.0","id":2,"method":"core/shutdown","params":{}}';
+
+async function expectReady(output: Readable) {
+  let frame = "";
+  for await (const chunk of output.iterator({ destroyOnReturn: false })) {
+    frame += String(chunk);
+    if (frame.includes("\n")) {
+      expect(JSON.parse(frame).result).toMatchObject({ protocolVersion: 1 });
+      return;
+    }
+  }
+  throw new Error("Helper exited before initialization");
+}
 
 describe.runIf(mac || process.platform === "linux")("inherited helper endpoints", () => {
   beforeAll(() => {
@@ -65,7 +94,7 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     const child = connect();
     child.owner.write(child.key);
     child.send(INITIALIZE);
-    await once(child.output, "data");
+    await expectReady(child.output);
     if (fault === "replay") child.send(INITIALIZE);
     else child.send(SHUTDOWN, randomBytes(32));
     expect(await child.closed).toBe(1);
@@ -75,7 +104,7 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     const child = connect();
     child.owner.write(child.key);
     child.send(INITIALIZE);
-    await once(child.output, "data");
+    await expectReady(child.output);
     child.owner.end();
     expect(await child.closed).toBe(0);
   });
@@ -85,7 +114,8 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     try {
       const stdio: ("pipe" | number)[] = ["pipe", "pipe", "pipe", "pipe"];
       stdio[index] = fd;
-      const child = spawn(image, [String(process.pid)], { env: {}, detached: true, stdio });
+      const [command, ...args] = rawCommand();
+      const child = spawn(command, [...args, String(process.pid)], { env: {}, detached: true, stdio });
       cleanup.push(() => child.kill("SIGKILL"));
       const [code] = await once(child, "close");
       expect(code).toBe(1);
@@ -106,6 +136,28 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
     await session.shutdown();
     expect(session.requests).toBeUndefined();
     expect(await session.closed).toBe(0);
+  });
+
+  it.runIf(process.platform === "linux")("excludes inheritable host descriptors without changing the host", async () => {
+    const ffi = createRequire(import.meta.url)("koffi") as typeof import("koffi");
+    const fcntl = ffi.load("libc.so.6").func("int fcntl(int, int, ...)");
+    const F_DUPFD = 0;
+    const F_GETFD = 1;
+    const fd: number = fcntl(1, F_DUPFD, "int", 64);
+    expect(fd).toBeGreaterThanOrEqual(64);
+    try {
+      expect(fcntl(fd, F_GETFD)).toBe(0);
+      const session = await launchHelperDaemon(image, digest);
+      try {
+        expect(readdirSync(`/proc/${session.pid}/fd`)).not.toContain(String(fd));
+      } finally {
+        await session.shutdown();
+      }
+      expect(await session.closed).toBe(0);
+      expect(fcntl(fd, F_GETFD)).toBe(0);
+    } finally {
+      closeSync(fd);
+    }
   });
 
   it.runIf(process.platform === "linux")("executes the sealed bytes even if the source changes after verification", async () => {
@@ -181,17 +233,17 @@ describe.runIf(mac || process.platform === "linux")("inherited helper endpoints"
   it("observes parent death independently of EOF on every control channel", async () => {
     // The test owns all four peers. Killing the intermediate parent closes none of them.
     const parent = spawn(process.execPath, ["-e", `
-      require("node:child_process").spawn(process.argv[1], [String(process.pid)], {
+      require("node:child_process").spawn(process.argv[1], [...process.argv.slice(2), String(process.pid)], {
         detached: true, env: {}, stdio: [3, 4, 5, 6],
       });
-    `, image], { stdio: ["ignore", "ignore", "inherit", "pipe", "pipe", "pipe", "pipe"] });
+    `, ...rawCommand()], { stdio: ["ignore", "ignore", "inherit", "pipe", "pipe", "pipe", "pipe"] });
     cleanup.push(() => parent.kill("SIGKILL"));
     const [input, output, , owner] = parent.stdio.slice(3);
-    if (!input || !output || !owner || !("write" in owner) || !("write" in input)) throw new Error("Missing test pipes");
+    if (!input || !output || !owner || !("read" in output) || !("write" in owner) || !("write" in input)) throw new Error("Missing test pipes");
     const key = randomBytes(32);
     owner.write(key);
     input.write(request(INITIALIZE, key));
-    expect(JSON.parse(String((await once(output, "data"))[0])).result).toMatchObject({ protocolVersion: 1 });
+    await expectReady(output);
     const ended = once(output, "end");
     expect(parent.kill("SIGKILL")).toBe(true);
     await ended;

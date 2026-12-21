@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -77,7 +76,7 @@ function sealedImage(bytes: Buffer, digest: string) {
     if (createHash("sha256").update(readFileSync(path)).digest("hex") !== digest) {
       throw new Error("Sealed helper digest mismatch");
     }
-    return { path, close: () => closeSync(fd) };
+    return { path, fd, close: () => closeSync(fd) };
   } catch (error) {
     closeSync(fd);
     throw error;
@@ -104,12 +103,12 @@ export function holdPosixHelper(image: string, digest: string, packaged: boolean
       if (hash && pid !== undefined) checkRunningSignature(pid, hash);
     };
     check();
-    if (mac) return { close, start: () => startMacHelper(path, check) };
+    if (mac) return { close, start: () => startPosixHelper(path, check, undefined) };
     accessSync(path, constants.X_OK);
     const sealed = sealedImage(bytes, digest);
     return {
       close() { try { sealed.close(); } finally { close(); } },
-      start: () => startLinuxHelper(sealed.path, check),
+      start: () => startPosixHelper(sealed.path, check, sealed.fd),
     };
   } catch (error) {
     close();
@@ -117,9 +116,10 @@ export function holdPosixHelper(image: string, digest: string, packaged: boolean
   }
 }
 
-function startMacHelper(path: string, check: (pid: number) => void) {
+function startPosixHelper(path: string, check: (pid: number) => void, sealedFd: number | undefined) {
+  const mac = sealedFd === undefined;
   const lib = systemLibrary();
-  const spawnSuspended = lib.func("int posix_spawn(int *, const char *, void *, void *, const char **, const char **)");
+  const spawnHelper = lib.func("int posix_spawn(int *, const char *, void *, void *, const char **, const char **)");
   const pair = lib.func("int socketpair(int, int, int, int *)");
   const setFlags = lib.func("int posix_spawnattr_setflags(void *, short)");
   const setGroup = lib.func("int posix_spawnattr_setpgroup(void *, int)");
@@ -131,15 +131,19 @@ function startMacHelper(path: string, check: (pid: number) => void) {
   const destroyActions = lib.func("int posix_spawn_file_actions_destroy(void *)");
   const destroyAttributes = lib.func("int posix_spawnattr_destroy(void *)");
   const POSIX_SPAWN_START_SUSPENDED = 0x0080;
+  const POSIX_SPAWN_SETSID = 0x0080;
   const POSIX_SPAWN_SETPGROUP = 0x0002;
   const POSIX_SPAWN_SETSIGDEF = 0x0004;
   const POSIX_SPAWN_SETSIGMASK = 0x0008;
   const POSIX_SPAWN_CLOEXEC_DEFAULT = 0x4000;
   const requireSuccess = (status: number) => {
-    if (status !== 0) throw new Error("Cannot prepare suspended helper");
+    if (status !== 0) throw new Error(mac ? "Cannot prepare suspended helper" : "Cannot prepare sealed helper");
   };
-  const attributes = Buffer.alloc(8);
-  const actions = Buffer.alloc(8);
+  // Darwin uses opaque pointers. Both supported 64-bit Linux ABIs use
+  // inline spawn attributes, file actions and a 1024-bit signal set.
+  const attributes = Buffer.alloc(mac ? 8 : 336);
+  const actions = Buffer.alloc(mac ? 8 : 80);
+  const signals = new Uint32Array(mac ? 1 : 32);
   const endpoints: Socket[] = [];
   const childFds: number[] = [];
   const result = new Int32Array(1);
@@ -174,7 +178,8 @@ function startMacHelper(path: string, check: (pid: number) => void) {
   }
   function openPair(index: number) {
     const fds = new Int32Array(2);
-    requireSuccess(pair(1, 1, 0, fds)); // AF_UNIX, SOCK_STREAM
+    const SOCK_CLOEXEC = 0x80000;
+    requireSuccess(pair(1, mac ? 1 : 1 | SOCK_CLOEXEC, 0, fds)); // AF_UNIX, SOCK_STREAM
     childFds.push(fds[1]);
     try {
       if (fds[0] <= 3 || fds[1] <= 3) throw new Error("Invalid helper socket");
@@ -190,17 +195,29 @@ function startMacHelper(path: string, check: (pid: number) => void) {
     try {
       // A stopped group orphaned in the parent's session receives SIGHUP and
       // SIGCONT even before the child can install its own parent watcher.
-      requireSuccess(setGroup(attributes, 0));
-      requireSuccess(setDefault(attributes, new Uint32Array([1]))); // SIGHUP
-      requireSuccess(setMask(attributes, new Uint32Array([0])));
-      requireSuccess(setFlags(attributes, POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETPGROUP |
-        POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT));
+      if (mac) requireSuccess(setGroup(attributes, 0));
+      signals[0] = 1; // SIGHUP
+      requireSuccess(setDefault(attributes, signals));
+      requireSuccess(setMask(attributes, new Uint32Array(signals.length)));
+      const launchFlags = mac
+        ? POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+        : POSIX_SPAWN_SETSID;
+      requireSuccess(setFlags(attributes, launchFlags | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK));
       requireSuccess(lib.func("int posix_spawn_file_actions_init(void *)")(actions));
       try {
         requireSuccess(chdir(actions, "/"));
         for (let index = 0; index < 4; index++) openPair(index);
+        if (sealedFd !== undefined) {
+          // Host descriptors can lack CLOEXEC. Close them only in the child,
+          // after dup2. Keep the sealed image until exec resolves /proc/self/fd.
+          // Its MFD_CLOEXEC then leaves exactly the four protocol sockets.
+          const close = lib.func("int posix_spawn_file_actions_addclose(void *, int)");
+          const closeFrom = lib.func("int posix_spawn_file_actions_addclosefrom_np(void *, int)");
+          for (let fd = 4; fd < sealedFd; fd++) requireSuccess(close(actions, fd));
+          requireSuccess(closeFrom(actions, sealedFd + 1));
+        }
         closed = observeExit(endpoints[2]);
-        requireSuccess(spawnSuspended(result, path, actions, attributes, [path, String(process.pid), null], [null]));
+        requireSuccess(spawnHelper(result, path, actions, attributes, [path, String(process.pid), null], [null]));
         pid = result[0];
       } finally {
         destroyActions(actions);
@@ -208,9 +225,11 @@ function startMacHelper(path: string, check: (pid: number) => void) {
     } finally {
       destroyAttributes(attributes);
     }
-    if (pid <= 0) throw new Error("Missing suspended helper");
-    check(pid);
-    process.kill(pid, "SIGCONT");
+    if (pid <= 0) throw new Error("Missing helper process");
+    if (mac) {
+      check(pid);
+      process.kill(pid, "SIGCONT");
+    }
     endpoints[2].resume();
     return helperChannels(pid, closed, abort, endpoints[0], endpoints[1], endpoints[3], check);
   } catch (error) {
@@ -220,26 +239,6 @@ function startMacHelper(path: string, check: (pid: number) => void) {
   } finally {
     for (const fd of childFds) closeSync(fd);
   }
-}
-
-function startLinuxHelper(path: string, check: (pid: number) => void) {
-  const child = spawn(path, [String(process.pid)], {
-    detached: true, env: {}, cwd: "/", stdio: ["pipe", "pipe", "pipe", "pipe"],
-  });
-  const closed = new Promise<number>(resolve => {
-    child.once("error", () => resolve(1));
-    child.once("close", code => resolve(code ?? 1));
-  });
-  const abort = () => { child.kill("SIGKILL"); };
-  const owner = child.stdio[3];
-  if (!child.pid || !owner || !("write" in owner)) {
-    abort();
-    throw new Error("Helper daemon launch failed");
-  }
-  const pid = child.pid;
-  for (const stream of child.stdio) stream?.on("error", abort);
-  child.stderr.resume();
-  return helperChannels(pid, closed, abort, child.stdin, child.stdout, owner, check);
 }
 
 function helperChannels(
