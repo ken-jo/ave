@@ -1034,6 +1034,146 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
   });
 });
 
+describe("transcript row identity", () => {
+  const records: ScheduleRunRecord[] = [{
+    kind: "schedule-run", id: "digest", title: "Daily digest", recordedAt: 200,
+    run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+  }];
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "Check", messageId: "check", createdAt: 100 },
+    assistant("Checking", { phase: "work", messageId: "work", createdAt: 300 }),
+    toolGroup(),
+    assistant("Checked", { phase: "final", messageId: "checked", createdAt: 400 }),
+    { kind: "user", text: "Explain", messageId: "explain", createdAt: 500 },
+    assistant("Preparing", { phase: "work", messageId: "prepare", createdAt: 600 }),
+    { kind: "reasoning", text: "Details" },
+    assistant("[Result](https://example.org/result)", { phase: "final", messageId: "result", createdAt: 700 }),
+  ];
+  const next: ChatEntry = { kind: "user", text: "Next", messageId: "next", createdAt: 800 };
+  const onOpenRoutine = vi.fn();
+
+  interface Timeline {
+    rows?: ChatEntry[];
+    streaming?: boolean;
+    level?: "tools" | "reasoning";
+    scheduled?: boolean;
+  }
+
+  function show({ rows = entries, streaming = false, level = "tools", scheduled }: Timeline) {
+    return (
+      <TooltipProvider>
+        <TranscriptRenderer entries={rows} streaming={streaming} processingDisplayLevel={level} currentSessionId="s1"
+          scheduleRunRecords={scheduled ? records : []} onOpenRoutine={onOpenRoutine} />
+      </TooltipProvider>
+    );
+  }
+
+  // The first turn has a manually expanded group. The second has a filterable group before its final link.
+  function checkTransitions(initial: Timeline, updates: Timeline[]) {
+    for (const focus of ["reply", "group"]) {
+      const view = render(show(initial));
+      const group = view.getAllByTestId("work-group")[0];
+      const toggle = within(group).getByRole("button");
+      fireEvent.click(toggle);
+      const reply = view.getByRole("link", { name: "Result" });
+      const target = focus === "reply" ? reply : toggle;
+      const prompt = view.getByText("Check");
+      const tool = group.querySelector("[data-chat-entry-index]");
+      expect(tool).toBeTruthy();
+      target.focus();
+      expect(target).toHaveFocus();
+      for (const update of updates) {
+        view.rerender(show(update));
+        expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(update.scheduled ? 1 : 0);
+        expect(view.getAllByTestId("work-group")).toHaveLength(update.streaming || update.level === "reasoning" ? 2 : 1);
+        expect(target).toHaveFocus();
+        expect(view.getByRole("link", { name: "Result" })).toBe(reply);
+        expect(view.getByText("Check")).toBe(prompt);
+        expect(view.getAllByTestId("work-group")[0]).toBe(group);
+        expect(group.querySelector("[data-chat-entry-index]")).toBe(tool);
+        expect(group.querySelector("button")).toBe(toggle);
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+      }
+      view.unmount();
+    }
+  }
+
+  it("preserves surviving rows across combinations of neighbouring entries, visibility and schedules", () => {
+    const updates: Timeline[] = [];
+    const hidden: ChatEntry[] = [
+      assistant("Planning", { phase: "work", messageId: "plan" }),
+      { kind: "context_usage", tokensIn: 100, source: "compact-estimate" },
+    ];
+    for (const rows of [
+      entries,
+      [userEntry("Earlier"), assistant("Earlier answer"), ...entries],
+      [entries[0], ...hidden, ...entries.slice(1)],
+    ]) {
+      for (const level of ["reasoning", "tools"] as const) {
+        for (const scheduled of [false, true]) {
+          for (const streaming of [true, false]) {
+            updates.push({ rows, streaming, level, scheduled });
+          }
+        }
+      }
+    }
+    checkTransitions({}, updates);
+  });
+
+  it("keeps focus when an empty work group disappears at turn end", () => {
+    checkTransitions({ streaming: true }, [{}]);
+  });
+
+  it("keeps focus when switching from Reasoning to Tools", () => {
+    checkTransitions({ level: "reasoning" }, [{}]);
+  });
+
+  it.each(["insert", "remove"])("keeps focus through schedule %s with and without late work timestamps", (change) => {
+    const pending = entries.map(entry => entry.kind === "assistant" && entry.phase === "work"
+      ? { ...entry, createdAt: undefined } : entry);
+    const scheduled = change === "remove";
+    checkTransitions({ scheduled }, [{ scheduled: !scheduled }]);
+    checkTransitions({ rows: pending, scheduled }, [{ scheduled: !scheduled }]);
+  });
+
+  it("keeps focus when a new prompt arrives during streaming", () => {
+    checkTransitions({ streaming: true }, [{ rows: [...entries, next], streaming: true }]);
+  });
+
+  it("replaces only the changed message inside an expanded group even when its text is identical", () => {
+    const withStatus = (messageId: string) => show({ rows: [
+      ...entries.slice(0, 3),
+      assistant("[Progress](https://example.org/progress)", { phase: "status", messageId }),
+      ...entries.slice(3),
+    ] });
+    const view = render(withStatus("initial"));
+    const group = view.getByTestId("work-group");
+    const toggle = within(group).getByRole("button");
+    fireEvent.click(toggle);
+    const progress = within(group).getByRole("link", { name: "Progress" });
+    progress.focus();
+    view.rerender(withStatus("replacement"));
+    expect(view.getByTestId("work-group")).toBe(group);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(progress).not.toHaveFocus();
+    expect(within(group).getByRole("link", { name: "Progress" })).not.toBe(progress);
+  });
+
+  it("does not transfer expanded state or focus to replacement ids at the same positions", () => {
+    const view = render(show({}));
+    const group = view.getByTestId("work-group");
+    fireEvent.click(within(group).getByRole("button"));
+    const reply = view.getByRole("link", { name: "Result" });
+    reply.focus();
+    const rows = entries.map(entry => entry.kind === "user" || entry.kind === "assistant"
+      ? { ...entry, messageId: `replacement-${entry.messageId}` } : entry);
+    view.rerender(show({ rows }));
+    expect(reply).not.toHaveFocus();
+    expect(view.getByRole("link", { name: "Result" })).not.toBe(reply);
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
 it.each(["insert", "remove"])("keeps work expanded after an async schedule %s between the prompt and work", async (change) => {
   const entries: ChatEntry[] = [
     { kind: "user", text: "First", createdAt: 100 },
