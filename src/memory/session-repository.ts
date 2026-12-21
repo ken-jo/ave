@@ -20,7 +20,7 @@ import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
-import { t } from "../i18n/index.js";
+import { getLocale, isLocaleMessagesLoaded, t } from "../i18n/index.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { parseWorkBoardOriginSessionId } from "../shared/work-board-types.js";
 import type { CheckpointTrigger } from "./memory-manager.js";
@@ -258,6 +258,8 @@ export interface MainActiveSessionState {
   mainActiveMode: "resume" | "fresh";
   updatedAt: string;
 }
+
+type SessionSummary = Pick<SessionListEntry, "title" | "preview">;
 
 export interface SessionListEntry {
   id: string;
@@ -823,6 +825,7 @@ export function sessionMetadataInProject(parsed: Record<string, unknown>, projec
 export class SessionRepository {
   protected readonly sessionsDir: string;
   private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
+  private readonly sessionSummaries = new Map<string, SessionSummary & { version: string }>();
   private readonly toolOutputArtifacts: ToolOutputArtifactStore;
   protected readonly unpublishedOutputCaptures: Map<string, Set<string>>;
   // Keep one search index per manager namespace, never a global singleton.
@@ -1144,14 +1147,14 @@ export class SessionRepository {
   }
 
   // Fold only orphaned sidecars into recovered history; live local turns keep their sidecars untouched.
-  private withRecoveredInterruptedTurn(sessionId: string, messages: unknown[]): unknown[] {
-    if (this.isTurnJournalLive(sessionId)) return messages;
+  private recoverOrphanedTurn(sessionId: string, messages: unknown[]): unknown[] | null {
+    if (this.isTurnJournalLive(sessionId)) return null;
     const raw = readUtf8FileIfPresent(turnInflightPath(this.sessionsDir, sessionId));
-    if (raw === null) return messages;
+    if (raw === null) return null;
     const record = parseTurnInflightRecord(raw);
     if (!record) {
       log.warn({ sessionId }, "ignoring unreadable turn in-flight record");
-      return messages;
+      return null;
     }
     const recovered = recoverInterruptedTurn(
       messages,
@@ -1380,6 +1383,10 @@ export class SessionRepository {
   }
 
   loadSession(sessionId: string): unknown[] | null {
+    return this.loadSessionWithSource(sessionId)?.messages ?? null;
+  }
+
+  private loadSessionWithSource(sessionId: string): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     const raw = readUtf8FileIfPresent(path);
@@ -1393,21 +1400,22 @@ export class SessionRepository {
         log.warn({ sessionId }, "skipping malformed session line");
       }
     }
-    const recovered = this.recoverLatestCheckpointUserIfMissing(
-      sessionId,
-      this.withRecoveredInterruptedTurn(sessionId, messages),
-    );
-    return stampLegacyRowIds(sessionId, orderToolResultRows(recovered)
-      .map((message) => this.normalizeStoredOutputCapture(sessionId, message)));
+    const journal = this.recoverOrphanedTurn(sessionId, messages);
+    const checkpoint = this.recoverLatestCheckpointUserIfMissing(sessionId, journal ?? messages);
+    return {
+      messages: stampLegacyRowIds(sessionId, orderToolResultRows(checkpoint ?? journal ?? messages)
+        .map((message) => this.normalizeStoredOutputCapture(sessionId, message))),
+      transcriptOnly: journal === null && checkpoint === null,
+    };
   }
 
-  private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[]): unknown[] {
-    if (messages.some(isRenderableUserRecord)) return messages;
+  private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[]): unknown[] | null {
+    if (messages.some(isRenderableUserRecord)) return null;
     let metadata: SessionMetadata | null = null;
     try {
       metadata = this.loadSessionMetadata(sessionId);
     } catch {
-      return messages;
+      return null;
     }
     const checkpoints = metadata?.checkpoints ?? [];
     const latestCompactNum = checkpoints
@@ -1416,12 +1424,12 @@ export class SessionRepository {
         typeof compactNum === "number" && Number.isInteger(compactNum) && compactNum >= 0,
       )
       .sort((a, b) => b - a)[0];
-    if (latestCompactNum === undefined) return messages;
+    if (latestCompactNum === undefined) return null;
 
     const snapshot = this.loadCheckpointSnapshot(sessionId, latestCompactNum);
-    if (!snapshot) return messages;
+    if (!snapshot) return null;
     const latestUser = findLatestRenderableUserRecord(snapshot);
-    if (!latestUser) return messages;
+    if (!latestUser) return null;
 
     const firstNonBoundaryIndex = messages.findIndex((message) => !isCompactBoundaryRecord(message));
     const insertAt = firstNonBoundaryIndex < 0 ? messages.length : firstNonBoundaryIndex;
@@ -2009,13 +2017,17 @@ export class SessionRepository {
     const beforeTime = options.before?.getTime();
     const beforeId = options.beforeId;
     const afterTime = options.after?.getTime();
+    // Reconcile external deletions against the full directory, before filtering by cursor or scope.
+    const missing = new Set(this.sessionSummaries.keys());
     const candidates = readdirIfPresent(this.sessionsDir)
       .filter((f) => f.endsWith(".jsonl"))
       .flatMap((f) => {
         const stat = statPathIfPresent(join(this.sessionsDir, f));
         if (!stat) return [];
+        const id = f.replace(".jsonl", "");
+        missing.delete(id);
         return {
-          id: f.replace(".jsonl", ""),
+          id,
           modifiedAt: stat.mtime,
           size: stat.size,
         };
@@ -2031,11 +2043,13 @@ export class SessionRepository {
         const timeDelta = b.modifiedAt.getTime() - a.modifiedAt.getTime();
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
+    for (const id of missing) this.sessionSummaries.delete(id);
     const page: SessionListEntry[] = [];
     for (const session of candidates) {
       const metadata = this.loadSessionMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
-      page.push(this.toSessionListEntry({ ...session, metadata }));
+      // Checkpoint recovery can change the summary independently of the transcript.
+      page.push(this.toSessionListEntry({ ...session, metadata, cacheSummary: !metadata?.checkpoints }));
       if (page.length === limit) break;
     }
     return page;
@@ -2049,7 +2063,7 @@ export class SessionRepository {
     return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: this.loadSessionMetadata(sessionId) });
   }
 
-  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; metadata: SessionMetadata | null }): SessionListEntry {
+  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; metadata: SessionMetadata | null; cacheSummary?: boolean }): SessionListEntry {
     const metadata = session.metadata;
     const sessionKind = metadata?.sessionKind ?? normalizeSessionKind(undefined);
     const workBoardItemId = sessionKind === "subagent"
@@ -2062,7 +2076,9 @@ export class SessionRepository {
             : t("be_memoryManager.sessionTitleShort", { id: session.id.slice(0, 8) }),
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
-      : this.readSessionSummary(session.id);
+      : session.cacheSummary
+        ? this.readSessionSummary(session.id)
+        : this.deriveSessionSummary(session.id, this.loadSession(session.id));
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -2265,6 +2281,7 @@ export class SessionRepository {
         // Recovery uses the transcript as the commit point for artifact removal.
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
         unlinkIfPresent(transcript);
+        this.sessionSummaries.delete(sessionId);
         transcriptWriteStates.delete(transcript);
         this.detachedProjectRootsBySession.delete(sessionId);
         this.detachedWireTerminalTombstones.delete(sessionId);
@@ -2572,7 +2589,7 @@ export class SessionRepository {
   protected deriveSessionSummary(
     sessionId: string,
     messages: unknown[] | null,
-  ): { title: string; preview: string } {
+  ): SessionSummary {
     if (!Array.isArray(messages)) {
       return {
         title: t("be_memoryManager.sessionTitleShort", { id: sessionId.slice(0, 8) }),
@@ -2601,8 +2618,26 @@ export class SessionRepository {
     };
   }
 
-  // Reuse in-memory summaries during indexing to avoid rereading the transcript.
-  private readSessionSummary(sessionId: string): { title: string; preview: string } {
-    return this.deriveSessionSummary(sessionId, this.loadSession(sessionId));
+  private summaryVersion(sessionId: string): string | undefined {
+    const locale = getLocale();
+    if (!isLocaleMessagesLoaded(locale)) return undefined;
+    const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+    if (version) return `${locale}:${version}`;
+  }
+
+  private readSessionSummary(sessionId: string): SessionSummary {
+    const version = this.summaryVersion(sessionId);
+    const cached = this.sessionSummaries.get(sessionId);
+    // A live journal can precede its file. An orphan can change without a transcript write.
+    if (cached && cached.version === version && !this.isTurnJournalLive(sessionId)
+      && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return cached;
+    this.sessionSummaries.delete(sessionId);
+    const loaded = this.loadSessionWithSource(sessionId);
+    const summary = this.deriveSessionSummary(sessionId, loaded?.messages ?? null);
+    // Recovery inputs can appear and disappear entirely within a single load.
+    if (loaded?.transcriptOnly && version && version === this.summaryVersion(sessionId)) {
+      this.sessionSummaries.set(sessionId, { version, ...summary });
+    }
+    return summary;
   }
 }
