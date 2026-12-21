@@ -314,7 +314,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         fixtureBootstrap.verifiedInstall = true;
         vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", mxcFixtureBootstrapSha256(fixture.resources));
         publishVerifiedLauncher();
-        assertMxcHolderRuntime();
+        await assertMxcHolderRuntime();
         const { substrate } = planWindowsSandbox({
           shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
         });
@@ -970,7 +970,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       publishVerifiedLauncher();
       fixtureBootstrap.verifiedInstall = true;
       vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
-      assertMxcHolderRuntime();
+      await assertMxcHolderRuntime();
       const { substrate } = planWindowsSandbox({
         shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
       });

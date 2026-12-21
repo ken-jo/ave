@@ -10,26 +10,36 @@ const TRUSTED_WRITERS: ReadonlySet<string> = new Set([
 ]);
 // Write and write-equivalent rights, generic forms included: write data or add file, append or add subdirectory, write
 // extended attributes, write attributes, delete, WRITE_DAC, WRITE_OWNER, and on a folder delete-child.
-const FILE_WRITE_RIGHTS = 0x500d0116;
-const FOLDER_WRITE_RIGHTS = 0x500d0156;
+export const FILE_WRITE_RIGHTS = 0x500d0116;
+export const FOLDER_WRITE_RIGHTS = 0x500d0156;
 
 /** True unless it is owned by SYSTEM, Administrators or TrustedInstaller and only they hold write or write-equivalent
  * rights on it, through an explicit or an inherited entry. An unrestricted DACL or an entry type this cannot read counts
  * as another writer. Deny entries grant nothing; an inherit-only entry (CREATOR OWNER's included) grants nothing here and
  * is judged on each checked child it reached. */
 export function hasUntrustedInstallWriters(dacl: Pick<WindowsDacl, "owner" | "nullDacl" | "aces"> | null | undefined, folder: boolean): boolean {
+  return hasUntrustedWriters(dacl, folder ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS, TRUSTED_WRITERS);
+}
+
+/** The same rule over a caller's trusted set and rights mask: the owner must be trusted and no other SID may hold `rights`. */
+export function hasUntrustedWriters(dacl: Pick<WindowsDacl, "owner" | "nullDacl" | "aces"> | null | undefined, rights: number,
+  trustedWriters: ReadonlySet<string>): boolean {
   if (dacl === null || dacl === undefined || dacl.nullDacl) return true;
-  return !TRUSTED_WRITERS.has(dacl.owner) || hasUntrustedAclWriters(dacl, folder, TRUSTED_WRITERS);
+  return !trustedWriters.has(dacl.owner) || untrustedAclWriter(dacl, rights, trustedWriters) !== undefined;
 }
 
 export function hasUntrustedAclWriters(dacl: Pick<WindowsDacl, "nullDacl" | "aces">, folder: boolean, trustedWriters: ReadonlySet<string>): boolean {
-  if (dacl.nullDacl) return true;
-  const rights = folder ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS;
-  return dacl.aces.some(ace => {
+  return dacl.nullDacl || untrustedAclWriter(dacl, folder ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS, trustedWriters) !== undefined;
+}
+
+/** The first entry that grants `rights` to a SID outside `trustedWriters`: its SID, or "unknown" for an unreadable entry. */
+export function untrustedAclWriter(dacl: Pick<WindowsDacl, "aces">, rights: number, trustedWriters: ReadonlySet<string>): string | undefined {
+  const ace = dacl.aces.find(ace => {
     if (ace.type === 1 || ace.type === 6) return false;
     if (ace.type !== 0 && ace.type !== 5) return true;
     return (ace.flags & 0x08) === 0 && (ace.mask & rights) !== 0 && (ace.sid === null || !trustedWriters.has(ace.sid));
   });
+  return ace === undefined ? undefined : ace.sid ?? "unknown";
 }
 
 /** Verify the executable, its resources, and the parent that can replace the resources directory. */
