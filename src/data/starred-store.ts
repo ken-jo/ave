@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { join, resolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 const log = createLogger("starred-store");
@@ -74,8 +75,7 @@ export class StarredStore {
   }
 
   private persist(): void {
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, JSON.stringify(this.cache, null, 2), "utf-8");
+    writeUtf8FileAtomicSync(this.filePath, JSON.stringify(this.cache, null, 2));
   }
 
   list(): StarredMessage[] {

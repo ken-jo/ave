@@ -581,6 +581,10 @@ export async function bootstrap(
   const isolatedConversationMemoryManagers = createSessionRepository === undefined
     ? createIsolatedConversationMemoryManagers()
     : createIsolatedConversationMemoryManagers(createSessionRepository);
+  registerShutdownHook("isolated-session-indexes", () => {
+    isolatedConversationMemoryManagers.sideChatMemoryManager.sessions.closeSearchIndex();
+    isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.closeSearchIndex();
+  });
   const workspaceSessionStores = [
     memoryManager,
     isolatedConversationMemoryManagers.sideChatMemoryManager,

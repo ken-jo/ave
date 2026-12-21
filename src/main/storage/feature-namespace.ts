@@ -8,13 +8,7 @@ import { aveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.j
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { createLogger } from "../../lib/logger.js";
-import {
-  RENAME_FILE_LOCK_CODES,
-  BACKGROUND_ATTEMPTS,
-  transientFsLockDelayMs,
-} from "../../lib/transient-fs-lock-retry.js";
-import { sleep } from "../../shared/abortable-deadline.js";
-import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
+import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
 import { platformFor } from "../../shared/platform.js";
@@ -148,45 +142,13 @@ export function quarantineAuthorityJson(filePath: string): Promise<boolean> {
   return quarantineCorruptJson(filePath, true);
 }
 
-/** fsync the directory that now holds the renamed entry. `rename` orders the replacement but does not make the new directory entry durable; without this the file survives a process crash and not a power cut, which is the half of the promise the docstring
- * below used to make and the code did not keep. Skipped entirely on Windows, where a directory cannot be opened for fsync at all; the same line {@link ../../lib/atomic-file} draws, rather than opening it and sorting the resulting errno into "expected" and "not". */
-async function syncDirectoryEntry(dir: string): Promise<void> {
-  if (platform === "win32") return;
-  const handle = await fs.open(dir, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
-/** Retry only shared transient Windows lock codes under the background budget.
- * EEXIST must not trigger deletion or recovery; file replacement already overwrites regular-file targets. */
-async function renameStagedFile(from: string, to: string): Promise<void> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await guardAtomicWritePhase(to, () => fs.rename(from, to));
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      const retryable =
-        platform === "win32" &&
-        code !== undefined &&
-        RENAME_FILE_LOCK_CODES.has(code) &&
-        attempt < BACKGROUND_ATTEMPTS;
-      if (!retryable) throw err;
-      await sleep(transientFsLockDelayMs(attempt));
-    }
-  }
-}
-
 /** Random exclusive staging prevents planted symlinks and shared-writer splices; fsync bytes before rename and the parent afterward.
  * Clean up failures and retry transient Windows locks; Windows privacy comes from the owning directory's DACL. */
 export async function writeFileAtomicAtPath(
   filePath: string,
   body: string | Uint8Array,
 ): Promise<void> {
-  return guardAtomicWrite(filePath, body, () => writeFileAtomicAtPathUnguarded(filePath, body));
+  return writeFileAtomic(filePath, body, preparePrivateFileDirectory);
 }
 
 /** @authorityBoundary */
@@ -197,7 +159,7 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
 }): Promise<void> {
   const admit = bindAveHomeAuthority(filePath);
   return withBoundAtomicWrite(filePath, admit, () => selection
-    ? guardAtomicWrite(filePath, body, () => writeFileAtomicAtPathUnguarded(filePath, body, (staged) => {
+    ? writeFileAtomic(filePath, body, preparePrivateFileDirectory, (staged) => {
       replaceStagedFile(staged, filePath, {
         platform,
         ...(process.platform === "win32" && selection.writeThrough && { rename: renameWindowsFileThrough }),
@@ -207,35 +169,8 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
           selection.publish();
         }),
       });
-    }))
+    })
     : writeFileAtomicAtPath(filePath, body));
-}
-
-async function writeFileAtomicAtPathUnguarded(filePath: string, body: string | Uint8Array, select?: (staged: string) => void): Promise<void> {
-  const dir = dirname(filePath);
-  await ensureDir(dir, undefined, filePath);
-  const tmp = `${filePath}.${randomBytes(16).toString("hex")}.tmp`;
-  try {
-    const handle = await guardAtomicWritePhase(filePath, () => fs.open(
-      tmp,
-      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-      PRIVATE_FILE_MODE,
-    ));
-    try {
-      await guardAtomicWritePhase(filePath, () => handle.writeFile(body));
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    if (select) select(tmp);
-    else await renameStagedFile(tmp, filePath);
-  } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => undefined);
-    throw err;
-  }
-  // The rename has landed: a sync failure now is a committed write, so the trust record keeps the new bytes.
-  try { await syncDirectoryEntry(dir); }
-  catch (err) { throw committedDirectorySyncError(err); }
 }
 
 /** Atomically write `value` (serialized as pretty JSON + trailing newline) to `<dir>/<name>`, under the contract {@link writeFileAtomicAtPath} states. */
@@ -344,19 +279,7 @@ async function replaceNamespaceFileInternal(namespace: FeatureNamespaceHandle, n
   const staged = `${name}.${randomBytes(16).toString("hex")}.tmp`;
   const handle = await namespace.createFile(staged);
   const dir = namespace.dir;
-  try {
-    try {
-      await guardAtomicWritePhase(join(dir, name), () => handle.writeFile(body));
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await renameStagedFile(join(dir, staged), join(dir, name));
-  } catch (err) {
-    await fs.rm(join(dir, staged), { force: true }).catch(() => undefined);
-    throw err;
-  }
-  await syncDirectoryEntry(dirname(join(dir, name)));
+  return commitStagedFile(join(dir, name), body, join(dir, staged), handle);
 }
 
 async function createNamespaceFile(root: string, name: string, assertStillValid?: () => void): Promise<FileHandle> {

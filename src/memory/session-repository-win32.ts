@@ -1,19 +1,20 @@
 import { lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { unwrapStagedText } from "../shared/conversation-title.js";
-import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
-import { t } from "../i18n/index.js";
 import { projectRootKey } from "../shared/project-identity.js";
 import type { IndexedSessionInput, SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
 import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
 import { removeTurnInflightRecord, turnInflightPath, writeTurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
-import { SessionRepository, liveTurnJournals, statPathIfPresent, asTerminalA2ATaskState, detachProjectBinding, applyDetachedWireTerminalTombstone, MAX_SESSION_TITLE_CHARS, MAX_SUMMARY_PREAMBLE_CHARS, isValidA2AWireHandlerId, isValidA2AWireMetadataId, normalizeSessionKind, extractSearchableContent, normalizeSessionMetadata, sessionMetadataInProject, normalizeMetadataString, MAX_PROJECT_ROOT_CHARS, MAX_PROJECT_NAME_CHARS, getFileMtimeMs, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata } from "./session-repository.js";
+import {
+  SessionRepository, liveTurnJournals, statPathIfPresent, detachProjectBinding, applyDetachedWireTerminalTombstone,
+  normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
+  type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata,
+} from "./session-repository.js";
 
 const log = createLogger("memory");
 
@@ -73,7 +74,7 @@ export class WindowsSessionRepository extends SessionRepository {
       }
     }
     this.pendingSearchWrites.clear();
-    this.searchIndex.close();
+    super.closeSearchIndex();
   }
 
   private withSearchIndexPolicy(work: (admit: () => SessionSearchIndexPolicy) => void): void {
@@ -144,40 +145,23 @@ export class WindowsSessionRepository extends SessionRepository {
     admit: () => SessionSearchIndexPolicy): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
-    if (!this.canUseSearchIndex("read", admit) || !this.searchIndex.open()) return [];
-    try {
-      // The index has no schema version to trigger a rebuild, so rows indexed before staged titles were unwrapped are repaired on read.
-      // This only repairs a stored title whose 80-code-point cut kept the whole envelope header; a longer header stays raw until the session is saved again.
-      // Snippets drop envelope tags for display; the indexed content stays raw so the source tag remains searchable.
-      return this.searchIndex.query(query, {
-        kind: options.kind,
-        routineId: options.routineId,
-        projectRoot: options.projectRoot,
-        includeUnscoped: options.includeUnscoped,
-      }).map((hit) => ({
-        ...hit,
-        ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
-        matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
-      }));
-    } finally {
-      this.searchIndex.close();
-    }
+    return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
-  override async saveSession(sessionId: string, messages: unknown[]): Promise<void> {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
+  protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+    // Keep reads inadmissible across every await, including directory sync and journal retirement.
+    this.beginSearchMutation();
+    this.searchSourceWrites += 1;
+    try {
+      await this.commitSessionLocked(sessionId, targetPath, messages);
+    } catch (error) {
+      this.searchIndexState = "stale";
+      throw error;
+    } finally {
+      this.searchSourceRevision += 1;
+      this.searchSourceWrites -= 1;
     }
-    const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-    await withFileLock(targetPath, async () => {
-      this.mutateSessionSearchSource(sessionId, () => {
-        this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
-        // Whole-history save supersedes orphan recovery state; retain sidecars for locally running turns.
-        if (!this.isTurnJournalLive(sessionId)) {
-          removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
-        }
-      }, messages);
-    }, { createTarget: false });
+    this.finishSearchMutation(sessionId, messages);
   }
 
   protected override async appendSessionProgressLocked(
@@ -189,8 +173,8 @@ export class WindowsSessionRepository extends SessionRepository {
     await this.withSearchSourceWrite(() => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows));
   }
 
-  protected override beforeProgressRewrite(): void {
-    this.markSearchSourceChanged();
+  protected override rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+    return this.withSearchSourceWrite(() => super.rewriteSessionProgressLocked(sessionId, targetPath, messages));
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -233,45 +217,35 @@ export class WindowsSessionRepository extends SessionRepository {
     removeTurnInflightRecord(path);
   }
 
-  private buildAdmittedIndexInput(sessionId: string, messages: unknown[], metadata: SessionMetadata | null): IndexedSessionInput | null {
-    const content = extractSearchableContent(messages);
-    if (!content) return null;
-    const summary = this.deriveSessionSummary(sessionId, messages);
-    const mtimeMs = getFileMtimeMs(join(this.sessionsDir, `${sessionId}.jsonl`));
-    const timestamp = mtimeMs >= 0 ? new Date(mtimeMs).toISOString() : new Date().toISOString();
-    return {
-      sessionId,
-      content,
-      timestamp,
-      sessionKind: metadata?.sessionKind ?? normalizeSessionKind(undefined),
-      ...(metadata?.routineId ? { routineId: metadata.routineId } : {}),
-      ...(metadata?.projectRoot ? { projectRoot: metadata.projectRoot } : {}),
-      ...(summary.title ? { title: summary.title } : {}),
-    };
+  private beginSearchMutation(): void {
+    if (!this.refreshSearchIndexPolicy) {
+      this.deferInactiveSearchWrite();
+      return;
+    }
+    // A marker from a previous batch or process requires a full repair.
+    if (!this.searchSourceWrites && !this.pendingSearchWrites.size && this.hasSearchRepairIntent()) this.searchIndexState = "stale";
+    this.persistSearchRepairIntent();
+    this.searchSourceRevision += 1;
   }
 
-  private mutateSessionSearchSource(sessionId: string, write: () => void, messages?: unknown[]): void {
-    if (this.refreshSearchIndexPolicy === undefined) {
-      this.deferInactiveSearchWrite();
-      write();
+  private finishSearchMutation(sessionId: string, messages?: unknown[]): void {
+    if (!this.refreshSearchIndexPolicy && !this.searchSourceWrites && !this.pendingSearchWrites.size) {
       this.indexSessionForSearch(sessionId, messages);
       return;
     }
+    this.pendingSearchWrites.add(sessionId);
+    if (!this.searchSourceWrites) this.scheduleSearchWrites();
+  }
 
-    // A marker from a previous batch or process requires a full repair.
-    const first = this.pendingSearchWrites.size === 0;
-    if (first && this.hasSearchRepairIntent()) this.searchIndexState = "stale";
-    this.persistSearchRepairIntent();
-    this.searchSourceRevision += 1;
+  protected override mutateSessionSearchSource(sessionId: string, write: () => void): void {
+    this.beginSearchMutation();
     try {
       write();
     } catch (error) {
       this.searchIndexState = "stale";
       throw error;
     }
-
-    this.pendingSearchWrites.add(sessionId);
-    this.scheduleSearchWrites();
+    this.finishSearchMutation(sessionId);
   }
 
   private scheduleSearchWrites(): void {
@@ -295,21 +269,13 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private writeSessionSearchRow(sessionId: string, messages: unknown[] | null): boolean {
-    const input = messages === null ? null
-      : this.buildAdmittedIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
-    return input ? this.searchIndex.upsertSessionAdmitted(input) : this.searchIndex.deleteSessionAdmitted(sessionId);
-  }
-
   protected override indexSessionForSearch(sessionId: string, messages: unknown[] | undefined): void {
     if (!this.canUseSearchIndex("write", this.getSearchIndexPolicy) || !this.searchIndex.open()) return;
     try {
-      if (!this.writeSessionSearchRow(sessionId, messages ?? this.loadSession(sessionId))) this.recordSearchRepairIntent();
+      if (!this.writeSessionSearchRow(sessionId, messages)) this.recordSearchRepairIntent();
     } catch (error) {
       this.recordSearchRepairIntent();
       log.warn({ error }, "could not update session search row");
-    } finally {
-      this.searchIndex.close();
     }
   }
 
@@ -320,7 +286,7 @@ export class WindowsSessionRepository extends SessionRepository {
     try {
       if (!this.searchIndex.open()) throw new Error("could not open session search index for writing");
       for (const sessionId of this.pendingSearchWrites) {
-        if (!this.writeSessionSearchRow(sessionId, this.loadSession(sessionId))) {
+        if (!this.writeSessionSearchRow(sessionId)) {
           throw new Error("could not commit session search row");
         }
       }
@@ -330,7 +296,6 @@ export class WindowsSessionRepository extends SessionRepository {
       log.warn({ error }, "could not project queued session search changes");
     } finally {
       this.pendingSearchWrites.clear();
-      this.searchIndex.close();
     }
   }
 
@@ -367,6 +332,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private pauseSearchIndex(): void {
     if (this.searchIndexState === "discarded" && !this.hasSearchRepairIntent()) return;
     this.searchIndexState = "stale";
+    this.lastProjection = undefined;
     this.searchIndex.discard();
     this.clearSearchRepairIntent();
     this.pendingSearchWrites.clear();
@@ -378,6 +344,8 @@ export class WindowsSessionRepository extends SessionRepository {
       if (this.searchSourceWrites > 0) return false;
       const policy = admit();
       if (policy === "inactive") {
+        // Leave the handle idle. Closing the last connection can checkpoint the log into the protected index.
+        this.lastProjection = undefined;
         if (operation === "write") this.recordSearchRepairIntent();
         return false;
       }
@@ -415,12 +383,13 @@ export class WindowsSessionRepository extends SessionRepository {
       if (!isValidSessionId(sessionId)) continue;
       const messages = this.loadSession(sessionId);
       if (!Array.isArray(messages)) continue;
-      const input = this.buildAdmittedIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
+      const input = this.buildIndexInput(sessionId, messages, this.readSessionMetadataForSearch(sessionId));
       if (input) yield input;
     }
   }
 
   private rebuildSessionSearchRows(): void {
+    this.lastProjection = undefined;
     this.searchIndexState = "stale";
     try {
       if (!this.searchIndex.open({ recoverCorruption: true })) {
@@ -475,94 +444,9 @@ export class WindowsSessionRepository extends SessionRepository {
     writeUtf8FileAtomicSync(targetPath, lines);
   }
 
-  override async saveSessionMetadata(sessionId: string, metadata: SessionMetadata): Promise<void> {
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`saveSessionMetadata: invalid sessionId "${sessionId}"`);
-    }
-    const targetPath = join(this.sessionsDir, `${sessionId}.meta.json`);
-    let safe: SessionMetadata = metadata.summaryPreamble !== undefined &&
-      metadata.summaryPreamble.length > MAX_SUMMARY_PREAMBLE_CHARS
-      ? { ...metadata, summaryPreamble: metadata.summaryPreamble.slice(0, MAX_SUMMARY_PREAMBLE_CHARS) }
-      : metadata;
-    safe = {
-      ...safe,
-      sessionKind: normalizeSessionKind(safe.sessionKind),
-      projectRoot: normalizeMetadataString(safe.projectRoot, MAX_PROJECT_ROOT_CHARS),
-      projectName: normalizeMetadataString(safe.projectName, MAX_PROJECT_NAME_CHARS),
-      subAgentSuspensionPrompt: normalizeMetadataString(
-        safe.subAgentSuspensionPrompt,
-        MAX_SUMMARY_PREAMBLE_CHARS,
-      ),
-    };
-    const hasA2AWireHandlerId = safe.a2aWireHandlerId !== undefined;
-    const hasA2AWireInternalOrigin = safe.a2aWireInternalOrigin !== undefined;
-    const detachedTerminalState = asTerminalA2ATaskState(safe.subAgentTaskState);
-    const isDetachedA2AWireTask = safe.projectRoot === undefined
-      && detachedTerminalState !== undefined
-      && safe.subAgentSuspensionReason === undefined
-      && safe.subAgentSuspensionPrompt === undefined;
-    if (hasA2AWireHandlerId || hasA2AWireInternalOrigin) {
-      if (
-        !isValidA2AWireHandlerId(safe.a2aWireHandlerId)
-        || !isValidA2AWireMetadataId(safe.a2aWireInternalOrigin)
-        || safe.a2aWireInternalOrigin !== safe.originSessionId
-        || (safe.projectRoot === undefined && !isDetachedA2AWireTask)
-        || !Array.isArray(safe.sourceTools)
-        || !safe.sourceTools.every((tool) =>
-          typeof tool === "string" && tool.length > 0 && tool.length <= 256)
-      ) {
-        throw new Error(
-          "saveSessionMetadata: invalid A2A wire binding metadata (a2a-wire-binding-invalid)",
-        );
-      }
-    }
-    if (safe.title !== undefined && safe.title.length > MAX_SESSION_TITLE_CHARS) {
-      safe = { ...safe, title: safe.title.slice(0, MAX_SESSION_TITLE_CHARS) };
-    }
-    // Capture generation before locking so detach/re-add cannot clear a stale writer's guard.
-    const guardedProjectKey = projectRootKey(safe.projectRoot);
-    const capturedRootGeneration = guardedProjectKey
-      ? this.projectRootGeneration(guardedProjectKey)
-      : undefined;
-    await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
-      this.assertSessionWritable(sessionId);
-      // A metadata update must not replace an unreadable sidecar with default scope.
-      readSessionMetadataObject(targetPath);
-      const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId);
-      const rootIsDetached = Boolean(
-        guardedProjectKey && this.detachedProjectRoots.has(guardedProjectKey),
-      );
-      const sessionWasDetached = Boolean(
-        guardedProjectKey && sessionTombstones?.has(guardedProjectKey),
-      );
-      const rootGenerationChanged = Boolean(
-        guardedProjectKey
-        && capturedRootGeneration !== this.projectRootGeneration(guardedProjectKey),
-      );
-      const shouldDetachProject = Boolean(
-        guardedProjectKey
-        && (rootIsDetached || sessionWasDetached || rootGenerationChanged),
-      );
-      if (shouldDetachProject && guardedProjectKey) {
-        // Writers arriving during removal remain detached after re-add; generation checks cover the ABA window.
-        if (!sessionWasDetached) {
-          const nextTombstones = sessionTombstones ?? new Set<string>();
-          nextTombstones.add(guardedProjectKey);
-          this.detachedProjectRootsBySession.set(sessionId, nextTombstones);
-        }
-      }
-      const terminalTombstone = this.detachedWireTerminalTombstones.get(sessionId);
-      if (terminalTombstone) {
-        safe = applyDetachedWireTerminalTombstone(safe, terminalTombstone);
-      } else if (shouldDetachProject) {
-        safe = detachProjectBinding(safe);
-        this.rememberDetachedWireTerminal(sessionId, safe);
-      }
-      this.mutateSessionSearchSource(sessionId, () => {
-        writeUtf8FileAtomicSync(targetPath, JSON.stringify(safe, null, 2));
-        this.notePaneSession(sessionId, safe);
-      });
-    });
+  protected override beforeMetadataWrite(path: string): void {
+    // A metadata update must not replace an unreadable sidecar with default scope.
+    readSessionMetadataObject(path);
   }
 
   override countSessionsInProject(projectRoot: string): number {
@@ -659,7 +543,7 @@ export class WindowsSessionRepository extends SessionRepository {
     this.markSearchSourceChanged();
   }
 
-  private readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
+  protected override readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
     const path = join(this.sessionsDir, `${sessionId}.meta.json`);
     try {
       const metadata = readSessionMetadataObject(path);

@@ -260,8 +260,8 @@ describe("mid-stream durability", () => {
       await waitFor(() => existsSync(sidecar) && JSON.parse(readFileSync(sidecar, "utf8")).partial !== undefined);
       const transcript = join(dir, "sessions", SESSION_ID + ".jsonl");
       const denied = Object.assign(new Error("transcript write denied"), { code: "EACCES" });
-      const write = atomicFile.writeUtf8FileAtomicSync;
-      const rewrite = vi.spyOn(atomicFile, "writeUtf8FileAtomicSync").mockImplementation((path, ...args) => {
+      const write = atomicFile.writeUtf8FileAtomic;
+      const rewrite = vi.spyOn(atomicFile, "writeUtf8FileAtomic").mockImplementation((path, ...args) => {
         if (path === transcript) throw denied;
         return write(path, ...args);
       });

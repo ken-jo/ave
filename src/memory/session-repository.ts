@@ -1,7 +1,7 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
-import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { rm, stat } from "node:fs/promises";
+import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
@@ -13,7 +13,7 @@ import { isValidSessionId } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { errorMessage } from "../shared/error-message.js";
-import { writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
+import { syncExistingFile, writeUtf8FileAtomic, writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import { createLogger } from "../lib/logger.js";
@@ -76,6 +76,17 @@ const transcriptWriteStates
 // A process-local open journal marks a live turn; never recover its sidecar as an orphan.
 export const liveTurnJournals = new Map<string, number>();
 const unpublishedCapturesByDirectory = new Map<string, Map<string, Set<string>>>();
+
+interface ArtifactReferences {
+  captureIds: Set<string>;
+  resultKeys: Set<string>;
+}
+
+// Include replacement and change identity so a same-size rewrite with a restored mtime invalidates ownership.
+function fileVersion(path: string): string | undefined {
+  const file = statSync(path, { bigint: true, throwIfNoEntry: false });
+  if (file) return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
+}
 
 export interface FileSnapshot {
   content: string;
@@ -339,7 +350,7 @@ export interface SessionMetadata {
   goal?: SessionGoal;
 }
 
-export function asTerminalA2ATaskState(value: unknown): A2AProjectedTaskState | undefined {
+function asTerminalA2ATaskState(value: unknown): A2AProjectedTaskState | undefined {
   if (
     typeof value !== "string"
     || !(A2A_PROJECTED_TASK_STATE_VALUES as readonly string[]).includes(value)
@@ -403,11 +414,11 @@ export function applyDetachedWireTerminalTombstone<T extends object>(
     tombstone.taskState,
   );
 }
-export const MAX_SESSION_TITLE_CHARS = 80;
+const MAX_SESSION_TITLE_CHARS = 80;
 
 // Own session-file limits here and share them with import validation.
 export const MAX_SESSION_FILE_BYTES = 5_000_000;
-export const MAX_SUMMARY_PREAMBLE_CHARS = 8_000;
+const MAX_SUMMARY_PREAMBLE_CHARS = 8_000;
 const MAX_A2A_WIRE_ID_CHARS = 256;
 const ACTIVE_SESSION_STATE_FILE = ".active-session.json";
 
@@ -415,12 +426,12 @@ const ACTIVE_SESSION_STATE_FILE = ".active-session.json";
 function isPersistedOriginSessionId(id: unknown): id is string {
   return isValidSessionId(id) || parseWorkBoardOriginSessionId(id) !== null;
 }
-export function isValidA2AWireHandlerId(id: unknown): id is string {
+function isValidA2AWireHandlerId(id: unknown): id is string {
   return typeof id === "string"
     && A2A_HANDLER_ID_PATTERN.test(id)
     && maskSensitiveData(id).detections.length === 0;
 }
-export function isValidA2AWireMetadataId(id: unknown): id is string {
+function isValidA2AWireMetadataId(id: unknown): id is string {
   return isValidSessionId(id)
     && id.length <= MAX_A2A_WIRE_ID_CHARS
     && isSafeStructuralId(id);
@@ -810,6 +821,7 @@ export function sessionMetadataInProject(parsed: Record<string, unknown>, projec
 
 export class SessionRepository {
   protected readonly sessionsDir: string;
+  private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
   private readonly toolOutputArtifacts: ToolOutputArtifactStore;
   protected readonly unpublishedOutputCaptures: Map<string, Set<string>>;
   // Keep one search index per manager namespace, never a global singleton.
@@ -895,7 +907,10 @@ export class SessionRepository {
     return tombstone;
   }
 
+  protected lastProjection?: string;
+
   closeSearchIndex(): void {
+    this.lastProjection = undefined;
     this.searchIndex.close();
   }
 
@@ -903,23 +918,17 @@ export class SessionRepository {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
     if ([...query.trim()].length < 2) return [];
     if (!this.searchIndex.open()) return [];
-    try {
-      // The index has no schema version to trigger a rebuild, so rows indexed before staged titles were unwrapped are repaired on read.
-      // This only repairs a stored title whose 80-code-point cut kept the whole envelope header; a longer header stays raw until the session is saved again.
-      // Snippets drop envelope tags for display; the indexed content stays raw so the source tag remains searchable.
-      return this.searchIndex.query(query, {
-        kind: options.kind,
-        routineId: options.routineId,
-        projectRoot: options.projectRoot,
-        includeUnscoped: options.includeUnscoped,
-      }).map((hit) => ({
-        ...hit,
-        ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
-        matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
-      }));
-    } finally {
-      this.searchIndex.close();
-    }
+    // Display unwrapped titles and snippets while keeping the raw source tags searchable.
+    return this.searchIndex.query(query, {
+      kind: options.kind,
+      routineId: options.routineId,
+      projectRoot: options.projectRoot,
+      includeUnscoped: options.includeUnscoped,
+    }).map((hit) => ({
+      ...hit,
+      ...(hit.title ? { title: unwrapStagedText(hit.title, t) } : {}),
+      matchedMessage: stripStagedEnvelopeTags(hit.matchedMessage),
+    }));
   }
 
   listSessionEntries(limit = 50, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
@@ -940,14 +949,20 @@ export class SessionRepository {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-    await withFileLock(targetPath, async () => {
-      this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
-    }, { createTarget: false });
-    // Whole-history save supersedes orphan recovery state; retain sidecars for locally running turns.
+    await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice()), { createTarget: false });
+  }
+
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+    await this.commitSessionLocked(sessionId, targetPath, messages);
+    this.indexSessionForSearch(sessionId, messages);
+  }
+
+  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+    // Whole-history save supersedes orphan recovery state only after directory sync.
     if (!this.isTurnJournalLive(sessionId)) {
       removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
     }
-    this.indexSessionForSearch(sessionId, messages);
   }
 
   /** Reconcile only saved result rows. No command output is recovered from the launcher. */
@@ -972,12 +987,12 @@ export class SessionRepository {
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
-  protected writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[]): void {
+  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
     this.assertSessionWritable(sessionId);
     const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
-      bytes = readFileSync(targetPath);
+      bytes = await readFile(targetPath);
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
     }
@@ -985,14 +1000,19 @@ export class SessionRepository {
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
       try {
-        syncExistingFileSync(targetPath);
+        await syncExistingFile(targetPath);
       } catch {
         // Retry through the atomic writer when in-place durability cannot be confirmed.
-        writeUtf8FileAtomicSync(targetPath, lines);
+        await writeUtf8FileAtomic(targetPath, lines);
       }
-    } else writeUtf8FileAtomicSync(targetPath, lines);
-    this.cleanupToolResultArtifacts(sessionId, prepared.keepArtifactKeys);
-    this.cleanupToolOutputArtifacts(sessionId, prepared.keepCaptureIds);
+    } else await writeUtf8FileAtomic(targetPath, lines);
+    const version = fileVersion(targetPath);
+    if (version) this.rememberReferences(targetPath, version, {
+      captureIds: prepared.keepCaptureIds, resultKeys: prepared.keepArtifactKeys,
+    });
+    const checkpoints = this.checkpointReferences(sessionId);
+    this.cleanupToolResultArtifacts(sessionId, prepared.keepArtifactKeys, checkpoints.resultKeys);
+    this.cleanupToolOutputArtifacts(sessionId, prepared.keepCaptureIds, checkpoints.captureIds);
     const ids = rowIdsOf(messages);
     const stat = statPathIfPresent(targetPath);
     if (ids && stat) {
@@ -1034,8 +1054,7 @@ export class SessionRepository {
         await this.appendSessionProgressLocked(sessionId, targetPath, ids, rows);
         return "appended";
       }
-      this.beforeProgressRewrite();
-      this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+      await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
     }, { createTarget: false });
   }
@@ -1047,11 +1066,23 @@ export class SessionRepository {
     rows: unknown[],
   ): Promise<void> {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, rows);
+    const cached = this.artifactReferences.get(targetPath);
+    const extend = cached && cached.version === fileVersion(targetPath);
     const after = await appendJsonlRecords(targetPath, prepared.messages);
     transcriptWriteStates.set(targetPath, { ids, ...after });
+    // Progress can land between every pair of tool calls. Extend only a known, durably appended prefix.
+    if (extend) {
+      const version = fileVersion(targetPath);
+      if (!version) return;
+      for (const id of prepared.keepCaptureIds) cached.captureIds.add(id);
+      for (const key of prepared.keepArtifactKeys) cached.resultKeys.add(key);
+      cached.version = version;
+    }
   }
 
-  protected beforeProgressRewrite(): void {}
+  protected rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
+    return this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+  }
 
   // Persist the in-flight marker before the first provider call so any later crash remains recoverable.
   async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -1130,10 +1161,9 @@ export class SessionRepository {
   }
 
   // Empty searchable content removes the index row; derive timestamps from transcript mtime, not indexing time.
-  private buildIndexInput(sessionId: string, messages: unknown[]): IndexedSessionInput | null {
+  protected buildIndexInput(sessionId: string, messages: unknown[], metadata = this.loadSessionMetadata(sessionId)): IndexedSessionInput | null {
     const content = extractSearchableContent(messages);
     if (!content) return null;
-    const metadata = this.loadSessionMetadata(sessionId);
     const summary = this.deriveSessionSummary(sessionId, messages);
     const mtimeMs = getFileMtimeMs(join(this.sessionsDir, `${sessionId}.jsonl`));
     const timestamp = mtimeMs >= 0 ? new Date(mtimeMs).toISOString() : new Date().toISOString();
@@ -1148,30 +1178,35 @@ export class SessionRepository {
     };
   }
 
-  // Open and close the index per operation so persistence leaves no database handle blocking directory cleanup.
-  protected indexSessionForSearch(sessionId: string, messages: unknown[]): void {
-    if (!this.searchIndex.open()) return;
-    try {
-      const input = this.buildIndexInput(sessionId, messages);
-      if (input) this.searchIndex.upsertSession(input);
-      else this.searchIndex.deleteSession(sessionId);
-    } finally {
-      this.searchIndex.close();
-    }
+  protected readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
+    return this.loadSessionMetadata(sessionId);
   }
-  private deleteSessionFromSearchIndex(sessionId: string): void {
-    if (!this.searchIndex.open()) return;
-    try {
-      this.searchIndex.deleteSession(sessionId);
-    } finally {
-      this.searchIndex.close();
-    }
+
+  // The index title comes from the transcript. A display rename need not tokenize that transcript again.
+  protected writeSessionSearchRow(sessionId: string, messages?: unknown[]): boolean {
+    const metadata = this.readSessionMetadataForSearch(sessionId);
+    const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+    const projection = version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
+      ? JSON.stringify([sessionId, version, metadata?.sessionKind ?? "main", metadata?.routineId, metadata?.projectRoot])
+      : undefined;
+    if (!messages && projection && this.lastProjection === projection) return true;
+    this.lastProjection = undefined;
+    const rows = messages ?? this.loadSession(sessionId);
+    const input = rows && this.buildIndexInput(sessionId, rows, metadata);
+    if (!input) return this.searchIndex.deleteSessionAdmitted(sessionId);
+    if (!this.searchIndex.upsertSessionAdmitted(input)) return false;
+    this.lastProjection = projection;
+    return true;
+  }
+
+  protected indexSessionForSearch(sessionId: string, messages?: unknown[]): void {
+    if (this.searchIndex.open()) this.writeSessionSearchRow(sessionId, messages);
   }
 
   // Rebuild the complete search projection after detach so retries repair partial metadata/index updates.
   private repairAllSessionSearchRowsForProjectDetach(): void {
     const dbPath = this.searchIndex.getDbPath();
-    this.searchIndex.close();
+    this.closeSearchIndex();
     try {
       for (const suffix of ["", "-wal", "-shm"]) {
         try {
@@ -1216,12 +1251,10 @@ export class SessionRepository {
 
   // Boot integrity repair rebuilds missing or corrupt indexes from JSONL; search never scans as a fallback.
   async verifyOrRebuildSearchIndex(): Promise<void> {
+    this.closeSearchIndex();
     const opened = this.searchIndex.open();
     // Skip transcript enumeration for healthy populated indexes.
-    if (opened && this.searchIndex.rowCount() > 0) {
-      this.searchIndex.close();
-      return;
-    }
+    if (opened && this.searchIndex.rowCount() > 0) return;
     const sessionFiles = this.listSessionJsonlFiles();
     const needsRebuild = !opened || sessionFiles.length > 0;
     if (!needsRebuild) {
@@ -1420,7 +1453,8 @@ export class SessionRepository {
   startToolOutputCapture(sessionId: string, toolUseId: string): ToolOutputCapture {
     if (!isValidSessionId(sessionId)) throw new TypeError("tool-output-session-id-invalid");
     const capture = this.toolOutputArtifacts.start(sessionId, toolUseId, () => {
-      this.cleanupToolOutputArtifacts(sessionId, this.loadPersistedOutputCaptureIds(sessionId));
+      const transcript = this.readArtifactReferences(join(this.sessionsDir, `${sessionId}.jsonl`));
+      this.cleanupToolOutputArtifacts(sessionId, transcript.captureIds, this.checkpointReferences(sessionId).captureIds);
     });
     // Pin before finish publishes or releases its reservation; waiting first permits pruning in the microtask gap.
     let pending = this.unpublishedOutputCaptures.get(sessionId);
@@ -1595,6 +1629,7 @@ export class SessionRepository {
       : undefined;
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       this.assertSessionWritable(sessionId);
+      this.beforeMetadataWrite(targetPath);
       const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId);
       const rootIsDetached = Boolean(
         guardedProjectKey && this.detachedProjectRoots.has(guardedProjectKey),
@@ -1625,16 +1660,18 @@ export class SessionRepository {
         safe = detachProjectBinding(safe);
         this.rememberDetachedWireTerminal(sessionId, safe);
       }
-      writeUtf8FileAtomicSync(targetPath, JSON.stringify(safe, null, 2));
-      this.notePaneSession(sessionId, safe);
+      this.mutateSessionSearchSource(sessionId, () => {
+        writeUtf8FileAtomicSync(targetPath, JSON.stringify(safe, null, 2));
+        this.notePaneSession(sessionId, safe);
+      });
     });
-    // Reindex metadata-only updates too because project, kind, routine, and title fields are denormalized.
-    const messages = this.loadSession(sessionId);
-    if (Array.isArray(messages)) {
-      this.indexSessionForSearch(sessionId, messages);
-    } else {
-      this.deleteSessionFromSearchIndex(sessionId);
-    }
+  }
+
+  protected beforeMetadataWrite(_path: string): void {}
+
+  protected mutateSessionSearchSource(sessionId: string, write: () => void): void {
+    write();
+    this.indexSessionForSearch(sessionId);
   }
 
   // Re-add permits new bindings but keeps old session tombstones; it does not reassign detached chats.
@@ -2228,7 +2265,8 @@ export class SessionRepository {
 
   protected deleteSessionSearchSource(sessionId: string, remove: () => void): void {
     remove();
-    this.deleteSessionFromSearchIndex(sessionId);
+    this.lastProjection = undefined;
+    if (this.searchIndex.open()) this.searchIndex.deleteSession(sessionId);
   }
 
   private toolResultArtifactsDir(sessionId: string): string {
@@ -2429,44 +2467,68 @@ export class SessionRepository {
     return { messages: prepared, keepArtifactKeys, keepCaptureIds };
   }
 
-  private loadPersistedOutputCaptureIds(sessionId: string): Set<string> {
-    const ids = new Set<string>();
-    const raw = readUtf8FileIfPresent(join(this.sessionsDir, sessionId + ".jsonl"));
-    for (const line of raw?.split("\n") ?? []) {
-      try {
-        const message: unknown = JSON.parse(line);
-        if (!isToolResultRecord(message) || !isRecord(message.meta)) continue;
-        const info = normalizeToolOutputArtifactInfo(message.meta.outputArtifact);
-        if (info) ids.add(info.captureId);
-      } catch { /* Only parsed capture metadata can retain an owned artifact. */ }
+  private rememberReferences(path: string, version: string, references: ArtifactReferences): void {
+    // Bound retention even when many sessions are opened or checkpoints are pruned externally.
+    this.artifactReferences.delete(path);
+    if (this.artifactReferences.size >= 256) {
+      const oldest = this.artifactReferences.keys().next();
+      if (!oldest.done) this.artifactReferences.delete(oldest.value);
     }
-    return ids;
+    this.artifactReferences.set(path, { version, ...references });
   }
 
-  private cleanupToolOutputArtifacts(sessionId: string, keepCaptureIds: Set<string>): void {
-    const unpublished = this.unpublishedOutputCaptures.get(sessionId);
-    for (const id of keepCaptureIds) unpublished?.delete(id);
-    for (const id of unpublished ?? []) keepCaptureIds.add(id);
-    for (const entry of readdirIfPresent(join(this.checkpointsDir, sessionId))) {
-      if (!entry.endsWith(".jsonl")) continue;
-      const raw = readUtf8FileIfPresent(join(this.checkpointsDir, sessionId, entry));
-      for (const line of raw?.split("\n") ?? []) {
-        try {
-          const message: unknown = JSON.parse(line);
-          if (!isToolResultRecord(message) || !isRecord(message.meta)) continue;
-          const info = normalizeToolOutputArtifactInfo(message.meta.outputArtifact);
-          if (info) keepCaptureIds.add(info.captureId);
-        } catch { /* A malformed checkpoint row cannot grant artifact ownership. */ }
+  private readArtifactReferences(path: string): ArtifactReferences {
+    const version = fileVersion(path);
+    const cached = this.artifactReferences.get(path);
+    if (cached && cached.version === version) return cached;
+    const captureIds = new Set<string>();
+    const resultKeys = new Set<string>();
+    const references = { captureIds, resultKeys };
+    if (!version) return references;
+    const raw = readUtf8FileIfPresent(path);
+    if (raw === null) return references;
+    for (const line of parseJsonlLines(raw)) {
+      let row: unknown;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (!isToolResultRecord(row)) continue;
+      const meta = isRecord(row.meta) ? row.meta : {};
+      const info = normalizeToolOutputArtifactInfo(meta.outputArtifact);
+      if (info) captureIds.add(info.captureId);
+      if (!normalizeArtifactUnavailable(meta.artifactUnavailable)
+        && (isToolResultStubContent(row.content) || normalizeTruncatedInfo(meta.truncated))) {
+        resultKeys.add(toolUseArtifactKey(row.toolUseId));
       }
     }
-    this.toolOutputArtifacts.prune(sessionId, keepCaptureIds);
+    this.rememberReferences(path, version, references);
+    return references;
   }
 
-  private cleanupToolResultArtifacts(sessionId: string, keepArtifactKeys: Set<string>): void {
+  private checkpointReferences(sessionId: string): ArtifactReferences {
+    const captureIds = new Set<string>();
+    const resultKeys = new Set<string>();
+    const dir = join(this.checkpointsDir, sessionId);
+    for (const entry of readdirIfPresent(dir)) {
+      if (!entry.endsWith(".jsonl")) continue;
+      const references = this.readArtifactReferences(join(dir, entry));
+      for (const id of references.captureIds) captureIds.add(id);
+      for (const key of references.resultKeys) resultKeys.add(key);
+    }
+    return { captureIds, resultKeys };
+  }
+
+  private cleanupToolOutputArtifacts(sessionId: string, persisted: Set<string>, keep: Set<string>): void {
+    const unpublished = this.unpublishedOutputCaptures.get(sessionId);
+    for (const id of persisted) {
+      unpublished?.delete(id);
+      keep.add(id);
+    }
+    for (const id of unpublished ?? []) keep.add(id);
+    this.toolOutputArtifacts.prune(sessionId, keep);
+  }
+
+  private cleanupToolResultArtifacts(sessionId: string, keepArtifactKeys: Set<string>, checkpointKeys: Set<string>): void {
     const dir = this.toolResultArtifactsDir(sessionId);
     const entries = readdirIfPresent(dir);
-    if (entries.length === 0) return;
-    const checkpointKeys = this.loadCheckpointToolResultArtifactKeys(sessionId);
     for (const entry of entries) {
       const key = entry.replace(/\.(txt|json)$/u, "");
       if (keepArtifactKeys.has(key) || checkpointKeys.has(key)) continue;
@@ -2476,37 +2538,6 @@ export class SessionRepository {
         log.warn(`cleanupToolResultArtifacts: failed to remove ${entry}: ${(err as Error).message}`);
       }
     }
-  }
-
-  private loadCheckpointToolResultArtifactKeys(sessionId: string): Set<string> {
-    const keys = new Set<string>();
-    const dir = join(this.checkpointsDir, sessionId);
-    for (const entry of readdirIfPresent(dir)) {
-      if (!entry.endsWith(".jsonl")) continue;
-      const path = join(dir, entry);
-      try {
-        const raw = readUtf8FileIfPresent(path);
-        if (raw === null) continue;
-        const lines = raw.trim().split("\n").filter(Boolean);
-        for (const line of lines) {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            continue;
-          }
-	          if (!isToolResultRecord(parsed)) continue;
-	          const meta = isRecord(parsed.meta) ? parsed.meta : {};
-	          if (normalizeArtifactUnavailable(meta.artifactUnavailable)) continue;
-	          if (isToolResultStubContent(parsed.content) || normalizeTruncatedInfo(meta.truncated)) {
-	            keys.add(toolUseArtifactKey(parsed.toolUseId));
-	          }
-        }
-      } catch (err) {
-        log.warn(`loadCheckpointToolResultArtifactKeys: failed to scan ${entry}: ${(err as Error).message}`);
-      }
-    }
-    return keys;
   }
 
   // Enforce a private sessions-root mode explicitly; permissive umasks must not leave capture storage group-writable.

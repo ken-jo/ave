@@ -209,35 +209,11 @@ export class SessionSearchIndex {
 
   // Index maintenance must never block source transcript persistence.
   upsertSession(input: IndexedSessionInput): void {
-    if (!this.db) return;
-    try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(input.sessionId);
-      this.db
-        .prepare(
-          `INSERT INTO sessions_fts (sessionId, content, timestamp, sessionKind, routineId, projectRoot, title)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          input.sessionId,
-          input.content,
-          input.timestamp,
-          input.sessionKind,
-          input.routineId ?? "",
-          input.projectRoot ?? "",
-          input.title ?? "",
-        );
-    } catch (err) {
-      log.warn("upsertSession failed for %s: %s", input.sessionId, (err as Error).message);
-    }
+    this.upsertSessionAdmitted(input);
   }
 
   deleteSession(sessionId: string): void {
-    if (!this.db) return;
-    try {
-      this.db.prepare("DELETE FROM sessions_fts WHERE sessionId = ?").run(sessionId);
-    } catch (err) {
-      log.warn("deleteSession failed for %s: %s", sessionId, (err as Error).message);
-    }
+    this.deleteSessionAdmitted(sessionId);
   }
 
   // Match three-plus code points with escaped trigram FTS, two with escaped LIKE, and reject shorter queries.
