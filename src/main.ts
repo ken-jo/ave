@@ -27,6 +27,8 @@ import {
   getPackagedWindowsProtocolMarkerState,
 } from "./main/ave-protocol-registration.js";
 import { readDevelopmentEnvVar, setIsPackaged } from "./boot/dev-flags.js";
+import { browserTabRegistry } from "./main/browser/browser-tab-registry.js";
+import { exposeBrowserE2eHooks } from "./main/browser/browser-e2e-hooks.js";
 import { createLogger } from "./lib/logger.js";
 import { installTurnEventLoopTrace } from "./lib/event-loop-trace.js";
 import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
@@ -628,6 +630,7 @@ async function main() {
 // `decideAveProtocolClientRegistration`; it must stay synchronous and before
 // the single-instance lock.
 setIsPackaged(app.isPackaged);
+exposeBrowserE2eHooks(browserTabRegistry, app.isPackaged);
 const aveProtocolClientRegistration = decideAveProtocolClientRegistration({
   isPackaged: app.isPackaged,
   platform: process.platform,

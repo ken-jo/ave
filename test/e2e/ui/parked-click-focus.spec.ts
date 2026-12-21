@@ -7,6 +7,8 @@ import { writeFile } from "node:fs/promises";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron, setWindowSize } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
+import { matchesNativeSize } from "./native-size.js";
+import { BROWSER_E2E_HOOKS_KEY, type BrowserE2eHooks } from "../../../src/main/browser/browser-e2e-hooks.js";
 
 test.use({ trace: "on" });
 for (const width of [1360, 900]) {
@@ -307,7 +309,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
     const evidencePath = test.info().outputPath("parked-click-focus.json");
     await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
     await test.info().attach("parked-click-focus.json", { path: evidencePath, contentType: "application/json" });
-    expect(native.owner.content).toMatchObject({ width, height: 800 });
+    expect(matchesNativeSize(native.owner.content, { width, height: 800 }), JSON.stringify(native.owner.content)).toBe(true);
     expect(native.guests).toHaveLength(1);
     expect(native.guests[0]?.clicks).toBe("1");
     expect(native.guests[0]?.trusted).toBe("true");
@@ -382,10 +384,8 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       const paused = await control();
       expect(paused.generation).toBeGreaterThan(beforeTakeover.generation);
       expect(await browserTargetId(ctx.app, url)).toBe(targetId);
+      // An admitted mutation on a human-paused tab waits for Resume instead of failing at once.
       attemptWhilePaused?.();
-      await expect.poll(() => resumeAgent !== undefined).toBe(true);
-      expect(pausedResult).toMatch(/"error"\s*:/);
-      expect(pausedResult).toContain("paused");
       expect(await ctx.app.evaluate(async ({ webContents }, id) => {
         const target = webContents.fromId(id);
         if (!target) throw new Error("Paused native target unavailable");
@@ -416,6 +416,16 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         return target.executeJavaScript("document.getElementById('page-editor').value");
       }, targetId)).toBe(osTyping ? "PAGEKEYS" : "P");
       await expect(composer).toHaveValue("unfinished rename draft");
+      // The script's click is admitted and parked in waitForResume; the page saw no second click.
+      await expect.poll(() => app.evaluate((_main, input) =>
+        (globalThis as unknown as Record<string, BrowserE2eHooks | undefined>)[input.key]?.pendingResumeWaiters(input.handle) ?? -1,
+      { key: BROWSER_E2E_HOOKS_KEY, handle: tabId }), { message: "browser E2E hook missing (-1) or click not parked in waitForResume" }).toBe(1);
+      expect(resumeAgent).toBeUndefined();
+      expect(await app.evaluate(async ({ webContents }, id) => {
+        const target = webContents.fromId(id);
+        if (!target) throw new Error("Paused native target unavailable");
+        return target.executeJavaScript("document.body.dataset.clicks");
+      }, targetId)).toBe("1");
       const resumed = await page.evaluate(async tab => {
         const tabs = window.aveApi.browserTabs;
         if (!tabs) throw new Error("Native browser resume API unavailable");
@@ -425,6 +435,12 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       const resumedControl = await control();
       expect(resumedControl.generation).toBeGreaterThan(paused.generation);
       expect(resumedControl).toMatchObject({ mode: "agent-active", owner: beforeTakeover.owner });
+      await expect.poll(() => resumeAgent !== undefined).toBe(true);
+      expect(pausedResult).toMatch(/"error"\s*:/);
+      // Resume ends the waiting call with mutationTarget's text in src/tools/browser-tools-execute.ts (not exported).
+      // The outer browser_execute result truncates the nested error, so match its stable leading part.
+      // The "user changed this page" refusal after Resume is covered by browser-ui-keyboard-takeover.spec.ts.
+      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot()");
       await page.getByTestId("chat-side-panel-close").click();
       await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).attached).toBe(false);
       await composer.focus();
