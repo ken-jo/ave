@@ -11,7 +11,7 @@ interface CompositionProbe {
   events: Array<{ type: string; data: string; trusted: boolean }>;
 }
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`composer composition and tab drag retain the native page at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {

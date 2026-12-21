@@ -7,6 +7,8 @@ import {
 import { userInfo } from "node:os";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
+import { runBoundedProbe } from "../lib/bounded-probe.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { createLogger } from "../lib/logger.js";
 import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { parseProcStat } from "../lib/proc-stat.js";
@@ -81,20 +83,30 @@ function linuxProcessStart(pid: number): string | null {
   }
 }
 
+// A fixed zone and locale keep identities comparable across a clock-zone change.
+const START_ENV = { LC_ALL: "C", TZ: "UTC" };
+const startArgs = (pid: number): string[] => ["-o", "lstart=", "-p", String(pid)];
+let ownDarwinStart: string | undefined;
+
 function darwinProcessStart(pid: number): string | null {
+  if (pid === process.pid && ownDarwinStart !== undefined) return ownDarwinStart;
   try {
-    // A fixed zone and locale, so the same process reads the same across a clock-zone change.
-    const out = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
-      env: { LC_ALL: "C", TZ: "UTC" }, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"],
+    const out = execFileSync("/bin/ps", startArgs(pid), {
+      env: START_ENV, encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.mxcProcessStartMs, stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    return out.length === 0 ? null : out;
+    if (pid === process.pid && out) ownDarwinStart = out;
+    return out || null;
   } catch {
     return null;
   }
 }
 
-
-
+export async function darwinRunnerStart(pid: number): Promise<string | null> {
+  const out = await runBoundedProbe("/bin/ps", startArgs(pid), {
+    env: START_ENV, timeout: TOOL_TIMEOUT_POLICY.mxcProcessStartMs, maxBytes: 1024 * 1024,
+  });
+  return out?.trim() || null;
+}
 
 export function currentMxcRuntimeHost(): MxcRuntimeHost {
   const platform = process.platform;

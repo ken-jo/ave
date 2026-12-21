@@ -1,4 +1,5 @@
 import { RunTrustCell } from "../engine/turn/trust-origin.js";
+import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
@@ -832,7 +833,13 @@ export async function executeAuthorizedToolInvocation(
       throw error;
     }
     const failure = approvalFailureOutcome(decision, tool.name);
-    if (failure !== null) throw new BrowserApprovalError(failure.content, failure.permission, isHostApprovalCancelledDecision(decision));
+    if (failure !== null) {
+      const cancelled = isHostApprovalCancelledDecision(decision);
+      // A card its control lifetime cancelled, such as by the user's takeover, reports why that lifetime ended.
+      // The reason is the registry's host text, which safely() already returns as is for the same aborts after approval.
+      const ended = cancelled && request.abortSignal?.aborted && !abortSignal?.aborted ? request.abortSignal.reason : undefined;
+      throw new BrowserApprovalError(ended instanceof Error ? ended.message : failure.content, failure.permission, cancelled);
+    }
     if (decision.choice.startsWith("deny")) {
       throw new BrowserApprovalError(t("be_executor.approvalDeniedByUser", { name: tool.name }),
         refusal("user denied approval request", answeredApprovalProvenance(decision)));
@@ -849,14 +856,15 @@ export async function executeAuthorizedToolInvocation(
           if (unattended) throw markHostRefusal(new Error(unattended));
           const siteSignal = AbortSignal.any([...(abortSignal ? [abortSignal] : []), ...(lifecycleSignal ? [lifecycleSignal] : [])]);
           const manager = services.permissionManager;
-          const gate = services.approvalGate;
+          const recipient = services.approvalGate;
           const origin = browserOrigin(url);
           if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error(NO_APPROVER_MESSAGE);
-          if (!manager || !gate || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
+          if (!manager || !recipient || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
             throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
           }
           siteSignal.throwIfAborted();
           if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
+          const gate: Pick<ApprovalPort, "requestAndWait"> = recipient;
           const rules = await manager.checkNetworkRules(url, executionCwd, false);
           if (rules.admissionDenial || rules.decision === "deny") throw new Error(rules.admissionDenial ?? "Browser destination denied");
           let destinationEpochs = rules.answerEpochs;
@@ -878,7 +886,7 @@ export async function executeAuthorizedToolInvocation(
               remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, forceExplicit: true,
               durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
             } satisfies ApprovalRequestInput;
-            if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, gate);
+            if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, recipient);
             openBrowserCard(openedCards, actionRequest);
             const actionDecision = await gate.requestAndWait(actionRequest);
             admitBrowserApproval(actionDecision, actionRequest);
@@ -903,7 +911,7 @@ export async function executeAuthorizedToolInvocation(
           siteSignal.throwIfAborted();
           if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
           if (!await personAnswerStands(manager, siteOpened, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Permission policy changed during site approval");
-          const choice = gate.consumeBrowserSiteChoice(siteDecision, sessionId, origin);
+          const choice = recipient.consumeBrowserSiteChoice(siteDecision, sessionId, origin);
           if (choice === undefined) throw browserApprovalRejected();
           siteSignal.throwIfAborted();
           manager.browserSites.allow(sessionId, url, choice);
@@ -1395,7 +1403,8 @@ export async function executeAuthorizedToolInvocation(
     const card = manager ? openPendingAnswerCard(manager, permissionResult,
       () => context.checkCurrentPermission?.() ?? refusal(policyChanged, RULE_PROVENANCE), "stale-reasked",
       { gate: services.approvalGate!, requestId: liveRequest.id, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
-    let decision = await services.approvalGate!.requestAndWait(bindPendingAnswerRequest(liveRequest, card));
+    const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate!;
+    let decision = await approvalPort.requestAndWait(bindPendingAnswerRequest(liveRequest, card));
     if (!abortSignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
     admitApprovalAnswer(decision, { requestId: liveRequest.id, toolName: toolUse.name, toolUseId: toolUse.id });
     lateApprovalDecision = decision;

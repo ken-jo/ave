@@ -12,6 +12,7 @@ import {
 } from "./committed-generation-publication-error.js";
 import { toRegistryRelativeManifestPath, type PluginPaths } from "./plugin-paths.js";
 import type { DependencySpec, PluginAccessSpec, PluginManifest, PluginRegistryEntryInstallSource, PluginRegistryEntryOrigin, PluginRegistryTrust } from "./types.js";
+import type { DependencySealRecord } from "./dependencies/store.js";
 import { MissingDependenciesError, MissingPluginDependenciesError } from "./types.js";
 import { resolveDependencies } from "./dependency-resolver.js";
 import { ArtifactRollbackError, PluginArtifactStore } from "./plugin-artifact-store.js";
@@ -36,7 +37,7 @@ import { assertGitInstallManifest, expectedPluginOf, manifestAuthority } from ".
 import { classifyInstall, type InstallAction } from "../marketplace/resolve/identity.js";
 import { MarketplaceError } from "../marketplace/errors.js";
 import { IncompatibleHostProtocolError } from "./isolation/host-api-wire.js";
-import { pluginConsent, unknownConsent, type ConsentFingerprint } from "../marketplace/updates/consent.js";
+import { pluginConsent, unknownConsent, UpdateNeedsReviewError, type ConsentFingerprint } from "../marketplace/updates/consent.js";
 import { readPayloadFiles, type PayloadFile } from "./contribution-approval-digest.js";
 import type { PluginAuthority } from "../marketplace/catalog/types.js";
 import type { PluginInstallPlan, StagedPluginArtifact } from "../marketplace/resolve/plugin-ladder.js";
@@ -547,6 +548,9 @@ export class PluginMarketplaceService {
       reviewedAppVersion?: string;
       /** Compare extracted consent before activation; refusal must install nothing. */
       assertConsent?: (consent: ConsentFingerprint) => void;
+      /** An automatic or required update applied without the user: a changed dependency download host waits for review. */
+      unattended?: boolean;
+      reviewedDependencies?: string;
     },
   ): Promise<{ pluginId: string; installed: true; version: string; action: InstallAction; staged: StagedPluginArtifact; consent: ConsentFingerprint }> {
     assertAveHomeAcceptsInstalls();
@@ -580,19 +584,47 @@ export class PluginMarketplaceService {
       await this.snapshotCurrentInstall(pluginId);
       let pendingEntry: PluginRegistryEntry | null = null;
       let installedConsent: ConsentFingerprint | null = null;
-      const installOutcome = await this.installZipTransaction(pluginId, staged.zipBuffer, {
+      let stagedManifest: PluginManifest | null = null;
+      let dependencyRecords: DependencySealRecord[] | null = null;
+      let dependenciesAnnounced = false;
+      const { pluginDependencyStore } = await import("./dependencies/host.js");
+      const deps = pluginDependencyStore();
+      await deps.retryDeferredCommit(pluginId);
+      let targetDigest = "";
+      const finishDependencies = async () => {
+        if (!dependenciesAnnounced || dependencyRecords === null) return;
+        await deps.commitGeneration(pluginId, targetDigest, dependencyRecords).catch((error: unknown) => {
+          log.warn({ pluginId, err: error }, "plugin dependency receipt commit deferred to recovery");
+        });
+      };
+      const installTransaction = this.installZipTransaction(pluginId, staged.zipBuffer, {
         // Check the extracted manifest, not only its archive entry.
         assertManifest: async (manifestFile) => {
           const document = JSON.parse(await readFile(manifestFile, "utf-8")) as unknown;
           assertGitInstallManifest(document, expectedPluginOf(plan));
-          await parsePluginJson(manifestFile, await buildManifestValidator());
+          stagedManifest = await parsePluginJson(manifestFile, await buildManifestValidator());
           if (hasProcessEntry(document)) assertStagedArtifactPinned(staged);
         },
         prepareReceipt: async (pluginRoot, files, verifiedPayload) => {
           // Future updates compare against the exact bytes installed now.
-          const consent = pluginConsent(JSON.parse(await readFile(resolve(pluginRoot, "plugin.json"), "utf-8")) as unknown, await readPayloadFiles(pluginRoot, files));
+          const document = JSON.parse(await readFile(resolve(pluginRoot, "plugin.json"), "utf-8")) as unknown;
+          targetDigest = shaOfManifest(document);
+          const consent = pluginConsent(document, await readPayloadFiles(pluginRoot, files));
           options.assertConsent?.(consent);
           installedConsent = consent;
+          if (!stagedManifest) throw new Error(`git plugin install of ${pluginId}: the manifest was not checked before its receipt`);
+          // Seal declared runtime dependencies before promotion: a failure installs nothing (owner decision 2026-12-21).
+          dependencyRecords = await sealGitInstallDependencies(pluginId, stagedManifest, {
+            originAuthority: options.unattended || (existingEntry && !options.reviewedDependencies) ? "committed" : "user",
+            ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+          }, () => {
+            dependenciesAnnounced = true;
+          });
+          if (dependencyRecords.length || (await deps.readReceipt(pluginId)).committed.length) {
+            await deps.prepareGeneration(pluginId, targetDigest, dependencyRecords);
+            dependenciesAnnounced = true;
+          }
           return this.prepareGitInstallReceipt(pluginId, pluginRoot, staged, files, verifiedPayload, consent, options.reviewedAppVersion);
         },
         approvedPluginAccess: plan.authority.pluginAccess as PluginAccessSpec | undefined,
@@ -606,9 +638,20 @@ export class PluginMarketplaceService {
         },
         commit: async (manifestPath, manifestAbsPath) => {
           const manifestSha256 = await this.readManifestSha256(manifestAbsPath);
+          if (manifestSha256 !== targetDigest) throw new Error("Prepared plugin manifest changed before commit");
           await this.commitGitRegistryEntry(staged, origin, manifestPath, manifestSha256, existingEntry);
         },
-      }).catch((err) => this.restoreMarketplaceRegistryEntryAfterFailure(pendingEntry, existingEntry, err));
+      });
+      const installOutcome = await installTransaction
+        .catch((err) => this.restoreMarketplaceRegistryEntryAfterFailure(pendingEntry, existingEntry, err))
+        .catch(async (err: unknown) => {
+          if (isCommittedPluginGenerationPublicationError(err)) await finishDependencies();
+          else if (dependenciesAnnounced && !(err instanceof ArtifactRollbackError) && !(err instanceof WindowsAveHomeDaclRefusedError)) {
+            await abandonGitInstallDependencies(pluginId);
+          }
+          throw err;
+        });
+      await finishDependencies();
       const manifestAbsPath = isAbsolute(installOutcome.manifestPath)
         ? installOutcome.manifestPath
         : resolve(dirname(this.registryPath), installOutcome.manifestPath);
@@ -935,4 +978,30 @@ export class PluginMarketplaceService {
       pendingCleanup: entry.pendingCleanup?.map((item) => ({ ...item })),
     };
   }
+}
+
+/** Unattended updates hold a changed or new dependency download host for review; a user-reviewed install seals it. */
+async function sealGitInstallDependencies(pluginId: string, manifest: PluginManifest, options: import("./dependencies/host.js").SealPluginDependenciesOptions, onAnnounced: () => void): Promise<DependencySealRecord[]> {
+  if ((manifest.runtimeDependencies?.length ?? 0) === 0) return [];
+  const { sealPluginDependencies, PluginDependencyOriginReviewError } = await import("./dependencies/host.js");
+  try {
+    return (await sealPluginDependencies(manifest, { ...options, onAnnounced })).records;
+  } catch (error) {
+    if (error instanceof PluginDependencyOriginReviewError) {
+      throw new UpdateNeedsReviewError(pluginId, error.changes.map((change) => ({
+        field: `dependencyOrigin:${change.dependencyId}`,
+        checkpoint: "staged" as const,
+        before: change.before,
+        after: change.after,
+      })), { cause: error });
+    }
+    throw error;
+  }
+}
+
+async function abandonGitInstallDependencies(pluginId: string): Promise<void> {
+  const { pluginDependencyStore } = await import("./dependencies/host.js");
+  await pluginDependencyStore().abandon(pluginId).catch((error: unknown) => {
+    log.warn({ pluginId, err: error }, "announced plugin dependency roots kept until the next retirement");
+  });
 }

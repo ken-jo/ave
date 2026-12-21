@@ -31,6 +31,7 @@ function bareLiteralLaunches(files: readonly { path: string; text: string }[]): 
 // Every file that can launch a program, each reviewed: it names its program absolutely, takes it from an absolute-only source, or resolves it with the shared resolver. A new launch site joins this list only after that review.
 const LAUNCH_FILES = [
   "hooks/script-hook-runner.ts",
+  "lib/bounded-probe.ts", // Absolute host queries only.
   "lib/shell-resolver.ts",
   "main/acp-subscription-runtime-client.ts",
   "main/acp-subscription-session-client.ts",
@@ -108,7 +109,6 @@ const RESOLVED_SITES = [
   "lib/shell-resolver.ts",
   "mcp/mcp-client.ts",
   "permissions/worker-spawn.ts",
-  "main/managed-child-processes.ts",
   "main/corp-ca-extract.ts",
   "hooks/script-hook-runner.ts",
   "permissions/confined-child.ts",

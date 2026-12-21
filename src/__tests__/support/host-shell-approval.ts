@@ -1,3 +1,4 @@
+import { testSurface } from "./approval-surface.js";
 import { vi } from "vitest";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, type HostShellToolName } from "../../permissions/host-shell-execution-permit.js";
@@ -37,7 +38,7 @@ export async function mintOneShotHostShellPermit(input: {
   });
   if (binding === undefined) throw new Error("Shell fixture has no valid action binding");
   const webContents = { isDestroyed: vi.fn(() => false), send: vi.fn() };
-  const gate = new ApprovalGate(webContents as never);
+  const gate = new ApprovalGate(testSurface(webContents));
   const id = `native-shell-${++approvalSequence}`;
   const pending = requestBoundShellCard(gate, {
     id, category: "tool", toolCategory: "shell", toolName: input.toolName, args: input.rawInput,
@@ -46,7 +47,7 @@ export async function mintOneShotHostShellPermit(input: {
   }, input.context.cwd);
   const request = webContents.send.mock.calls[0]?.[1] as ApprovalRequest | undefined;
   if (request?.nonce === undefined || request.hmac === undefined) throw new Error("Shell fixture did not receive a sealed request");
-  gate.resolveFromDesktopRenderer(id, { requestId: id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+  gate.resolveFromDesktopRenderer(id, { requestId: id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
   const permit = mintHostShellExecutionPermit({ plan: input.plan, binding, answer: toolUseAnswer(input.toolUseId, await pending) });
   if (permit === undefined) throw new Error("Desktop consent did not issue a shell permit");
   return permit;

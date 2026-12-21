@@ -110,7 +110,7 @@ export class BrowserWorkspaceCapture {
         assertCurrent();
         await operation.wait(clipboard.write([new ClipboardItem({ "image/png": new Blob([Uint8Array.from(bytes)], { type: "image/png" }) })]));
         assertCurrent();
-        const { data, mimeType: _mimeType, ...metadata } = result;
+        const { data, mimeType: _mimeType, imageScaleNote: _imageScaleNote, annotatedRefs: _annotatedRefs, ...metadata } = result;
         return { tabId: request.tabId, documentGeneration: request.documentGeneration, ...metadata, dataUrl: `data:image/png;base64,${data}` };
       });
     } catch (error) {

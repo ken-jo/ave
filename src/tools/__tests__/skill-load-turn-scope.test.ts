@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Plugin skill loading uses the same turn authority as plugin tools (docs/development/README.md#skill-loading-policy).
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { describe, it, expect, vi } from "vitest";
@@ -61,7 +62,7 @@ function skillLoadHarness() {
     undefined,
     permissionManager,
     undefined,
-    new ApprovalGate(wc as never),
+    new ApprovalGate(testSurface(wc)),
   );
   return { executor, acquirePluginGeneration, store };
 }
@@ -156,7 +157,7 @@ describe("skill body approval controller authority", () => {
     const held = withInProcessFileQueue(file, () => new Promise<void>(resolve => { release = resolve; }));
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestAndWait = vi.spyOn(gate, "requestAndWait");
     const register = vi.fn();
     const emit = vi.fn();
@@ -168,9 +169,9 @@ describe("skill body approval controller authority", () => {
     try {
       await vi.waitFor(() => expect(wc.send).toHaveBeenCalled());
       const request = wc.send.mock.calls[0]?.[1] as ApprovalRequest;
-      const accepted = await gate.resolveFromDesktopRendererWithFreshIdentity(request.id, {
+      const accepted = await gate.resolveWithFreshIdentity(request.id, {
         requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac,
-      }, wc as never);
+      }, { surface: testSurface(wc), frame: "main" });
       expect(accepted?.choice).toBe("allow-once");
       await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
       if (interruption.endsWith("Stop")) abort.abort();
@@ -196,7 +197,7 @@ describe("skill body approval controller authority", () => {
       bridgeGuard: { isCurrent: () => current },
     }, sessionId);
     const wc = makeMockWebContents();
-    const gate = new ApprovalGate(wc as never);
+    const gate = new ApprovalGate(testSurface(wc));
     const requestAndWait = vi.spyOn(gate, "requestAndWait");
     const approve = vi.fn(async () => undefined);
     const register = vi.fn();
@@ -217,7 +218,7 @@ describe("skill body approval controller authority", () => {
     expect(gate.pendingCount).toBe(1);
     if (state === "revoked") current = false;
     if (state === "fresh-unavailable") freshAvailable = false;
-    await gate.resolveWithFreshIdentity(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac });
+    await gate.resolveWithFreshIdentity(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, "desk");
     const result = await pending;
     expect(result.isError).toBe(state === "revoked" || state === "fresh-unavailable");
     expect(approve).toHaveBeenCalledTimes((state === "revoked" || state === "fresh-unavailable") ? 0 : 1);
@@ -229,7 +230,7 @@ describe("skill body approval controller authority", () => {
 
 it("an unattended stage cannot raise a first-use card through the gate captured by skill registration", async () => {
   const wc = makeMockWebContents();
-  const gate = new ApprovalGate(wc as never, undefined, 20);
+  const gate = new ApprovalGate(testSurface(wc), undefined, 20);
   const approve = vi.fn();
   const register = vi.fn();
   const tool = createSkillLoadTool({

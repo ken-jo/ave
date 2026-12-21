@@ -102,13 +102,13 @@ export async function retryOnTransientFsLock<T>(
 }
 
 /** Use the narrower file-lock set for bounded file retries; identical codes on other platforms are real failures. */
-export async function retryOnFileLock<T>(op: () => Promise<T>): Promise<T> {
+export async function retryOnFileLock<T>(op: () => Promise<T>, attempts = BACKGROUND_ATTEMPTS): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await op();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      const retryable = process.platform === "win32" && code !== undefined && RENAME_FILE_LOCK_CODES.has(code) && attempt < BACKGROUND_ATTEMPTS;
+      const retryable = process.platform === "win32" && code !== undefined && RENAME_FILE_LOCK_CODES.has(code) && attempt < attempts;
       if (!retryable) throw error;
       await sleep(transientFsLockDelayMs(attempt));
     }

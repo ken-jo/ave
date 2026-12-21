@@ -5,7 +5,7 @@ import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { captureOverlay, clickExposedAction, scrollExposedPage } from "./browser-ui-overlay-fixtures.js";
 import { prepareNativeWindowCapture } from "./native-window-capture.js";
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`real model fallback notice stays above the native page at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {

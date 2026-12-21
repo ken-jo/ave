@@ -16,7 +16,6 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 });
 
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
-import { PROCESS_GROUP_REAPER_SCRIPT } from "../../main/process-group-reaper.js";
 import { __resetOfflineHolderQuarantineForTest, prepareMxcHolderStart, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { containerHolderStartMs, containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { spawnMxcConfinedChild } from "../confined-child.js";
@@ -730,14 +729,16 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const result = async () => (await ready).value;
       return { child, result };
     };
-    /** The host's process-group reaper: its `/bin/sh` child running the reaper script (`process-group-reaper.ts`). */
-    const reaperOf = (hostPid: number): number => {
-      const found = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="]).toString().split("\n").flatMap((entry) => {
-        const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(entry);
-        return match && Number(match[2]) === hostPid && match[3]?.startsWith(`/bin/sh -c ${PROCESS_GROUP_REAPER_SCRIPT.split("\n")[0]}`) ? [Number(match[1])] : [];
-      });
-      if (found.length !== 1) throw new Error(`Expected one reaper under host ${hostPid}, found ${found.length}`);
-      return found[0] as number;
+    // The sleep fixture has no descendants. Its only peer in the private group is the host-death watcher.
+    const watcherOf = (leader: number): number => {
+      const members = execFileSync("/bin/ps", ["-axo", "pid=,pgid="], { encoding: "utf8" }).trim().split("\n")
+        .map(row => row.trim().split(/\s+/u).map(Number))
+        .filter(([, pgid]) => pgid === leader)
+        .map(([pid]) => pid);
+      expect(members).toContain(leader);
+      const peers = members.filter(pid => pid !== leader);
+      expect(peers).toHaveLength(1);
+      return peers[0] as number;
     };
     const hosts: ReturnType<typeof host>[] = [];
     const pids: number[] = [];
@@ -753,23 +754,19 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const same = host(homes.a, "sweep"); hosts.push(same);
       expect(await same.result()).toMatchObject({ lock: "refused" });
       expect(() => process.kill(aPid, 0)).not.toThrow();
-      // A true leftover: A dies and its process-group reaper never runs. A live reaper reads EOF when its host dies and
-      // kills every registered group within milliseconds (the control below), so A's death alone leaves nothing behind.
-      // Its reaper is held stopped across A's death, then killed: the holder outlives both.
-      const aReaper = reaperOf(a.child.pid as number);
-      pids.push(aReaper);
-      process.kill(aReaper, "SIGSTOP");
+      // Leave a real orphan by removing the group watcher before host EOF.
+      const watcher = watcherOf(aPid);
+      process.kill(watcher, "SIGKILL");
+      await vi.waitFor(() => expect(() => process.kill(watcher, 0)).toThrow(), { timeout: 5_000, interval: 20 });
       a.child.kill("SIGKILL");
       await new Promise(done => a.child.once("exit", done));
-      process.kill(aReaper, "SIGKILL");
-      await vi.waitFor(() => expect(() => process.kill(aReaper, 0)).toThrow(), { timeout: 5_000, interval: 20 });
       await new Promise(done => setTimeout(done, 250));
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // The next run of home A sweeps what A left.
       const later = host(homes.a, "sweep"); hosts.push(later);
       expect(await later.result()).toEqual({ swept: true });
       await vi.waitFor(() => expect(() => process.kill(aPid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
-      // Control: with its reaper running, a host's death ends its holder without any sweep.
+      // Control: with its watcher running, a host's death ends its holder without any sweep.
       const c = host(homes.b, "holder"); hosts.push(c);
       const cPid = (await c.result()).pid as number;
       pids.push(cPid);

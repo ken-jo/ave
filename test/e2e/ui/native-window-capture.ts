@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import type { TestInfo } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { browserHostIdentity } from "./browser-native-target.js";
+import { captureNativeWindowWin32, prepareNativeWindowCaptureWin32, sampleNativeWindowWin32 } from "./native-window-capture-win32.js";
 import { REPO_ROOT } from "./seeded-electron.js";
 
 const run = promisify(execFile);
@@ -14,6 +15,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 let captureExecutable: Promise<string> | undefined;
 
 export async function prepareNativeWindowCapture(testInfo: TestInfo): Promise<string> {
+  if (process.platform === "win32") return prepareNativeWindowCaptureWin32();
   if (process.platform !== "darwin") throw new Error("Native window capture requires the window screenshot service");
   if (!captureExecutable) {
     captureExecutable = (async () => {
@@ -34,6 +36,7 @@ export async function prepareNativeWindowCapture(testInfo: TestInfo): Promise<st
 }
 
 export async function captureNativeWindow(app: ElectronApplication, page: Page, testInfo: TestInfo, name: string) {
+  if (process.platform === "win32") return captureNativeWindowWin32(app, page, testInfo, name);
   const helper = await prepareNativeWindowCapture(testInfo);
   const sourceRevision = (await run("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"])).stdout.trim();
   assert.match(sourceRevision, /^[0-9a-f]{40}$/);
@@ -88,6 +91,7 @@ export async function captureNativeWindow(app: ElectronApplication, page: Page, 
 }
 
 export async function sampleNativeWindow(app: ElectronApplication, capture: Awaited<ReturnType<typeof captureNativeWindow>>, points: readonly { x: number; y: number }[]) {
+  if (process.platform === "win32") return sampleNativeWindowWin32(app, capture as Awaited<ReturnType<typeof captureNativeWindowWin32>>, points);
   const png = (await fs.readFile(capture.path)).toString("base64");
   return app.evaluate(({ nativeImage }, input) => {
     const image = nativeImage.createFromBuffer(Buffer.from(input.png, "base64"));

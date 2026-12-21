@@ -1,3 +1,5 @@
+import { contentsForSurface, surfaceForContents } from "../main/approval-surfaces.js";
+import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { WebContents } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
@@ -57,7 +59,7 @@ function createSecuritySettingsGestureTracker() {
   let observed: WeakSet<WebContents> | undefined;
   let latest: WeakMap<WebContents, NativeInputReceipt> | undefined;
   let epoch: string | undefined;
-  let pending: Map<number, NativeInputDecision> | undefined;
+  let pending: Map<number, NativeInputDecision & { recipient: SurfaceRef | null }> | undefined;
   const invalidate = (contents: WebContents) => {
     const receipt = latest?.get(contents);
     if (receipt) pending?.delete(receipt.sequence);
@@ -114,8 +116,14 @@ function createSecuritySettingsGestureTracker() {
       const { surface, proof } = decision;
       epoch ??= randomUUID();
       pending ??= new Map();
-      pending.set(proof.sequence, { surface, proof });
+      pending.set(proof.sequence, { surface, proof, recipient: surfaceForContents(surface) });
       return { epoch, attestation: { kind: "native-input", inputSeq: proof.sequence, receivedAt: proof.receivedAt } };
+    },
+    /** Bind an output approval to the generation registered when the desktop attested it. */
+    redeemSurface(record: SecuritySettingsDecision, operation: SecuritySettingsOperation): SurfaceRef | null {
+      const recipient = pending?.get(record?.attestation?.inputSeq)?.recipient;
+      const contents = this.redeemAttestation(record, operation);
+      return recipient && contents && contentsForSurface(recipient) === contents ? recipient : null;
     },
     /** The core spends an outstanding (epoch, inputSeq) once. Recovery can outlast the receipt
      * or its surface, so keep the original live operation check at the point of use. */

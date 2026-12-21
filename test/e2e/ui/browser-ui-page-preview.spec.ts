@@ -8,7 +8,7 @@ import { captureOverlay, clickExposedAction, nativePageHole, scrollExposedPage, 
 import { prepareNativeWindowCapture } from "./native-window-capture.js";
 import { setWindowSize } from "./seeded-electron.js";
 
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test.beforeAll(async ({ browserName: _browserName }, testInfo) => { await prepareNativeWindowCapture(testInfo); });
   for (const width of [1360, 900]) {
     test(`parked agent page preview stays above another live page at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {

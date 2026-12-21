@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-// Stub taskkill and pgrep so fake fixture PIDs can never signal real processes; force deterministic child.kill fallback.
+// Stub taskkill so fake fixture PIDs can never signal real processes; force deterministic child.kill fallback.
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
@@ -77,7 +77,23 @@ describe("managed child process tracking", () => {
     expect(ordinary.kill).toHaveBeenCalledWith("SIGKILL");
   });
 
-  it("stops protected plugins on each reaper loss and refuses their launch until the timer restores protection", () => {
+  it("releases the registration on leader exit while the group number still responds", () => {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    const stdin = new PassThrough();
+    const reaper = Object.assign(new EventEmitter(), {
+      pid: 4000, exitCode: null, signalCode: null, stdin, stdout: new PassThrough(), unref: vi.fn(),
+    });
+    vi.mocked(spawn).mockReturnValueOnce(reaper as unknown as ChildProcess);
+    const child = Object.assign(makeChild(), { pid: 5001, spawnfile: "fixture", signalCode: null });
+    trackManagedChildProcess(child, { killProcessGroup: true });
+    child.emit("exit", 0, null);
+    child.emit("close", 0, null);
+    expect(stdin.read()?.toString()).toBe("+5001\n-5001\n");
+    expect(getManagedChildProcessCount()).toBe(1);
+  });
+
+  it("stops protected plugins on each reaper loss and refuses their launch until the timer restores protection", async () => {
     Object.defineProperty(process, "platform", { value: "linux" });
     vi.useFakeTimers();
     const signal = vi.spyOn(process, "kill").mockReturnValue(true);
@@ -97,12 +113,14 @@ describe("managed child process tracking", () => {
     track(5001, true);
     track(6001, false);
     first.emit("exit", 1, null);
+    await Promise.resolve();
     expect(signal).toHaveBeenCalledWith(-5001, "SIGKILL");
     expect(launchReaper).toHaveBeenCalledTimes(2);
     assertProcessGroupReaperAvailable();
     track(5002, true);
     vi.advanceTimersByTime(100);
     second.emit("exit", 1, null);
+    await Promise.resolve();
     expect(signal).toHaveBeenCalledWith(-5002, "SIGKILL");
     expect(signal).not.toHaveBeenCalledWith(-6001, "SIGKILL");
     expect(() => assertProcessGroupReaperAvailable()).toThrow(/reaper is unavailable/);
@@ -346,25 +364,22 @@ describe("managed child process tracking", () => {
     expect(getManagedChildProcessCount()).toBe(0);
   });
 
-  itPosix("keeps a detached process group tracked after the root exits", () => {
+  itPosix("stops emergency delivery when a detached leader exits", () => {
     const child = makeChild();
     child.pid = 1234;
-    const killSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      if (pid === -1234 && (signal === 0 || signal === "SIGKILL")) return true;
-      return true;
-    });
+    const killSpy = vi.spyOn(process, "kill").mockReturnValue(true);
     trackManagedChildProcess(child, { label: "detached-hook", killProcessGroup: true });
 
     child.exitCode = 0;
     child.emit("exit", 0, null);
 
     expect(getManagedChildProcessCount()).toBe(1);
-    expect(forceKillManagedChildProcesses("test-timeout")).toBe(1);
-    expect(killSpy).toHaveBeenCalledWith(-1234, "SIGKILL");
+    expect(forceKillManagedChildProcesses("test-timeout")).toBe(0);
+    expect(killSpy.mock.calls.every(([, kind]) => kind === 0)).toBe(true);
     expect(getManagedChildProcessCount()).toBe(0);
   });
 
-  itPosix("retains cancellation ownership past the group warning threshold and warns once", async () => {
+  itPosix("warns once while observing a surviving group without signalling it", async () => {
     vi.useFakeTimers();
     const child = makeChild();
     child.pid = 1234;
@@ -384,12 +399,14 @@ describe("managed child process tracking", () => {
     expect(warning).toHaveBeenCalledOnce();
     expect(signal.mock.calls.every(([, kind]) => kind === 0)).toBe(true);
 
-    forceKillManagedChildProcess(child, "later-shell-timeout");
-    expect(signal).toHaveBeenCalledWith(-1234, "SIGKILL");
+    await forceKillManagedChildProcess(child, "later-shell-timeout");
+    expect(signal.mock.calls.every(([, kind]) => kind === 0)).toBe(true);
+    groupAlive = false;
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processGroupPollMs);
     expect(getManagedChildProcessCount()).toBe(0);
   });
 
-  itPosix("retains an owned group after denied cancellation for a later retry", () => {
+  itPosix("retains an owned group after denied cancellation for a later retry", async () => {
     const child = makeChild();
     child.pid = 1234;
     let denied = true;
@@ -403,13 +420,11 @@ describe("managed child process tracking", () => {
       return true;
     });
     trackManagedChildProcess(child, { label: "temporarily-inaccessible-group", killProcessGroup: true });
-    child.exitCode = 0;
-    child.emit("exit", 0, null);
 
-    forceKillManagedChildProcess(child, "first-cancellation");
+    await forceKillManagedChildProcess(child, "first-cancellation");
     expect(getManagedChildProcessCount()).toBe(1);
     denied = false;
-    forceKillManagedChildProcess(child, "second-cancellation");
+    await forceKillManagedChildProcess(child, "second-cancellation");
     expect(signal.mock.calls.filter(([, kind]) => kind === "SIGKILL")).toHaveLength(2);
     expect(getManagedChildProcessCount()).toBe(0);
   });
@@ -424,10 +439,10 @@ describe("managed child process tracking", () => {
       return true;
     });
     trackManagedChildProcess(child, { label: "terminating-group", killProcessGroup: true });
+
+    await forceKillManagedChildProcess(child, "cancellation");
     child.exitCode = 0;
     child.emit("exit", 0, null);
-
-    forceKillManagedChildProcess(child, "cancellation");
     expect(getManagedChildProcessCount()).toBe(1);
     groupAlive = false;
     await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.processGroupPollMs);
@@ -449,8 +464,6 @@ describe("managed child process tracking", () => {
       return true;
     });
     trackManagedChildProcess(child, { label: "inaccessible-group", killProcessGroup: true });
-    child.exitCode = 0;
-    child.emit("exit", 0, null);
 
     const drain = forceKillAndDrainManagedChildProcesses("bounded-shutdown", 20);
     await vi.advanceTimersByTimeAsync(20);
@@ -458,7 +471,7 @@ describe("managed child process tracking", () => {
     expect(getManagedChildProcessCount()).toBe(1);
   });
 
-  itPosix("releases immediately when signalling observes group absence", () => {
+  itPosix("releases immediately when signalling observes group absence", async () => {
     const child = makeChild();
     child.pid = 1234;
     const signal = vi.spyOn(process, "kill").mockImplementation((_pid, kind) => {
@@ -466,14 +479,13 @@ describe("managed child process tracking", () => {
       return true;
     });
     trackManagedChildProcess(child, { label: "disappearing-group", killProcessGroup: true });
-    child.exitCode = 0;
-    child.emit("exit", 0, null);
     signal.mockClear();
 
-    forceKillManagedChildProcess(child, "cancellation-race");
+    await forceKillManagedChildProcess(child, "cancellation-race");
     expect(getManagedChildProcessCount()).toBe(0);
     expect(signal.mock.calls).toEqual([[-1234, 0], [-1234, "SIGKILL"]]);
     signal.mockClear();
+    child.exitCode = 0;
     forceKillManagedChildProcess(child, "released-group");
     expect(signal).not.toHaveBeenCalled();
   });

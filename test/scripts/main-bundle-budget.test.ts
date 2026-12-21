@@ -20,7 +20,7 @@ import {
 import { MAIN_BUNDLE_EXTERNALS } from "../../scripts/lib/main-bundle-externals.mjs";
 import { MAIN_ENTRY_POINTS } from "../../scripts/lib/main-entry-points.mjs";
 import { macosHolderSweepBundlePinDeclaration } from "../../scripts/lib/macos-holder-sweep-package.mjs";
-import { windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
+import { helperDaemonBundlePinDeclaration, windowsPathKindBundlePinDeclaration } from "../../scripts/lib/windows-path-kind-package.mjs";
 import { windowsJobBundlePinDeclaration } from "../../scripts/lib/windows-job-package.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -86,6 +86,26 @@ function expectDesktopIpcOrder(main: string): void {
 }
 
 describe("main bundle budget", () => {
+  it("defers the helper transport past both main and desktop boot", async () => {
+    const result = await build({
+      absWorkingDir: REPO_ROOT, outdir: resolve(REPO_ROOT, "dist/helper-boundary-probe"),
+      entryPoints: ["src/main.ts", "src/desktop-boot.ts"],
+      bundle: true, splitting: true, format: "esm", platform: "node", target: "node22",
+      preserveSymlinks: true, minify: true, keepNames: true,
+      write: false, metafile: true, external: [...MAIN_BUNDLE_EXTERNALS],
+    });
+    for (const entry of ["src/main.ts", "src/desktop-boot.ts"]) {
+      const { outputs, initial } = staticallyLoadedOutputs(result, entry);
+      const helper = [...outputs].find(([, output]) => output.entryPoint === "src/main/desktop-helper.ts");
+      expect(helper).toBeDefined();
+      for (const input of ["src/main/desktop-helper.ts", "src/main/helper-daemon.ts", "src/main/helper-pipe.ts", "src/main/helper-process.ts"]) {
+        const chunks = [...outputs].filter(([, output]) => output.inputs[input]?.bytesInOutput);
+        expect(chunks.length).toBeGreaterThan(0);
+        for (const [path] of chunks) expect(initial.has(path), input).toBe(false);
+      }
+    }
+  });
+
   it("derives the total ceiling from startup budgets and a fixed lazy allowance", () => {
     expect(MAIN_BUNDLE_BUDGETS).toEqual({
       entryBytes: 1_700_000,
@@ -491,6 +511,15 @@ describe("main bundle budget", () => {
     expect(worstMainBundlePlatformPinBannerBytes(twoOnMac)).toBe(Buffer.byteLength(macosLine) + Buffer.byteLength(windowsLine));
     expect(() => mainBundlePlatformPinBanner([{ ...pins[0], sha256: "not-a-digest" }])).toThrow(/is not a SHA-256/);
     expect(() => worstMainBundlePlatformPinBannerBytes([])).toThrow(/no main bundle platform pins/);
+  });
+
+  it("counts a consumer-local daemon digest only in the module that imports it", () => {
+    const sha256 = "a".repeat(64);
+    const shared = { platform: "win32" as const, sha256, declaration: windowsJobBundlePinDeclaration };
+    const local = { ...shared, inline: "desktop-helper", declaration: helperDaemonBundlePinDeclaration };
+    expect(JSON.parse(local.declaration(sha256))).toBe(sha256);
+    expect(mainBundlePlatformPinBanner([shared, local])).toBe(`${shared.declaration(sha256)}\n`);
+    expect(worstMainBundlePlatformPinBannerBytes([shared, local])).toBe(Buffer.byteLength(mainBundlePlatformPinBanner([shared])));
   });
 
   it("keeps every platform pin of the build in the one list the banner and the budget read", () => {

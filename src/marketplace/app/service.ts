@@ -1,4 +1,6 @@
 /** Binds single-use install plans to reviewed snapshot and version commits. */
+import { currentDependencyPlatform, declaredRuntimeDependencies, dependencyOriginChanges, dependencyOriginFingerprint, dependencyReviewDigest } from "../../plugins/dependencies/declaration.js";
+import { manifestAuthority } from "../resolve/manifest-rules.js";
 import { discardMarketplaceScratch, proveRemoval, removeContent } from "../content/removal.js";
 import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -151,7 +153,7 @@ function installIdentity(record: InstalledRecord | null): InstallIdentity {
 /** Plans expire on policy or installed-identity changes; direct servers replace only unbound servers. */
 type HeldPlan = { policyDigest: string; folder: CapturedFolder | null } & (
   /** Execution reuses these reviewed bytes without another download. */
-  | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact }
+  | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact; dependencyReview?: string }
   | { kind: "content"; plan: ContentPlan; switchSource: boolean; adopt: boolean; installed: InstallIdentity; staged?: StagedContent }
   | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity }
   | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec }
@@ -184,6 +186,8 @@ interface InstallReview {
   explicit?: true;
   reviewedAppVersion: string | null;
   assertConsent?: (consent: ConsentFingerprint) => void;
+  /** The update scheduler applies this without the user. */
+  unattended?: true;
 }
 
 interface InstalledBaseline {
@@ -1532,7 +1536,10 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   async planInstall(request: InstallPlanRequest): Promise<InstallPlanView> {
-    return this.operation(() => this.plan(request, false));
+    return this.operation(async () => {
+      const plan = await this.plan(request, false);
+      return plan.key.kind === "plugin" && plan.action.action === "switch" ? this.reviewReplacement(plan) : plan;
+    });
   }
 
   private async plan(request: InstallPlanRequest, adopt: boolean): Promise<InstallPlanView> {
@@ -1640,16 +1647,22 @@ export class MarketplaceService implements RetirementEntryLookup {
     if (!installed || installed.sourceId !== source.id) {
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is not installed from ${source.id}`);
     }
-    const state = await this.registry.readState(source.id);
-    const historyRewritten =
-      state.pendingRewrite && (source.origin === "custom" || source.origin === "direct")
-        ? { pinned: state.pinnedCommit, candidate: state.pendingRewrite.candidate }
-        : null;
-    const plan = await this.planInstall(key);
+    return this.reviewReplacement(await this.plan(key, false));
+  }
+
+  private async reviewReplacement(plan: InstallPlanView): Promise<UpdatePlanView> {
+    const { key } = plan;
     try {
-      const baseline = await this.baselineOf(key.kind, key.name);
-      if (!baseline) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is no longer installed`);
       const held = this.plans.peek(plan.planId);
+      const installed = "installed" in held ? held.installed : null;
+      const source = this.source(key.sourceId);
+      const state = await this.registry.readState(source.id);
+      const historyRewritten =
+        state.pendingRewrite && (source.origin === "custom" || source.origin === "direct")
+          ? { pinned: state.pinnedCommit, candidate: state.pendingRewrite.candidate }
+          : null;
+      const baseline = await this.baselineOf(key.kind, key.name);
+      if (!installed || !baseline) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is no longer installed`);
       const capture = held.folder;
       const recordDescriptor = capture?.kind === "agent-plugin" ? capture.record.descriptor() : null;
       const version = recordDescriptor && capture?.kind === "agent-plugin"
@@ -1669,11 +1682,23 @@ export class MarketplaceService implements RetirementEntryLookup {
       const rungs = held.kind === "plugin" && held.staged ? stagedRungViews(plan.rungs, held.staged) : plan.rungs;
       let consentDelta = staged ? stagedDelta(baseline.consent, staged.consent, catalog) : catalog;
       if (staged?.files && baseline.files) consentDelta = withChangedFiles(consentDelta, baseline.files, staged.files, staged.declaring);
+      let changedDownloadHost = false;
       let delta: UpdatePlanView["authorityDelta"] = null;
       let componentsDelta: UpdatePlanView["componentsDelta"] = null;
       if (key.kind === "plugin" && plan.authority) {
         // Consent baseline comes from installed bytes, never the catalog copy.
         const previous: PluginAuthority | null = await this.options.installers.plugin.installedAuthority(key.name);
+        if (held.kind === "plugin" && held.staged) {
+          const platform = currentDependencyPlatform();
+          const before = dependencyOriginFingerprint(declaredRuntimeDependencies(previous ?? {}), platform);
+          const declarations = declaredRuntimeDependencies(manifestAuthority(held.staged.manifestDocument) ?? {});
+          const changes = dependencyOriginChanges(before, dependencyOriginFingerprint(declarations, platform));
+          changedDownloadHost = changes.length > 0;
+          for (const change of changes) {
+            consentDelta.push({ field: `dependencyOrigin:${change.dependencyId}`, checkpoint: "staged", before: change.before, after: change.after });
+          }
+          if (declarations.length) held.dependencyReview = dependencyReviewDigest(before, declarations);
+        }
         delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
       }
       const components = staged?.components ?? plan.components;
@@ -1689,7 +1714,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         authorityDelta: delta,
         componentsDelta,
         historyRewritten,
-        needsConfirmation: widensAuthority(delta) || historyRewritten !== null,
+        needsConfirmation: changedDownloadHost || widensAuthority(delta) || historyRewritten !== null,
         consentDelta,
         codeFreeChange: isCodeFreeChange(consentDelta),
         reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
@@ -1846,6 +1871,8 @@ export class MarketplaceService implements RetirementEntryLookup {
         switchSource: held.switchSource,
         ...(review.reviewedAppVersion ? { reviewedAppVersion: review.reviewedAppVersion } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
+        ...(review.unattended ? { unattended: true } : {}),
+        ...(review.explicit && reviewed && held.dependencyReview ? { reviewedDependencies: held.dependencyReview } : {}),
         ...(extensionConsents.length > 0 ? { componentConsents: extensionConsents } : {}),
         // Install the reviewed staged bytes without another download.
         stage: reviewed
@@ -2202,8 +2229,8 @@ export class MarketplaceService implements RetirementEntryLookup {
     try {
       if (view.version !== target.to) return { state: "superseded" };
       const review: InstallReview = required
-        ? { reviewedAppVersion: getAveAppVersion() }
-        : { reviewedAppVersion: baseline.reviewedAppVersion, assertConsent: requireConsentEqual(key.name, baseline.consent) };
+        ? { reviewedAppVersion: getAveAppVersion(), unattended: true }
+        : { reviewedAppVersion: baseline.reviewedAppVersion, assertConsent: requireConsentEqual(key.name, baseline.consent), unattended: true };
       try {
         await this.executeHeld(view.planId, held, [], review);
       } catch (error) {
@@ -2416,7 +2443,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       requiredSources: await this.requiredSourceStates(),
       installed: (kind, name) => this.installed(kind, name, "selected"),
       install: async (row, options) => {
-        const plan = await this.planInstall({ sourceId: row.sourceId, kind: row.kind, name: row.name, ...(options.switchSource ? { switchSource: true } : {}) });
+        const plan = await this.plan({ sourceId: row.sourceId, kind: row.kind, name: row.name, ...(options.switchSource ? { switchSource: true } : {}) }, false);
         await this.executeInstallWithReview(plan.planId, [], { reviewedAppVersion: options.required ? getAveAppVersion() : null });
       },
       applied,

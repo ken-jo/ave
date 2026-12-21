@@ -1,9 +1,10 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
@@ -67,7 +68,7 @@ async function subject() {
   const window = { isDestroyed: vi.fn(() => false), webContents: contents };
   const event = { sender: contents, senderFrame: contents.mainFrame } as unknown as IpcMainInvokeEvent;
   // Every stage child of the board row is drawn by the window the run started from.
-  const gate = new ApprovalGate(() => contents as unknown as WebContents, undefined, undefined);
+  const gate = new ApprovalGate(() => testSurface(contents), undefined, undefined);
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode("strict");
   manager.setJudge({

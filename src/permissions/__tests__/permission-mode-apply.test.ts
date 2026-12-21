@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { dispatchPermissionReviewerCommandWithRewire, parsePermissionModeCommand } from "../permission-slash.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,7 +93,7 @@ describe("applyPermissionModeCommand", () => {
         queueMicrotask(() => gate.cancelPendingRequest(card.id, undefined, "project-scope-changed"));
       }
     } };
-    const gate = new ApprovalGate(surface as never, undefined, 10);
+    const gate = new ApprovalGate(testSurface(surface), undefined, 10);
     if (outcome === "denied") {
       vi.spyOn(gate, "requestAndWait").mockImplementation(answeringRequestAndWait(() => ({ choice: "deny-once" })));
     } else if (outcome === "rejected") {

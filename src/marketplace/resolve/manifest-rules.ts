@@ -18,6 +18,7 @@ export const PLUGIN_AUTHORITY_FIELDS = [
   "requires",
   "dependencies",
   "sandbox",
+  "runtimeDependencies",
 ] as const satisfies ReadonlyArray<keyof PluginAuthority>;
 
 export interface ExpectedPlugin {

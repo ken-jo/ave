@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { execTurnRequested } from "../../main/exec-mode.js";
@@ -2948,7 +2949,8 @@ export async function gateCrossAgentInterceptedMetaTools(
             ? {}
             : { abortSignal: self.currentAbortController.signal }),
         } satisfies ApprovalRequestInput;
-        const decision = await gate.requestAndWait(request);
+        const approvalPort: Pick<ApprovalPort, "requestAndWait"> = gate;
+        const decision = await approvalPort.requestAndWait(request);
         admitApprovalAnswer(decision, { requestId: request.id, toolName: request.toolName, toolUseId: request.invocationToolUseId });
         failure = approvalFailureKind(decision);
         if (failure === undefined && !isApprovalChoiceAllowed(decision.choice)) failure = "rejected";

@@ -1,3 +1,4 @@
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
@@ -16,7 +17,6 @@ import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
 import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
-import { readMemoryDetail, readMemorySummaries } from "../../memory/memory-detail.js";
 import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
@@ -794,7 +794,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const contents = groupTargetContents(group.sender ?? null);
     // Only the host's registered app window may own this group's approvals.
     const window = contents && mainWindowForContents(contents);
-    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: window?.webContents ?? null });
+    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
+    askUserQuestionGate?.refreshRecipients();
   };
   setSessionContentsLookup((sessionId) => {
     const holder = activeGroupHolding(sessionId);
@@ -860,6 +861,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         activity.abortActiveTurn(cancellation);
         loop.abortCurrentTurn(cancellation);
         updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+        askUserQuestionGate?.refreshRecipients();
       };
       let disposed = false;
       record.cleanup = async () => {
@@ -1097,7 +1099,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       isCurrent: () => isCurrent() && isGroupActive(group) && groupTargetContents(group.sender ?? null) === contents,
       isHeld: () => {
         const sessionId = loop.getSessionId();
-        return deps.approvalGate?.hasConversationInputHold(contents, candidate => candidate === sessionId
+        return deps.approvalGate?.hasConversationInputHold(surfaceForContents(contents), candidate => candidate === sessionId
           || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
       },
       isReady: readiness.isReady,
@@ -2209,6 +2211,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (!admitHostRendererSender(e, CHANNELS.memory.summariesGet)) return UNAUTHORIZED_FRAME;
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return PROJECT_NOT_ALLOWED;
+    const { readMemorySummaries } = await import("../../memory/memory-detail.js");
     return readMemorySummaries(memoryManager, project.options, memoryConversationStores(), defaultWorkspaceProject().projectRoot);
   });
   ipcMain.handle(CHANNELS.memory.detailGet, async (e, id: unknown, opts?: unknown, contentRevision?: unknown) => {
@@ -2222,6 +2225,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const source = contentRevision === undefined ? undefined : {
       contentRevision, read: () => readGraphSource(id, opts, contentRevision),
     };
+    const { readMemoryDetail } = await import("../../memory/memory-detail.js");
     return readMemoryDetail(memoryManager, id, project.options, memoryConversationStores(), source);
   });
   ipcMain.handle(CHANNELS.memory.entriesDelete, async (e, filename: unknown, opts?: unknown) => {
@@ -2519,7 +2523,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   // Reload pending questions only into the window holding their session.
   ipcMain.handle(ASK_USER_QUESTION_PENDING_CHANNEL, (e) => {
     if (!admitHostRendererSender(e, ASK_USER_QUESTION_PENDING_CHANNEL)) return UNAUTHORIZED_FRAME;
-    return askUserQuestionGate ? askUserQuestionGate.listPending(e.sender) : [];
+    const surface = surfaceForContents(e.sender);
+    return askUserQuestionGate && surface ? askUserQuestionGate.listPending(surface) : [];
   });
 
   ipcMain.handle(ASK_USER_QUESTION_RESPOND_CHANNEL, (e, response: unknown) => {
@@ -2546,11 +2551,13 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
           };
         })
       : undefined;
+    const surface = surfaceForContents(e.sender);
+    if (!surface) return UNAUTHORIZED_FRAME;
     const accepted = askUserQuestionGate.resolve({
       requestId,
       answers,
       dismissed: r.dismissed === true,
-    });
+    }, surface);
     return accepted ? { ok: true } : { ok: false, error: "invalid-answer" };
   });
   return { memoryRetrievalEmbedder: memoryGraph.retrievalEmbedder };

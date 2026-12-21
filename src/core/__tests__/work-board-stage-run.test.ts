@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 /** A template run end to end over a real board and template store: which stages spawn, from which version, under which authority. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -762,7 +763,7 @@ it.each<{ outcome: string; calls: StreamEvent[]; refused?: true; deny?: "rule" |
   const webFetch = vi.fn<typeof fetch>();
   if (scheduled) registry.register(createWebSearchTool(makeSubagentLoopDeps(registry).settingsService, webFetch));
   const contents = makeMockWebContents();
-  const approvalGate = deny === "user" ? new ApprovalGate(contents as never) : undefined;
+  const approvalGate = deny === "user" ? new ApprovalGate(testSurface(contents)) : undefined;
   const cards: ApprovalRequest[] = [];
   if (approvalGate) contents.send.mockImplementation((channel, value) => {
     if (channel !== IPC_APPROVAL_REQUEST) return;
@@ -770,7 +771,7 @@ it.each<{ outcome: string; calls: StreamEvent[]; refused?: true; deny?: "rule" |
     cards.push(request);
     queueMicrotask(() => approvalGate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-    }, contents as never));
+    }, testSurface(contents)));
   });
   let sawToolNotFound = false;
   const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider({

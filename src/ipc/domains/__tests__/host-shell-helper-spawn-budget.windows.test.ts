@@ -1,7 +1,8 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -114,7 +115,7 @@ async function subject() {
   contents.send.mockImplementation((channel: string, card: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) firstCard.resolve(card);
   });
-  const gate = new ApprovalGate((sessionId) => sessionId === SESSION_ID ? contents as unknown as WebContents : null, undefined, undefined);
+  const gate = new ApprovalGate((sessionId) => sessionId === SESSION_ID ? testSurface(contents) : null, undefined, undefined);
   const complete = vi.fn<LlmReviewerProvider["complete"]>(async () => ({
     text: JSON.stringify({ level: "low", reason: "reviewed action" }), tokensIn: 1, tokensOut: 1, costUsd: 0,
   }));

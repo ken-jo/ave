@@ -1,17 +1,18 @@
-import type { WebContents } from "electron";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
+import type { SurfaceRef } from "../approval-surface-registry.js";
 import { describe, expect, it } from "vitest";
 import { ApprovalSurfaceRegistry, approvalSurfaceRegistry, updateApprovalSurface, workBoardApprovalProjectOf } from "../approval-surface-registry.js";
 
 function surface() {
-  return { isDestroyed: () => false } as WebContents;
+  return testSurface({ isDestroyed: () => false });
 }
 
 describe("approval surface registrations", () => {
   it.each([false, true])("subscribes and detaches owner lifecycle notifications through the common update (scoped=%s)", (scoped) => {
     const registry = scoped ? new ApprovalSurfaceRegistry() : undefined;
     const owner = surface();
-    const released: WebContents[] = [];
-    const listener = (surface: WebContents): void => { released.push(surface); };
+    const released: SurfaceRef[] = [];
+    const listener = (surface: SurfaceRef): void => { released.push(surface); };
     const releaseOwner = () => {
       if (registry) registry.releaseOwner(owner);
       else updateApprovalSurface({ kind: "release-owner", surface: owner });
@@ -37,7 +38,7 @@ describe("approval surface registrations", () => {
     try {
       updateApprovalSurface({ kind: "attach", sessionId: root, surface: first });
       updateApprovalSurface({ kind: "inherit", sessionId: child, parentSessionId: root });
-      updateApprovalSurface({ kind: "attach-unattributed", surface: first });
+      updateApprovalSurface({ kind: "surface/focused", surface: first });
       expect(approvalSurfaceRegistry.resolve(child)).toBe(first);
       expect(approvalSurfaceRegistry.resolve(undefined)).toBe(first);
       updateApprovalSurface({ kind: "attach", sessionId: root, surface: second });
@@ -52,7 +53,7 @@ describe("approval surface registrations", () => {
       expect(approvalSurfaceRegistry.resolve(undefined)).toBeNull();
     } finally {
       for (const sessionId of [root, child, moved]) updateApprovalSurface({ kind: "release", sessionId });
-      updateApprovalSurface({ kind: "attach-unattributed", surface: null });
+      updateApprovalSurface({ kind: "surface/focused", surface: null });
     }
   });
 

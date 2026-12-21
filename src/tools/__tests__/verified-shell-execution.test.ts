@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -188,7 +189,7 @@ it.runIf(ORIGINAL_PLATFORM === "darwin").each(["bash", "powershell"] as const)(
     const registry = new ToolRegistry();
     registry.register(dialect === "bash" ? new BashTool() : new PowerShellTool());
     const dock = { isDestroyed: () => false, send: vi.fn() };
-    const executor = new ToolExecutor(registry, undefined, pm, undefined, new ApprovalGate(dock as never));
+    const executor = new ToolExecutor(registry, undefined, pm, undefined, new ApprovalGate(testSurface(dock)));
     const [result] = await runWithToolExecutionCwd(cwd, () => executor.executeAll(
       [{ id: "verified-read-handoff", name: dialect, input: { command, timeoutSeconds: 5 } }],
       { sessionId: "verified-read-handoff", permissionContext: userPermissionContext() },

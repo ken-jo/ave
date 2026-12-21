@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 
 import { createLogger } from "../lib/logger.js";
@@ -246,7 +246,7 @@ function createProfileDirectories(env: Readonly<Record<string, string>>): void {
 // Give each process a fresh HOME and temp root so writable config cannot alter later commands; never store durable state there because cleanup discards it. Homes live under a read-denied private root with only the process's own home re-allowed; Windows sets TEMP/TMP, while POSIX wrap/bootstrap owns TMPDIR.
 export function createSandboxProcessHome(
   platform: NodeJS.Platform = process.platform,
-  removeHome: typeof rmSync = rmSync,
+  removeHome: (path: string, options: Parameters<typeof rmSync>[1]) => void | Promise<void> = rm,
   // Null means a separate tree receipt owns release. Host death alone cannot make this HOME sweepable.
   probeOwner: ProcessRunStateProbe | null = readWindowsProcessRunStates,
 ): SandboxProcessHome {
@@ -306,9 +306,11 @@ export function createSandboxProcessHome(
     resolveCleanup = undefined;
     cleanupOutcome = undefined;
   };
-  const attemptCleanup = (): void => {
+  let removing = false;
+  const attemptCleanup = async (): Promise<void> => {
+    removing = true;
     try {
-      removeHome(homePath, { recursive: true, force: true });
+      await removeHome(homePath, { recursive: true, force: true });
       // Remove the marker after the HOME, so the sweep never encounters an unmarked HOME.
       if (platform === "win32") rmSync(`${homePath}${SANDBOX_HOME_OWNER_SUFFIX}`, { force: true });
       cleaned = true;
@@ -329,14 +331,16 @@ export function createSandboxProcessHome(
       }
       retryTimer = setTimeout(() => {
         retryTimer = null;
-        attemptCleanup();
+        void attemptCleanup();
       }, delay);
       const nodeTimer = retryTimer as ReturnType<typeof setTimeout> & { unref?: () => void };
       if (cleanupOutcome === undefined) nodeTimer.unref?.();
+    } finally {
+      removing = false;
     }
   };
-  const cleanup = (): void => {
-    if (cleaned) return;
+  const cleanup = (): void | Promise<void> => {
+    if (cleaned || removing) return;
     drainAgentObservationHome(homePath);
     if (
       dirname(homePath) !== parentRoot ||
@@ -351,7 +355,7 @@ export function createSandboxProcessHome(
       clearTimeout(retryTimer);
       retryTimer = null;
     }
-    attemptCleanup();
+    return attemptCleanup();
   };
   const waitForRemoval = async (): Promise<void> => {
     if (cleaned) return;
@@ -366,7 +370,7 @@ export function createSandboxProcessHome(
     env,
     cleanup(options?: { readonly waitForRemoval: true }): void | Promise<void> {
       if (options?.waitForRemoval) return waitForRemoval();
-      cleanup();
+      return cleanup();
     },
   });
 }

@@ -1,7 +1,7 @@
-import type { WebContents } from "electron";
+import { contentsForSurface, surfaceForContents } from "../main/approval-surfaces.js";
 import type { MainWindow } from "../main/main-window-host.js";
 import { findWorkBoardProjectRecipient, workBoardProjectAllows } from "../ipc/work-board-project-scope.js";
-import { approvalSurfaceRegistry, updateApprovalSurface, workBoardApprovalProjectOf, type ApprovalSurfaceRegistry } from "../permissions/approval-surface-registry.js";
+import { approvalSurfaceRegistry, observeApprovalOwnerRelease, workBoardApprovalProjectOf, type ApprovalSurfaceRegistry, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { ApprovalSurfaceResolver } from "../permissions/approval-gate.js";
 
 /** Read explicit host registrations; run kinds and chat holders never imply consent authority. */
@@ -13,14 +13,13 @@ export function approvalSurfaceResolver(
     (sessionId: string | undefined) => (registry ?? approvalSurfaceRegistry).resolve(sessionId),
     {
       ...(registry === undefined && { projectOf: workBoardApprovalProjectOf }),
-      findProjectRecipient: (root: string | undefined) => findWorkBoardProjectRecipient(windows?.() ?? [], root),
-      projectAllows: (recipient: WebContents, root: string | undefined) =>
-        workBoardProjectAllows(recipient, root)
-        && windows?.().some(window => window && !window.isDestroyed() && window.webContents === recipient) === true,
-      observeOwnerReleased: (listener: (owner: WebContents) => void) => {
-        updateApprovalSurface({ kind: "observe-owner-release", listener, registry });
-        return () => updateApprovalSurface({ kind: "unobserve-owner-release", listener, registry });
+      findProjectRecipient: (root: string | undefined) => surfaceForContents(findWorkBoardProjectRecipient(windows?.() ?? [], root)),
+      projectAllows: (recipient: SurfaceRef, root: string | undefined) => {
+        const contents = contentsForSurface(recipient);
+        return workBoardProjectAllows(contents, root)
+          && windows?.().some(window => window && !window.isDestroyed() && window.webContents === contents) === true;
       },
+      observeOwnerReleased: (listener: (owner: SurfaceRef) => void) => observeApprovalOwnerRelease(listener, registry),
     },
   );
 }

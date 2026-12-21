@@ -43,6 +43,7 @@ import { TOOL_NAME_PATTERN, isValidToolName } from "../../tools/types.js";
 import { canonicalJSON } from "../secret-access/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { sandboxDeclarationProblem } from "../sandbox-authority.js";
+import { runtimeDependenciesProblem } from "../dependencies/declaration.js";
 import { HOST_PROTOCOL_VERSION } from "../isolation/host-api-wire.js";
 import { isRecord } from "../../shared/is-record.js";
 
@@ -802,6 +803,14 @@ export async function parsePluginJson(
   const sandboxProblem = sandboxDeclarationProblem(manifest);
   if (sandboxProblem) {
     fail("sandbox", `${sandboxProblem} — manifest_schema`, `"sandbox": { "read": [] }`);
+  }
+  const runtimeDependencyProblem = runtimeDependenciesProblem(manifest.runtimeDependencies, manifest.requires?.minAppVersion);
+  if (runtimeDependencyProblem) {
+    fail(
+      "runtimeDependencies",
+      `${runtimeDependencyProblem} — manifest_schema`,
+      `"runtimeDependencies": [{ "id": "ffmpeg", "license": "LGPL-2.1-or-later", "sourceUrl": "https://…", "artifacts": { "linux-x64": { "url": "https://…", "sha256": "…", "size": 1, "archive": "tar.xz", "executables": { "ffmpeg": "bin/ffmpeg" } } } }]`,
+    );
   }
 
   // Validate contribution path and owner-ID collisions before any subsystem observes the manifest.

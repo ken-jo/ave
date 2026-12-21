@@ -1,4 +1,11 @@
 /** Git installs use the artifact transaction and v4 provenance receipt without envelope verification. */
+import { pluginDependencyStore, sealPluginDependencies, setPluginDependencyStoreForTest } from "../dependencies/host.js";
+import { currentDependencyPlatform, dependencyReviewDigest } from "../dependencies/declaration.js";
+import { PluginDependencyStore } from "../dependencies/store.js";
+import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../marketplace-artifact-limits.js";
+import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { preparePluginRegistryForBoot } from "../plugin-boot-recovery.js";
+import { ensurePluginDependenciesForStart } from "../dependencies/host.js";
 import { PluginMarketplaceService } from "../marketplace.js";
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
@@ -120,9 +127,11 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
     paths = makeTestPluginPaths({ rootDir: testDir, cacheRoot });
     service = new PluginMarketplaceService(paths);
+    setPluginDependencyStoreForTest(new PluginDependencyStore({ runtimeRoot: join(testDir, "runtime"), limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS }));
   });
 
   afterEach(async () => {
+    setPluginDependencyStoreForTest(undefined);
     vi.restoreAllMocks();
     await rm(testDir, { recursive: true, force: true });
     if (priorEnv === undefined) delete process.env.AVE_DEV;
@@ -132,6 +141,122 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
 
   const install = (forPlan: PluginInstallPlan, artifact = staged(forPlan), activate = activateAndCommitPreparedPluginForTest) =>
     service.installGitPlugin(forPlan, { stage: async () => artifact, activatePreparedArtifact: activate });
+
+  const tool = Buffer.from("#!/bin/sh\necho tool\n");
+  const platform = currentDependencyPlatform();
+  if (!platform) throw new Error("unsupported test platform");
+  const dependencyManifest = {
+    id: "alpha", version: "2.0.0", description: "alpha", tools: [],
+    requires: { minAppVersion: "0.17.0" },
+    runtimeDependencies: [{
+      id: "tool", license: "MIT", sourceUrl: "https://example.com/tool",
+      artifacts: { [platform]: {
+        url: "https://assets.example.com/tool", archive: "file" as const,
+        size: tool.length, sha256: createHash("sha256").update(tool).digest("hex"), executables: { tool: "tool" },
+      } },
+    }],
+  };
+
+  it("retires a first install interrupted after preparing seals but before registry publication", async () => {
+    const deps = pluginDependencyStore();
+    const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive: async () => tool });
+    await deps.prepareGeneration("alpha", "a".repeat(64), records);
+    expect(await deps.hasRoot("alpha", "tool", records[0].sealKey)).toBe(true);
+    const restarted = new PluginDependencyStore({ runtimeRoot: join(testDir, "runtime"), limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS });
+    setPluginDependencyStoreForTest(restarted);
+    expect((await preparePluginRegistryForBoot(paths)).unresolved).toEqual([]);
+    expect(await restarted.readReceipt("alpha")).toEqual({ schemaVersion: 1, pluginId: "alpha", committed: [], pending: [] });
+    expect(await restarted.hasRoot("alpha", "tool", records[0].sealKey)).toBe(false);
+  });
+
+  it("retires the last dependency and requires review to reintroduce its download host", async () => {
+    await install(plan());
+    const deps = pluginDependencyStore();
+    const fetchArchive = vi.fn(async () => tool);
+    const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive });
+    await deps.commit("alpha", records);
+    await install(plan("2.0.0"));
+    expect((await deps.readReceipt("alpha")).committed).toEqual([]);
+    expect(await deps.hasRoot("alpha", "tool", records[0].sealKey)).toBe(false);
+    await expect(sealPluginDependencies(dependencyManifest, { originAuthority: "committed", fetchArchive })).rejects.toMatchObject({ code: "dependency-origin-review" });
+    expect(fetchArchive).toHaveBeenCalledOnce();
+  });
+
+  function dependencyPlan() {
+    const { requires, runtimeDependencies } = dependencyManifest;
+    return plan("2.0.0", { minAppVersion: requires.minAppVersion, authority: authority({ requires, runtimeDependencies }) });
+  }
+
+  it("checks an update's exact host review under the install lock before fetching", async () => {
+    await install(plan());
+    const deps = pluginDependencyStore();
+    const original = deps.seal.bind(deps);
+    const seal = vi.spyOn(deps, "seal").mockImplementation((id, pin) => original(id, pin, async () => tool));
+    const next = dependencyPlan();
+    const apply = (reviewedDependencies?: string) => service.installGitPlugin(next, {
+      stage: async () => staged(next), activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
+      ...(reviewedDependencies ? { reviewedDependencies } : {}),
+    });
+    await expect(apply()).rejects.toBeInstanceOf(UpdateNeedsReviewError);
+    await expect(apply(dependencyReviewDigest({ tool: "retired.example.com" }, dependencyManifest.runtimeDependencies))).rejects.toBeInstanceOf(UpdateNeedsReviewError);
+    expect(seal).not.toHaveBeenCalled();
+    await apply(dependencyReviewDigest({}, dependencyManifest.runtimeDependencies));
+    expect(seal).toHaveBeenCalledOnce();
+    expect((await deps.readReceipt("alpha")).committed[0].origin).toBe("assets.example.com");
+  });
+
+  async function stageTool() {
+    const deps = pluginDependencyStore();
+    const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive: async () => tool });
+    await deps.commit("alpha", records);
+    return records[0];
+  }
+
+  it("keeps the durable generation's seals after a publication failure", async () => {
+    const deps = pluginDependencyStore();
+    const next = dependencyPlan();
+    const original = deps.seal.bind(deps);
+    vi.spyOn(deps, "seal").mockImplementation((id, pin) => original(id, pin, async () => tool));
+    await expect(install(next, staged(next), async (prepared) => {
+      const committed = await activateAndCommitPreparedPluginForTest(prepared);
+      throw new CommittedPluginGenerationPublicationError("alpha", "new", new Error("publication failed"), { retired: committed.retirement } as never, committed);
+    })).rejects.toBeInstanceOf(CommittedPluginGenerationPublicationError);
+    const receipt = await deps.readReceipt("alpha");
+    expect(receipt.committed).toHaveLength(1);
+    expect(await deps.hasRoot("alpha", "tool", receipt.committed[0].sealKey)).toBe(true);
+  });
+
+  it("retries a committed receipt at first start without downloading the sealed artifact", async () => {
+    const deps = pluginDependencyStore();
+    const original = deps.seal.bind(deps);
+    const seal = vi.spyOn(deps, "seal").mockImplementation((id, pin) => original(id, pin, async () => tool));
+    vi.spyOn(deps, "commit").mockRejectedValueOnce(new Error("receipt busy"));
+    await install(dependencyPlan());
+    await ensurePluginDependenciesForStart(dependencyManifest);
+    expect((await deps.readReceipt("alpha")).committed).toHaveLength(1);
+    expect(seal).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the predecessor when the registry did not commit the pending generation", async () => {
+    await install(plan());
+    const old = await stageTool();
+    const deps = pluginDependencyStore();
+    await deps.prepareGeneration("alpha", "0".repeat(64), []);
+    await preparePluginRegistryForBoot(paths);
+    expect((await deps.readReceipt("alpha")).committed).toEqual([old]);
+    expect(await deps.hasRoot("alpha", "tool", old.sealKey)).toBe(true);
+  });
+
+  it("recovers a committed empty generation after a restart", async () => {
+    await install(plan());
+    const old = await stageTool();
+    vi.spyOn(pluginDependencyStore(), "commit").mockRejectedValueOnce(new Error("receipt busy"));
+    await install(plan("2.0.0"));
+    setPluginDependencyStoreForTest(new PluginDependencyStore({ runtimeRoot: join(testDir, "runtime"), limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS }));
+    await preparePluginRegistryForBoot(paths);
+    expect((await pluginDependencyStore().readReceipt("alpha")).committed).toEqual([]);
+    expect(await pluginDependencyStore().hasRoot("alpha", "tool", old.sealKey)).toBe(false);
+  });
 
   const entry = async () => (await readPluginRegistry(registryPath)).plugins.find((item) => item.id === "alpha");
 

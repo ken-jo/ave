@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Resume rehydrates frozen history and scope; it never reauthorizes against the live parent registry.
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
@@ -1686,14 +1687,14 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       }),
     );
     const contents = makeMockWebContents();
-    const approvalGate = new ApprovalGate(contents as never);
+    const approvalGate = new ApprovalGate(testSurface(contents));
     approvalGates.push(approvalGate);
     const requestAndWait = vi.spyOn(approvalGate, "requestAndWait");
     contents.send.mockImplementation((channel: string, request: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;
       queueMicrotask(() => approvalGate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac,
-      }, contents as never));
+      }, testSurface(contents)));
     });
     const parentDeps = {
       ...buildLoopDeps(toolRegistry),

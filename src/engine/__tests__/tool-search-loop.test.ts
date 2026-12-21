@@ -10,6 +10,7 @@ import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.j
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
+import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -102,6 +103,7 @@ function makeLoop(opts: {
     toolRegistry,
     memoryManager: {
       sessions: {
+        ...makeTurnJournalStore(),
         saveSession: () => {},
         listSessions: () => [],
         listScheduleRunRecords: opts.listScheduleRunRecords,

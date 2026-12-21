@@ -1,3 +1,4 @@
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -357,7 +358,7 @@ export async function wireConversation(
     sessionHeldElsewhere: sessionHeldElsewhereFor(() => conversationLoop),
     ...rationaleBindingsFor(() => conversationLoop),
   });
-  updateApprovalSurface({ kind: "attach", sessionId: conversationLoop.getSessionId(), surface: mainWindow?.webContents ?? null });
+  updateApprovalSurface({ kind: "attach", sessionId: conversationLoop.getSessionId(), surface: surfaceForContents(mainWindow?.webContents) });
 
   // Side chat uses its own feature namespace while sharing main-chat model and permission policy.
   let sideChatConversationLoop!: ConversationLoop;
@@ -387,7 +388,7 @@ export async function wireConversation(
         ...rationaleBindingsFor(() => paneLoop),
       });
       const owner = ctx.host.desktop?.getAppWindows().find((window) => window.id === windowId);
-      updateApprovalSurface({ kind: "attach", sessionId: paneLoop.getSessionId(), surface: owner?.webContents ?? null });
+      updateApprovalSurface({ kind: "attach", sessionId: paneLoop.getSessionId(), surface: surfaceForContents(owner?.webContents) });
       paneLoops.set(paneKey(windowId, tabId), { windowId, tabId, loop: paneLoop });
       return paneLoop;
     },

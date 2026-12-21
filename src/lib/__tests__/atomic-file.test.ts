@@ -64,7 +64,13 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, open: (...args: Parameters<typeof actual.open>) => { atStaging(args[0]); return actual.open(...args); } };
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      open: (...args: Parameters<typeof actual.open>) => { atStaging(args[0]); return actual.open(...args); },
+    },
+  };
 });
 
 let dir: string;

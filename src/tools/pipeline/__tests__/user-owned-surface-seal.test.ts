@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
 import { describe, expect, it } from "vitest";
 import { answeredApprovalDecision } from "../../../__tests__/support/answering-approval-gate.js";
@@ -21,10 +22,10 @@ const ask: PermissionCheckResult = { decision: "ask", provenance: RULE_PROVENANC
 // A deny a person answered on a real gate, so it carries the gate's record of who decided.
 async function answeredDeny(pending: ApprovalRequest, answeredBy: "desk" | "platform-bridge" = "desk"): Promise<ApprovalDecision> {
   const card = deferred<ApprovalRequest>();
-  const gate = new ApprovalGate({
+  const gate = new ApprovalGate(testSurface({
     isDestroyed: () => false,
     send: (channel: string, request: ApprovalRequest) => { if (channel === IPC_APPROVAL_REQUEST) card.resolve(request); },
-  } as never);
+  }));
   const decision = gate.requestAndWait({ id: pending.id, category: "tool", toolName: pending.toolName, args: {}, reason: "probe", createdAt: Date.now() });
   const asked = await card.promise;
   gate.resolve(asked.id, { requestId: asked.id, choice: "deny-once", nonce: asked.nonce, hmac: asked.hmac }, answeredBy);
