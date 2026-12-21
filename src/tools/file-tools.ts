@@ -1,6 +1,6 @@
 import { createWindowsDriveOperation } from "../shared/windows-boot-path-facts.js";
 import { markHostRefusal } from "./host-refusal.js";
-import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { isLocalityFailure, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { noteOwnedWrite, terminalFileEvidence, writtenFileIdentity, type WrittenFileIdentity } from "../main/terminal/changed-file-evidence.js";
 import { checkpointFileMutation, markCodeCheckpointUnavailable, type RecordCheckpointEffect } from "../memory/code-checkpoints.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -131,7 +131,7 @@ import type {
   WorkloadToolCorrelationAuthority,
 } from "../workload/runtime.js";
 import { WorkloadFileGlobOutputSchema, WorkloadFileListOutputSchema } from "../workload/protocol.js";
-import { renderGlobFilesText, renderListFilesText } from "../shared/file-listing-text.js";
+import { type LaterUnreadableDirectories, renderGlobFilesText, renderListFilesText } from "../shared/file-listing-text.js";
 
 type ToolErrorResult = ToolExecutionResult & { isError: true };
 type Result<T> = { ok: true; value: T } | { ok: false; error: ToolErrorResult };
@@ -1136,7 +1136,8 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     "Find files by glob pattern under the workspace (paths, not contents). Line 1 is the absolute root " +
     "and the pattern; each other line is a match relative to the root (JSON string if it holds a tab, line " +
     "break or leading quote). Line 1 includes `<TAB>truncated` for more matches or a scan cap. " +
-    "The skippedUnreadable count covers only the scanned portion.";
+    "The skippedUnreadable count covers only the scanned portion. After a local page fills, " +
+    "laterUnreadableDirectories counts later directory failures and lists permitted paths.";
   readonly inputSchema = GlobFilesInputSchema;
   override readonly category: ToolCategory = "read";
   readonly pathFieldDefaults = { path: "." };
@@ -1175,6 +1176,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
         pattern: input.pattern,
         relativePaths: matches.map((entry) => entry.relativePath),
         truncated: listed.value.truncated,
+        laterUnreadableDirectories: listed.value.laterUnreadableDirectories,
         skippedUnreadable: listed.value.truncated
           ? { ...listed.value.skippedUnreadable, scope: "scanned portion only" }
           : listed.value.skippedUnreadable,
@@ -2156,7 +2158,13 @@ export async function collectFiles(
   request: number | { pattern: string; limit: number },
   seal?: TargetSeal,
   withDrive = createWindowsDriveOperation(),
-): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+): Promise<Result<{
+  base: string;
+  files: ListedEntry[];
+  truncated: boolean;
+  skippedUnreadable: SkippedUnreadable;
+  laterUnreadableDirectories?: LaterUnreadableDirectories;
+}>> {
   const limit = typeof request === "number" ? request : request.limit;
   const glob = typeof request === "number" ? undefined : globToRegExp(request.pattern);
   try {
@@ -2186,7 +2194,10 @@ export async function collectFiles(
     seal?.verify();
     // A file root is relative to its parent even when the pattern excludes the file.
     const base = rootStat.isFile() ? dirname(root) : root;
-    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, skippedUnreadable: state.skipped } };
+    return { ok: true, value: {
+      base, files, truncated: files.length >= limit || state.truncated, skippedUnreadable: state.skipped,
+      ...(state.laterUnreadableDirectories && { laterUnreadableDirectories: state.laterUnreadableDirectories }),
+    } };
   } catch (err) {
     return { ok: false, error: toolError(`file search failed: ${(err as Error).message}`) };
   }
@@ -2205,23 +2216,31 @@ interface WalkState {
   scannedFiles: number;
   truncated: boolean;
   skipped: SkippedUnreadable;
+  laterUnreadableDirectories?: LaterUnreadableDirectories;
 }
 
 function newWalkState(withDrive = createWindowsDriveOperation()): WalkState {
   return { withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] } };
 }
 
-/**
- * Like ripgrep, a path below the root that the OS refuses (EACCES/EPERM) or that disappears mid-walk (ENOENT) is skipped and
- * counted: one locked or deleted folder must not empty the whole listing. Anything else, and any failure at the root itself,
- * still throws, so the caller learns it read nothing.
- */
+function recordUnreadable(summary: SkippedUnreadable, root: string, path: string): void {
+  summary.count++;
+  if (summary.paths.length < MAX_SKIPPED_PATHS_SHOWN) summary.paths.push(normalizeRelativePath(relative(root, path)));
+}
+
+/** During the file scan only refused or vanished descendants can be skipped. */
 function skipUnreadable(err: unknown, root: string, path: string, state: WalkState): boolean {
   const code = (err as NodeJS.ErrnoException).code;
   if (path === root || (code !== "EACCES" && code !== "EPERM" && code !== "ENOENT")) return false;
-  state.skipped.count += 1;
-  if (state.skipped.paths.length < MAX_SKIPPED_PATHS_SHOWN) state.skipped.paths.push(normalizeRelativePath(relative(root, path)));
+  recordUnreadable(state.skipped, root, path);
   return true;
+}
+
+function visitEntry(state: WalkState): boolean {
+  if (++state.visited <= MAX_SCAN_ENTRIES) return true;
+  state.truncated = true;
+  if (state.laterUnreadableDirectories) state.laterUnreadableDirectories.entryCap = MAX_SCAN_ENTRIES;
+  return false;
 }
 
 type BrokeredResult = ToolExecutionResult;
@@ -2292,12 +2311,19 @@ async function walk(
   opts: { filesOnly: boolean; glob?: RegExp; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
   state: WalkState,
 ): Promise<void> {
-  if (output.length >= limit || remainingDepth < 1 || state.truncated) return;
+  if ((!opts.glob && output.length >= limit) || remainingDepth < 1 || state.truncated) return;
   let dirents: Dirent[];
+  let readingDirectory = false;
   try {
     opts.seal?.verify();
+    readingDirectory = true;
     dirents = await readdir(current, { withFileTypes: true });
   } catch (err) {
+    if (state.laterUnreadableDirectories) {
+      if (!readingDirectory) throw err;
+      recordUnreadable(state.laterUnreadableDirectories, root, current);
+      return;
+    }
     if (skipUnreadable(err, root, current, state)) return;
     throw err;
   }
@@ -2309,9 +2335,30 @@ async function walk(
     return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
   }));
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
+  const mayEnterLater = (path: string, failures: LaterUnreadableDirectories) => {
+    try {
+      return !judge([path])[0];
+    } catch (err) {
+      if (!isLocalityFailure(err) && (err as NodeJS.ErrnoException)?.code !== "ENETWORKSHAREPATH") throw err;
+      // Without a completed judgment even the directory name must stay private.
+      failures.count++;
+      return false;
+    }
+  };
   let start = 0;
   while (start < dirents.length) {
-    if (opts.glob && (output.length >= limit || state.truncated)) return;
+    if (state.truncated) return;
+    if (state.laterUnreadableDirectories) {
+      // Resume each ancestor at its next entry. Files consume the entry budget without any path work.
+      const dirent = dirents[start++];
+      if (!visitEntry(state)) return;
+      if (!enters(dirent)) continue;
+      const full = join(current, dirent.name);
+      if (!mayEnterLater(full, state.laterUnreadableDirectories)) continue;
+      opts.seal?.verify();
+      if (mayEnterLater(full, state.laterUnreadableDirectories)) await walk(root, full, remainingDepth - 1, limit, output, opts, state);
+      continue;
+    }
     // A chunk ends at the first folder the walk enters, so a verdict is never used after that walk's awaits.
     const limitEnd = Math.min(dirents.length, start + WALK_JUDGE_CHUNK);
     // Bound the batch by possible matches. Only readable files passing both judgments count below.
@@ -2337,11 +2384,7 @@ async function walk(
       const dirent = chunk[offset];
       if (dirent === undefined) break;
       if (output.length >= limit || state.truncated) return;
-      state.visited += 1;
-      if (state.visited > MAX_SCAN_ENTRIES) {
-        state.truncated = true;
-        return;
-      }
+      if (!visitEntry(state)) return;
       if (statted[offset] || passedOver[offset]) continue;
       const type = dirent.isDirectory()
         ? "directory"
@@ -2360,8 +2403,11 @@ async function walk(
         if (opts.glob) {
           // The scan cap counts readable files, including nonmatches.
           state.scannedFiles++;
-          if (state.scannedFiles >= MAX_SCAN_FILES) state.truncated = true;
-          if (!opts.glob.test(relativePath)) continue;
+          const matches = opts.glob.test(relativePath);
+          // Even if the extra match is the last allowed file, keep walking directories under the entry cap.
+          if (matches && output.length + 1 === limit) state.laterUnreadableDirectories = { count: 0, paths: [] };
+          else if (state.scannedFiles >= MAX_SCAN_FILES) state.truncated = true;
+          if (!matches) continue;
         }
         output.push({
           path: full,

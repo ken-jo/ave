@@ -33,8 +33,11 @@ describe("file listing text", () => {
     const text = renderGlobFilesText({
       root: "/r", pattern: "*", relativePaths: ["a.ts"], truncated: true,
       skippedUnreadable: { count: 0, paths: [], scope: "scanned portion only" },
+      laterUnreadableDirectories: { count: 1, paths: [`a${LINE_SEPARATOR}b\t\nc`] },
     });
-    expect(text.split("\n")[0]).toContain("Results cover the scanned portion only. Later directories were not checked.");
+    const [header] = text.split("\n");
+    expect(header).toContain("Page stopped early.");
+    expect(header).toContain('laterUnreadableDirectories={"count":1,"paths":["a\\u2028b\\t\\nc"]}');
     expect(parseGlobFilesText(text)).toEqual(["/r/a.ts"]);
   });
 
