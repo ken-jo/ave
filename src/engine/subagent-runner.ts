@@ -2198,8 +2198,8 @@ export class SubAgentRunner {
     return session?.sessionKind === "subagent" ? session : null;
   }
 
-  listSubAgentSessionParents(): { originSessionId: string; projectRoot?: string }[] {
-    return this.deps.subAgentMemoryManager.sessions.listSubAgentSessionParents();
+  createSidebarListing() {
+    return this.deps.subAgentMemoryManager.sessions.createSidebarListing();
   }
 
   getSessionActivity(sessionId: string): SessionActivity | undefined {

@@ -21,6 +21,7 @@ import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import type { LiveChatHistory, RestoredSubAgentRow, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { TurnResult } from "../../engine/conversation-loop.js";
 import type { ParentMailboxEntry } from "../../engine/subagent-message-mailbox.js";
+import type { SubAgentRunner } from "../../engine/subagent-runner.js";
 import { wrapChildReportForParentJudgment } from "../../engine/a2a-subagent-message-codec.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import { agentPluginPromptEnvelopeSource } from "../../shared/agent-plugin-prompt.js";
@@ -598,6 +599,8 @@ function requestedSessionFamilies(raw: unknown): ReadonlySet<SessionFamily> | un
   return families.size > 0 ? families : undefined;
 }
 
+type ChildListing = Pick<SubAgentRunner, "listSubAgentSessions" | "listWorkBoardRunSessions" | "getSessionListEntry">;
+
 // Federate requested conversation families across their owning stores with one shared pagination contract.
 export async function handleChatSessions(
   deps: IpcDeps,
@@ -643,11 +646,14 @@ export async function handleChatSessions(
   }
   const pageWindow = { limit, before, beforeId, after, projectRoot, includeUnscoped };
   const sidebar = sessionSidebarQuery(opts?.sidebar);
+  const runner = deps.getSubAgentRunner?.();
+  const snapshot = sidebar ? runner?.createSidebarListing() : undefined;
+  const children = sidebar ? snapshot : runner;
   const federated = [
     ...sessions,
-    ...(families.has("work-board") ? await workBoardRunRows(deps, pageWindow) : []),
+    ...(families.has("work-board") ? await workBoardRunRows(deps, children, pageWindow) : []),
     ...(families.has("side-chat") ? sideChatRows(deps, pageWindow) : []),
-    ...(families.has("subagent") ? subAgentRows(deps, pageWindow) : []),
+    ...(families.has("subagent") ? subAgentRows(children, pageWindow) : []),
   ]
     .sort((a, b) => {
       const delta = b.modifiedAt.localeCompare(a.modifiedAt);
@@ -657,9 +663,9 @@ export async function handleChatSessions(
   const expanded: SessionListRow[] = [];
   if (sidebar && families.has("subagent")) {
     for (const id of sidebar.expandedParentIds) {
-      const parent = federated.find((row) => row.id === id) ?? await sessionRowById(deps, id);
+      const parent = federated.find((row) => row.id === id) ?? await sessionRowById(deps, children, id);
       if (!parent || projectRoot !== undefined && !projectRootEquals(parent.projectRoot, projectRoot) && !(includeUnscoped && parent.projectRoot === undefined)) continue;
-      expanded.push(parent, ...subAgentRows(deps, { limit: SESSION_LIST_MAX_LIMIT, originSessionId: id, projectRoot: parent.projectRoot, includeUnscoped: false })
+      expanded.push(parent, ...subAgentRows(children, { limit: SESSION_LIST_MAX_LIMIT, originSessionId: id, projectRoot: parent.projectRoot, includeUnscoped: false })
         .filter((child) => sameSessionProject(parent, child)));
     }
   }
@@ -668,19 +674,19 @@ export async function handleChatSessions(
   if (families.has("subagent")) {
     for (const state of activity) {
       if (!state.running && !state.attention || federated.some((row) => row.id === state.sessionId)) continue;
-      const row = await sessionRowById(deps, state.sessionId);
+      const row = await sessionRowById(deps, children, state.sessionId);
       if (row?.family === "subagent" && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) running.push(row);
     }
   }
   // A conversation the window keeps (open in a pane, waiting) may be older than the page: read it by id, as an expanded parent is.
   for (const id of sidebar?.keptSessionIds ?? []) {
     if (federated.some((row) => row.id === id) || expanded.some((row) => row.id === id)) continue;
-    const row = await sessionRowById(deps, id);
+    const row = await sessionRowById(deps, children, id);
     if (row && families.has(row.family) && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) expanded.push(row);
   }
-  const related = [...running, ...expanded, ...await sessionPageParents(deps, [...federated, ...running, ...expanded])];
+  const related = [...running, ...expanded, ...await sessionPageParents(deps, children, [...federated, ...running, ...expanded])];
   const rows = [...new Map([...federated, ...related].map((row) => [row.id, row])).values()];
-  const projection = sidebar ? sidebarSessionRows(deps, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
+  const projection = sidebar ? sidebarSessionRows(snapshot, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
 }
 
@@ -764,7 +770,7 @@ function sameSessionProject(left: SessionListRow, right: SessionListRow): boolea
 
 /** Choose visible branches once, together with the live state that keeps them reachable. */
 function sidebarSessionRows(
-  deps: IpcDeps,
+  snapshot: { hasChildren(row: SessionListRow): boolean } | undefined,
   rows: SessionListRow[],
   activity: readonly { sessionId: string; running: boolean; attention: boolean }[],
   query: SessionSidebarQuery,
@@ -913,14 +919,13 @@ function sidebarSessionRows(
       grew = true;
     }
   }
-  const parents = deps.getSubAgentRunner?.()?.listSubAgentSessionParents() ?? [];
   return {
     rows: rows.filter((row) => isArchiveVisible(row.id) && sessionShown(row.id)).map((row) => ({
       ...row,
       context: !query.showArchived && Boolean(row.archivedAt),
       running: active.get(row.id)?.running ?? false,
       attention: active.get(row.id)?.attention ?? false,
-      hasChildren: parents.some((child) => child.originSessionId === row.id && (child.projectRoot === undefined && row.projectRoot === undefined || projectRootEquals(child.projectRoot, row.projectRoot))),
+      hasChildren: snapshot ? snapshot.hasChildren(row) : false,
     })),
     hiddenRoots,
     hasArchived,
@@ -931,7 +936,7 @@ function sidebarSessionRows(
 const SESSION_ANCESTOR_MAX_DEPTH = 64;
 
 /** Supplemental rows never change the primary page's last-row cursor. */
-async function sessionPageParents(deps: IpcDeps, page: readonly SessionListRow[]): Promise<SessionListRow[]> {
+async function sessionPageParents(deps: IpcDeps, children: ChildListing | undefined, page: readonly SessionListRow[]): Promise<SessionListRow[]> {
   const present = new Set(page.map((row) => row.id));
   const lookedUp = new Map<string, SessionListRow | null>(page.map((row) => [row.id, row]));
   const parents: SessionListRow[] = [];
@@ -948,7 +953,7 @@ async function sessionPageParents(deps: IpcDeps, page: readonly SessionListRow[]
         break;
       }
       seen.add(id);
-      if (!lookedUp.has(id)) lookedUp.set(id, await sessionRowById(deps, id));
+      if (!lookedUp.has(id)) lookedUp.set(id, await sessionRowById(deps, children, id));
       const parent = lookedUp.get(id);
       if (!parent || !(parent.projectRoot === undefined && current.projectRoot === undefined || projectRootEquals(parent.projectRoot, current.projectRoot))) break;
       if (!present.has(id)) {
@@ -962,7 +967,7 @@ async function sessionPageParents(deps: IpcDeps, page: readonly SessionListRow[]
   return parents;
 }
 
-async function sessionRowById(deps: IpcDeps, id: string): Promise<SessionListRow | null> {
+async function sessionRowById(deps: IpcDeps, children: ChildListing | undefined, id: string): Promise<SessionListRow | null> {
   const main = deps.memoryManager.sessions.getSessionListEntry(id);
   if (main) {
     const legacyDefault = main.projectRoot !== undefined && isDefaultWorkspaceRoot(main.projectRoot);
@@ -971,10 +976,10 @@ async function sessionRowById(deps: IpcDeps, id: string): Promise<SessionListRow
   }
   const side = deps.sideChatMemoryManager?.sessions.getSessionListEntry(id);
   if (side) return toSessionListRow("side-chat", side);
-  const child = deps.getSubAgentRunner?.()?.getSessionListEntry(id);
+  const child = children?.getSessionListEntry(id);
   if (!child) return null;
   if (child.workBoardItemId !== undefined) {
-    const rows = await workBoardRunRows(deps, { limit: 1, includeUnscoped: false }, [child]);
+    const rows = await workBoardRunRows(deps, children, { limit: 1, includeUnscoped: false }, [child]);
     return rows.at(0) ?? null;
   }
   const row = toSessionListRow("subagent", child);
@@ -982,10 +987,9 @@ async function sessionRowById(deps: IpcDeps, id: string): Promise<SessionListRow
 }
 
 function subAgentRows(
-  deps: IpcDeps,
+  runner: ChildListing | undefined,
   window: { limit: number; before?: Date; beforeId?: string; after?: Date; projectRoot?: string; includeUnscoped: boolean; originSessionId?: string },
 ): SessionListRow[] {
-  const runner = deps.getSubAgentRunner?.();
   if (!runner) return [];
   return runner.listSubAgentSessions(window).flatMap((session) => {
     const row = toSessionListRow("subagent", session);
@@ -995,6 +999,7 @@ function subAgentRows(
 
 async function workBoardRunRows(
   deps: IpcDeps,
+  runner: ChildListing | undefined,
   window: {
     limit: number;
     before?: Date;
@@ -1005,7 +1010,6 @@ async function workBoardRunRows(
   },
   listedRuns?: readonly SessionListEntry[],
 ): Promise<SessionListRow[]> {
-  const runner = deps.getSubAgentRunner?.();
   const store = deps.workBoardStore;
   if (!runner || !store) return [];
   const runs = listedRuns ?? runner.listWorkBoardRunSessions({

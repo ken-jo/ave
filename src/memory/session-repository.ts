@@ -838,7 +838,33 @@ export function normalizeCapture(store: ToolOutputArtifactStore, sessionId: stri
   };
 }
 
+interface SessionFile {
+  id: string;
+  modifiedAt: Date;
+  size: number;
+}
+
+interface ListedChild extends SessionFile {
+  metadata: SessionMetadata;
+  entry?: SessionListEntry;
+}
+
+function inSessionWindow(session: SessionFile, options: ListSessionsOptions): boolean {
+  const time = session.modifiedAt.getTime();
+  const after = options.after?.getTime();
+  if (after !== undefined && time < after) return false;
+  const before = options.before?.getTime();
+  if (before === undefined || Number.isNaN(before) || time < before) return true;
+  return time === before && options.beforeId !== undefined && session.id < options.beforeId;
+}
+
+function sessionPageLimit(limit: number | undefined): number {
+  return limit !== undefined && Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : Number.POSITIVE_INFINITY;
+}
+
 export class SessionRepository {
+  // Only file versions live across requests. The undefined group holds rows without a restorable spawn.
+  private readonly spawnVersionsByOrigin = new Map<string | undefined, Map<string, string>>();
   protected readonly sessionsDir: string;
   private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
   private readonly sessionSummaries = new Map<string, SessionSummary & { version: string }>();
@@ -2025,51 +2051,99 @@ export class SessionRepository {
     index.set(tabId, ids);
   }
 
-  // Restore child panel rows from persisted metadata; live spawn events disappear on restart.
+  // Keep directory order for equal timestamps. Re-read this origin and all new or changed sidecars:
+  // a rewrite can move a child into this origin without touching either directory or transcript.
+  private spawnCandidates(originSessionId: string): Set<string> {
+    const candidates = new Set(readdirIfPresent(this.sessionsDir)
+      .filter((file) => file.endsWith(".jsonl"))
+      .map((file) => file.slice(0, -".jsonl".length)));
+    this.spawnVersionsByOrigin.delete(originSessionId);
+    for (const [origin, versions] of this.spawnVersionsByOrigin) {
+      for (const [id, version] of versions) {
+        if (candidates.has(id) && fileVersion(join(this.sessionsDir, `${id}.meta.json`)) === version) {
+          candidates.delete(id);
+        } else {
+          versions.delete(id);
+        }
+      }
+      if (versions.size === 0) this.spawnVersionsByOrigin.delete(origin);
+    }
+    return candidates;
+  }
 
   listSubAgentSessionsForOrigin(originSessionId: string): RestoredSubAgentSession[] {
     if (!originSessionId) return [];
-    return readdirIfPresent(this.sessionsDir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .flatMap((f): RestoredSubAgentSession[] => {
-        const id = f.replace(".jsonl", "");
-        const stat = statPathIfPresent(join(this.sessionsDir, f));
-        if (!stat) return [];
-        const metadata = this.loadSessionMetadata(id);
-        if (metadata?.sessionKind !== "subagent") return [];
-        if (metadata.originSessionId !== originSessionId) return [];
-        // Skip children without stored spawnId; synthesized panel ids cannot join later live events.
-        if (!metadata.spawnId) return [];
-        return [{
-          spawnId: metadata.spawnId,
-          childSessionId: id,
-          title: metadata.subAgentTitle ?? metadata.title ?? "",
-          modifiedAt: stat.mtime,
-          ...(metadata.subAgentTaskState ? { taskState: metadata.subAgentTaskState } : {}),
-          ...(metadata.originToolUseId ? { toolUseId: metadata.originToolUseId } : {}),
-        }];
-      })
-      .sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
+    const rows: RestoredSubAgentSession[] = [];
+    for (const id of this.spawnCandidates(originSessionId)) {
+      const path = join(this.sessionsDir, `${id}.meta.json`);
+      const version = fileVersion(path);
+      const metadata = this.loadSessionMetadata(id);
+      const origin = metadata?.sessionKind === "subagent" && metadata.spawnId ? metadata.originSessionId : undefined;
+      // Never index a failed read or attribute metadata to a replacement file.
+      if (metadata && version && version === fileVersion(path)) {
+        const group = this.spawnVersionsByOrigin.get(origin);
+        if (group) group.set(id, version);
+        else this.spawnVersionsByOrigin.set(origin, new Map([[id, version]]));
+      }
+      if (origin !== originSessionId || !metadata?.spawnId) continue;
+      const stat = statPathIfPresent(join(this.sessionsDir, `${id}.jsonl`));
+      if (!stat) continue;
+      rows.push({
+        spawnId: metadata.spawnId,
+        childSessionId: id,
+        title: metadata.subAgentTitle ?? metadata.title ?? "",
+        modifiedAt: stat.mtime,
+        ...(metadata.subAgentTaskState ? { taskState: metadata.subAgentTaskState } : {}),
+        ...(metadata.originToolUseId ? { toolUseId: metadata.originToolUseId } : {}),
+      });
+    }
+    return rows.sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
   }
 
-  /** Parent affordances require metadata only, without reading child summaries. */
-  listSubAgentSessionParents(): { originSessionId: string; projectRoot?: string }[] {
-    return readdirIfPresent(this.sessionsDir).flatMap((file) => {
-      if (!file.endsWith(".jsonl")) return [];
-      const metadata = this.loadSessionMetadata(file.slice(0, -".jsonl".length));
-      if (metadata?.sessionKind !== "subagent" || !isValidSessionId(metadata.originSessionId)) return [];
-      return [{ originSessionId: metadata.originSessionId, ...(metadata.projectRoot ? { projectRoot: metadata.projectRoot } : {}) }];
-    });
+  /** One request owns this ordered snapshot. Only rows selected for display need a summary. */
+  createSidebarListing() {
+    const byId = new Map<string, ListedChild>();
+    const byOrigin = new Map<string, ListedChild[]>();
+    for (const file of this.sessionFiles()) {
+      const metadata = this.loadSessionMetadata(file.id);
+      if (metadata?.sessionKind !== "subagent") continue;
+      const child = { ...file, metadata };
+      byId.set(file.id, child);
+      const origin = metadata.originSessionId;
+      if (!isValidSessionId(origin)) continue;
+      const group = byOrigin.get(origin);
+      if (group) group.push(child);
+      else byOrigin.set(origin, [child]);
+    }
+    const entry = (child: ListedChild) => {
+      child.entry ??= this.toSessionListEntry({ ...child, cacheSummary: !child.metadata.checkpoints });
+      return child.entry;
+    };
+    const page = (options: ListSessionsOptions, workBoardRuns: boolean) => {
+      const limit = sessionPageLimit(options.limit);
+      const scope = { ...options, kind: "subagent" as const, workBoardRuns };
+      const candidates = options.originSessionId === undefined ? byId.values() : byOrigin.get(options.originSessionId) ?? [];
+      const rows: SessionListEntry[] = [];
+      for (const child of candidates) {
+        if (rows.length === limit) break;
+        if (inSessionWindow(child, options) && matchesSessionScope(child.metadata, scope)) rows.push(entry(child));
+      }
+      return rows;
+    };
+    return {
+      listSubAgentSessions: (options: ListSessionsOptions) => page(options, false),
+      listWorkBoardRunSessions: (options: ListSessionsOptions) => page(options, true),
+      getSessionListEntry: (id: string) => {
+        const child = byId.get(id);
+        return child ? entry(child) : null;
+      },
+      hasChildren: (row: Pick<SessionListRow, "id" | "projectRoot">) => byOrigin.get(row.id)?.some(({ metadata }) =>
+        metadata.projectRoot === undefined && row.projectRoot === undefined || projectRootEquals(metadata.projectRoot, row.projectRoot),
+      ) ?? false,
+    };
   }
 
-  listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
-    const limit = Number.isFinite(options.limit)
-      ? Math.max(0, Math.floor(options.limit ?? 0))
-      : Number.POSITIVE_INFINITY;
-    if (limit === 0) return [];
-    const beforeTime = options.before?.getTime();
-    const beforeId = options.beforeId;
-    const afterTime = options.after?.getTime();
+  private sessionFiles(options?: ListSessionsOptions): SessionFile[] {
     // Reconcile external deletions against the full directory, before filtering by cursor or scope.
     const missing = new Set(this.sessionSummaries.keys());
     const candidates = readdirIfPresent(this.sessionsDir)
@@ -2085,18 +2159,19 @@ export class SessionRepository {
           size: stat.size,
         };
       })
-      .filter((session) => {
-        const t = session.modifiedAt.getTime();
-        if (afterTime !== undefined && !Number.isNaN(afterTime) && t < afterTime) return false;
-        if (beforeTime === undefined || Number.isNaN(beforeTime)) return true;
-        if (t < beforeTime) return true;
-        return t === beforeTime && beforeId !== undefined && session.id < beforeId;
-      })
+      .filter((session) => !options || inSessionWindow(session, options))
       .sort((a, b) => {
         const timeDelta = b.modifiedAt.getTime() - a.modifiedAt.getTime();
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
     for (const id of missing) this.sessionSummaries.delete(id);
+    return candidates;
+  }
+
+  listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
+    const limit = sessionPageLimit(options.limit);
+    if (limit === 0) return [];
+    const candidates = this.sessionFiles(options);
     const page: SessionListEntry[] = [];
     for (const session of candidates) {
       const metadata = this.loadSessionMetadata(session.id);
