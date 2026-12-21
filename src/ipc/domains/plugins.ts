@@ -464,17 +464,41 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (typeof pluginId !== "string" || !pluginId || typeof reviewSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(reviewSha256)) {
       return { ok: false, error: "invalid-background-effects-request" };
     }
-    if (!deps.pluginRuntime.getPluginManifest(pluginId)) return { ok: false, error: "no-such-plugin" };
+    const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
+    if (!manifest) return { ok: false, error: "no-such-plugin" };
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
     if (store.reviewSha256(subject) !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
+    // A second Allow (another window, the Review row) saves nothing new and must not restart the plugin again.
+    const wasApproved = store.isApproved(subject);
     try {
       store.approve(subject);
     } catch (error) {
       log.error(`background effect approval failed (${pluginId}): %s`, errMessage(error));
       return { ok: false, error: "background-effects-update-failed" };
     }
+    if (wasApproved || !deps.pluginRuntime.isPluginEnabled(pluginId)) return { ok: true, pluginId, reviewSha256 };
+    // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
+    // Not awaited: a restart also waits for the plugin's startup work. Both failures (a local build, a queued all-plugin
+    // mutation) repeat on retry, so the approval stays for the next start and a notice says so. A "deferred" restart runs
+    // detached in the runtime once its lease is released; its later failure is only logged there.
+    const name = manifest.name ?? pluginId;
+    void Promise.resolve()
+      .then(() => deps.pluginRuntime.restartPlugin(pluginId, { skipPreparation: true }))
+      .then((result) => result !== "failed", (error: unknown) => {
+        log.warn(`restart after background effect approval failed (${pluginId}): %s`, errMessage(error));
+        return false;
+      })
+      .then((restarted) => {
+        if (restarted) return;
+        log.warn(`restart after background effect approval did not run (${pluginId})`);
+        deps.notificationService?.fire({
+          kind: "plugin",
+          title: t("pluginBackgroundEffectsNotice.restartFailedTitle", { name }),
+          body: t("pluginBackgroundEffectsNotice.restartFailedBody"),
+        });
+      });
     return { ok: true, pluginId, reviewSha256 };
   });
 

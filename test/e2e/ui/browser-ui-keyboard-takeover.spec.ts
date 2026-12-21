@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import { inspectBrowserTarget } from "./browser-native-target.js";
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
+import { matchesNativeSize } from "./native-size.js";
 import { REPO_ROOT } from "./seeded-electron.js";
 
 const run = promisify(execFile);
@@ -64,7 +65,7 @@ if (process.platform === "linux") {
           const contents = window.getContentBounds();
           return { xid: String(window.getNativeWindowHandle().readUInt32LE(0)), contents };
         }, host.windowId);
-        expect(owner.contents).toMatchObject({ width, height: 800 });
+        expect(matchesNativeSize(owner.contents, { width, height: 800 }), JSON.stringify(owner.contents)).toBe(true);
         await osInput("windowraise", owner.xid);
         await osInput("windowfocus", "--sync", owner.xid);
         await expect.poll(async () => (await native()).ownerFocused).toBe(true);
@@ -125,6 +126,7 @@ if (process.platform === "linux") {
         }, fixture.rendererTabId);
         expect(resumed.ok).toBe(true);
         await expect.poll(async () => (await fixture.control()).mode).toBe("agent-active");
+        await fixture.snapshotPage();
         const beforeResumeClick = await sample("before-resumed-agent-click");
         fixture.requestPageClick();
         await expect.poll(async () => (await fixture.readPage()).clicks).toBe(2);
