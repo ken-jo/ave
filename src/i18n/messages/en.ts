@@ -2543,6 +2543,7 @@ export const en = {
   "formatIpcError.notAnAdditionalRoot": "That folder isn't a removable project folder.",
   "formatIpcError.removalPreviewFailed": "Couldn't check what removing this project would affect, so it wasn't removed.",
   "formatIpcError.userKeyboardRequired": "This permission change can only be performed from active user input.",
+  "formatIpcError.transcriptPagesDisabled": "Viewing conversation history by page is turned off.",
   "formatIpcError.unauthorized": "You are not authorized.",
   "formatIpcError.eventTargetForbidden": "An extension can send updates only to its own panel.",
   "formatIpcError.chatGroupLimitReached": "No more conversations can be opened.",
