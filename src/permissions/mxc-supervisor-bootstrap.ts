@@ -14,14 +14,15 @@ import type { MxcApprovedReadHandleSource } from "./mxc-start-authorization.js";
 import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
-import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
+import type { MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
+import { mxcRuntimeWriters, holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 declare const __AVE_MXC_DEV_HOLDER__: boolean;
 
 export interface MxcSupervisorRuntime {
   readonly ownerHandle: string;
   readonly sdk: Pick<typeof Sdk, "spawn" | "probe">;
-  holdExecutable(command: string, managedPythonImage?: string, managedPythonImageSha256?: string): MxcHeldSupervisorImage;
+  holdExecutable(command: string, managedPythonImage?: string, managedPythonImageSha256?: string, dependency?: MxcSealedDependencyPin): MxcHeldSupervisorImage;
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
   prepareApprovedReadDirectoryHold?(): Promise<(source: MxcApprovedReadHandleSource) => MxcApprovedReadHold>;
@@ -164,14 +165,12 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules, isLifetimeJobDrained,
-    holdExecutable: (command, managedPythonImage, managedPythonImageSha256) => {
-      if (devStagedImage !== undefined) {
-        return managedPythonImage === undefined ? devStagedImage(command)
-          : holdMxcSupervisorImage(kernel, command, winPath.dirname(process.execPath), readImageDacl, mxcBootDrive(kernel), managedPythonImage, managedPythonImageSha256);
-      }
-      const installRoot = findMachineInstallRoot(ffi, process.execPath, system);
+    holdExecutable: (command, managedPythonImage, managedPythonImageSha256, dependency) => {
+      if (devStagedImage && managedPythonImage === undefined && dependency === undefined) return devStagedImage(command);
+      const installRoot = devStagedImage ? winPath.dirname(process.execPath) : findMachineInstallRoot(ffi, process.execPath, system);
       if (installRoot === undefined) throw new MxcImagePathUnverifiedError();
-      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage, managedPythonImageSha256);
+      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage,
+        managedPythonImageSha256, undefined, dependency && { ...dependency, trustedWriters: mxcRuntimeWriters(ffi, kernel, advapi) });
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     async prepareApprovedReadDirectoryHold() {

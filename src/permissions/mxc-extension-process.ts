@@ -20,7 +20,7 @@ import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extens
 import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
-import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord, type MxcManagedPythonImagePin } from "./mxc-extension-protocol.js";
+import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord, type MxcWorkerImagePin } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { ManagedPythonUnverifiedError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
@@ -158,7 +158,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     this.liveness.write(key, (error) => { if (error) fail(error); });
   }
 
-  async start(request: ContainerRequest, pin?: MxcManagedPythonImagePin): Promise<void> {
+  async start(request: ContainerRequest, pin?: MxcWorkerImagePin): Promise<void> {
     await this.channel.send({ type: "start", request, ...pin });
   }
 
@@ -330,7 +330,16 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
   }
 }
 
-interface SupervisorPreparation extends MxcManagedPythonImagePin {
+function workerImagePin(source?: MxcWorkerImagePin): MxcWorkerImagePin {
+  return {
+    ...(source?.sealedDependency === undefined ? {} : { sealedDependency: source.sealedDependency }),
+    ...(source?.managedPythonImage === undefined ? {} : {
+      managedPythonImage: source.managedPythonImage, managedPythonImageSha256: source.managedPythonImageSha256,
+    }),
+  };
+}
+
+interface SupervisorPreparation extends MxcWorkerImagePin {
   beforeSupervisor?: () => void;
   beforeReady?: () => void;
   release?: MxcStartAuthorization & { revoke(): void };
@@ -366,10 +375,7 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
     if (child.pid !== undefined) notifyLifecycle(onLifecycle, { type: "supervisor-started", pid: child.pid });
     if (signal?.aborted) throw new MxcProcessContractError("Extension start was cancelled");
     await Promise.race([
-      owned.start(request, preparation?.managedPythonImage === undefined ? undefined : {
-        managedPythonImage: preparation.managedPythonImage,
-        managedPythonImageSha256: preparation.managedPythonImageSha256,
-      }).then(() => owned.ready),
+      owned.start(request, workerImagePin(preparation)).then(() => owned.ready),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new MxcSupervisorLostError("Extension supervisor startup deadline exceeded")), TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
         if (signal) {
@@ -521,7 +527,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   recordDirectoryReadSupervisor?: SupervisorPreparation["recordDirectoryReadSupervisor"];
   supervisorPins?: ReturnType<typeof createWindowsPinScope>;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
-} & MxcManagedPythonImagePin): Promise<OwnedMxcExtensionProcess> {
+} & MxcWorkerImagePin): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
   // The supervisor needs only the runtime mode; the admitted container environment
   // is a separate sealed request and never inherits the supervisor's environment.
@@ -577,9 +583,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
       ...(holder?.recordDirectoryReadSupervisor === undefined ? {} : {
         recordDirectoryReadSupervisor: holder.recordDirectoryReadSupervisor,
       }),
-      ...(holder?.managedPythonImage !== undefined ? {
-        managedPythonImage: holder.managedPythonImage, managedPythonImageSha256: holder.managedPythonImageSha256,
-      } : {}) });
+      ...workerImagePin(holder) });
   } finally { release.revoke(); }
 }
 

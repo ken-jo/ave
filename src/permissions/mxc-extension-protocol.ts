@@ -1,6 +1,7 @@
 import { isAbsolute, win32 as winPath } from "node:path";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
+import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isMxcBootstrapWin32Status, MxcProcessContractError, type MxcBootstrapRefusedError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
@@ -43,11 +44,31 @@ type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: st
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
 type NativeObservedFrame = { type: "native-observed"; id: number };
-export interface MxcManagedPythonImagePin {
+export interface MxcSealedDependencyPin {
+  readonly root: string;
+  readonly image: string;
+  readonly treeDigest: string;
+  readonly executables: readonly string[];
+}
+
+export function isMxcSealedDependencyPin(value: unknown, image: string | undefined): value is MxcSealedDependencyPin {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 4 || !image) return false;
+  const pin = value as MxcSealedDependencyPin;
+  return pin.image === image && typeof pin.root === "string" && winPath.normalize(pin.root) === pin.root
+    && /^[a-zA-Z]:\\.*\\runtime\\plugin-deps\\[a-z0-9][a-z0-9._-]{0,127}\\[a-z][a-z0-9_]{0,31}\\[a-f0-9]{64}$/u.test(pin.root)
+    && typeof pin.treeDigest === "string" && /^[a-f0-9]{64}$/u.test(pin.treeDigest)
+    && Array.isArray(pin.executables) && pin.executables.length <= 32
+    && pin.executables.every(path => typeof path === "string"
+      && path.split("/").every(part => part && !/[<>:"\\|?*]|[. ]$/u.test(part)))
+    && pin.executables.some(path => winPath.join(pin.root, path) === image);
+}
+
+export interface MxcWorkerImagePin {
+  sealedDependency?: MxcSealedDependencyPin;
   managedPythonImage?: string;
   managedPythonImageSha256?: string;
 }
-type StartFrame = { type: "start"; request: ContainerRequest } & MxcManagedPythonImagePin;
+type StartFrame = { type: "start"; request: ContainerRequest } & MxcWorkerImagePin;
 /** The staged cwd's realpath and its stat dev and inode, as decimal strings: the bigints a JSON frame can carry. */
 type MxcShellCwdIdentity = { realpath: string; dev: string; ino: string };
 type ShellStartFrame = { type: "shell-start"; requestPath: string; requestSha256: string; cwdIdentity: MxcShellCwdIdentity };
@@ -74,6 +95,10 @@ export type MxcStreamFrame = (StreamFrame | ControlFrame | CreatingFrame | Windo
 };
 
 export type MxcFrameProtocol = "shell" | "windows-extension";
+
+function overlapsDependency(path: string, root: string): boolean {
+  return isWindowsPathAtOrUnder(path, root) || isWindowsPathAtOrUnder(root, path);
+}
 
 function validateFrame(value: unknown, generation: string, sequence: number, protocol: MxcFrameProtocol): asserts value is MxcStreamFrame {
   const fail = (): never => { throw new MxcProcessContractError("Invalid supervisor frame"); };
@@ -127,6 +152,14 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
     case "start":
       assertMxcExtensionRequest(frame.request);
       fields = ["request"];
+      if (Object.hasOwn(frame, "sealedDependency")) {
+        const pin = frame.sealedDependency;
+        if (protocol !== "windows-extension" || Object.hasOwn(frame, "managedPythonImage")
+          || !isMxcSealedDependencyPin(pin, parseMxcHolderCommand(frame.request.command)?.originalImage)
+          || !frame.request.filesystem.readonlyPaths.some(path => winPath.relative(path, pin.root) === "")
+          || frame.request.filesystem.readwritePaths.some(path => overlapsDependency(path, pin.root))) fail();
+        fields.push("sealedDependency");
+      }
       if (Object.hasOwn(frame, "managedPythonImage")) {
         const inner = parseMxcHolderCommand(frame.request.command)?.originalImage;
         if (protocol !== "windows-extension" || inner === undefined || frame.managedPythonImage !== inner

@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs";
+import { treeDigest } from "../marketplace/resolve/tree-digest.js";
+import { isMxcSealedDependencyPin, type MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { win32 as winPath } from "node:path";
@@ -6,6 +9,32 @@ import { WINDOWS_DRIVE_FIXED } from "../shared/windows-drive-type.js";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
 import { FILE_WRITE_RIGHTS, FOLDER_WRITE_RIGHTS, hasUntrustedInstallWriters, hasUntrustedWriters } from "./mxc-install-acl.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
+
+const WINDOWS_SYSTEM_SID = "S-1-5-18";
+const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";
+
+/** The user this supervisor runs as, from its own process token. */
+function tokenUserSid(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle): string {
+  const current = kernel.func("void * __stdcall GetCurrentProcess()");
+  const openToken = advapi.func("bool __stdcall OpenProcessToken(void *, uint32_t, _Out_ void **)");
+  const information = advapi.func("bool __stdcall GetTokenInformation(void *, int, void *, uint32_t, _Out_ uint32_t *)");
+  const stringify = advapi.func("bool __stdcall ConvertSidToStringSidW(const void *, _Out_ void **)");
+  const free = kernel.func("void * __stdcall LocalFree(void *)");
+  const close = kernel.func("bool __stdcall CloseHandle(void *)");
+  const token = [null];
+  if (!openToken(current(), 0x8, token) || !token[0]) throw new MxcImagePathUnverifiedError();
+  const buffer = Buffer.alloc(512);
+  try {
+    if (!information(token[0], 1, buffer, buffer.length, [0])) throw new MxcImagePathUnverifiedError();
+  } finally { close(token[0]); }
+  const text = [null];
+  if (!stringify(ffi.decode(buffer, "void *"), text) || !text[0]) throw new MxcImagePathUnverifiedError();
+  try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
+}
+
+export function mxcRuntimeWriters(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle): ReadonlySet<string> {
+  return new Set([tokenUserSid(ffi, kernel, advapi), WINDOWS_SYSTEM_SID, WINDOWS_ADMINISTRATORS_SID]);
+}
 
 export interface MxcHeldSupervisorImage {
   command: string;
@@ -104,7 +133,7 @@ export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
   return directory.slice(0, 3);
 }
 
-function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: number | bigint, expected: string): void {
+function heldImageDigest(kernel: Ffi.LibraryHandle, handle: NativeHandle): string {
   const read = kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)");
   const hash = createHash("sha256");
   const bytes = Buffer.alloc(64 * 1024);
@@ -116,7 +145,32 @@ function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: number | bigin
     if (count > bytes.length) throw new MxcImagePathUnverifiedError();
     hash.update(bytes.subarray(0, count));
   }
-  if (hash.digest("hex") !== expected) throw new MxcImagePathUnverifiedError();
+  return hash.digest("hex");
+}
+
+function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: NativeHandle, expected: string): void {
+  if (heldImageDigest(kernel, handle) !== expected) throw new MxcImagePathUnverifiedError();
+}
+
+/** Use the same file modes and paths as the seal. Hash through read-only shared handles and keep them all,
+ * including delayed loads. Only the executable chain goes back to the host as image identity evidence. */
+function holdDependencyTree(pin: MxcSealedDependencyPin, hold: (path: string, directory: boolean) => NativeHandle,
+  kernel: Ffi.LibraryHandle): void {
+  const files: { path: string; executable: boolean; sha256: string }[] = [];
+  const walk = (directory: string, prefix: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = prefix + entry.name;
+      const absolute = winPath.join(directory, entry.name);
+      const handle = hold(absolute, entry.isDirectory());
+      if (entry.isDirectory()) walk(absolute, `${path}/`);
+      else if (path !== ".ave-seal.json") {
+        files.push({ path, executable: pin.executables.includes(path), sha256: heldImageDigest(kernel, handle) });
+      }
+    }
+  };
+  walk(pin.root, "");
+  if (!files.some(file => file.executable && winPath.join(pin.root, file.path) === pin.image)
+    || treeDigest(files) !== pin.treeDigest) throw new MxcImagePathUnverifiedError();
 }
 
 /** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
@@ -129,24 +183,28 @@ export function holdMxcSupervisorImage(
   managedPythonImage?: string,
   managedPythonImageSha256?: string,
   expectedImageIdentity?: string,
-  /** A development build's staged copy: the anchor is the staged root, its chain may also be written by the user who
-   * staged it, and the held image must have the pinned digest. Its only caller is `mxc-dev-staged-image.ts`. */
-  devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> },
+  runtime?: ({ readonly imageSha256: string } | MxcSealedDependencyPin) & { readonly trustedWriters: ReadonlySet<string> },
 ): MxcHeldSupervisorImage {
-  if (devStaged !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
+  if (runtime !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
+  const dependency = runtime && "treeDigest" in runtime ? runtime : undefined;
+  const devStaged = runtime && "imageSha256" in runtime ? runtime : undefined;
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
   if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
     throw new MxcImagePathUnverifiedError();
   }
+  if (dependency && !isMxcSealedDependencyPin({
+    image: dependency.image, root: dependency.root, treeDigest: dependency.treeDigest, executables: dependency.executables,
+  }, image)) throw new MxcImagePathUnverifiedError();
+  const managedImage = dependency?.image ?? managedPythonImage;
   const relative = winPath.relative(installRoot, image);
-  if (!/^[a-z]:\\/iu.test(installRoot) || (managedPythonImage === undefined
+  if (!/^[a-z]:\\/iu.test(installRoot) || (managedImage === undefined
     ? !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)
-    : image !== managedPythonImage)) {
+    : image !== managedImage)) {
     throw new MxcImagePathUnverifiedError();
   }
   const root = image.slice(0, 3);
-  if (managedPythonImage === undefined
+  if (managedImage === undefined
     && (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase())) {
     throw new MxcImagePathUnverifiedError();
   }
@@ -190,7 +248,7 @@ export function holdMxcSupervisorImage(
     };
     // Anchor the install directory or managed image drive through the system's
     // DOS device map independently of the caller's map.
-    const anchor = managedPythonImage === undefined ? installRoot : root;
+    const anchor = managedImage === undefined ? installRoot : root;
     const volume = proveMxcFixedVolume(kernel, root, anchor, path => retain(path, true), ordinaryPath,
       fileIdentity, () => new MxcImagePathUnverifiedError());
     const verifiedRootId = volume.anchorIdentity;
@@ -204,10 +262,26 @@ export function holdMxcSupervisorImage(
       handles.push(held);
       verifyOrdinary(held);
       if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
-        || (managedPythonImage === undefined && entry.toLowerCase() === installRoot.toLowerCase()
+        || (managedImage === undefined && entry.toLowerCase() === installRoot.toLowerCase()
           && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
       }
+    }
+    if (dependency) {
+      const chain = new Map(handles.map(held => [held.entry, held]));
+      const check = (handle: NativeHandle, directory: boolean) => {
+        if (hasUntrustedWriters(readDacl(handle), directory ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS,
+          dependency.trustedWriters)) throw new MxcInstallAclWeakError();
+      };
+      for (const held of handles) check(held.handle, held.directory);
+      holdDependencyTree(dependency, (path, directory) => {
+        const handle = chain.get(path)?.handle ?? retain(path, directory);
+        volume.verify(handle, path, directory);
+        check(handle, directory);
+        return handle;
+      }, kernel);
+      for (const held of handles) verifyOrdinary(held);
+      return { command, chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })), release };
     }
     if (managedPythonImage !== undefined) {
       for (const held of handles) verifyOrdinary(held);

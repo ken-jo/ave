@@ -7,6 +7,9 @@ const driveFixture = vi.hoisted(() => ({
   toNative: (path: string): string => path,
 }));
 
+const resolveDependency = vi.hoisted(() => vi.fn());
+vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ resolveExecutable: resolveDependency }) }));
+
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   spawn: () => { throw new Error("The admission fixture must never launch a process"); },
@@ -185,6 +188,9 @@ import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-
 import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker } from "../worker-spawn.js";
 import { selectManagedPythonWorker } from "../managed-python-worker.js";
+import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
+import { currentDependencyPlatform, dependencySealKey } from "../../plugins/dependencies/declaration.js";
+import { encodeMxcFrame } from "../mxc-extension-protocol.js";
 import { buildHostShellExecutionPlan, type HostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";
 import type { ScriptHookStdin } from "../../hooks/script-hook-types.js";
@@ -449,6 +455,40 @@ describe("Windows extension holder request admission", () => {
     if (managed) expect(outcome).toMatchObject({
       filesystem: { readonlyPaths: expect.arrayContaining([win32.dirname(binding.image), win32.dirname(win32.dirname(binding.launcher))]) },
     });
+  });
+
+  it("grants only the selected seal to its delegated worker and encodes the matching image proof", async () => {
+    const platform = currentDependencyPlatform();
+    if (!platform) throw new Error("Expected a worker platform");
+    const artifact = { archive: "zip" as const, url: "https://example.org/media.zip", size: 100,
+      sha256: "b".repeat(64), executables: { media: "bin/media.exe" } };
+    const sealKey = dependencySealKey(artifact);
+    const root = win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", sealKey);
+    const path = win32.join(root, "bin", "media.exe");
+    writeFixture(path);
+    writeFixture(win32.join(root, "bin", "codec.dll"));
+    resolveDependency.mockResolvedValueOnce({ root, path, record: {
+      dependencyId: "media", sealKey, platform, archiveSha256: artifact.sha256, treeDigest: "c".repeat(64), executables: artifact.executables,
+    } });
+    const dependency = await WindowsDependencyWorker.resolve("sample", {
+      id: "media", sourceUrl: artifact.url, license: "MIT", artifacts: { [platform]: artifact },
+    }, "media");
+    const parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
+    driveFixture.parent = parent;
+    const spec = { pluginId: "sample", workerId: "media", command: path, allowReadPaths: [PLUGIN], control: "output-only-v1" as const };
+    await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker(spec), undefined, undefined, dependency)).rejects.toBe(STOP_AT_REQUEST);
+    expectAdmitted(PLUGIN_MATCH);
+    assertMxcExtensionRequest(outcome);
+    expect(captured[0]?.dependency).toBe(dependency);
+    expect(outcome.filesystem.readonlyPaths).toContain(root);
+    expect(outcome.filesystem.readonlyPaths).not.toContain(win32.dirname(root));
+    expect(outcome.filesystem.readwritePaths).not.toContain(root);
+    const start = { version: 1, generation: "a".repeat(64), sequence: 0, type: "start", request: outcome, sealedDependency: dependency.pin } as const;
+    expect(encodeMxcFrame(start, Buffer.alloc(32), "host", "windows-extension")).toBeInstanceOf(Buffer);
+    expect(() => encodeMxcFrame({ ...start, sealedDependency: { ...dependency.pin, root: win32.dirname(root) } },
+      Buffer.alloc(32), "host", "windows-extension")).toThrow();
+    expect(() => encodeMxcFrame({ ...start, managedPythonImage: path, managedPythonImageSha256: "a".repeat(64) },
+      Buffer.alloc(32), "host", "windows-extension")).toThrow();
   });
 
   it.each([undefined, WORKSPACE, SYSTEM32])("checks stdio server admission with fixture root %s", async root => {

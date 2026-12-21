@@ -1,0 +1,102 @@
+import { win32 } from "node:path";
+import type * as Ffi from "koffi";
+import { describe, expect, it, vi } from "vitest";
+import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
+import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
+import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
+import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
+
+const ordinary = vi.hoisted(() => vi.fn((): object | undefined => ({})));
+vi.mock("../managed-python-worker.js", () => ({ ordinaryManagedRuntimePathFacts: ordinary }));
+const resolveExecutable = vi.hoisted(() => vi.fn());
+vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ resolveExecutable }) }));
+vi.mock("../../shared/ave-home.js", () => ({ aveHome: () => "C:\\home", AVE_HOME_RUNTIME_DIRECTORY: "runtime" }));
+const artifact = { archive: "zip" as const, url: "https://example.org/tool.zip", size: 4, sha256: "a".repeat(64),
+  executables: { tool: "bin/tool.exe" } };
+const declaration = { id: "tool", license: "MIT", sourceUrl: artifact.url, artifacts: { "win32-x64": artifact } };
+const sealKey = dependencySealKey(artifact);
+const root = win32.join("C:\\home\\runtime\\plugin-deps\\sample\\tool", sealKey);
+const image = win32.join(root, "bin", "tool.exe");
+const dll = win32.join(root, "bin", "codec.DLL");
+const digest = treeDigest([{ path: "bin/tool.exe", executable: true, data: Buffer.from("image") },
+  { path: "bin/codec.DLL", executable: false, data: Buffer.from("codec") }]);
+const record = { archiveSha256: artifact.sha256, dependencyId: "tool", sealKey, platform: "win32-x64", executables: artifact.executables, treeDigest: digest };
+
+describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed dependency worker", () => {
+  it("binds the declared executable to the calling plugin and the verified receipt", async () => {
+    resolveExecutable.mockResolvedValueOnce({ root, path: image, record });
+    const worker = await WindowsDependencyWorker.resolve("sample", declaration, "tool");
+    expect(resolveExecutable).toHaveBeenCalledWith("sample", "tool", sealKey, "tool");
+    expect(worker.pin).toEqual({ root, image, treeDigest: digest, executables: ["bin/tool.exe"] });
+    expect(() => worker.assertBound("other", image)).toThrow();
+    expect(() => worker.assertBound("sample", dll)).toThrow();
+  });
+
+  it("refuses a redirected image chain before reading the seal", async () => {
+    ordinary.mockReturnValueOnce(undefined);
+    resolveExecutable.mockClear();
+    await expect(WindowsDependencyWorker.resolve("sample", declaration, "tool")).rejects.toThrow();
+    expect(resolveExecutable).not.toHaveBeenCalled();
+  });
+
+  it.each([root.replace("sample", "other"), root.replace("plugin-deps", ".staging"), win32.dirname(root)])(
+    "refuses a root outside the exact seal at %s", async candidate => {
+      resolveExecutable.mockResolvedValueOnce({ root: candidate, path: image.replace(root, candidate), record });
+      await expect(WindowsDependencyWorker.resolve("sample", declaration, "tool")).rejects.toThrow();
+    });
+});
+
+const listing = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async original => ({ ...await original<typeof import("node:fs")>(), readdirSync: listing }));
+
+describe("sealed image and sibling holds", () => {
+  it.each(["valid", "junction", "symlink", "busy", "untrusted", "swapped"])("checks every held file and unwinds on %s", scenario => {
+    const names = new Map<number, string>();
+    const closed: number[] = [];
+    const read = new Set<number>();
+    const open = vi.fn((path: string, _access: number, share: number) => {
+      expect(share).toBe(1);
+      if (path === dll && scenario === "busy") return -1;
+      const id = names.size + 1;
+      names.set(id, id === 1 ? "C:\\" : path);
+      return id;
+    });
+    listing.mockImplementation((dir: string) => (dir === root ? ["bin"] : ["tool.exe", "codec.DLL"])
+      .map(name => ({ name, isDirectory: () => name === "bin" })));
+    const calls: Record<string, unknown> = {
+      CreateFileW: open, GetDriveTypeW() { return 3; }, CloseHandle(id: number) { closed.push(id); },
+      GetFileInformationByHandleEx(id: number, kind: number, out: Buffer) {
+        const path = names.get(id);
+        if (kind === 18) out.writeUInt32LE(1);
+        else if (kind === 9) {
+          const link = (scenario === "junction" && path === root) || (scenario === "symlink" && path === dll);
+          out.writeUInt32LE((path === image || path === dll ? 0x81 : 0x10) | (link ? 0x400 : 0));
+        } else return 0;
+        return 1;
+      },
+      GetFinalPathNameByHandleW(id: number, bytes: Buffer, _size: number, flags: number) {
+        const volume = flags === 1 ? "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\" : "\\Device\\HarddiskVolume1\\";
+        return bytes.write(volume + names.get(id)?.slice(3), 0, "utf16le") / 2;
+      },
+      ReadFile(id: number, bytes: Buffer, _size: number, count: Buffer) {
+        const data = names.get(id) === image ? "image" : scenario === "swapped" ? "other" : "codec";
+        count.writeUInt32LE(read.has(id) ? 0 : bytes.write(data));
+        read.add(id);
+        return 1;
+      },
+    };
+    const kernel = { func: (sig: string) => calls[sig.split("__stdcall ")[1].split("(")[0]] } as Ffi.LibraryHandle;
+    const hold = () => holdMxcSupervisorImage(kernel, image, "C:\\Ave", handle => ({
+      owner: scenario === "untrusted" && names.get(Number(handle)) === dll ? "other" : "user", nullDacl: false, aces: [],
+    }), "C:\\", undefined, undefined, undefined,
+    { root, image, treeDigest: digest, executables: ["bin/tool.exe"], trustedWriters: new Set(["user"]) });
+    if (scenario === "valid") {
+      const held = hold();
+      expect(held.chain.at(-1)?.path).toBe(image);
+      expect([...names.values()]).toContain(dll);
+      expect(closed).toEqual([]);
+      held.release();
+    } else expect(hold).toThrow();
+    expect(closed).toEqual([...names.keys()].reverse());
+  });
+});
