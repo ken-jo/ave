@@ -1,3 +1,4 @@
+import { holdPosixHelper } from "./posix-helper-process.js";
 import { helperRequests } from "./helper-requests.js";
 import { startHelperProcess } from "./helper-process.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -22,7 +23,7 @@ function frame(key: Buffer, id: number, payload: object, method?: string): Buffe
   return Buffer.from(`${encode({ ...payload, auth })}\n`);
 }
 
-export async function launchHelperDaemon(image: string, digest: string, verifyLocation?: () => void): Promise<HelperSession & { pid: number; requests: ReturnType<typeof helperRequests> }> {
+function holdWindowsHelper(image: string, digest: string, verifyLocation?: () => void) {
   let held: ReturnType<typeof lockWindowsExecutable> & { bytes: Buffer };
   try {
     held = lockWindowsExecutable(image);
@@ -34,8 +35,21 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
     verifyLocation?.();
     // Compare the full file ID and every component below the volume root.
     const binding = { image: held.identity(), depth: held.path.split("\\").length - 6 };
+    return { close: held.close, start: () => ({ child: startHelperProcess(held.path), binding }) };
+  } catch (error) {
+    held.close();
+    throw error;
+  }
+}
+
+export async function launchHelperDaemon(
+  image: string, digest: string, { verifyLocation, packaged = false }: { verifyLocation?: () => void; packaged?: boolean } = {},
+): Promise<HelperSession & { pid: number }> {
+  const held = process.platform === "win32" ? holdWindowsHelper(image, digest, verifyLocation) : holdPosixHelper(image, digest, packaged);
+  try {
     const key = randomBytes(32);
-    const child = startHelperProcess(held.path);
+    const transport = held.start();
+    const child = "binding" in transport ? transport.child : transport;
     const { closed, abort } = child;
     const exchange = async (id: number, method: string, params: object, result: object) => {
       try {
@@ -53,12 +67,12 @@ export async function launchHelperDaemon(image: string, digest: string, verifyLo
       }
     };
     const protocol = { protocolVersion: 1, capabilities: {} };
-    await exchange(1, "initialize", protocol, { ...protocol, ...binding });
-    const requests = helperRequests(child, key);
+    await exchange(1, "initialize", protocol, "binding" in transport ? { ...protocol, ...transport.binding } : protocol);
+    const requests = "binding" in transport ? helperRequests(transport.child, key) : undefined;
     return {
       closed, pid: child.pid, requests,
       async shutdown() {
-        const id = requests.seal();
+        const id = requests ? requests.seal() : 2;
         if (id === undefined) {
           await closed;
           return;

@@ -475,6 +475,7 @@
         { "target": "dmg", "arch": ["arm64"] },
         { "target": "zip", "arch": ["arm64"] }
       ],
+      "sign": "scripts/sign-mac.cjs",
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "minimumSystemVersion": "15.0",
@@ -485,6 +486,10 @@
           "from": "node_modules/@microsoft/mxc-sdk/node_modules/semver",
           "to": "app.asar.unpacked/node_modules/@microsoft/mxc-sdk/node_modules/semver",
           "filter": ["**/*"]
+        },
+        {
+          "from": "resources/ave-core/${arch}/ave-core",
+          "to": "ave-core/${arch}/ave-core"
         },
         {
           "from": "resources/macos-dir-ops/${arch}/ave-dir-ops",
@@ -534,6 +539,10 @@
       ],
       "extraResources": [
         {
+          "from": "resources/ave-core/${arch}/ave-core",
+          "to": "ave-core/${arch}/ave-core"
+        },
+        {
           "from": "resources/mxc/${arch}/lxc-exec",
           "to": "mxc/${arch}/lxc-exec"
         },
@@ -558,6 +567,7 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
+        "libssl3t64 | libssl3",
         "libasound2t64 | libasound2",
         "git"
       ],
@@ -575,6 +585,7 @@
         "at-spi2-core",
         "(libuuid or libuuid1)",
         "alsa-lib",
+        "libcrypto.so.3()(64bit)",
         "git"
       ],
       "fpm": ["--rpm-tag", "Recommends: bubblewrap, slirp4netns, iptables"]

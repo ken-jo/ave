@@ -3,6 +3,9 @@
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod platform;
 #[cfg(windows)]
 mod service;
 
@@ -55,12 +58,11 @@ use std::process::ExitCode;
 
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"capabilities":{}}}"#;
 
-#[cfg(any(windows, test))]
+#[cfg(unix)]
+const READY: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"capabilities":{}}}"#;
 const SHUTDOWN: &str = r#"{"jsonrpc":"2.0","id":2,"method":"core/shutdown","params":{}}"#;
-#[cfg(windows)]
 const STOPPED: &str = r#"{"jsonrpc":"2.0","id":2,"result":{"receipt":{"drained":true}}}"#;
 
-#[cfg(windows)]
 fn frame(key: &[u8; 32], body: &str) -> io::Result<String> {
     use std::fmt::Write;
     let tag = platform::authenticate(key, body.as_bytes())?;
@@ -94,16 +96,22 @@ fn receive(input: impl BufRead, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 fn serve() -> io::Result<()> {
+    #[cfg(windows)]
     platform::require_host_token()?;
+    #[cfg(windows)]
     let chain = platform::hold_image()?;
-    let identity = platform::image_identity(&chain)?;
-    let ready = format!(
-        r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"capabilities":{{}},"image":"{identity}","depth":{}}}}}"#,
-        chain.len()
-    );
+    #[cfg(windows)]
+    let ready = {
+        let identity = platform::image_identity(&chain)?;
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"capabilities":{{}},"image":"{identity}","depth":{}}}}}"#,
+            chain.len()
+        )
+    };
     let mut owner = platform::owner_pipe()?;
+    #[cfg(unix)]
+    let _held_image = platform::hold_image()?;
     let mut key = [0u8; 32];
     owner.read_exact(&mut key)?;
     // Owner death must interrupt even a blocked protocol read or write.
@@ -113,16 +121,29 @@ fn serve() -> io::Result<()> {
             matches!(result, Ok(0)) || result.is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe);
         std::process::exit(if eof { 0 } else { 1 });
     })?;
-    receive(io::stdin().lock(), &frame(&key, INITIALIZE)?)?;
-    service::send(&key, &ready)?;
-    service::run(key)?;
+    #[cfg(windows)]
+    {
+        receive(io::stdin().lock(), &frame(&key, INITIALIZE)?)?;
+        service::send(&key, &ready)?;
+        service::run(key)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let mut input = io::stdin().lock();
+        for (request, response) in [(INITIALIZE, READY), (SHUTDOWN, STOPPED)] {
+            receive(&mut input, &frame(&key, request)?)?;
+            let mut output = io::stdout().lock();
+            output.write_all(frame(&key, response)?.as_bytes())?;
+            output.flush()?;
+        }
+    }
     // Only the main owner's EOF completes a graceful shutdown.
     monitor
         .join()
         .map_err(|_| io::Error::other("Owner monitor failed"))
 }
 
-#[cfg(windows)]
 fn main() -> ExitCode {
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
@@ -131,12 +152,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-#[cfg(not(windows))]
-fn main() -> ExitCode {
-    eprintln!("Helper daemon requires Windows");
-    ExitCode::FAILURE
 }
 
 #[cfg(test)]
@@ -151,7 +166,6 @@ mod tests {
         receive(&b"abc\n"[..], "abc\n").unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
     fn binds_key_version_and_method() {
         let init = frame(&[1; 32], INITIALIZE).unwrap();

@@ -263,6 +263,7 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
   it("authenticates ordered native replies, including split frames and refusals", async () => {
     const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
     try {
+      if (!session.requests) throw new Error("Missing native helper request channel");
       const { sync, exec } = session.requests;
       const args = ["--pin", ...Array<string>(50).fill(image)];
       const reply = sync(args, TOOL_TIMEOUT_POLICY.windowsAclRequestMs, 8 * 1024 * 1024);
@@ -286,6 +287,7 @@ describe.runIf(process.platform === "win32")("private helper transport", () => {
     const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
     const shutdown = await superviseHelperDaemon(async () => session, error => { throw error; });
     try {
+      if (!session.requests) throw new Error("Missing native helper request channel");
       const resourcePath = resolve("resources");
       configureHostResources({ resourcePath, isPackaged: false });
       expect(nativeHost.windowsHelper).toBe(session.requests);

@@ -1,7 +1,7 @@
-/** Run with bun scripts/perf/bench-helper-daemon.ts --json after building the Windows helpers. */
+/** Run with bun scripts/perf/bench-helper-daemon.ts --json after building the native helpers. */
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +38,30 @@ async function memoryReader() {
   };
 }
 
+async function measureDaemon() {
+  const entry = new URL("./daemon.js", import.meta.url);
+  if (!existsSync(entry)) return { daemon: "unavailable on this revision" };
+  const { launchHelperDaemon } = await import(entry.href);
+  const image = join(process.cwd(), "resources", "ave-core", process.arch, "ave-core");
+  const { imageSha256 } = JSON.parse(readFileSync(`${image}.build.json`, "utf8"));
+  const initialized = [];
+  const rss = [];
+  for (let i = 0; i < WARMUP + ITERATIONS; i++) {
+    const start = performance.now();
+    const session = await launchHelperDaemon(image, imageSha256);
+    try {
+      initialized.push(performance.now() - start);
+      const result = spawnSync("/bin/ps", ["-o", "rss=", "-p", String(session.pid)], { encoding: "utf8" });
+      const bytes = Number(result.stdout) * 1024;
+      if (result.status !== 0 || !Number.isSafeInteger(bytes) || bytes <= 0) throw new Error("Cannot read daemon memory");
+      rss.push(bytes);
+    } finally {
+      await session.shutdown();
+    }
+  }
+  return { initializeMs: metric(initialized), idleRssBytes: metric(rss) };
+}
+
 async function measure(home: string) {
   const project = join(home, "project");
   const path = join(project, "fixed.txt");
@@ -51,7 +75,7 @@ async function measure(home: string) {
     cp[name] = (file: string, ...args: unknown[]) => {
       const result = original(file, ...args);
       // A successful execFileSync returns the output directly, without a process ID.
-      if ((name === "execFileSync" || result.pid) && /[\\/]ave-(?:job|path-kind|owner-claim)\.exe$/iu.test(file)) starts++;
+      if (process.platform !== "win32" || ((name === "execFileSync" || result.pid) && /[\\/]ave-(?:job|path-kind|owner-claim)\.exe$/iu.test(file))) starts++;
       return result;
     };
   }
@@ -62,9 +86,10 @@ async function measure(home: string) {
   const { assertReadableFilePath } = await import("../../src/tools/file-read-core.js");
   const { admissionDeniedFilePattern, sensitiveFilePattern } = await import("../../src/tools/file-access-policy.js");
   const { withWindowsPathKindHelper } = await import("../../src/main/windows-path-kind-launcher.js");
-  const memory = await memoryReader();
+  const memory = process.platform === "win32" ? await memoryReader() : undefined;
   const count = () => starts + windowsDriveSessionStats.starts;
   const rows = [];
+  const reads = [];
   for (let i = 0; i < WARMUP + ITERATIONS; i++) {
     const before = count();
     const start = performance.now();
@@ -74,6 +99,8 @@ async function measure(home: string) {
     }
     const readMs = performance.now() - start;
     const readStarts = count() - before;
+    reads.push({ readMs, readStarts });
+    if (!memory) continue;
     const heldAt = performance.now();
     const child = withWindowsPathKindHelper(file => cp.spawn(file, ["--hold", project], {
       windowsHide: true, stdio: ["pipe", "pipe", "ignore", "pipe"], timeout: 10000,
@@ -87,7 +114,7 @@ async function measure(home: string) {
       }
       const holdMs = performance.now() - heldAt;
       if (!JSON.parse(reply)?.length) throw new Error("Missing hold receipt");
-      rows.push({ readMs, readStarts, holdMs, holdStarts: count() - before - readStarts, ...memory(child.pid) });
+      rows.push({ holdMs, holdStarts: count() - before - readStarts, ...memory(child.pid) });
     } finally {
       child.stdin.end();
       await exited;
@@ -95,9 +122,13 @@ async function measure(home: string) {
     const [code] = await exited;
     if (code !== 0) throw new Error(`Hold helper failed with exit ${code}`);
   }
-  return {
+  const shared = {
     host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup: WARMUP, iterations: ITERATIONS,
-    readHostMs: metric(rows.map(row => row.readMs)), readStarts: metric(rows.map(row => row.readStarts)),
+    readHostMs: metric(reads.map(row => row.readMs)), readStarts: metric(reads.map(row => row.readStarts)),
+  };
+  if (!memory) return { ...shared, ...await measureDaemon() };
+  return {
+    ...shared,
     holdReadyMs: metric(rows.map(row => row.holdMs)), holdStarts: metric(rows.map(row => row.holdStarts)),
     holdRssBytes: metric(rows.map(row => row.rss)), holdPrivateBytes: metric(rows.map(row => row.privateBytes)),
     sandboxStart: "unmeasured: only the pinned working-directory hold runs, without the app or container runtime",
@@ -105,21 +136,25 @@ async function measure(home: string) {
 }
 
 async function run() {
-  if (process.platform !== "win32" || process.arch === "ia32") throw new Error("Requires 64-bit Windows");
+  const windows = process.platform === "win32";
+  if (process.arch === "ia32" || (!windows && !["darwin", "linux"].includes(process.platform))) throw new Error("Unsupported benchmark platform");
   const repo = fileURLToPath(new URL("../..", import.meta.url));
   const { build } = await import("esbuild");
   const { MAIN_BUNDLE_EXTERNALS } = await import("../lib/main-bundle-externals.mjs");
-  const pin = (file: string) => JSON.stringify(windowsPeImageDigest(readFileSync(join(repo, "resources", "windows-path-kind", process.arch, file))));
+  const pin = (file: string) => !windows ? "null" : JSON.stringify(windowsPeImageDigest(readFileSync(join(repo, "resources", "windows-path-kind", process.arch, file))));
   mkdirSync(join(repo, "dist"), { recursive: true });
   const outdir = mkdtempSync(join(repo, "dist", "helper-bench-"));
   const scratch = mkdtempSync(join(tmpdir(), "helper-bench-"));
   try {
+    const entries: Record<string, string> = { bench: fileURLToPath(import.meta.url) };
+    if (windows) entries["windows-boot-path-facts-worker"] = "src/main/windows-boot-path-facts-worker-main.ts";
+    else if (existsSync(join(repo, "src/main/helper-daemon.ts"))) entries.daemon = "src/main/helper-daemon.ts";
     await build({
       absWorkingDir: repo, outdir, bundle: true, platform: "node", format: "esm", target: "node22",
-      entryPoints: { bench: fileURLToPath(import.meta.url), "windows-boot-path-facts-worker": "src/main/windows-boot-path-facts-worker-main.ts" },
+      entryPoints: entries,
       external: [...MAIN_BUNDLE_EXTERNALS, "esbuild"],
       define: {
-        __AVE_HELPER_DAEMON_SHA256__: process.env.AVE_HELPER_DAEMON === "1"
+        __AVE_HELPER_DAEMON_SHA256__: windows && process.env.AVE_HELPER_DAEMON === "1"
           ? JSON.stringify(windowsPeImageDigest(readFileSync(join(repo, "resources", "ave-core", process.arch, "ave-core.exe")))) : "null",
         __AVE_WINDOWS_PATH_KIND_SHA256__: pin("ave-path-kind.exe"), __AVE_WINDOWS_OWNER_CLAIM_SHA256__: pin("ave-owner-claim.exe"),
         __AVE_WINDOWS_JOB_SHA256__: "null", __AVE_MACOS_DIR_OPS_SHA256__: "null", __AVE_MACOS_HOLDER_SWEEP_SHA256__: "null",
@@ -142,17 +177,21 @@ if (process.versions.bun) await run();
 else {
   const [, , scratch, result] = process.argv;
   if (!result || !scratch) throw new Error("Missing benchmark scratch directory or output");
-  const session = process.env.AVE_HELPER_DAEMON === "1" ? await (async () => {
+  const session = process.platform === "win32" && process.env.AVE_HELPER_DAEMON === "1" ? await (async () => {
     const { launchHelperDaemon } = await import("../../src/main/helper-daemon.js");
     const { attachWindowsHelper } = await import("../../src/shared/windows-native-host.js");
     const image = join(process.cwd(), "resources", "ave-core", process.arch, "ave-core.exe");
     const active = await launchHelperDaemon(image, __AVE_HELPER_DAEMON_SHA256__);
-    attachWindowsHelper(active);
+    if (!active.requests) {
+      await active.shutdown();
+      throw new Error("Missing native helper request channel");
+    }
+    attachWindowsHelper({ requests: active.requests, closed: active.closed });
     return active;
   })() : undefined;
   try {
     const metrics = await measure(scratch);
-    writeFileSync(result, `${JSON.stringify({ ...metrics, requests: session?.requests.count }, null, 2)}\n`);
+    writeFileSync(result, `${JSON.stringify({ ...metrics, requests: session?.requests?.count }, null, 2)}\n`);
   } finally {
     await session?.shutdown();
   }

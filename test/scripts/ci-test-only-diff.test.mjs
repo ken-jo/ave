@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as ci from "../../scripts/run-ci-suite.mjs";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const planner = fileURLToPath(new URL("../../scripts/run-ci-suite.mjs", import.meta.url));
 const suite = "src/core/__tests__/route.test.ts";
@@ -256,7 +257,7 @@ it("preserves the shell boundary report check whenever a selected suite runs", a
   const cases = [[null, 42], [[suite], 0], [[boundary], 42]];
   for (const [selection, status] of cases) {
     if (selection) writeFileSync(plan, JSON.stringify(testOnlyPlan(selection, selection[0] === boundary ? [mustRun] : [mustRun, suite])));
-    const result = spawnSync("bash", ["-e", "-c", run], {
+    const result = spawnWorkflow("bash", ["-e", "-c", run], {
       cwd: repo.root, encoding: "utf8", env: {
         ...process.env, AVE_CI_TEST_ONLY_PLAN: selection ? plan : "", RUNNER_TEMP: repo.root, SELECTOR: selector,
       },
@@ -458,9 +459,10 @@ for (const { name, files, match, host } of [
     const commands = `
       hidden=false
       command() {
+        if [[ "$1" != -v ]]; then builtin command "$@"; return; fi
         case "$2" in
           slirp4netns) if [[ "$hidden" == true ]]; then return 1; fi; echo /tools/slirp4netns ;;
-          cargo) echo /tools/cargo >&2 ;;
+          cargo) builtin command -v cargo >&2 ;;
           *) return 1 ;;
         esac
       }
@@ -488,7 +490,7 @@ for (const { name, files, match, host } of [
     const run = commands + arm.run.replace("scripts/lib/ci-test-only-selection.mjs", '"$SELECTOR"');
     for (const selection of [[suite], [files.at(-1)], null]) {
       if (selection) writeFileSync(plan, JSON.stringify(testOnlyPlan(selection, selection[0] === suite ? [mustRun, suite] : [mustRun])));
-      const result = spawnSync("bash", ["-e", "-c", run], {
+      const result = spawnWorkflow("bash", ["-e", "-c", run], {
         cwd: repo.root, encoding: "utf8", env: {
           ...process.env, AVE_CI_TEST_ONLY_PLAN: selection ? plan : "", RUNNER_TEMP: repo.root, SELECTOR: selector,
         },

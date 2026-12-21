@@ -27,7 +27,7 @@ export async function bootstrap(
   const host = createDesktopBootHost(projectRoot);
   const start = async () => {
     const services = await bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);
-    if (services && process.platform === "win32" && launch === "interactive" && process.env.AVE_HELPER_DAEMON === "1") {
+    if (services && ["win32", "darwin", "linux"].includes(process.platform) && launch === "interactive" && process.env.AVE_HELPER_DAEMON === "1") {
       try {
         const { startDesktopHelper } = await import("./main/desktop-helper.js");
         startupSignal?.throwIfAborted();

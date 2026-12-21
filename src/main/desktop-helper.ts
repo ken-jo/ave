@@ -7,6 +7,7 @@ import { assertMxcInstallAcl, findCurrentMachineInstallRoot } from "../permissio
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY } from "../shared/ave-home.js";
 import { showNativeError } from "./desktop-approval-presentation.js";
 import { launchHelperDaemon, superviseHelperDaemon } from "./helper-daemon.js";
+import { macDaemonPolicy } from "./posix-helper-process.js";
 import { openFeatureNamespace, replaceAuthorityNamespaceFile } from "./storage/feature-namespace.js";
 
 declare const __AVE_HELPER_DAEMON_SHA256__: string | null;
@@ -25,9 +26,14 @@ async function stageHelper(source: string, digest: string) {
 }
 
 export async function startDesktopHelper(host: BootHost): Promise<void> {
+  const log = createLogger("helper-daemon");
+  if (process.platform === "darwin" && !macDaemonPolicy(host.isPackaged)) {
+    log.warn("Helper daemon opt-in ignored without a pinned release signer. Using one-shot helpers.");
+    return;
+  }
   const digest = __AVE_HELPER_DAEMON_SHA256__;
   if (!digest) throw new Error("Helper daemon build pin unavailable");
-  const source = join(host.resourcePath, "ave-core", process.arch, "ave-core.exe");
+  const source = join(host.resourcePath, "ave-core", process.arch, process.platform === "win32" ? "ave-core.exe" : "ave-core");
   const verifyLocation = () => {
     if (!host.isPackaged) return assertAveHomeRuntimeBoundary();
     const root = findCurrentMachineInstallRoot();
@@ -36,13 +42,13 @@ export async function startDesktopHelper(host: BootHost): Promise<void> {
     assertMxcInstallAcl(source, join(host.resourcePath, "ave-core", process.arch));
   };
   const launch = async () => {
+    if (process.platform !== "win32") return launchHelperDaemon(source, digest, { packaged: host.isPackaged });
     const image = host.isPackaged ? source : await stageHelper(source, digest);
-    return launchHelperDaemon(image, digest, verifyLocation);
+    return launchHelperDaemon(image, digest, { verifyLocation });
   };
-  const log = createLogger("helper-daemon");
   const report = (error: unknown) => {
     log.error({ err: error }, "Helper daemon unavailable");
-    void showNativeError("Ave", "The Windows helper daemon is unavailable. Restart Ave and check the application log.")
+    void showNativeError("Ave", "The helper daemon is unavailable. Restart Ave and check the application log.")
       .catch(failure => log.error({ err: failure }, "Helper daemon diagnostic failed"));
   };
   const started = superviseHelperDaemon(launch, report);

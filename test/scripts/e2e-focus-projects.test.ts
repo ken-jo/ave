@@ -52,6 +52,16 @@ describe("native focus test selection", () => {
     expect(config.fullyParallel).toBe(false);
   });
 
+  it.each(["os-focus", "background-build"])("prepares the pinned compiler before %s builds", id => {
+    const workflow = parse(readFileSync(new URL("../../.github/workflows/e2e-os-focus.yml", import.meta.url), "utf8"));
+    const steps: { run?: string; "working-directory"?: string }[] = workflow.jobs[id].steps;
+    const build = steps.findIndex(step => step.run === "bun run build");
+    const setup = steps.findIndex(step => step.run?.includes("rustup toolchain install") && step.run.includes("rust-toolchain.toml"));
+    expect(setup).toBeGreaterThanOrEqual(0);
+    expect(setup).toBeLessThan(build);
+    expect(steps[setup]["working-directory"] ?? workflow.jobs[id].defaults.run["working-directory"]).toBe("ave");
+  });
+
   it("keeps native focus coverage runnable on a virtual desktop", () => {
     const workflow = readFileSync(new URL("../../.github/workflows/e2e-os-focus.yml", import.meta.url), "utf8");
     expect(workflow).toContain("xvfb-run -a -s '-screen 0 1600x1000x24'");

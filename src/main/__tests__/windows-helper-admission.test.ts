@@ -69,7 +69,8 @@ describe.runIf(process.platform === "win32")("path helper admission", () => {
     await verify();
     const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
     try {
-      attachWindowsHelper(session);
+      if (!session.requests) throw new Error("Missing native helper request channel");
+      attachWindowsHelper({ requests: session.requests, closed: session.closed });
       await verify();
       expect(session.requests.count).toBe(0);
     } finally {
@@ -81,7 +82,8 @@ describe.runIf(process.platform === "win32")("path helper admission", () => {
     configureHostResources({ resourcePath: resolve(resources, "missing"), isPackaged: false });
     const session = await launchHelperDaemon(image, windowsPeImageDigest(readFileSync(image)));
     try {
-      attachWindowsHelper(session);
+      if (!session.requests) throw new Error("Missing native helper request channel");
+      attachWindowsHelper({ requests: session.requests, closed: session.closed });
       await expect(queryWindowsOemCodePage()).resolves.toBeUndefined();
       expect(session.requests.count).toBe(0);
     } finally {
