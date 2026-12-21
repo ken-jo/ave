@@ -46,7 +46,7 @@ import {
 } from "../public-contract.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/os-sandbox.js";
-import { ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../permissions/mxc-extension-errors.js";
+import { DependencyLaunchUnsupportedError, ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../permissions/mxc-extension-errors.js";
 import { WorkerControlFailedError } from "../../permissions/worker-stdio-control.js";
 import { WorkerAlreadyRunningError } from "../../permissions/worker-spawn.js";
 import {
@@ -1312,6 +1312,9 @@ export function classifyHostApiError(error: unknown): HostApiWireError {
         attemptedMethod: error.attemptedMethod,
       },
     };
+  }
+  if (error instanceof DependencyLaunchUnsupportedError) {
+    return { code: error.code, name: error.name, message: "This host cannot launch sealed dependency workers on this platform." };
   }
   if (error instanceof ManagedPythonUnverifiedError) {
     return { code: error.code, name: error.name, message: t("be_mxcExtensionErrors.managedPythonUnverified") };

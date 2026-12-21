@@ -13,6 +13,7 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { PassThrough, Writable } from "node:stream";
 import { registerWorkerOutputFlow, type WorkerOutputFlow } from "../../../permissions/worker-flow.js";
 import { frameMessage } from "../../../mcp/stdio-framing.js";
+import { DependencyLaunchUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
 import { EffectBoundaryDeniedError } from "../../../permissions/effect-enforcement.js";
 import type {
   PluginHostApi,
@@ -1178,6 +1179,20 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     if (!publish) throw new Error("Missing worker publisher");
     await publish("out/one", "segments", "one");
     expect(publishWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
+  });
+
+  it("reports unsupported sealed launches to the isolated caller without exposing holder diagnostics", async () => {
+    const harness = await createServiceHarness({
+      spawnWorker: async () => { throw new DependencyLaunchUnsupportedError(); },
+    });
+    const launch = harness.child.hostApi.spawnWorker;
+    if (!launch) throw new Error("Missing worker launcher");
+    await expect(launch({
+      command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
+    })).rejects.toMatchObject({
+      code: "dependency-launch-unsupported",
+      message: "This host cannot launch sealed dependency workers on this platform.",
+    });
   });
 
   it("dispatches a sealed worker and the managed launcher from the same plugin", async () => {

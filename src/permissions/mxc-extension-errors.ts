@@ -75,6 +75,14 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
   }
 }
 
+export class DependencyLaunchUnsupportedError extends MxcProcessContractError {
+  readonly code = "dependency-launch-unsupported";
+  constructor() {
+    super("Sealed worker requires a descriptor-bound launch");
+    this.name = "DependencyLaunchUnsupportedError";
+  }
+}
+
 export class ManagedPythonUnverifiedError extends MxcProcessContractError {
   readonly code = "managed-python-unverified";
   constructor(readonly reason?: string) {

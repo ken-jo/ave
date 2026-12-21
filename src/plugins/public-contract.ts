@@ -1686,6 +1686,8 @@ export interface PluginHostApi {
    * run the declared mode refuses before creating the process with
    * `worker-transport-unsupported`. If the host cannot verify its managed
    * Python interpreter for a confined worker, it throws `managed-python-unverified`.
+   * A holder without descriptor support for a sealed dependency command
+   * rejects with `dependency-launch-unsupported`.
    * Reusing a workerId that is running or
    * stopping rejects with `worker-already-running`.
    *

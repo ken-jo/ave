@@ -20,7 +20,7 @@ import { createLogger } from "../lib/logger.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
 import { admitWindowsLookupPaths, canSkipWindowsExecutableCandidate } from "../permissions/admitted-obligation.js";
-import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
+import { DependencyLaunchUnsupportedError, MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { atOrUnder } from "../permissions/mxc-posix.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
@@ -739,7 +739,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
   const { assertSealedExecutable } = input;
   if (assertSealedExecutable && process.platform !== "linux") {
-    throw new MxcProcessContractError("Sealed worker requires a descriptor-bound launch");
+    throw new DependencyLaunchUnsupportedError();
   }
   const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv, assertSealedExecutable);
   const assertStillValid = assertSealedExecutable && posixLaunch ? (phase?: "create") => {

@@ -69,7 +69,7 @@ it("refuses a sealed worker before starting a pathname-only holder", async () =>
       allowRead: ["/sealed"], allowWrite: [], ownedReadRoots: ["/sealed"],
       egressOwner: { kind: "worker", role: "worker", pluginId: "sample" },
       assertSealedExecutable: () => "verified",
-    })).rejects.toThrow(/descriptor-bound launch/);
+    })).rejects.toMatchObject({ code: "dependency-launch-unsupported" });
   } finally {
     setProcessPlatform(platform);
   }
