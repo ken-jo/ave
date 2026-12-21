@@ -2839,6 +2839,26 @@ export function createBrowserPageActions(
       release?.();
     }
   };
+  // After an action committed a new document, wait for its content as browser.navigate() does, so a read right after the action sees the new
+  // page rather than an empty one. Only the readiness of the page is probed: the action already succeeded, so a failed probe is not its
+  // failure, but a cancelled wait, a closed tab or a refused site still is, with the error browser.navigate() gives for each.
+  // Like browser.navigate(), this runs after the commit budget in settle: the worst case is SETTLE_MAX_MS for the commit (site-approval
+  // pauses excluded) plus browserContentSettleMs for content plus 500 ms of DOM settle. Every action that settles gets it (click, type,
+  // pressKey, select, hover, drag, scroll, eval), but only when it committed a new document.
+  async function settleActionDocument(guest: WebContents, callerSignal: AbortSignal, ready: BrowserPageReadiness): Promise<BrowserPageReadiness> {
+    const closed = new AbortController();
+    const unsubscribe = subscribeBrowserGuestDestroyed(guest, () => closed.abort(new Error("the browser tab was closed")));
+    const signal = AbortSignal.any([callerSignal, closed.signal]);
+    try {
+      const session = await cdpFor(guest, signal, () => attribution.documentChanged(guest.id));
+      await settleNewDocument(session, signal, () => siteGates.get(guest)?.assertAllowed());
+    } catch (err) {
+      throwIfAborted(signal);
+      siteGates.get(guest)?.assertAllowed();
+      if (err instanceof BrowserActionError && (err.code === "debugger-unavailable" || err.code === "tab-gone")) throw err;
+    } finally { unsubscribe(); }
+    return ready;
+  }
   return {
     prepare: async (live) => {
       const guest = live.tab.guest;
@@ -2976,21 +2996,12 @@ export function createBrowserPageActions(
       const started = Date.now();
       const gate = siteGates.get(guest);
       const pausedBefore = gate?.pausedMs() ?? 0;
-      try { await navigation?.outcome(live.signal, SETTLE_MAX_MS); } finally { navigation?.stop(); }
-      const ready = await settle(guest, live.signal, Math.max(0, SETTLE_MAX_MS - (Date.now() - started - ((gate?.pausedMs() ?? 0) - pausedBefore))));
-      // The action loaded a new document: wait for its content as browser.navigate() does, so a read right after the action sees the new
-      // page rather than an empty one. Only the readiness of the page is probed; the action already succeeded, so a failed probe is not
-      // its failure, but a cancelled wait, a closed tab or a refused site still is.
-      if (!navigation?.newDocument) return ready;
+      // The action's navigation watch, and with it the control lifecycle its site gate answers to, lasts until the page is ready to read.
       try {
-        const session = await cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id));
-        await settleNewDocument(session, live.signal, () => siteGates.get(guest)?.assertAllowed());
-      } catch (err) {
-        throwIfAborted(live.signal);
-        siteGates.get(guest)?.assertAllowed();
-        if (err instanceof BrowserActionError && (err.code === "debugger-unavailable" || err.code === "tab-gone")) throw err;
-      }
-      return ready;
+        await navigation?.outcome(live.signal, SETTLE_MAX_MS);
+        const ready = await settle(guest, live.signal, Math.max(0, SETTLE_MAX_MS - (Date.now() - started - ((gate?.pausedMs() ?? 0) - pausedBefore))));
+        return navigation?.newDocument ? await settleActionDocument(guest, live.signal, ready) : ready;
+      } finally { navigation?.stop(); }
     },
   };
 }

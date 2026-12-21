@@ -55,13 +55,19 @@ export function browserCodeMethodReference(): string {
   ].join("\n");
 }
 
+/** The page actions whose settle waits for a page load they start, and the content bound that wait uses. */
+const PAGE_LOAD_ACTIONS = "click, type, pressKey, select, hover, drag, scroll or eval";
+const CONTENT_WAIT = `${TOOL_TIMEOUT_POLICY.browserContentSettleMs / 1000} s`;
+
 /**
  * What a script may rely on after an action that loads a page. Written once and quoted wherever the model reads about waiting, so the
  * description never suggests a fixed sleep after a click.
  */
 export const BROWSER_CODE_PAGE_LOAD_GUARANTEE =
-  "Page loads: navigate and tabNew, and a click, type, pressKey or select that loads a new page, return once that page has committed and shows content, "
-  + "so read it in the next call with no browser.wait. Use browser.wait({ text }) only for content that appears later on the same page, and timeMs alone only for a real time delay.";
+  `Page loads: navigate and tabNew, and any ${PAGE_LOAD_ACTIONS} call that starts a page load, return after that page has committed, `
+  + `waiting up to about ${CONTENT_WAIT} for its content, so read it in the next call with no browser.wait. A navigation the page starts later `
+  + "(a timer or a script redirect after the call returns) is not waited for: use browser.wait({ text }) for that and for content that appears later. "
+  + "Use timeMs alone only for a real time delay.";
 
 interface BrowserCodeMethodSpec {
   readonly method: BrowserCodeMethod;
@@ -131,14 +137,14 @@ const CATALOG: readonly BrowserCodeMethodSpec[] = [
     tool: BROWSER_CODE_METHODS.wait,
     category: "read",
     summary: "Wait for text to appear, a time interval (1..30000 ms), or an active page download.",
-    notes: "At least one of text, timeMs, or download is required. Uses MutationObserver when waiting for text. timeMs alone is a fixed sleep: an action that loads a new page already waits for it, so do not add one after click, type, pressKey or navigate.",
+    notes: `At least one of text, timeMs, or download is required. Uses MutationObserver when waiting for text. timeMs alone is a fixed sleep: navigate, tabNew and any ${PAGE_LOAD_ACTIONS} call that starts a page load already wait for it, so do not add one after them.`,
   },
   {
     method: "click",
     tool: BROWSER_CODE_METHODS.click,
     category: "write",
     summary: "Click a ref (including same-origin child frame f1e* refs) or guarded viewport CSS coordinates.",
-    notes: "Returns after a page load it starts has committed and shows content, so read the new page next with no browser.wait. Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. With clickCount 2 the first press uses the same checks as a single click. Both presses go to the same point, so a page that changes between the two presses may receive the second press on a different element.",
+    notes: `Returns after a page load it starts has committed, waiting up to about ${CONTENT_WAIT} for content, so read the new page next with no browser.wait. Enforces pageScope, unchangedSinceApproval, hit-test occlusion checks, sensitive-input and irreversible-submit guards. With clickCount 2 the first press uses the same checks as a single click. Both presses go to the same point, so a page that changes between the two presses may receive the second press on a different element.`,
   },
   {
     method: "type",

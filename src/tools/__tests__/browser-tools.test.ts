@@ -2986,8 +2986,16 @@ describe("browser tools", () => {
         expect(execute).toContain(BROWSER_CODE_PAGE_LOAD_GUARANTEE);
         expect(execute).not.toMatch(/timeMs:\s*\d/u);
         expect(browserWorkflowGuidance()).toContain("browser.wait({ text }) instead of polling loops or fixed sleeps");
-        expect(searchBrowserCodeCatalog({ method: "wait" }).text).toContain("timeMs alone is a fixed sleep");
-        expect(searchBrowserCodeCatalog({ method: "click" }).text).toContain("Returns after a page load it starts has committed and shows content");
+        // The guarantee states its bound and what it does not cover, and every action whose settle waits.
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain(`waiting up to about ${TOOL_TIMEOUT_POLICY.browserContentSettleMs / 1000} s for its content`);
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain("A navigation the page starts later (a timer or a script redirect after the call returns) is not waited for");
+        const wait = searchBrowserCodeCatalog({ method: "wait" }).text;
+        expect(wait).toContain("timeMs alone is a fixed sleep");
+        for (const action of ["navigate", "tabNew", "click", "type", "pressKey", "select", "hover", "drag", "scroll", "eval"]) {
+          expect(wait, action).toMatch(new RegExp(`\\b${action}\\b`, "u"));
+        }
+        expect(searchBrowserCodeCatalog({ method: "click" }).text)
+          .toContain(`Returns after a page load it starts has committed, waiting up to about ${TOOL_TIMEOUT_POLICY.browserContentSettleMs / 1000} s for content`);
         // Static text: the description is part of the cached prompt prefix.
         const again = harness().modelTools.map(tool => tool.description);
         expect(again).toEqual(first.map(tool => tool.description));
