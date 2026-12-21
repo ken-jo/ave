@@ -313,7 +313,7 @@ export type EgressScreenResult =
   | { outcome: "screened"; signal: EgressScreenSignal };
 
 // Grade one `web_fetch` invocation from its arguments alone. HOST-DERIVED end to end: every input is the URL the host is about to fetch, and nothing a tool or a plugin asserts about itself participates. The credential test reuses scrubSecretsForLLM, the same pattern set the audit and LLM-egress paths redact with, so "credential-shaped" means one thing in this codebase rather than two. Signal order decides only which reason is reported, never whether the call escalates: the most definitive shapes are named first so the message a person reads is the most specific true one.
-// A server-issued redirect (owner decision 2026-12-21) skips only the URL-tail credential and length screens; the caller proves it, never the input.
+// A server-issued redirect (owner decisions 2026-12-21) skips the URL-tail credential, length and opaque-payload screens; the caller proves it, never the input.
 export function screenEgressRequest(input: Record<string, unknown>, options: { serverRedirect?: boolean } = {}): EgressScreenResult {
   // An explicit private-network opt-in is the caller stating the fetch is aimed inside the perimeter. That request has its own approval identity and its own answer; this screen abstains rather than grading it.
   if (input.allowPrivateNetwork === true) return { outcome: "not-public" };
@@ -336,13 +336,29 @@ export function screenEgressRequest(input: Record<string, unknown>, options: { s
   if (options.serverRedirect !== true && tail.length > EXFIL_URL_TAIL_MAX_CHARS) {
     return { outcome: "screened", signal: "oversized-url-tail" };
   }
-  if (carriesOpaquePayload(target)) {
+  if (options.serverRedirect !== true && carriesOpaquePayload(target)) {
     return { outcome: "screened", signal: "high-entropy-blob" };
   }
 
   // A public address literal is a destination nobody named. That is not by itself a signal of data leaving, so it does not reach HIGH; it is also not the ordinary documentation fetch this lane exists for, so it does not reach LOW.
   if (address.literal) return { outcome: "public-raw-ip" };
   return { outcome: "public-benign" };
+}
+
+const SERVER_REDIRECT_HEADERS: ReadonlySet<string> = new Set(["range", "user-agent", "accept", "accept-encoding", "if-none-match"]);
+const BYTE_RANGE_RE = /^bytes=(\d+)-(\d*)$/;
+
+// Plugin headers a server-issued redirect may carry (owner decision 2026-12-21): only these names, one well-formed byte range, and values that pass the credential, length and opaque-payload screens.
+export function serverRedirectHeadersAllowed(headers: Headers): boolean {
+  for (const [name, value] of headers) {
+    if (!SERVER_REDIRECT_HEADERS.has(name)) return false;
+    if (name === "range") {
+      const range = BYTE_RANGE_RE.exec(value);
+      if (!range || range[2] !== "" && BigInt(range[2]) < BigInt(range[1])) return false;
+    }
+    if (scrubSecretsForLLM(value) !== value || value.length > EXFIL_URL_TAIL_MAX_CHARS || isCarriedValueBlob(value)) return false;
+  }
+  return true;
 }
 
 const EVAL_URL_PATTERN = /https?:\/\/[^\s"'`<>()[\]{}]+/gi;

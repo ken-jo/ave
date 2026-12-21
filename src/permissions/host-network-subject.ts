@@ -5,7 +5,7 @@ const issuedSubjects = new WeakSet<HostNetworkSubject>();
 const serverRedirectSubjects = new WeakSet<HostNetworkSubject>();
 
 /** Bind actual network effects to host-observed destinations without changing their source. */
-/** `serverRedirect` marks a host-followed Location hop to an approved background destination with no plugin payload. */
+/** `serverRedirect` marks a host-followed Location hop to an approved background destination with no body or credential and only allow-listed headers. */
 export function issueHostNetworkSubject(input: { url: string; privateNetwork?: boolean; serverRedirect?: true }): HostNetworkSubject {
   const { url, privateNetwork } = input;
   if (typeof url !== "string" || (privateNetwork !== undefined && typeof privateNetwork !== "boolean")) {

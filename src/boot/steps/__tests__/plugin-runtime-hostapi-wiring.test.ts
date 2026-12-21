@@ -1681,7 +1681,14 @@ describe("HostApi incarnation authority", () => {
   });
 
   it("follows a server redirect carrying a signed token to an approved host in the background, and only that", async () => {
-    const token = "jwt=eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiYXNzZXQifQ.c2lnbmF0dXJlLXZhbHVl";
+    // The shape of a real signed release-asset Location: identifier UUIDs, a base64 signature and a JWT, past 512 characters.
+    const token = "sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-21T02%3A51%3A04Z"
+      + "&rscd=attachment%3B+filename%3Dffmpeg-N-127021-ge0c94b2d1c-win64-lgpl-shared.zip&rsct=application%2Foctet-stream"
+      + "&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de"
+      + "&skt=2026-12-21T01%3A50%3A50Z&ske=2026-12-21T02%3A51%3A04Z&sks=b&skv=2018-11-09"
+      + "&sig=c2lnbmF0dXJlLXZhbHVlLWZvci10ZXN0aW5nLW9ubHkxMjM0NTY%3D"
+      + "&jwt=eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiYXNzZXQifQ.c2lnbmF0dXJlLXZhbHVl"
+      + "&response-content-type=application%2Foctet-stream";
     const transport = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       if (url.includes("/release")) return new Response(null, { status: url.includes("/release-307") ? 307 : 302, headers: { location: `https://93.184.216.36/asset?${token}` } });
@@ -1711,14 +1718,30 @@ describe("HostApi incarnation authority", () => {
     const background = <T>(run: () => Promise<T>) => runWithEffectGateContext({ headless: false, standalone: true, toolName: "background" }, run);
     const assetCalls = () => (transport as ReturnType<typeof vi.fn>).mock.calls.filter(([input]) => String(input).includes("/asset")).length;
 
+    const download = { "user-agent": "ave-plugin-sample", range: "bytes=0-1048575", accept: "*/*", "accept-encoding": "identity", "if-none-match": "\"0x8DC\"" };
     await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow" })).text())).resolves.toBe("ok");
-    expect(assetCalls()).toBe(1);
-    // The plugin's own URL, a plugin header or body on the redirected request, and an undeclared Location stay refused.
+    await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers: download })).text())).resolves.toBe("ok");
+    await expect(background(async () => (await api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers: { range: "bytes=1048576-" } })).text())).resolves.toBe("ok");
+    expect(assetCalls()).toBe(3);
+    // The plugin's own URL, a header off the allow-list, a malformed range, a credential or opaque header value,
+    // a plugin body on the redirected request, and an undeclared Location stay refused.
     await expect(background(() => api.hostFetch(`https://93.184.216.36/asset?${token}`))).rejects.toThrow();
-    await expect(background(() => api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers: { "user-agent": "sample" } }))).rejects.toThrow();
+    await expect(background(() => api.hostFetch("https://93.184.216.36/asset?skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0"))).rejects.toThrow();
+    const refusedHeaders: Record<string, string>[] = [
+      { ...download, "x-foo": "1" },
+      { ...download, authorization: "Bearer abc" },
+      { range: "bytes=10-2" },
+      { range: "bytes=0-1,5-9" },
+      { range: "items=0-9" },
+      { "user-agent": "sample eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiYXNzZXQifQ.c2lnbmF0dXJlLXZhbHVl" },
+      { "user-agent": "c2VjcmV0LWRhdGEtY2FycmllZC1pbi1hLWhlYWRlcg" },
+    ];
+    for (const headers of refusedHeaders) {
+      await expect(background(() => api.hostFetch("https://93.184.216.34/release", { redirect: "follow", headers }))).rejects.toThrow();
+    }
     await expect(background(() => api.hostFetch("https://93.184.216.34/release-307", { redirect: "follow", method: "POST", body: "x" }))).rejects.toThrow();
     await expect(background(() => api.hostFetch("https://93.184.216.34/elsewhere", { redirect: "follow" }))).rejects.toThrow();
-    expect(assetCalls()).toBe(1);
+    expect(assetCalls()).toBe(3);
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 

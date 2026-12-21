@@ -444,7 +444,7 @@ export async function gateMutatingEffect(params: {
   standaloneScope?: StandaloneScope;
   /** Targets the caller sealed before this gate and holds again at its effect; the judgment holds them too. */
   targets?: SealedEffectTargets;
-  /** The fetch layer followed this hop from a Location header and the plugin supplied no body or headers. */
+  /** The fetch layer followed this hop from a Location header, with no body, no host credential and only allow-listed plugin headers. */
   serverRedirect?: boolean;
 }): Promise<void> {
   if (params.effect !== "write" && params.methodPath !== "hostFetch" && !pathReadEffectPaths.has(params.methodPath)) return;
@@ -482,7 +482,7 @@ export async function gateMutatingEffect(params: {
   if (network && snapshot.args[1] !== null && typeof snapshot.args[1] === "object") {
     assertSnapshotableRequestBody((snapshot.args[1] as Record<string, unknown>).body);
   }
-  // Owner decision 2026-12-21: a server-issued redirect to an approved background destination skips the URL-tail credential and length screens.
+  // Owner decisions 2026-12-21: a server-issued redirect to an approved background destination skips the URL-tail credential, length and opaque-payload screens.
   const serverRedirect = params.serverRedirect === true && params.methodPath === "hostFetch" && ctx.standalone === true
     && await params.standaloneScope?.(params.methodPath, params.target) === true;
   // No enclosing-tool grant is reused: exact payloads have independent policy and cache identities.
