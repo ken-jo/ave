@@ -621,8 +621,11 @@ export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindow
 // A source test can own several successive installations without shutting down the host.
 export async function _retireWindowsRuntimePathFactsForTest(signal: AbortSignal): Promise<void> {
   const session = runtimePathFacts;
-  await session?.close(signal);
-  if (runtimePathFacts === session) runtimePathFacts = undefined;
+  try {
+    await session?.close(signal);
+  } finally {
+    if (runtimePathFacts === session) runtimePathFacts = undefined;
+  }
 }
 
 export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
