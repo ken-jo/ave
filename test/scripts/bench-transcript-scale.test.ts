@@ -61,6 +61,14 @@ describe("transcript scale benchmark", () => {
     expect(() => parseOptions(args)).toThrow();
   });
 
+  it("requires a separate base comparison for paired view trials", () => {
+    expect(parseOptions(["--view-state", "--compare", "main", "--sizes", "100M"])).toMatchObject({
+      viewState: true, trials: 30, sizes: [100],
+    });
+    expect(() => parseOptions(["--view-state"])).toThrow();
+    expect(() => parseOptions(["--view-state", "--compare", "main", "--pages"])).toThrow();
+  });
+
   it("compares only matching page fixtures and enforces maxima even outside the p90", () => {
     expect(parseOptions(["--pages", "--trials", "30"])).toMatchObject({ pages: true, repositoryOnly: true, trials: 30 });
     const base = { sizeMiB: 1024, digest: "sample", status: "unavailable" as const };

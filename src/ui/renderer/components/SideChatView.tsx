@@ -1,3 +1,4 @@
+import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
 /** Pane side chats bind every turn to their surface tab; rail side chats name no tab. Both use the shared transcript
  * renderer. */
 import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
@@ -6,6 +7,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { ChevronDown, Plus } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
@@ -398,9 +400,15 @@ function SideChatSession({
   // Up/Down recall in the side composer walks this side conversation's prompts.
   const promptHistory = useMemo(() => collectPromptHistory(entries), [entries]);
 
+  const transcriptView = useTranscriptView({
+    tile: boundSurface?.tabId ?? chatGroupId ?? "side-chat",
+    scope: boundSurface?.kind ?? "side-chat",
+    lineage: sessionId ?? "",
+  });
   // The main transcript's scroll model: follow the stream only while pinned near the bottom, and offer a jump back once the
   // reader has scrolled away.
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
+    view: transcriptView,
     entries,
     currentSessionId: sessionId ?? "",
     chatEndRef,
@@ -410,6 +418,9 @@ function SideChatSession({
     searchIdx: 0,
     hidden: tileHidden || !shown,
   });
+
+  useTranscriptInteractions(transcriptView, scrollViewportRef,
+    tileHidden || !shown || approvalHead !== null || askQuestions.length > 0);
 
   const allocateN = useCallback(() => ++attachmentNCounter.current, []);
 
@@ -610,6 +621,7 @@ function SideChatSession({
         ) : (
           <GuideReplyShownContext.Provider value={replyShown}>
           <TranscriptRenderer
+            view={transcriptView}
             observeTerminal={shown && !tileHidden && sessionOwned}
             entries={entries}
             streaming={isStreaming}

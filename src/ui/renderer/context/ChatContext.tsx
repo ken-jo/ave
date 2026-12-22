@@ -23,8 +23,6 @@ export interface ChatContextValue {
   // Chat state
   entries: ChatEntry[];
   streaming: boolean;
-  editingEntryIdx: number | null;
-  setEditingEntryIdx: (i: number | null) => void;
   editBusy: boolean;
   question: string;
   /** Provenance of the current composer text, cleared atomically with that text. */

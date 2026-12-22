@@ -3,6 +3,9 @@ import { setLocale } from "../../../../../i18n/runtime.js";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { deferred } from "../../../../../__tests__/support/deferred.js";
+import { TranscriptView } from "../../../state/transcript-view.js";
+import { ScheduleRunRecordLine } from "../ScheduleRunRecordLine.js";
 import { ScheduleChatChip } from "../ScheduleChatChip.js";
 import type { AveApi } from "../../../types.js";
 import type { RoutineRecord } from "../../../../../shared/routines-types.js";
@@ -98,6 +101,36 @@ describe("ScheduleChatChip", () => {
     await v4.findByTestId("schedule-chat-chip");
     act(() => live.handlers.started?.({ routineId: "build", firedAt: localIso("2026-11-05T09:00:00"), title: "x" }));
     await waitFor(() => expect(v4.getByTestId("schedule-chat-chip").textContent).toBe("스케줄 · 실행 중"));
+  });
+
+  it("shares Run now between the history row and chip until dispatch settles", async () => {
+    const { api } = makeApi([routine()]);
+    const first = deferred<{ ok: boolean }>();
+    const second = deferred<{ ok: boolean }>();
+    api.triggerRoutineNow.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+    const view = new TranscriptView(document, { tile: "a", scope: "main", lineage: CHAT });
+    const record = { id: "record", kind: "schedule-run", title: "Daily", recordedAt: 10,
+      run: { routineId: "build", firedAt: localIso("2026-11-04T09:00:00"), status: "done" } } as const;
+    const tree = render(<>
+      <ScheduleRunRecordLine record={record} control={{ view, key: record.id }}
+        onOpen={vi.fn()} onRun={id => api.triggerRoutineNow(id, CHAT)} />
+      <ScheduleChatChip api={api} sessionId={CHAT} onOpenRoutine={vi.fn()} />
+    </>);
+    const row = requiredFixture(tree.getByTestId("schedule-run-record").querySelector("button"));
+    fireEvent.click(row);
+    openMenu(await tree.findByTestId("schedule-chat-chip"));
+    const item = await tree.findByRole("menuitem", { name: /지금 실행/ });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(item);
+    expect(api.triggerRoutineNow).toHaveBeenCalledExactlyOnceWith("build", CHAT);
+    await act(async () => first.resolve({ ok: false }));
+    fireEvent.click(item);
+    expect(api.triggerRoutineNow).toHaveBeenCalledTimes(2);
+    expect(row).toBeDisabled();
+    fireEvent.click(row);
+    await act(async () => second.resolve({ ok: true }));
+    expect(api.triggerRoutineNow).toHaveBeenCalledTimes(2);
+    expect(row).toBeEnabled();
   });
 
   it("applies each menu action at once through the schedule IPC", async () => {

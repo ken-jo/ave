@@ -151,6 +151,10 @@ async function installBase(sha: string, signal: AbortSignal) {
 await withBenchmarkCleanup(root, () => {
   if (attached) worktree("remove", "--force", checkout);
 }, async signal => {
+  if (options.viewState && baseSha) {
+    const { compareViews } = await import("./transcript-scale/view-comparison.js");
+    return compareViews(signal, repo, root, baseSha, headSha, options.sizes, options.trials ?? 30, options.json);
+  }
   const base = baseSha ? await installBase(baseSha, signal) : undefined;
   const head = target(repo, headSha, harness);
   for (const size of options.sizes) {

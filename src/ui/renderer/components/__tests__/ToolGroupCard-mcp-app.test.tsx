@@ -5,7 +5,7 @@ import "../../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, cleanup, screen } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
-import { ToolGroupCard } from "../ToolGroupCard.js";
+import { ToolGroupWithView as ToolGroupCard } from "../../../../__tests__/support/transcript-controls.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 
 type ToolEntry = Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];

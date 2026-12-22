@@ -27,12 +27,17 @@ export function historyToEntries(
   let out: ChatEntry[] = [];
   let fallbackGroupId: string | null = null;
   const toolGroupByUseId = new Map<string, string>();
+  // Results carry a call id but no original group. Once outstanding calls
+  // overlap, none of their results can prove which synthetic group owns it.
+  const outstanding = new Map<string, { count: number; ambiguous: boolean }>();
   const toolOrderByGroupId = new Map<string, number>();
   let latestCheckpointCreatedAt: number | null = null;
 
   for (const m of messages) {
     if (m.role === "tool_result") {
       const toolUseId = m.toolUseId ?? `hist-tool-${m.index}`;
+      const pending = outstanding.get(toolUseId);
+      if (pending && --pending.count === 0) outstanding.delete(toolUseId);
       const existingGroupId = toolGroupByUseId.get(toolUseId);
       const groupId: string =
         existingGroupId ?? fallbackGroupId ?? `hist-tools-${m.index}`;
@@ -61,7 +66,7 @@ export function historyToEntries(
         out = upsertPermissionReview(out, {
           status: m.permissionReview.status,
           toolName: m.toolName ?? "tool",
-          groupId,
+          groupId: pending?.ambiguous ? "" : groupId,
           toolUseId,
           ...(m.permissionReview.verdictLevel
             ? { verdictLevel: m.permissionReview.verdictLevel }
@@ -182,6 +187,8 @@ export function historyToEntries(
         const groupId = `hist-tools-${m.index}`;
         fallbackGroupId = groupId;
         m.toolCalls.forEach((toolCall, displayOrder) => {
+          const prior = outstanding.get(toolCall.id);
+          outstanding.set(toolCall.id, { count: (prior?.count ?? 0) + 1, ambiguous: !!prior });
           toolGroupByUseId.set(toolCall.id, groupId);
           toolOrderByGroupId.set(groupId, displayOrder + 1);
           out = applyToolStart(out, {

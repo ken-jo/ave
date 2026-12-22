@@ -5,6 +5,7 @@ import { TooltipProvider } from "../../../src/components/ui/tooltip.js";
 import { applyReasoningDelta, type ChatEntry, upsertStreamingAssistant } from "../../../src/lib/chat-stream-state.js";
 import { ChatTranscript } from "../../../src/ui/renderer/components/ChatTranscript.js";
 import { TranscriptRenderer } from "../../../src/ui/renderer/components/TranscriptRenderer.js";
+import { useTranscriptView } from "../../../src/ui/renderer/state/transcript-view.js";
 import { useChatScroll } from "../../../src/ui/renderer/hooks/use-chat-scroll.js";
 import { historyToEntries, type PersistedHistoryMessage } from "../../../src/ui/renderer/utils/history.js";
 
@@ -14,7 +15,7 @@ const matches: number[] = [];
 const actions = {
   isEntryStarred: () => null, onFork() {}, onReturnHere() {}, onToggleStar() {}, onRetryEffort() {}, onFeedback() {},
 };
-const edit = { editingEntryIdx: null, editBusy: false, setEditingEntryIdx() {}, onEditSave() {} };
+const edit = { editBusy: false, onEditSave() {} };
 const search = { searchOpen: false, searchMatches: matches, searchMatchSet: new Set<number>(), searchIdx: 0, searchHighlight: "" };
 let payloads: { messages: PersistedHistoryMessage[] }[] = [];
 let data: ChatEntry[][];
@@ -24,8 +25,9 @@ function Column({ index, streaming }: { index: number; streaming: boolean }) {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const currentSessionId = `pane${index}`;
   const entries = data[index];
+  const view = useTranscriptView({ tile: currentSessionId, scope: "main", lineage: currentSessionId });
   const { scrollViewportRef } = useChatScroll({
-    entries, currentSessionId, chatEndRef, viewMode: null, searchOpen: false, searchMatches: matches, searchIdx: 0, hidden: false,
+    view, entries, currentSessionId, chatEndRef, viewMode: null, searchOpen: false, searchMatches: matches, searchIdx: 0, hidden: false,
   });
   ports[index] = scrollViewportRef;
   return (
@@ -35,7 +37,7 @@ function Column({ index, streaming }: { index: number; streaming: boolean }) {
         hasApiKey hasAskQuestions={false} loadedSkills={[]} suggestedRepliesActive={false} visibleEntries={entries}
         readingColumnClass="chat-reading-column mx-auto w-full max-w-(--reading-column-max)"
         transcriptEntries={<TranscriptRenderer
-          entries={entries} currentSessionId={currentSessionId} streaming={streaming} actions={actions} edit={edit} search={search}
+          view={view} entries={entries} currentSessionId={currentSessionId} streaming={streaming} actions={actions} edit={edit} search={search}
         />}
       />
     </TooltipProvider>

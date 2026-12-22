@@ -1,3 +1,4 @@
+import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { BrowserAddressRow, SIDE_PANEL_ADDRESS_ROW_TEST_IDS } from "./BrowserAddressRow.js";
@@ -55,6 +56,7 @@ import { groupSubAgentSessions } from "../subagents/group-subagent-sessions.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { historyToEntries } from "../utils/history.js";
 import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
@@ -280,12 +282,19 @@ export function SubAgentTranscriptDetail({
   }, [activeHydration, spawn.childSessionId, spawn.entries]);
   const entries = useMemo(() => subAgentTranscriptEntries(spawn, sourceEntries), [spawn, sourceEntries]);
   const sessionId = spawn.childSessionId ?? spawn.spawnId;
+  const transcriptView = useTranscriptView({
+    tile: spawn.spawnId,
+    scope: JSON.stringify([transcriptScope ?? (isSideChatSpawn ? "side-chat" : "tile"), parentSessionId]),
+    lineage: sessionId,
+  });
+  const transcriptRoot = useRef<HTMLDivElement>(null);
+  useTranscriptInteractions(transcriptView, transcriptRoot, !visible);
   const isHydrating = Boolean(parentSessionId && spawn.childSessionId
     && typeof getSubAgentTranscript === "function"
     && (!activeHydration || activeHydration.status === "loading"));
   const isHydrationFailed = isTerminalSpawn && activeHydration?.status === "failed";
   return (
-    <div className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
+    <div ref={transcriptRoot} className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
       {isHydrating ? (
         <div role="status" className="py-1 text-micro text-muted-foreground">
           {t("subAgentCard.transcriptLoading")}
@@ -300,6 +309,7 @@ export function SubAgentTranscriptDetail({
         // A sub-agent's answers are not replies to the user, so they never count as Getting Started's first reply.
         <GuideReplyShownContext.Provider value={false}>
         <TranscriptRenderer
+          view={transcriptView}
           observeTerminal={visible && Boolean(spawn.childSessionId)}
           entries={entries}
           streaming={spawn.status === "running"}

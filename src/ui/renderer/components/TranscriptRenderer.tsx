@@ -1,9 +1,11 @@
+import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "./chat-surface.js";
@@ -77,9 +79,7 @@ export type TurnSummary = {
 /** Edit-cluster props: cohesion group co-derived from the transcript in the caller. Presence enables the inline
  * user-message editor + the "edit" hover action. Omit to render the transcript read-only (side-chat / sub-agent). */
 interface TranscriptEditProps {
-  editingEntryIdx: number | null;
   editBusy: boolean;
-  setEditingEntryIdx: (i: number | null) => void;
   onEditSave: (idx: number, text: string) => void | Promise<void>;
 }
 
@@ -114,6 +114,7 @@ interface TranscriptActionProps {
 }
 
 export interface SharedTranscriptProps {
+  view: TranscriptView;
   entries: ChatEntry[];
   scheduleRunRecords?: readonly ScheduleRunRecord[];
   onOpenRoutine?: (id: string) => void;
@@ -163,9 +164,25 @@ function useTranscriptHandler<Args extends unknown[], Result>(handler: ((...args
   return handler && dispatch;
 }
 
+type ToolGroupEntry = Extract<ChatEntry, { kind: "tool_group" }>;
+
+// Immutable display objects provide an exact invalidation signal even when
+// two revisions share a compact fingerprint. Weak keys never retain history.
+const revisions = new WeakMap<object, number>();
+let nextRevision = 0;
+function objectRevision(value: object) {
+  let revision = revisions.get(value);
+  if (revision === undefined) {
+    revision = ++nextRevision;
+    revisions.set(value, revision);
+  }
+  return revision;
+}
+
 interface TurnTools {
-  permissionReviewsByToolUseId: Map<string, PermissionReviewEntry>;
-  toolUseIdsWithRow: Set<string>;
+  reviews: Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>;
+  attached: Set<PermissionReviewEntry>;
+  callCounts: Map<string, number>;
   pageTrail: ReadonlyMap<string, string>;
 }
 
@@ -173,10 +190,10 @@ interface TurnTools {
 function sameTurnTools(turn: TranscriptTurn, before: TurnTools, after: TurnTools) {
   return before === after || turn.entries.every(entry => {
     if (entry.kind === "permission_review") {
-      return before.toolUseIdsWithRow.has(entry.toolUseId) === after.toolUseIdsWithRow.has(entry.toolUseId);
+      return before.attached.has(entry) === after.attached.has(entry);
     }
     return entry.kind !== "tool_group" || entry.tools.every(({ toolUseId }) =>
-      before.permissionReviewsByToolUseId.get(toolUseId) === after.permissionReviewsByToolUseId.get(toolUseId)
+      before.reviews.get(entry)?.get(toolUseId) === after.reviews.get(entry)?.get(toolUseId)
       && before.pageTrail.get(toolUseId) === after.pageTrail.get(toolUseId));
   });
 }
@@ -194,6 +211,7 @@ interface TurnInputs {
 
 interface RenderedTurn extends TurnInputs {
   nodes: React.ReactElement[];
+  controls: TranscriptControl[];
   nextRecord: number;
 }
 
@@ -214,6 +232,7 @@ function useToolTimeline(entries: ChatEntry[]) {
 
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
 export const TranscriptRenderer = memo(function TranscriptRenderer({
+  view,
   entries,
   scheduleRunRecords,
   onOpenRoutine,
@@ -242,10 +261,44 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const turns = useTranscriptTurns(entries, streaming);
-  const editingEntryIdx = edit?.editingEntryIdx ?? null;
+  const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
-  const setEditingEntryIdx = useTranscriptHandler(edit?.setEditingEntryIdx);
-  const onEditSave = useTranscriptHandler(edit?.onEditSave);
+  const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
+  const editor = useMemo(() => target ? resolveMessage(entries, target) : -1, [entries, target]);
+  useLayoutEffect(() => {
+    const row = entries[editor];
+    const draft = view.editing;
+    if (!target || !draft || draft.target !== target || viewMode || editBusy) return;
+    if (row?.kind !== "user") {
+      // Across a gap or a tie, only the original object can resume the draft.
+      if (!target.suspended) view.edit({ ...draft, target: { ...target, suspended: true } });
+      return;
+    }
+    const matches = target.matches;
+    if (target.suspended || target.reference.deref() !== row
+      || (matches && entries.some(other => other !== row && matches(other)))) {
+      view.edit({ ...draft, target: messageTarget(entries, row) });
+    }
+  }, [editor, entries, target, view, viewMode, editBusy]);
+  const activeTurn = streaming && entries.length ? turns.at(-1)?.identity : undefined;
+  useLayoutEffect(() => {
+    if (!streaming || activeTurn) view.settle(activeTurn);
+  }, [view, activeTurn, streaming]);
+  const handleEdit = useTranscriptHandler(edit && ((index: number) => {
+    if (view.editing?.target.suspended) {
+      detached.current?.querySelector("textarea")?.focus();
+      return;
+    }
+    const entry = entries[index];
+    const turn = turns.find(candidate => candidate.start === index);
+    if (turn && entry?.kind === "user") {
+      view.edit({ key: turn.identity, text: entry.text, focus: true, target: messageTarget(entries, entry) });
+    }
+  }));
+  const onEditSave = useTranscriptHandler(edit && ((origin: TranscriptView, index: number, text: string) => {
+    if (origin !== view || viewMode || view.editMessageId(entries, index, text) === undefined) return;
+    void edit.onEditSave(index, text);
+  }));
 
   const searchOpen = search?.searchOpen ?? false;
   const searchMatches = search?.searchMatches;
@@ -271,55 +324,80 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const handleEnterView = useTranscriptHandler(actions?.handleEnterView);
   const handleBranchFrom = useTranscriptHandler(actions?.handleBranchFrom);
 
+  const captureMessage = useTranscriptHandler((row: Extract<ChatEntry, { kind: "user" }>) => messageTarget(entries, row));
   // A native menu can outlive the row's position, its session, or the ability to mutate it.
   const selectMessage = useTranscriptHandler((
-    sessionId: string, target: Extract<ChatEntry, { kind: "user" }>, command: "copy" | "edit" | "fork" | "returnHere",
+    origin: TranscriptView, sessionId: string, message: ReturnType<typeof messageTarget>,
+    command: "copy" | "edit" | "fork" | "returnHere",
   ) => {
-    if (sessionId !== currentSessionId) return;
-    const index = target.messageId === undefined
-      ? entries.indexOf(target)
-      : entries.findIndex(row => row.kind === "user" && row.messageId === target.messageId);
+    if (origin !== view || !origin.active || sessionId !== currentSessionId) return;
+    const index = resolveMessage(entries, message);
     if (index < 0) return;
-    if (command === "copy") return void navigator.clipboard?.writeText(target.text);
+    if (command === "copy") return void navigator.clipboard?.writeText(message.original);
     if (viewMode) return;
-    if (command === "edit") edit?.setEditingEntryIdx(index);
+    if (command === "edit") handleEdit?.(index);
     if (command === "fork") void actions?.onFork?.(index);
     if (command === "returnHere" && !streaming) void actions?.onReturnHere?.(index);
   });
 
   const toolEntries = useToolTimeline(entries);
   const tools = useMemo(() => {
-    const permissionReviewsByToolUseId = new Map<string, PermissionReviewEntry>();
-    const toolUseIdsWithRow = new Set<string>();
-    for (const candidate of toolEntries) {
-      if (candidate.kind === "permission_review") {
-        permissionReviewsByToolUseId.set(candidate.toolUseId, candidate);
-      } else if (candidate.kind === "tool_group") {
-        for (const tool of candidate.tools) toolUseIdsWithRow.add(tool.toolUseId);
+    const byCall = new Map<string, Map<string, PermissionReviewEntry>>();
+    const reviews = new Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>();
+    const attached = new Set<PermissionReviewEntry>();
+    const callCounts = new Map<string, number>();
+    for (const entry of toolEntries) {
+      if (entry.kind === "tool_group") {
+        for (const { toolUseId } of entry.tools) callCounts.set(toolUseId, (callCounts.get(toolUseId) ?? 0) + 1);
+      }
+      if (entry.kind !== "permission_review") continue;
+      const groups = byCall.get(entry.toolUseId) ?? new Map<string, PermissionReviewEntry>();
+      groups.set(entry.groupId, entry);
+      byCall.set(entry.toolUseId, groups);
+    }
+    for (const group of toolEntries) {
+      if (group.kind !== "tool_group") continue;
+      for (const { toolUseId, sourceGroupId } of group.tools) {
+        const candidates = byCall.get(toolUseId);
+        if (!candidates) continue;
+        // A replay without a verified source needs a unique call across all turns.
+        const address = sourceGroupId ?? (group.groupIds.length > 1 ? undefined : group.groupId);
+        const exact = address ? candidates.get(address) : undefined;
+        const review = exact ?? (callCounts.get(toolUseId) === 1 ? candidates.get("") : undefined);
+        if (!review) continue;
+        attached.add(review);
+        const calls = reviews.get(group) ?? new Map<string, PermissionReviewEntry>();
+        calls.set(toolUseId, review);
+        reviews.set(group, calls);
       }
     }
-    return { permissionReviewsByToolUseId, toolUseIdsWithRow, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
+    return { reviews, attached, callCounts, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
   }, [toolEntries]);
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
 
   const hasSteering = entries.some(entry => entry.kind === "user" && entry.steering);
   const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
-  const { permissionReviewsByToolUseId, toolUseIdsWithRow, pageTrail } = inputs.tools;
+  const { reviews, attached, callCounts, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
   const { start, entries: activeEntries, classes: entryClassMap } = turn;
   const end = start + activeEntries.length;
   const lastTurnStartIdx = last && isTurnStartEntry(activeEntries[0]) ? start : -1;
   const lastAssistantIdx = start + activeEntries.findLastIndex(entry => entry.kind === "assistant");
   const latestPrompt = activeEntries[0];
+  const identity = turn.identity;
+  const controls: TranscriptControl[] = [];
+  const prompt = latestPrompt?.kind === "user" ? latestPrompt.text
+    : latestPrompt?.kind === "imported_trigger" ? latestPrompt.prompt : undefined;
+  const control = (index: number, role: string, entry?: ChatEntry) => {
+    const row = childControl(view, identity, role, index - start, entry, prompt);
+    if (role === "work" || role === "reasoning" || role === "tools" || role === "active-start") controls.push(row);
+    return row;
+  };
   const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
-  // A permission review belongs to one tool call, so it renders ON that tool's
-  // row (ToolGroupCard) whenever the row exists — main chat and the sub-agent
-  // panel both come through here, so both surfaces show the same thing. A
-  // standalone card is left only for verdicts with no row: a review still in
-  // flight before tool_start, a pending approval, or a tool that never ran.
+  // A verdict stays standalone until its call can be identified.
   const rendersOnToolRow = (candidate: PermissionReviewEntry): boolean =>
-    toolUseIdsWithRow.has(candidate.toolUseId);
+    attached.has(candidate);
 
   // Cached turns contribute siblings to one list. A schedule line can cross a turn boundary
   // and a filtered group can disappear without reparenting any surviving row.
@@ -341,6 +419,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     ringCls: string,
   ): boolean => {
     if (entry.kind === "reasoning") {
+      const reasoning = control(idx, "reasoning", entry);
       if (processingDisplayLevel !== "tools") {
         rendered.push(
           <div
@@ -348,7 +427,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
-            <ReasoningCard entry={entry} enterId={`entry:${idx}`} />
+            <ReasoningCard control={reasoning} entry={entry} enterId={`entry:${idx}`} />
           </div>,
         );
       }
@@ -356,7 +435,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     if (entry.kind === "permission_review") {
       if (!rendersOnToolRow(entry)) {
-        rendered.push(<PermissionReviewStatusCard key={`permission-review-${entry.toolUseId}`} entry={entry} />);
+        rendered.push(<PermissionReviewStatusCard key={JSON.stringify(["review", entry.groupId, entry.toolUseId])} rowKey={control(idx, "review", entry).key} entry={entry} />);
       }
       return true;
     }
@@ -364,9 +443,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <ToolGroupCard
           key={entry.groupId}
+          control={control(idx, "tools", entry)}
           group={entry}
           sessionId={currentSessionId}
-          permissionReviews={permissionReviewsByToolUseId}
+          permissionReviews={reviews.get(entry)}
           sandboxModes={sandboxModesByToolUseId}
         />,
       );
@@ -387,7 +467,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+      const schedule = { view, key: JSON.stringify(["schedule", record.id, record.run.routineId, record.run.firedAt, record.recordedAt]) };
+      controls.push(schedule);
+      rendered.push(<ScheduleRunRecordLine key={record.id} control={schedule}
+        record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   while (i < end) {
@@ -431,8 +514,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       if (entry.injectHint === "sub-agent") {
         rendered.push(
           <div
-            key={idx}
+            key={turn.messageKey}
             data-chat-entry-index={idx}
+            ref={transcriptRow({ view, key: identity, prompt: entry.text })}
+            data-transcript-row={identity}
             data-testid="subagent-report-entry"
             className={`mr-auto w-fit min-w-0 max-w-[85%] ${userGapCls}`}
           >
@@ -457,14 +542,16 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             </div>
           </div>,
         );
-      } else if (editingEntryIdx === i && setEditingEntryIdx && onEditSave) {
+      } else if (editor === idx && onEditSave && view.editing) {
+        const draftKey = view.editing.key;
         rendered.push(
-          <div key={idx} className={userGapCls}>
+          <div key={`editor-${draftKey}`} className={userGapCls} data-transcript-row={draftKey}>
             <UserMessageEditor
+              control={{ view, key: draftKey }}
               initialText={entry.text}
               busy={editBusy}
-              onCancel={() => setEditingEntryIdx(null)}
-              onSave={(next) => void onEditSave(idx, next)}
+              onCancel={() => view.edit()}
+              onSave={(next) => onEditSave(view, idx, next)}
             />
           </div>
         );
@@ -472,7 +559,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // Hover actions render only when their callbacks are present. Main passes them (identical to pre-extraction); read-only
         // sources omit the edit/action clusters, so no dangling handlers are wired.
         const showHoverActions =
-          !viewMode && (!!setEditingEntryIdx || !!onFork || !!onReturnHere);
+          !viewMode && (!!handleEdit || !!onFork || !!onReturnHere);
         // The send time is persisted on the message, so it is shown as recorded or not at all — a card with no recorded time must
         // not invent one.
         const deliveryKey = entry.steering ? "chatView.steered"
@@ -482,23 +569,27 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         const sentAtLabel = formatHhMm(entry.createdAt, locale);
         rendered.push(
           <div
-            key={idx}
+            key={turn.messageKey}
             data-chat-entry-index={idx}
+            ref={transcriptRow({ view, key: identity, prompt: entry.text })}
+            data-transcript-row={identity}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
-            onContextMenu={(event) =>
+            onContextMenu={(event) => {
+              const message = captureMessage?.(entry);
+              if (!message) return;
               openNativeContextMenu(event, "message", {
-                "message.copy": () => selectMessage?.(currentSessionId, entry, "copy"),
-                ...(!viewMode && setEditingEntryIdx
-                  ? { "message.edit": () => selectMessage?.(currentSessionId, entry, "edit") }
+                "message.copy": () => selectMessage?.(view, currentSessionId, message, "copy"),
+                ...(!viewMode && handleEdit
+                  ? { "message.edit": () => selectMessage?.(view, currentSessionId, message, "edit") }
                   : {}),
                 ...(!viewMode && onFork
-                  ? { "message.fork": () => selectMessage?.(currentSessionId, entry, "fork") }
+                  ? { "message.fork": () => selectMessage?.(view, currentSessionId, message, "fork") }
                   : {}),
                 ...(!viewMode && onReturnHere && !streaming
-                  ? { "message.returnHere": () => selectMessage?.(currentSessionId, entry, "returnHere") }
+                  ? { "message.returnHere": () => selectMessage?.(view, currentSessionId, message, "returnHere") }
                   : {}),
-              })
-            }
+              });
+            }}
           >
             <div
               data-testid="user-message-bubble"
@@ -531,8 +622,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     data-testid="user-message-actions"
                     className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
-                    {setEditingEntryIdx ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => setEditingEntryIdx(idx)}>
+                    {handleEdit ? (
+                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
                         <Pencil className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -544,7 +635,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     {/* Rewinding drops the turns after this message, so it is
                         offered only when no turn is producing more of them. */}
                     {onReturnHere ? (
-                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
+                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} aria-haspopup="dialog" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
                         <Undo2 className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -581,6 +672,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         rendered.push(
           <WorkGroup
             key={`wg-${currentSessionId}:${idx}:active-start`}
+            control={control(idx, "active-start")}
             stepCount={0}
             streaming
             revision={`${currentSessionId}:${idx}:active-start`}
@@ -594,7 +686,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
 
     if (entry.kind === "ask_user_answer") {
-      rendered.push(<AskUserAnswerBubble key={idx} entry={entry} />);
+      rendered.push(<AskUserAnswerBubble key={idx} rowKey={control(idx, "answer", entry).key} entry={entry} />);
       i++;
       continue;
     }
@@ -603,6 +695,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <div
           key={idx}
+          data-transcript-row={control(idx, "system").key}
           data-testid="system-entry"
           className="mx-auto text-center text-micro text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
         >
@@ -625,6 +718,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <CheckpointDivider
           key={`cp-${idx}`}
+          rowKey={control(idx, "checkpoint", entry).key}
           trigger={entry.trigger}
           messageCount={entry.removedMessages}
           compactNum={entry.compactNum}
@@ -643,6 +737,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <SessionResumeDivider
           key={`sr-${idx}`}
+          rowKey={control(idx, "resume").key}
           preambleChars={entry.preambleChars}
         />,
       );
@@ -654,6 +749,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <ImportedTriggerCard
           key={`trigger:${entry.sessionId}`}
+          rowKey={identity}
           entry={entry}
         />,
       );
@@ -676,7 +772,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         });
       }
       const groupEntries: { idx: number; node: React.ReactNode }[] = [];
-      const groupRevisions: string[] = [];
+      const groupRevisions: string[] = latestPrompt && isTurnStartEntry(latestPrompt)
+        ? [`prompt:${objectRevision(latestPrompt)}`] : [];
       let groupHasPermissionReview = false;
       let progressLabel: string | undefined;
 
@@ -687,11 +784,12 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         if (cls === "final") break;
         if (e.kind === "reasoning") {
           if (cls === "intermediate") {
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            groupRevisions.push(`reasoning:${objectRevision(e)}`);
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
+            const reasoning = control(i, "reasoning", e);
             if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} enterId={`entry:${i}`} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={reasoning} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -704,11 +802,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             ) {
               groupHasPermissionReview = true;
             }
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            groupRevisions.push(`review:${objectRevision(e)}:${attached.has(e)}`);
             if (!rendersOnToolRow(e)) {
               groupEntries.push({
                 idx: i,
-                node: <PermissionReviewStatusCard key={`permission-review-${e.toolUseId}`} entry={e} />,
+                node: <PermissionReviewStatusCard key={JSON.stringify(["review", e.groupId, e.toolUseId])} entry={e} />,
               });
             }
           } else {
@@ -719,8 +817,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
             // A review may arrive in a different turn, outside this group's own entries.
             for (const tool of e.tools) {
-              const review = permissionReviewsByToolUseId.get(tool.toolUseId);
-              if (review) groupRevisions.push(entryRenderRevision({ entry: review, idx: i, searchHighlight, starred: false }));
+              if (tool.input) groupRevisions.push(`input:${objectRevision(tool.input)}`);
+              const review = reviews.get(e)?.get(tool.toolUseId);
+              if (review) groupRevisions.push(`review:${objectRevision(review)}`);
             }
             // Commands are observed after their rows exist: a chip that arrives later must re-render the settled group.
             groupRevisions.push(`sandbox:${e.tools.map((tool) => sandboxModesByToolUseId.get(tool.toolUseId) ?? "").join(",")}`);
@@ -729,9 +828,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               node: (
                 <ToolGroupCard
                   key={e.groupId}
+                  control={control(i, "tools", e)}
                   group={e}
                   sessionId={currentSessionId}
-                  permissionReviews={permissionReviewsByToolUseId}
+                  permissionReviews={reviews.get(e)}
                   sandboxModes={sandboxModesByToolUseId}
                 />
               ),
@@ -780,6 +880,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
 
       // A filtered completed turn can have no visible intermediate rows. Do not leave a collapsed, empty work group behind; an
       // active turn still needs its single progress header even before a visible row arrives.
+      const work = control(groupStart, "work");
       if (groupEntries.length > 0 || groupIsActiveTurn) {
         // Prefer the turn_summary's authoritative `toolCount` over
         // groupEntries.length — the latter includes reasoning /
@@ -827,6 +928,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         rendered.push(
           <WorkGroup
             key={`wg-${currentSessionId}:${groupStart}`}
+            control={work}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
             turnDurationMs={groupSummary?.turnDurationMs}
@@ -843,6 +945,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               <div
                 key={ge.idx}
                 data-chat-entry-index={ge.idx}
+                data-transcript-row={control(ge.idx, "step", activeEntries[ge.idx - start]).key}
                 className={ringClassFor(ge.idx) || undefined}
               >
                 {ge.node}
@@ -864,7 +967,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // would leak intermediate narration in the modes meant to hide it.
         if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={idx} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
@@ -896,7 +999,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={idx} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!stars?.has(idx)}
@@ -925,22 +1028,23 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }
   if (last) {
     const refusedCommands = terminalObservation.commands.filter((command) =>
-      command.route?.kind === "not-run" && !toolUseIdsWithRow.has(command.toolUseId));
+      command.route?.kind === "not-run" && !callCounts.has(command.toolUseId));
     if (refusedCommands.length > 0 || terminalObservation.error) {
       rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }
   }
   if (last) pushScheduleRecordsThrough(Infinity);
-  return { ...inputs, nodes: rendered, nextRecord };
+  return { ...inputs, nodes: rendered, controls, nextRecord };
   }, [
     hasSteering,
+    view,
+    editor,
     t,
     activeVendor,
     currentSessionId,
     locale,
     debugStreamEnabled,
     editBusy,
-    editingEntryIdx,
     handleBranchFrom,
     handleEnterView,
     onEditSave,
@@ -956,9 +1060,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     scheduleRunRecords,
     openNativeContextMenu,
     selectMessage,
+    captureMessage,
     renderAfterUserMessage,
     searchHighlight,
-    setEditingEntryIdx,
+    handleEdit,
     showTokenCostBadge,
     streaming,
     viewMode,
@@ -974,7 +1079,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
   const selected = searchOpen ? searchMatches?.[searchIdx] : undefined;
   let firstRecord = 0;
-  const rendered = turns.flatMap((turn, index) => {
+  const retained: TranscriptControl[][] | undefined = view.retainedCount ? [] : undefined;
+  const rendered: React.ReactElement[] = [];
+  for (let index = 0; index < turns.length; index++) {
+    const turn = turns[index];
     const last = index === turns.length - 1;
     const summary = turnSummaryByTurnStart?.get(turn.start);
     const currentMatch = selected !== undefined && selected >= turn.start && selected < turn.start + turn.entries.length
@@ -988,8 +1096,21 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       cache.set(turn, result);
     }
     firstRecord = result.nextRecord;
-    return result.nodes;
-  });
+    if (result.controls.length) retained?.push(result.controls);
+    for (const node of result.nodes) rendered.push(node);
+  }
+
+  useLayoutEffect(() => { if (retained) view.retain(retained); });
+
+  const draft = view.editing;
+  if (draft && edit && !viewMode && editor < 0 && !editBusy) {
+    rendered.push(
+      <div key={`editor-${draft.key}`} ref={detached} data-transcript-row="detached-editor">
+        <UserMessageEditor control={{ view, key: draft.key }} initialText={draft.text}
+          busy={editBusy} onCancel={() => view.edit()} />
+      </div>,
+    );
+  }
 
   const enterIds = useMemo(() => transcriptEnterIds(toolEntries, entries.length), [toolEntries, entries.length]);
   const replyShown = useContext(GuideReplyShownContext);
@@ -1037,10 +1158,11 @@ function renderUserMessageText(text: string, searchHighlight: string, onPreviewT
 // Small render-only pieces of the transcript. They live here rather than in
 // their own modules because TranscriptRenderer is their only consumer.
 
-function SessionResumeDivider({ preambleChars }: { preambleChars: number }) {
+function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; preambleChars: number }) {
   const { t } = useTranslation();
   return (
     <div
+      data-transcript-row={rowKey}
       data-testid="session-resume-divider"
       className="flex items-center gap-2 py-2 my-2"
     >
@@ -1078,13 +1200,14 @@ export function SummaryToast({ summary }: { summary: string }) {
 
 type ImportedTriggerEntry = Extract<ChatEntry, { kind: "imported_trigger" }>;
 
-function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
+function ImportedTriggerCard({ rowKey, entry }: { rowKey?: string; entry: ImportedTriggerEntry }) {
   const { t } = useTranslation();
   // Read staged provenance from the actual prompt envelope through the origin table so display agrees with engine
   // classification.
   const envelopeSource = parseStagedEnvelope(entry.prompt)?.source;
   return (
     <div
+      data-transcript-row={rowKey}
       className="mx-3 my-1 rounded border border-action-view/(--opacity-light) bg-action-view/(--opacity-faint) px-3 py-2 text-micro"
     >
       <div className="flex min-w-0 items-center gap-1 text-action-view font-medium">
@@ -1108,8 +1231,10 @@ function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
 }
 
 function AskUserAnswerBubble({
+  rowKey,
   entry,
 }: {
+  rowKey?: string;
   entry: Extract<ChatEntry, { kind: "ask_user_answer" }>;
 }) {
   const { t } = useTranslation();
@@ -1117,7 +1242,7 @@ function AskUserAnswerBubble({
     return (
       <div
         className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-(--depth-plane)"
-        data-testid="ask-user-answer-bubble"
+        data-transcript-row={rowKey} data-testid="ask-user-answer-bubble"
       >
         <div className="text-dense text-muted-foreground/(--opacity-intense)">{t("chatView.askAnswerSkippedLabel")}</div>
         <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{t("chatView.askAnswerSkippedProceed")}</div>
@@ -1128,7 +1253,7 @@ function AskUserAnswerBubble({
   return (
     <div
       className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-(--depth-plane)"
-      data-testid="ask-user-answer-bubble"
+      data-transcript-row={rowKey} data-testid="ask-user-answer-bubble"
     >
       <div className="mb-1 text-dense text-muted-foreground">
         {entry.rows.length > 1 ? t("chatView.askAnswerMyAnswerMultiple", { count: entry.rows.length }) : t("chatView.askAnswerMyAnswerSingle")}
@@ -1147,9 +1272,11 @@ function AskUserAnswerBubble({
 
 /** Keep reasoning collapsed during and after streaming; only user interaction reveals it. */
 export function ReasoningCard({
+  control,
   entry,
   enterId,
 }: {
+  control: TranscriptControl;
   entry: Extract<ChatEntry, { kind: "reasoning" }>;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
@@ -1158,7 +1285,7 @@ export function ReasoningCard({
   const enter = useEntersLive(enterId);
   const streaming = entry.streaming === true;
   // Always collapsed by default — even while streaming. Expands only on click.
-  const [open, setOpen] = useState(false);
+  const { open, toggle } = useExpansion(control);
 
   const title = streaming
     ? t("reasoningCard.thinkingTitle")
@@ -1172,11 +1299,11 @@ export function ReasoningCard({
   const bodyVisible = open && hasBody;
 
   return (
-    <div className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         type="button"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-dense text-muted-foreground hover:bg-muted/(--opacity-muted)"
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         aria-expanded={bodyVisible}
       >
         {streaming
@@ -1254,6 +1381,7 @@ const TRIGGER_VARIANTS: Record<CheckpointTrigger | "default", Variant> = {
 };
 
 export function CheckpointDivider({
+  rowKey,
   trigger,
   messageCount,
   compactNum,
@@ -1263,6 +1391,7 @@ export function CheckpointDivider({
   onEnterView,
   onBranchFrom,
 }: {
+  rowKey?: string;
   trigger?: CheckpointTrigger;
   messageCount: number;
   /** Compact sequence number — enables view/branch action buttons. */
@@ -1290,6 +1419,7 @@ export function CheckpointDivider({
     hasBoundary && compactNum !== undefined && (onEnterView !== undefined || onBranchFrom !== undefined);
   return (
     <div
+      data-transcript-row={rowKey}
       data-testid="checkpoint-divider"
       data-trigger={trigger ?? "default"}
       data-compact-status={compactStatus ?? "summarized"}
