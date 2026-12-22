@@ -1,3 +1,4 @@
+import { deliverNotice } from "../desktop-loopback.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { AGENTS_MD_REFRESH_MESSAGES } from "../../shared/agents-md-contract.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -41,7 +42,7 @@ export async function setupNotifications(ctx: BootContext): Promise<void> {
       aveHomeDocUpgradeMarkers.length === 1
         ? `~/.ave/${aveHomeDocUpgradeMarkers[0].markerPath}`
         : t("be_boot.upgradeMarkersPlural", { count: String(aveHomeDocUpgradeMarkers.length) });
-    notificationService.fire({
+    await deliverNotice(notificationService, {
       kind: "system",
       title: t("be_boot.upgradeNotificationTitle"),
       body: t("be_boot.upgradeNotificationBody", { markerSummary }),

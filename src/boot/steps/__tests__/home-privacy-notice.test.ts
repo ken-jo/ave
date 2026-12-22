@@ -33,18 +33,18 @@ function notificationFixture() {
   return { show, present, notificationService };
 }
 
-it.skipIf(process.platform !== "win32")("keeps the home permissions repair destination visible in the delivered notice", () => {
+it.skipIf(process.platform !== "win32")("keeps the home permissions repair destination visible in the delivered notice", async () => {
   const { present, notificationService } = notificationFixture();
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
-  notifyHomeTrustPending({ pending: true, unavailable: "permissions" }, { host, notificationService });
+  await notifyHomeTrustPending({ pending: true, unavailable: "permissions" }, { host, notificationService });
   expect(present).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining("설정 > 권한") }));
   expect(present).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining("다시 시작") }));
 });
 
-it("names an outside root configuration copy in a system boot notice", () => {
+it("names an outside root configuration copy in a system boot notice", async () => {
   const { show, present, notificationService } = notificationFixture();
   const path = "/fixture/policy.json.post-migration-20261026T000000Z";
-  notifyHomeConfigurationPreserved([`Legacy configuration preserved at ${path}`], {
+  await notifyHomeConfigurationPreserved([`Legacy configuration preserved at ${path}`], {
     host: createBootHostFixture({ desktop: createDesktopHostFixture() }), notificationService,
   });
   expect(show).toHaveBeenCalledOnce();
@@ -54,16 +54,16 @@ it("names an outside root configuration copy in a system boot notice", () => {
   }));
 });
 
-it("does not issue a configuration notice for successful cleanup", () => {
+it("does not issue a configuration notice for successful cleanup", async () => {
   const { present, notificationService } = notificationFixture();
-  notifyHomeConfigurationPreserved([], { host: createBootHostFixture({ desktop: createDesktopHostFixture() }), notificationService });
+  await notifyHomeConfigurationPreserved([], { host: createBootHostFixture({ desktop: createDesktopHostFixture() }), notificationService });
   expect(present).not.toHaveBeenCalled();
 });
 
-it("presents exactly one system notice per repaired boundary", () => {
+it("presents exactly one system notice per repaired boundary", async () => {
   const { show, present, notificationService } = notificationFixture();
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
-  notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture",
+  await notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture",
     repairs: ["/fixture/secrets", "/fixture/keys"] }, { host, notificationService });
   expect(show).toHaveBeenCalledTimes(2);
   expect(present).toHaveBeenCalledTimes(2);
@@ -79,27 +79,27 @@ it("presents exactly one system notice per repaired boundary", () => {
   expect(isModelFacingKey("homePrivacy.boundaryRepairedTitle")).toBe(false);
 });
 
-it("presents no repair notice on a clean boot", () => {
+it("presents no repair notice on a clean boot", async () => {
   const { show, present, notificationService } = notificationFixture();
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
-  notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture" }, { host, notificationService });
+  await notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture" }, { host, notificationService });
   expect(show).not.toHaveBeenCalled();
   expect(present).not.toHaveBeenCalled();
 });
 
-it("keeps repair notices out of desktop delivery on a headless host", () => {
+it("keeps repair notices out of desktop delivery on a headless host", async () => {
   const { show, present, notificationService } = notificationFixture();
-  notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture",
+  await notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture",
     repairs: ["/fixture/secrets"] }, { host: createBootHostFixture(), notificationService });
   expect(show).not.toHaveBeenCalled();
   expect(present).not.toHaveBeenCalled();
 });
 
-it("reports a repaired home root once, without its path in the log and without a pending notice", () => {
+it("reports a repaired home root once, without its path in the log and without a pending notice", async () => {
   const { show, present, notificationService } = notificationFixture();
   warn.mockClear(); acknowledge.mockClear();
   const home = "C:\\Users\\example\\ave";
-  notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home, sid: "fixture", repairs: [home, `${home}\\keys`] },
+  await notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home, sid: "fixture", repairs: [home, `${home}\\keys`] },
     { host: createBootHostFixture({ desktop: createDesktopHostFixture() }), notificationService });
   expect(show).toHaveBeenCalledTimes(2);
   expect(present).toHaveBeenCalledWith(expect.objectContaining({
@@ -114,10 +114,10 @@ it("reports a repaired home root once, without its path in the log and without a
   expect(isModelFacingKey("homePrivacy.rootRepaired")).toBe(false);
 });
 
-it("tells the user a reset runtime boundary will be rebuilt instead of asking them to sign in again", () => {
+it("tells the user a reset runtime boundary will be rebuilt instead of asking them to sign in again", async () => {
   const { present, notificationService } = notificationFixture();
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
-  notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture",
+  await notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture",
     repairs: ["/fixture/runtime"] }, { host, notificationService });
   expect(present).toHaveBeenCalledOnce();
   expect(present).toHaveBeenCalledWith(expect.objectContaining({
@@ -131,16 +131,16 @@ it("tells the user a reset runtime boundary will be rebuilt instead of asking th
 });
 
 
-it("keeps boot repair and configuration records until the real renderer subscribes, without repeating OS cues", () => {
+it("keeps boot repair and configuration records until the real renderer subscribes, without repeating OS cues", async () => {
   const contents = { send: vi.fn(), on: vi.fn(), once: vi.fn(), isDestroyed: () => false };
   const win = { webContents: contents, isDestroyed: () => false, isMinimized: () => false };
   const show = vi.fn();
   const service = new NotificationService({ getMainWindow: () => win as unknown as Electron.BrowserWindow,
     isReady: () => true, isTestEnv: () => false, notificationFactory: () => ({ show, on: vi.fn() }) });
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
-  notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture", repairs: ["/fixture/secrets"] },
+  await notifyHomeBoundaryRepairs({ enforcement: "win32-dacl", home: "/fixture", sid: "fixture", repairs: ["/fixture/secrets"] },
     { host, notificationService: service });
-  notifyHomeConfigurationPreserved(["Legacy configuration preserved at /fixture/policy.json"], { host, notificationService: service });
+  await notifyHomeConfigurationPreserved(["Legacy configuration preserved at /fixture/policy.json"], { host, notificationService: service });
   expect(show).toHaveBeenCalledTimes(2);
   expect(contents.send).not.toHaveBeenCalled();
   service.setHistorySubscriber(contents as unknown as Electron.WebContents, true);
@@ -155,18 +155,18 @@ it("keeps boot repair and configuration records until the real renderer subscrib
   expect(show).toHaveBeenCalledTimes(2);
 });
 
-it("seals the home and shows the restart notice when acknowledgement cannot start", () => {
+it("seals the home and shows the restart notice when acknowledgement cannot start", async () => {
   const { show, present, notificationService } = notificationFixture();
   const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
   const unavailable = windowsPathKindHelperUnavailable("No acknowledgement reply");
   acknowledge.mockImplementationOnce(() => { throw unavailable; });
   const ctx = { host, notificationService };
-  notifyHomeBoundaryRepairs({
+  await notifyHomeBoundaryRepairs({
     enforcement: "win32-dacl", home: "/fixture", sid: "fixture", repairs: ["/fixture/keys"],
   }, ctx);
   expect(getAveHomePrivacyFailure()).toMatchObject({ home: "/fixture", category: "helper-unavailable" });
   expect(isAveHomeConfigurationRefused("/fixture")).toBe(true);
-  notifyHomeTrustPending({ pending: false }, ctx);
+  await notifyHomeTrustPending({ pending: false }, ctx);
   expect(show).toHaveBeenCalledTimes(2);
   expect(present).toHaveBeenLastCalledWith(expect.objectContaining({
     body: translate("ko", "homePrivacy.helperUnavailableNotice"),

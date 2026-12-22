@@ -20,6 +20,7 @@ export const stationaryLeaseState = {
 export function createBootHostFixture(overrides: Partial<BootHost> = {}): BootHost {
   const fetchUnavailable: typeof fetch = async () => { throw new Error("test-network-unavailable"); };
   return {
+    execPath: process.execPath,
     userDataPath: join(tmpdir(), "ave-host-fixture"),
     resourcePath: join(tmpdir(), "ave-host-fixture-resources"),
     systemLocale: "en",
@@ -51,11 +52,13 @@ export function createDesktopHostFixture(overrides: Partial<DesktopHostCapabilit
     clearAuthPartitionService: unavailable,
     shellOpenExternal: unavailable,
     onBootShutdown: () => {},
-    initializeNotificationPresenter: () => false,
+    initializeNotificationPresenter: async () => false,
     notificationOptions: { isReady: () => false, isAnyWindowFocused: () => false, notificationActivationRegistration: null },
-    powerMonitor: { getSystemIdleTime: () => 0, on: () => {}, removeAllListeners: () => {} },
+    powerMonitor: { getSystemIdleTime: async () => 0, on: () => {}, removeAllListeners: () => {} },
     createAudioCaptureSurface: unavailable,
     createFloatingDockSurface: unavailable,
+    serverDisconnected: unavailable,
+    clearRetiredPartition: unavailable,
     pickFolders: unavailable,
     pickBrowserUploadFiles: unavailable,
     browserGuestContentOrigin: unavailable,

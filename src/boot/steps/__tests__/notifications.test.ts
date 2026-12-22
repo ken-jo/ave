@@ -69,6 +69,7 @@ function makeContext(host = createBootHostFixture()): BootContext {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  h.fire.mockReturnValue({ accepted: true });
   h.readPartitions.mockResolvedValue(null);
 });
 
@@ -78,7 +79,7 @@ afterEach(() => {
 
 describe("setupNotifications OS notification presenter", () => {
   it("does not repeat native identity registration during service setup", async () => {
-    const initializeNotificationPresenter = vi.fn(() => true);
+    const initializeNotificationPresenter = vi.fn(async () => true);
     const desktop = createDesktopHostFixture({ initializeNotificationPresenter });
     const ctx = makeContext(createBootHostFixture({ desktop }));
 
@@ -165,7 +166,7 @@ it.each([
       const ctx = makeContext(createBootHostFixture({ desktop: createDesktopHostFixture() }));
       await setupNotifications(ctx);
       h.fire.mockReturnValue({ accepted: true });
-      notifyHomeTrustPending(verdict, ctx);
+      await notifyHomeTrustPending(verdict, ctx);
       expect(h.fire).toHaveBeenCalledTimes(count);
     }
     for (const call of h.fire.mock.calls) {

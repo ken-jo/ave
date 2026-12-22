@@ -169,6 +169,8 @@ export interface TurnCallbacks {
   onTurnSummary?: (summary: TurnSummary) => void;
 }
 
+export type CommandReplay = NonNullable<RunTurnOptions["replay"]> & { signal: AbortSignal };
+
 export interface RunTurnOptions {
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
   routineScope?: import("../../shared/routines-types.js").RoutineScope;
@@ -209,6 +211,8 @@ export interface RunTurnOptions {
   turnScopedPluginIds?: ReadonlySet<string>;
   // Preserve user display text when replay folds server attachment bodies into durable input.
   displayText?: string;
+  /** The original prefix stays live until the replacement commits. Session switches retire their own history. */
+  replay?: { from: number; accept: () => void };
   // Host-exit continuation is a host instruction; retain the original user request as the title source.
   resumesInterruptedTurn?: true;
   // Use the caller-announced ID for the same appended user row.
@@ -356,7 +360,7 @@ export interface ConversationLoopDeps {
   // Indexed non-builtin slash names run as model skill requests rather than unknown commands.
   isSkillName?: (name: string) => boolean;
   // Omit notifications for background loops to avoid turn-end spam.
-  notificationService?: import("../../main/notification-service.js").NotificationService;
+  notificationService?: { fire(cue: import("../../main/notification-service.js").FireOptions): void | Promise<void> };
   // Tool audits append to the shared authenticated chain.
   rewireReviewerAgent?: () => Promise<void>;
   llmFetch?: typeof fetch;
@@ -369,7 +373,7 @@ export interface ConversationLoopDeps {
 export interface RequestProjectionContext {
   systemPrompt: string;
   toolSchemas: ToolSchema[];
-  estimateCurrent: () => RequestInputProjection;
+  estimateCurrent: (history?: GenericMessage[]) => RequestInputProjection;
 }
 
 export type ToolSourceCounts = Record<ToolSource, number>;

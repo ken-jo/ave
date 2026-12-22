@@ -64,3 +64,37 @@ describe("host-owned packaged tool resources", () => {
     expect(() => resolveStdioSpawnCommand("uvx", [], { uvRuntimeDir: fixture.uvRuntimeDir })).toThrow("packaged uv binary SHA mismatch");
   });
 });
+
+it("uses the boot image for host script policy and holder launches", async () => {
+  const { configureHostExecutable } = await import("../host-resources.js");
+  const { hostScriptRuntimePaths } = await import("../host-script-runtime.js");
+  const { mxcHolderExecutable } = await import("../../permissions/mxc-holder-host.js");
+  const { root } = packagedResources();
+  const image = join(root, "host");
+  try {
+    configureHostExecutable(image);
+    expect(hostScriptRuntimePaths()?.javascriptRuntime).toBe(image);
+    expect(mxcHolderExecutable()).toBe(image);
+    expect(() => configureHostExecutable("relative")).toThrow("host-executable-path-must-be-absolute");
+    expect(mxcHolderExecutable()).toBe(image);
+  } finally {
+    configureHostExecutable(process.execPath);
+  }
+});
+
+it("uses the current image until boot pins it, even when boot supplies that same image", async () => {
+  vi.resetModules();
+  const { configureHostExecutable, hostExecutable } = await import("../host-resources.js");
+  const original = process.execPath;
+  const image = join(tmpdir(), "local-host");
+  try {
+    process.execPath = image;
+    expect(hostExecutable()).toBe(image);
+    configureHostExecutable(image);
+    process.execPath = original;
+    expect(hostExecutable()).toBe(image);
+  } finally {
+    process.execPath = original;
+    configureHostExecutable(original);
+  }
+});

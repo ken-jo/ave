@@ -28,6 +28,8 @@ it.each([
   ["childSessionId", "session", `sub-deadbeef-${PHONE_UUID}`],
   ["sessionId", "session", `a2a-wire-deadbeef-${CARD_UUID}`],
   ["stageId", "workflow-stage", COMPACT_STAGE_ID],
+  ["sourceId", "local-source", `local-${COMPACT_STAGE_ID}`],
+  ["graphHash", "graph-hash", COMPACT_STAGE_ID.repeat(2)],
   ["proposalId", "workflow-proposal", PROPOSAL_ID],
   ["slot", "quarantine-slot", `2026-01-02T03-04-05-678Z-deadbeefcafe-${CARD_UUID}`],
   ["sessionId", "session", `work-board:${CARD_UUID}`],
@@ -41,6 +43,7 @@ it.each([
 });
 
 it.each([
+  ["work item", "token", "4111111111111111"],
   ["phone", "uuid", "010-8123-4567"],
   ["card", "uuid", "4111-1111-1111-1111"],
   ["email", "session", "person@example.invalid"],
@@ -51,6 +54,8 @@ it.each([
   ["bad UUID variant", "uuid", "aaaaaaaa-aaaa-4010-1123-4567bbbbbbbb"],
   ["bad compact version", "workflow-stage", "aaaaaaaaaaaa001081234567bbbbbbbb"],
   ["compact stage in another field", "uuid", COMPACT_STAGE_ID],
+  ["short local source", "local-source", `local-${COMPACT_STAGE_ID.slice(1)}`],
+  ["short graph hash", "graph-hash", COMPACT_STAGE_ID.repeat(2).slice(1)],
   ["proposal in another field", "session", PROPOSAL_ID],
   ["numeric work-board label", "session", "work-board:1"],
   ["unknown scope", "session", `other:${CARD_UUID}`],

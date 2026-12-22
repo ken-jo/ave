@@ -269,7 +269,7 @@ export class LocalExtensionExecution {
       }));
       active.published = true;
       logPermissionEvent("local_extension_started", {
-        sourceId: permissionLogId(candidate.source.sourceId), scope: candidate.source.scope,
+        sourceId: permissionLogId(candidate.source.sourceId, "local-source"), scope: candidate.source.scope,
         source: candidate.source.source, launch: candidate.build.manifest.process ? "process" : "entry",
       });
       await result.completion;

@@ -7,6 +7,21 @@ export interface HostResources {
 
 let resources: HostResources | undefined;
 
+// Before boot the composition root runs in the host image. A composed core always receives its image from the host.
+let executable: string | undefined;
+
+export function configureHostExecutable(path: string): void {
+  if (!isAbsolute(path)) throw new Error("host-executable-path-must-be-absolute");
+  if (executable === path) return;
+  executable = path;
+  // Script identities are cached by resource generation.
+  if (resources) configureHostResources(resources);
+}
+
+export function hostExecutable(): string {
+  return executable ?? process.execPath;
+}
+
 // The composition root supplies resource locations before starting services.
 export function configureHostResources(input: HostResources): void {
   if (!isAbsolute(input.resourcePath)) throw new Error("host-resources-path-must-be-absolute");

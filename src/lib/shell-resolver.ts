@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
@@ -56,7 +57,7 @@ export function prepareWindowsBashAtBoot(): void {
     const environment = shellEnvForChild(shell, buildSafeChildEnv());
     delete environment.PWD;
     bashCapabilities.delete(shell);
-    const facts = getBashCapabilities(shell, environment, dirname(process.execPath));
+    const facts = getBashCapabilities(shell, environment, dirname(hostExecutable()));
     if (shellInterpreterStamp(shell.cmd) === stamp) {
       bootBashCapabilities = { path: shell.cmd, stamp, locale: shellLocale(environment), facts };
     }
@@ -135,7 +136,7 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
       // Non-interactive shell tools must not load login profiles.
       if (dialect === "bash") candidate.shellArgs = (script: string) => ["-c", script];
       const probe = execFileSync(candidate.cmd, candidate.shellArgs(probeCommand), {
-        ...(process.platform === "win32" ? { cwd: dirname(process.execPath) } : {}),
+        ...(process.platform === "win32" ? { cwd: dirname(hostExecutable()) } : {}),
         windowsHide: true,
         stdio: "pipe",
         encoding: "utf-8",
@@ -189,7 +190,7 @@ function detectWindowsShellFlavor(shell: ResolvedShellCommand): WindowsShellFlav
   }
   try {
     const output = execFileSync(shell.cmd, shell.shellArgs("uname -s"), {
-      cwd: dirname(process.execPath),
+      cwd: dirname(hostExecutable()),
       windowsHide: true,
       stdio: "pipe",
       encoding: "utf-8",

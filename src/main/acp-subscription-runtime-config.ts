@@ -1,3 +1,4 @@
+import { hostExecutable } from "./host-resources.js";
 // Executable paths are execution grants accepted only from the native picker, never from renderer input.
 import { constants as fsConstants, promises as fs } from "node:fs";
 import { isAbsolute, join, resolve, win32 } from "node:path";
@@ -286,7 +287,7 @@ function shellQuote(value: string): string {
 // Grok executes config hooks through a shell, so both host-owned paths must remain quoted. `ELECTRON_RUN_AS_NODE` is supplied by the hook entry itself
 // rather than inherited from the third-party ACP process.
 function grokPreToolPolicyCommand(): string {
-  return `${shellQuote(process.execPath)} ${shellQuote(join(mainDir, GROK_PRE_TOOL_POLICY_ENTRYPOINT))}`;
+  return `${shellQuote(hostExecutable())} ${shellQuote(join(mainDir, GROK_PRE_TOOL_POLICY_ENTRYPOINT))}`;
 }
 
 // Use a fresh isolated home and at most one validated MCP descriptor.

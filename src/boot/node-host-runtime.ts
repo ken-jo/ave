@@ -90,6 +90,7 @@ export async function createNodeBootHost(options: NodeBootHostOptions): Promise<
   const networkFetch: typeof fetch = (input, init) => fetch(input, init);
   const singleHopNetworkFetch = createNodeHostFetchTransport(dispatcher);
   const host: BootHost = {
+    execPath: process.execPath,
     userDataPath: options.userDataPath,
     resourcePath: options.resourcePath,
     isPackaged: options.isPackaged,

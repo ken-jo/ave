@@ -92,7 +92,7 @@ function wire(
     markRunning: vi.fn(),
     markStopped: vi.fn(),
   };
-  const notificationService = { fire: vi.fn() };
+  const notificationService = { deliver: vi.fn(() => ({ accepted: true })) };
   const scopeResolver = new RoutineEngine({ createConversationLoop: () => { throw new Error("Unexpected loop"); } });
   const ctx = {
     routinesScheduler,
@@ -446,7 +446,7 @@ it("records a recovered child stream-error and parent end_turn as done with both
 
 it("does not create failure attention when scheduled notification delivery throws", async () => {
   const { handlers, send, routinesStore, notificationService } = wire(async () => ({ summary: "" }));
-  notificationService.fire.mockImplementationOnce(() => { throw new Error("notification delivery failed"); });
+  notificationService.deliver.mockImplementationOnce(() => { throw new Error("notification delivery failed"); });
   handlers.notification!({ routine: { ...routine, execution: "notification-only" } });
   await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
   expect(routinesStore.recordRunOutcome).not.toHaveBeenCalled();

@@ -1403,7 +1403,7 @@ export function registerWorkspaceHandlers(
 
   function logProjectFileAction(channel: string, operationLabel: string, error: string | null): void {
     logPermissionEvent("workspace_root_action", {
-      sessionId: permissionLogId(operationLabel), channel, outcome: error === null ? "ok" : "failed",
+      sessionId: permissionLogId(operationLabel, "token"), channel, outcome: error === null ? "ok" : "failed",
       reasonCode: permissionLogId(error),
     });
   }

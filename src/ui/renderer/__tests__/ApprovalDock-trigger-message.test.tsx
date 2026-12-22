@@ -192,7 +192,9 @@ describe("approval card conversation line", () => {
     await waitFor(() => expect(cardsNaming(container, "mcp-prompt:docs")).toBe(1));
     // The continue replays that row: the host truncates it and announces the turn again under a new row id.
     await act(async () => {
-      emitChatStream({ type: "user_message", origin: "mcp-prompt-emitted", messageId: "replayed-row", text: envelope });
+      emitChatStream({ type: "turn_started", streamId: 1, replayState: "pending" });
+      emitChatStream({ type: "user_message", streamId: 1, replayState: "accepted", replacesMessageId: "branch-row",
+        origin: "mcp-prompt-emitted", messageId: "replayed-row", text: envelope });
     });
     expect(cardsNaming(container, "mcp-prompt:docs")).toBe(1);
   });

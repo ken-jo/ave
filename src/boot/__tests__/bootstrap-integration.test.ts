@@ -403,6 +403,7 @@ vi.mock("../../main/ask-user-question-gate.js", () => ({
 }));
 vi.mock("../../main/notification-service.js", () => ({
   NotificationService: class {
+    deliver = vi.fn(() => ({ accepted: true }));
     fire = vi.fn();
   },
 }));
@@ -721,18 +722,22 @@ describe("bootstrap desktop identity registration", () => {
     }
   });
 
-  it.each([true, false])("initializes the presenter before asynchronous startup when support is %s", async (supported) => {
+  it.each([true, false])("initializes the presenter before tracing when support is %s", async (supported) => {
     const failure = new Error("Startup is held before core services");
     let release!: (error: Error) => void;
     const held = new Promise<Awaited<ReturnType<typeof tracing.configureTracing>>>((_resolve, reject) => { release = reject; });
     const configure = vi.spyOn(tracing, "configureTracing").mockReturnValueOnce(held);
-    const initializeNotificationPresenter = vi.fn(() => supported);
+    const registered = deferred<boolean>();
+    const initializeNotificationPresenter = vi.fn(() => registered.promise);
     const window = fakeWindow();
     const boot = bootstrap(`${h.root}/project`, window, () => window, "interactive", createIntegrationHost({
       desktop: createDesktopHostFixture({ initializeNotificationPresenter }),
     }));
     try {
       expect(initializeNotificationPresenter).toHaveBeenCalledOnce();
+      expect(configure).not.toHaveBeenCalled();
+      registered.resolve(supported);
+      await Promise.resolve();
       const tracingOrder = configure.mock.invocationCallOrder[0];
       if (tracingOrder === undefined) throw new Error("Tracing entry was not observed");
       expect(initializeNotificationPresenter.mock.invocationCallOrder[0]).toBeLessThan(tracingOrder);

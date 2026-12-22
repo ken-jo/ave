@@ -1,3 +1,4 @@
+import { deliverNotice } from "../desktop-loopback.js";
 import { WorkflowTemplateStore } from "../../main/workflow-template-store.js";
 /** Migrate before loading the store; main starts the scanner after IPC and plugins are ready. */
 import { WorkBoardStore } from "../../main/work-board-store.js";
@@ -21,7 +22,7 @@ export async function noticeLegacyBoardKept(
   marker: Pick<WorkBoardStorage, "readJson" | "writeJson">,
 ): Promise<void> {
   if (!ctx.host.desktop || (await marker.readJson(LEGACY_BOARD_NOTICE_FILE)) !== null) return;
-  const delivery = ctx.notificationService.deliver({
+  const delivery = await deliverNotice(ctx.notificationService, {
     kind: "system",
     title: t("be_workBoard.legacyBoardKeptTitle"),
     body: t("be_workBoard.legacyBoardKept", { path: paths.join(", ") }),

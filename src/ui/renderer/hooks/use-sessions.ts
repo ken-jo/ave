@@ -125,7 +125,8 @@ export function useSessionList(api: AveApi) {
 }
 
 export interface CurrentSessionDeps {
-  applyInitialSession?: (entries: ChatEntry[]) => void;
+  applyInitialSession?: (entries: ChatEntry[], replay?: LiveChatHistory["replay"]) => void;
+  applyLoadedSession?: (entries: ChatEntry[]) => void;
   onLoadedSession?: () => void;
   /**
    * Seed the sub-agent panel from rows the load handlers rebuilt on disk. The
@@ -294,8 +295,8 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     try {
       const h = await api.chatGetHistory();
       if (token !== sessionReadTokenRef.current) return;
-      // Hydration is also the window's first chance to fill its list.
-      await onSessionsChanged?.();
+      // A replay can settle during the list read. Bind its snapshot before yielding to that read.
+      if (isRefusedChatHistory(h) || !h.replay) await onSessionsChanged?.();
       if (token !== sessionReadTokenRef.current) return;
       if (isRefusedChatHistory(h)) { refuse(h.error); return; }
       if (!h.sessionId || !Array.isArray(h.messages)) { refuse("session-mismatch"); return; }
@@ -305,13 +306,14 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       // it holds, must show that conversation — the window's main-active
       // pointer may name another one (it never names a routine session).
       // Nothing here touches the persisted main-active state.
-      if (h.messages.length > 0) {
+      if (h.messages.length > 0 || h.replay) {
         applySessionId(h.sessionId);
         setCurrentSessionKind(h.sessionKind ?? "main");
         setCurrentSessionTitle(h.sessionTitle);
         setCurrentSessionProject(sessionProjectFromHistory(h));
         restoreSubAgents?.(h.restoredSubAgents ?? []);
-        applyInitialSession?.(historyToEntries(h.messages));
+        applyInitialSession?.(historyToEntries(h.messages), h.replay);
+        if (h.replay) await onSessionsChanged?.();
         return;
       }
       if (!resumeWindowActiveSession) {
@@ -348,6 +350,21 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession]);
 
   useEffect(() => { void hydrateInitialSession(); }, [hydrateInitialSession]);
+
+  const { applyLoadedSession } = deps;
+  useEffect(() => {
+    if (!applyLoadedSession) return;
+    return api.onChatStream(event => {
+      // A replay accepted on completion replaced the session itself. Load its identity and rows together.
+      if (event.type !== "done" || event.replayState !== "accepted" || event.route !== "command") return;
+      invalidateSession();
+      void runSessionChange(async () => {
+        const applied = await reconcileHeldSession(applyLoadedSession);
+        if (!applied) onChatNewRefusedRef.current?.("session-mismatch");
+        return applied !== null;
+      });
+    });
+  }, [api, applyLoadedSession, invalidateSession, reconcileHeldSession, runSessionChange]);
 
   const handleLoadSession = useCallback(
     async (
