@@ -61,6 +61,7 @@ async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
   const dependency = await resolveDependencyCommand(PLUGIN_ID, {
     runtimeDependencies: [declaration], requires: { minAppVersion: "0.17.0" },
   }, { dependency: "probe", executable: "probe" });
+  if ("verifyBeforeLaunch" in dependency) throw new Error("Expected a supervisor binding");
   expect(dependency.pin.treeDigest).toBe(record.treeDigest);
   expect(dependency.pin.image).toBe(join(store.rootOf(PLUGIN_ID, "probe", record.sealKey), "bin", "node.exe"));
   return dependency;

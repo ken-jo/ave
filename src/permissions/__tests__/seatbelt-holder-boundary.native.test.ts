@@ -102,6 +102,11 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
 
   afterAll(() => { __resetManagedChildProcessesForTest(); });
 
+  it("runs the sealed native worker read-only and refuses a changed image at the gate", async () => {
+    const { checkSealedWorkerLaunch } = await import("../../__tests__/support/sealed-worker-launch.js");
+    await checkSealedWorkerLaunch(root);
+  });
+
   it("N1: starts a holder over its own pipes, in its own staging HOME, with fds 0/1/2 only", async () => {
     const started = await holder("fds=; for fd in 3 4 5 6 7 8 9; do [ -e /dev/fd/$fd ] && fds=\"$fds$fd\"; done; echo \"$HOME|$TMPDIR|fds=$fds\"; exec /bin/cat");
     expect(started.confinement).toBe("macos-seatbelt");

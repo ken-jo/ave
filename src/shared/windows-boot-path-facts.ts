@@ -224,8 +224,11 @@ class WindowsBootPathFactsSession {
     oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string,
     onSpawnTiming?: (step: string, durationMs: number) => void, pinDeadline?: number): T {
     this.assertCurrent?.();
-    const deadline = pinDeadline ?? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const deadline = pinDeadline ?? performance.now() + budget;
     if (pinDeadline !== undefined && performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+    // Reserve half the original request for a verified one-shot read if the home session stalls.
+    const sessionDeadline = this.runtime && isHomeRootRead(args) ? deadline - budget / 2 : deadline;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
       if (this.runtime) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
@@ -271,7 +274,7 @@ class WindowsBootPathFactsSession {
           this.executable = executable;
           this.identity = desktopImageIdentity(identify);
         }
-        connection = this.connection ?? this.start(executable, deadline, onSpawnTiming);
+        connection = this.connection ?? this.start(executable, sessionDeadline, onSpawnTiming);
       } catch (error) {
         transportFault = error;
         throw error;
@@ -280,7 +283,7 @@ class WindowsBootPathFactsSession {
         if (this.runtime) return failTransport(requestFailure({ kind: "startup" }));
         return recover();
       }
-      const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, failTransport);
+      const reply = this.exchange(connection, { id, frame, maxBytes, deadline: sessionDeadline }, failTransport);
       const { state } = connection;
       const { replied } = WindowsBootPathFactsState;
       if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
@@ -317,6 +320,12 @@ class WindowsBootPathFactsSession {
       if (replay) return recover();
       throw error;
     }
+  }
+
+  retireRuntime(): void {
+    // Keep ownership until the worker drains. Reads meanwhile take the verified one-shot path.
+    this.refused = true;
+    this.stop(0, false);
   }
 
   // End boot-scope admission while keeping this connection alive for the desktop.
@@ -612,12 +621,22 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
   return result;
 }
 
-/** Keep the worker and job across synchronous holder observations. The check still owns every read. */
-export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry()): T {
-  if (process.platform !== "win32" || entry === undefined) return check();
+export function retireWindowsHomePathFacts(): void {
+  retireWindowsDesktopPathFacts();
+  runtimePathFacts?.retireRuntime();
+}
+
+function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
     runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);
   }
+  return runtimePathFacts;
+}
+
+/** Keep the worker and job across synchronous holder observations. The check still owns every read. */
+export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry()): T {
+  if (process.platform !== "win32" || entry === undefined) return check();
+  ensureRuntimeSession(entry);
   const previous = runtimePathFactsScoped;
   runtimePathFactsScoped = true;
   try {
@@ -721,6 +740,10 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
   }
 }
 
+function isHomeRootRead(args: readonly string[]): boolean {
+  return desktopRead !== undefined && args.length === 3 && args[0] === "--dacl" && args[1] === "--access";
+}
+
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
   oneShot: (deadline: number) => T, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void, pinDeadline?: number): T | undefined {
   const [verb, ...operands] = args;
@@ -737,7 +760,16 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   if (runtime && !session?.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
-  if (!session?.active) return undefined;
+  if (!session?.active) {
+    // Outside boot and the desktop lease, successive writes check the same home root.
+    // Share the process only. A short write or a changed DACL can change the very next admission.
+    if (isHomeRootRead(args)
+      && !windowsDesktopPathFactsHome() && !runtimePathFactsClosed && process.platform === "win32") {
+      const entry = getWindowsPathFactsWorkerEntry();
+      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming);
+    }
+    return undefined;
+  }
   // Runtime reads use the same decoder as the one-shot request.
   return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify, onSpawnTiming, pinDeadline);
 }

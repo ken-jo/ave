@@ -1314,7 +1314,7 @@ export function classifyHostApiError(error: unknown): HostApiWireError {
     };
   }
   if (error instanceof DependencySealMismatchError) {
-    return { code: error.code, name: error.name, message: "The installed worker dependency does not match its seal." };
+    return { code: error.code, name: error.name, message: "The installed worker dependency does not match its seal. Reinstall the extension." };
   }
   if (error instanceof DependencyLaunchUnsupportedError) {
     return { code: error.code, name: error.name, message: "This host cannot launch sealed dependency workers on this platform." };

@@ -1522,6 +1522,117 @@ describe("Windows desktop facts lease", () => {
     expect(read()[0]?.exists).toBe(false);
   });
 
+  async function setupHomeWrite() {
+    const { facts, home } = await setup(false);
+    const { bindAveHomeAuthority } = await import("../ave-home-authority.js");
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+    const child = new BootChild();
+    startProcess.mockClear();
+    startChild(child);
+    const { canonical: root, currentUserSid: sid, volumeSerial, fileId } = DIRECTORY;
+    const allowed = {
+      ...DIRECTORY, identity: { volumeSerial, fileId }, owner: sid, protected: true, nullDacl: false,
+      aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid }], sacl: { integrityLabel: null, dynamicAccessControl: false },
+    };
+    const seal = (homePath = root) => home.setAveHomePrivacyAtBoot({
+      enforcement: "win32-dacl", home: homePath, sid, rootIdentity: `${volumeSerial}:${fileId}`,
+    });
+    seal();
+    setReply(child, JSON.stringify([allowed]));
+    const close = async () => {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    };
+    return { home, child, allowed, root, seal, bindAveHomeAuthority, close };
+  }
+
+  it("shares one helper across home effects and reads the root again before each write", async () => {
+    const { home, child, allowed, root, bindAveHomeAuthority, close } = await setupHomeWrite();
+    try {
+      const first = bindAveHomeAuthority(resolve(root, "first"), root);
+      const secondPath = resolve(root, "second");
+      const second = bindAveHomeAuthority(secondPath, root);
+      first();
+      setReply(child, JSON.stringify([{ ...allowed, protected: false }]));
+      expect(second).toThrow(expect.objectContaining({ path: secondPath, reason: "permissions" }));
+      expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("not-protected");
+      setReply(child, JSON.stringify([MISSING]));
+      expect(first).toThrow(home.WindowsAveHomeDaclRefusedError);
+      expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("read-back-failed");
+      setReply(child, "", 4);
+      expect(second).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+      setReply(child, JSON.stringify([allowed]));
+      second();
+      expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+        .toEqual(Array(5).fill(["--dacl", "--access", root]));
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    expect(child.closed).toBe(true);
+  });
+
+  it.each(["healthy", "unverified"])("uses the remaining home write budget for a %s one-shot reply after a stall", async outcome => {
+    const { home, child, allowed, root, bindAveHomeAuthority, close } = await setupHomeWrite();
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    try {
+      const write = bindAveHomeAuthority(resolve(root, "publication"), root);
+      write();
+      const port = workers.at(-1)?.port.peer;
+      if (!port) throw new Error("Expected a connected runtime port");
+      // Hold the next request in the worker queue and consume the entire requested wait.
+      vi.spyOn(port, "postMessage").mockImplementationOnce(() => {});
+      let now = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.spyOn(Atomics, "wait").mockImplementationOnce((_state, _index, _value, timeout) => {
+        now += timeout ?? budget;
+        return "timed-out";
+      });
+      verifyHelper.mockClear();
+      execute.mockReturnValueOnce(Buffer.from(JSON.stringify([outcome === "healthy" ? allowed : { ...allowed, identity: null }])));
+      if (outcome === "healthy") {
+        write();
+        expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
+      } else {
+        expect(write).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+        expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("helper-unavailable");
+      }
+      expect(child.killed).toBe(true);
+      expect(verifyHelper).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--dacl", "--access", root], expect.objectContaining({
+        timeout: budget - (now - 1_000),
+      }));
+      expect(now).toBeGreaterThan(1_000);
+      expect(now).toBeLessThan(1_000 + budget);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(["same", "different"])("starts a fresh session when the %s home is sealed again", async location => {
+    const { child, allowed, root, seal, bindAveHomeAuthority, close } = await setupHomeWrite();
+    const next = new BootChild();
+    try {
+      bindAveHomeAuthority(resolve(root, "first"), root)();
+      const nextRoot = location === "same" ? root : resolve("other home");
+      seal(nextRoot);
+      expect(child.killed).toBe(true);
+      startChild(next);
+      setReply(next, JSON.stringify([{ ...allowed, canonical: nextRoot }]));
+      bindAveHomeAuthority(resolve(nextRoot, "second"), nextRoot)();
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(next.write).toHaveBeenCalledOnce();
+      expect(startProcess).toHaveBeenCalledTimes(2);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    expect(next.closed).toBe(true);
+  });
+
   it("rejects an unsupported verb routed to the lease", async () => {
     const { facts } = await setup();
     expect(() => facts.readWindowsDesktopPathFacts(helper, ["--dacl", "--parent", DIRECTORY.canonical], 1024, Buffer.from))
