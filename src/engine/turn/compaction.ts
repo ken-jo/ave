@@ -11,6 +11,7 @@ import type {
   CompactTriggerSource,
   PreflightGuardOptions,
   RequestProjectionContext,
+  RunTurnOptions,
   TurnCallbacks,
 } from "./types.js";
 import {
@@ -290,6 +291,7 @@ const MAX_FORCE_RECOVER_PER_SESSION = 3;
 
 export type ManualCompactOptions = Pick<TurnCallbacks, "onCompactOccurred" | "onCompactStarted"> & {
   focus?: string;
+  replay?: RunTurnOptions["replay"];
 };
 
 /** Keep the shared reviewer queue, but resolve the summarizer on the loop whose history is being compacted. A request
@@ -405,11 +407,13 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       const { preflight } = runtimeBudget;
       const wireRoute = wireEstimateRoute(self, runtimeBudget);
       const preserveRecentTokens = Math.max(1_000, Math.floor(preflight * 0.4));
-      const messagesBefore = self.history.getMessages();
+      // Prepare only the kept prefix. The live tail and its quote evidence survive a refusal or cancellation.
+      const replay = callbacks?.replay;
+      const messagesBefore = self.history.getMessages().slice(0, replay?.from);
       const scope = self.resolveToolScope("");
       const toolSchemas = self.rebuildToolSchemas(scope);
       const projectionContext = self.createRequestProjectionContext(scope, null, undefined, toolSchemas);
-      const requestProjection = projectionContext.estimateCurrent();
+      const requestProjection = projectionContext.estimateCurrent(messagesBefore);
 
       callbacks?.onCompactStarted?.({
         triggerSource: "manual",
@@ -435,7 +439,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         preflightTokens: preflight,
         wireRoute,
         summaryInputTokens: compactionInputBudget(self, preflight),
-        ...withCachedPrefix(compactionCachedPrefix(self)),
+        ...(replay ? {} : withCachedPrefix(compactionCachedPrefix(self))),
         prefixCheckedThinking: routePrefixChecksThinking(self),
         abortSignal,
         ...(callbacks?.focus !== undefined ? { focus: callbacks.focus } : {}),
@@ -467,6 +471,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         messagesBefore,
         projectionContext,
         abortSignal,
+        replay?.accept,
       );
 
       if (self.sessionEpoch === sessionEpoch) {
@@ -551,6 +556,7 @@ export async function applyBoundaryToSession(
     messagesBefore: import("../llm/types.js").GenericMessage[],
     projectionContext: RequestProjectionContext,
     abortSignal?: AbortSignal,
+    acceptReplay?: () => void,
   ): Promise<void> {
     const sessionId = self.sessionId;
     queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
@@ -568,6 +574,7 @@ export async function applyBoundaryToSession(
         log.warn(`applyBoundaryToSession: saveCheckpointSnapshot failed — ${(snapshotErr as Error).message}`);
       }
       abortSignal?.throwIfAborted();
+      acceptReplay?.();
       self.compactNum += 1;
       let truncated = contentTruncatedHistoryWithContextCarrier({
         messages: result.newHistory,
@@ -642,6 +649,7 @@ export async function applyBoundaryToSession(
       log.warn(`applyBoundaryToSession: saveCheckpointSnapshot failed — ${(snapshotErr as Error).message}`);
     }
     abortSignal?.throwIfAborted();
+    acceptReplay?.();
     self.compactNum = result.boundary.compactNum;
 
     const preamble = renderBoundaryAsPreamble(result.boundary);

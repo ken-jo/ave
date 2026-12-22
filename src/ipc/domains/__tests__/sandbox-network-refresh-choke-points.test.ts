@@ -205,7 +205,7 @@ describe("ave:chat:retry-effort (chat.ts) — a per-turn override, not a network
         getSessionId: vi.fn(() => "test-session"),
         getHistory: vi.fn(() => ({
           getMessages: vi.fn(() => [
-            { role: "user", content: "hello" },
+            { role: "user", content: "hello", meta: { messageId: "question" } },
           ]),
           restore: vi.fn(),
           truncate: vi.fn(),

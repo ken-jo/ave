@@ -9,6 +9,24 @@ import {
 } from "../platform-conversation-legacy-adapter.js";
 
 describe("platform conversation legacy adapter", () => {
+  it("delivers replay decisions in stream order without announcing refused input", () => {
+    const frames: unknown[] = [];
+    const send = createLegacyChatStreamEventSink((_channel, payload) => frames.push(payload), { streamId: 8 });
+    send({ kind: "turn.started", replayState: "pending" });
+    send({ kind: "guidance.dropped", text: "go north", reason: "turn-ended" });
+    send({ kind: "turn.completed", interrupted: true, replayState: "refused" });
+    expect(frames).toEqual([
+      { type: "turn_started", streamId: 8, replayState: "pending" },
+      { type: "guidance_dropped", streamId: 8, text: "go north", guidanceDropReason: "turn-ended" },
+      { type: "done", streamId: 8, interrupted: true, replayState: "refused" },
+    ]);
+    send({ kind: "turn.started", replayState: "pending" });
+    send({ kind: "user.message", replayState: "accepted", origin: "user-keyboard",
+      ownerDetail: { messageId: "fresh", replacesMessageId: "previous", text: "replacement" } });
+    expect(frames.at(-1)).toMatchObject({ type: "user_message", streamId: 8, replayState: "accepted",
+      messageId: "fresh", replacesMessageId: "previous", text: "replacement" });
+  });
+
   it("tracks renderer round indices independently for each timeline turn", () => {
     const timeline = createPlatformConversationTimeline();
     const sink = vi.fn();

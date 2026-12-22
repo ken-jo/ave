@@ -1,4 +1,5 @@
 /** Compose one host-owned surface runtime and inject it into every local transport. */
+import type { LiveChatHistory } from "../shared/chat-history-types.js";
 import {
   createConversationActivityCoordinator,
   type ConversationActivityCoordinator,
@@ -47,6 +48,7 @@ function createConversationPublicationBarrier(primary: ConversationActivityCoord
 
 export interface ConversationSurfaceRuntime {
   readonly timeline: PlatformConversationTimeline;
+  replay?: LiveChatHistory["replay"];
   /** Derived safe state used only by explicitly authorized shared surfaces. */
   readonly sharedProjection: SharedConversationProjectionStore;
   // Share execution leases and compatibility correlation IDs across surfaces.

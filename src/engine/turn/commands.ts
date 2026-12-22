@@ -1,5 +1,5 @@
 import type { ConversationLoop } from "../conversation-loop.js";
-import type { TurnCallbacks, TurnResult } from "./types.js";
+import type { CommandReplay, TurnCallbacks, TurnResult } from "./types.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import type { ToolSource } from "../../tools/types.js";
@@ -115,7 +115,7 @@ function catalogSpeaksFor(address: LlmRouteCatalogAddress): boolean {
 }
 
 /** Session model overrides last until switching sessions; accept only route-verified choices. */
-async function handleModelCommand(self: ConversationLoop, args: string): Promise<string> {
+async function handleModelCommand(self: ConversationLoop, args: string, onSuccess?: () => void): Promise<string> {
   const requested = args.trim();
   const llm = self.deps.settingsService.get("llm");
   const runtime = llm.activeChatRuntime;
@@ -124,6 +124,7 @@ async function handleModelCommand(self: ConversationLoop, args: string): Promise
     ? self.provider?.subscriptionRuntime?.model ?? subscription.model ?? MODEL_COMMAND_RESET
     : activeLlmRouteModel(llm, self.deps.modelOverride);
   if (!requested) {
+    onSuccess?.();
     return t("be_conversationLoop.cmdModelCurrent", { model: currentModel() || "-" });
   }
   if (subscription && !subscriptionAcceptsModelOverride(subscription)) {
@@ -131,6 +132,7 @@ async function handleModelCommand(self: ConversationLoop, args: string): Promise
   }
   if (requested === MODEL_COMMAND_RESET) {
     await self.setSessionModelOverride(undefined);
+    onSuccess?.();
     return t("be_conversationLoop.cmdModelReset", { model: currentModel() || "-" });
   }
   const model = cleanModelOverride(requested);
@@ -147,6 +149,7 @@ async function handleModelCommand(self: ConversationLoop, args: string): Promise
   if (verification === "retired") return t("be_conversationLoop.cmdModelRetired", { model });
   if (verification === "unverifiable") return t("be_conversationLoop.cmdModelUnverifiable", { model });
   await self.setSessionModelOverride(model);
+  onSuccess?.();
   return verification === "deployment"
     ? t("be_conversationLoop.cmdModelSetUnverifiedDeployment", { model })
     : t("be_conversationLoop.cmdModelSet", { model });
@@ -159,6 +162,7 @@ export async function handleCommand(
     inputOrigin: ChatInputOrigin,
     callbacks?: TurnCallbacks,
     userMessageId?: string,
+    replay?: CommandReplay,
   ): Promise<TurnResult> {
     if (!isUserKeyboardOrigin(inputOrigin)) {
       const result = t("be_conversationLoop.nonKeyboardSlashCommandBlocked");
@@ -166,6 +170,9 @@ export async function handleCommand(
       callbacks?.onTurnComplete?.(result);
       return { text: result, toolCalls: [], route: "command" };
     }
+    const sessionEpoch = self.sessionEpoch;
+    let succeeded = false;
+    const onSuccess = () => { succeeded = true; };
     let result: string;
 
     switch (command) {
@@ -193,6 +200,7 @@ export async function handleCommand(
               ?? self.getSessionProjectContext?.()
               ?? {}),
           });
+          succeeded = capture.status === "saved";
           result = capture.status === "saved"
             ? t("be_conversationLoop.cmdRememberSaved", { title: capture.entry.title })
             : t("be_conversationLoop.cmdRememberNotSaved");
@@ -209,9 +217,11 @@ export async function handleCommand(
         result = memories.length === 0
           ? t("be_conversationLoop.cmdMemoryEmpty")
           : memories.map((n) => `- ${n.title} (${n.filename})`).join("\n");
+        succeeded = true;
         break;
       }
       case "sessions": {
+        succeeded = true;
         const sessions = self.listSessions(10);
         if (sessions.length === 0) { result = t("be_conversationLoop.cmdSessionsEmpty"); break; }
         const current = self.sessionId;
@@ -238,15 +248,17 @@ export async function handleCommand(
         break;
       }
       case "model":
-        result = await handleModelCommand(self, args);
+        result = await handleModelCommand(self, args, onSuccess);
         break;
       case "vendor":
         result = t("be_conversationLoop.cmdVendorInfo", { vendor: self.getVendor(), session: self.sessionId.slice(0, 8), input: self.cumulativeUsage.inputTokens, output: self.cumulativeUsage.outputTokens });
+        succeeded = true;
         break;
       case "compact": {
         // Pass compact focus and progress callbacks through the checkpointing summary path.
         const focus = args.trim();
         const r = await self.manualCompact({
+          ...(replay ? { replay } : {}),
           ...(callbacks?.onCompactOccurred ? { onCompactOccurred: callbacks.onCompactOccurred } : {}),
           ...(callbacks?.onCompactStarted ? { onCompactStarted: callbacks.onCompactStarted } : {}),
           ...(focus.length > 0 ? { focus } : {}),
@@ -261,10 +273,11 @@ export async function handleCommand(
         // Diagnostics list model-visible tools only; executable app-only tools must not leak their names.
         const tools = self.deps.toolRegistry.getModelVisibleTools(self.getSessionProjectRoot() ?? undefined);
         result = tools.map((tool) => `${tool.name} [${toolProvenanceLabel(tool)}]`).join("\n") || t("be_conversationLoop.cmdToolsEmpty");
+        succeeded = true;
         break;
       }
       case "permission": {
-        result = await handlePermissionCommand(self, args, inputOrigin, callbacks);
+        result = await handlePermissionCommand(self, args, inputOrigin, callbacks, onSuccess);
         break;
       }
       case "goal": {
@@ -274,6 +287,7 @@ export async function handleCommand(
         // Goal upsert replaces text without resetting rounds already spent.
         if (!text) {
           const current = store.get(self.sessionId);
+          succeeded = current !== null;
           result = current === null
             ? t("be_conversationLoop.cmdGoalUsage")
             : t("be_conversationLoop.cmdGoalCurrent", {
@@ -286,6 +300,7 @@ export async function handleCommand(
         }
         try {
           const goal = await store.set(self.sessionId, text);
+          succeeded = true;
           result = t("be_conversationLoop.cmdGoalSet", {
             goal: goal.text,
             ceiling: goal.ceiling,
@@ -297,11 +312,16 @@ export async function handleCommand(
       }
       case "help":
         result = t("be_conversationLoop.cmdHelp");
+        succeeded = true;
         break;
       default:
         result = t("be_conversationLoop.cmdUnknown", { command });
     }
 
+    if (replay && command !== "compact") {
+      if (replay.signal.aborted) return { text: "", toolCalls: [], route: "command", stopReason: "interrupted" };
+      if (succeeded && self.sessionEpoch === sessionEpoch) replay.accept();
+    }
     callbacks?.onTextDelta?.(result);
     callbacks?.onTurnComplete?.(result);
     return { text: result, toolCalls: [], route: "command" };
@@ -312,6 +332,7 @@ export async function handlePermissionCommand(
     args: string,
     inputOrigin: ChatInputOrigin,
     callbacks?: TurnCallbacks,
+    onSuccess?: () => void,
   ): Promise<string> {
     const {
       dispatchPermissionDirCommand,
@@ -327,6 +348,7 @@ export async function handlePermissionCommand(
     if (outcome.kind === "parse-error") return t("be_conversationLoop.permissionParseError", { error: outcome.error });
     if (outcome.kind === "show-current") {
       const mode = self.deps.permissionManager?.getMode() ?? "strict";
+      onSuccess?.();
       return t("be_conversationLoop.permissionShowCurrent", { mode });
     }
     if (outcome.kind === "dir") {
@@ -336,6 +358,7 @@ export async function handlePermissionCommand(
         const ack = result.requiresAcknowledgement ? t("be_conversationLoop.permissionDirAckRequired") : "";
         return t("be_conversationLoop.permissionDirError", { error: result.error, warnings, ack });
       }
+      onSuccess?.();
       if (result.verb === "list") {
         return [
           t("be_conversationLoop.permissionDirListHeader"),
@@ -361,6 +384,7 @@ export async function handlePermissionCommand(
         self.deps.permissionManager,
       );
       if (!result.ok) return t("be_conversationLoop.permissionReviewerError", { error: result.error });
+      onSuccess?.();
       const { mode, fallbackOnError } = result.settings;
       return [
         t("be_conversationLoop.permissionReviewerSettings"),
@@ -385,6 +409,7 @@ export async function handlePermissionCommand(
         },
       });
       if (!result.ok) return t("be_conversationLoop.permissionModeCancelled", { message: result.message ?? result.error });
+      onSuccess?.();
       callbacks?.onPermissionModeChanged?.(result.mode);
       const changed = t("be_conversationLoop.permissionModeChanged", {
         previous: result.previous,
@@ -403,14 +428,17 @@ export async function handlePermissionCommand(
           await pm.addAlwaysDeniedPersist(outcome.cmd.pattern);
         }
         self.deps.toolRegistry.setDenyRules(pm.getVisibilityDenyRules());
+        onSuccess?.();
         return t("be_conversationLoop.permissionRuleAdded", { action: outcome.cmd.action, pattern: outcome.cmd.pattern });
       }
       if (outcome.cmd.sub === "remove") {
         await pm.removeRule(outcome.cmd.pattern, outcome.cmd.action);
         self.deps.toolRegistry.setDenyRules(pm.getVisibilityDenyRules());
+        onSuccess?.();
         return t("be_conversationLoop.permissionRuleRemoved", { action: outcome.cmd.action, pattern: outcome.cmd.pattern });
       }
       const rules = await pm.listPersistedRules();
+      onSuccess?.();
       return rules.length
         ? rules.map((rule) => `- ${rule.action} ${rule.pattern}${rule.source ? ` [${rule.source}]` : ""}`).join("\n")
         : t("be_conversationLoop.permissionRulesEmpty");
@@ -424,6 +452,7 @@ export async function handlePermissionCommand(
       manager: self.deps.scriptHookManager,
     });
     if (!result.ok) return t("be_conversationLoop.hookTrustError", { error: result.error });
+    onSuccess?.();
     if (result.verb === "list") {
       const active = result.active.length === 0
         ? t("be_conversationLoop.hookListActiveEmpty")
