@@ -88,6 +88,31 @@ describe.skipIf(shouldSkipNativeSandboxTests())("sandbox control-file write boun
     }
   });
 
+  it("keeps the target of a link that leaves the write root closed, beside ordinary writes", async () => {
+    const project = join(root, "outward-link");
+    const outside = join(root, "outward-target");
+    mkdirSync(project);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "file"), "original");
+    symlinkSync(outside, join(project, "linked"));
+    const originalRoot = root;
+    root = project;
+    try {
+      const ordinary = join(project, "result.txt");
+      expect((await attempt(ordinary)).status).toBe(0);
+      expect(readFileSync(ordinary, "utf8")).toBe("changed");
+      for (const name of ["file", "new"]) expect((await attempt(join(project, "linked", name))).status).not.toBe(0);
+      // A link the command makes itself reaches no further.
+      expect((await attempt(join(project, "made", "new"), `ln -s ${shellQuote(outside)} made && printf changed > "$CONTROL_TARGET"`)).status).not.toBe(0);
+      expect(readFileSync(join(outside, "file"), "utf8")).toBe("original");
+      expect(existsSync(join(outside, "new"))).toBe(false);
+    } finally {
+      root = originalRoot;
+      rmSync(project, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("refuses symbolic repository markers before starting a command", async () => {
     const project = join(root, "linked-marker");
     const storage = join(root, "linked-marker-target");

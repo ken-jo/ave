@@ -221,16 +221,6 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
     { name: "Windows deny admission", target: () => `${MAPPED}secret`, run: target => admitDeny(target) },
     { name: "Windows deny glob admission", target: () => `${MAPPED}secret\\*.key`, run: target => admitDeny(target) },
     {
-      name: "nested Git discovery under a write root",
-      target: () => `${MAPPED}repo`,
-      run: target => {
-        const nested = join(root, "nested");
-        mkdirSync(nested, { recursive: true });
-        probes.links.set(nested.replaceAll("\\", "/").toLowerCase(), target);
-        return buildMandatorySandboxWritePolicy([root]);
-      },
-    },
-    {
       name: "grant target pins",
       target: () => `${MAPPED}grant`,
       run: target => pinWindowsGrantTargets([target], { allowMissing: true, validatePath: () => undefined }),
@@ -378,11 +368,34 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
     expect(nativeOnUnproven()).toEqual([]);
   });
 
-  it("revokes a write root whose nested entry routes to a mapped drive", () => {
-    linkTo("nested", `${MAPPED}repo`);
-    const policy = buildMandatorySandboxWritePolicy([root]);
-    expect(policy.allowWrite).not.toContain(root);
-    expect(policy.narrowedWriteRoots).toContainEqual({ root, reason: "filesystem-access" });
+  it("looks at no link below a write root, whether or not its drive is local", () => {
+    const nested = linkTo("nested", `${MAPPED}repo`);
+    const share = linkTo("share", `${UNC}\\repo`);
+    const lookupsBelow = (path: string) => probes.calls.filter(call => linkKey(call).startsWith(linkKey(path)));
+    for (const state of [true, false]) {
+      mapped = state;
+      probes.calls.length = 0;
+      const policy = buildMandatorySandboxWritePolicy([root]);
+      expect(policy.allowWrite).toContain(root);
+      expect(policy.narrowedWriteRoots).toEqual([]);
+      expect([...lookupsBelow(nested), ...lookupsBelow(share)]).toEqual([]);
+      expect(fsOnUnproven()).toEqual([]);
+      expect(nativeOnUnproven()).toEqual([]);
+      // A control: the harness sees what the policy does look at, the root's own marker.
+      expect(lookupsBelow(join(root, ".git"))).not.toEqual([]);
+    }
+  });
+
+  it("refuses a file behind a link below the workspace without looking up its target", () => {
+    const nested = linkTo("nested", `${MAPPED}repo`);
+    const share = linkTo("share", `${UNC}\\repo`);
+    for (const link of [nested, share]) expect(validateSandboxPath(join(link, "file.txt"), root).allowed).toBe(false);
+    expect(fsOnUnproven()).toEqual([]);
+    expect(nativeOnUnproven()).toEqual([]);
+    // A control: once the drive is local, the same check follows the link.
+    mapped = false;
+    try { validateSandboxPath(join(nested, "file.txt"), root); } catch { /* The fixture drive has no such folder. */ }
+    expect(fsOnUnproven()).not.toEqual([]);
   });
 });
 
