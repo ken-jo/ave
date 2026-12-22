@@ -1208,7 +1208,7 @@ function renderUserMessageText(
     parts.push(<span key={`text-${position}`}>{plain(position, Math.max(position, start))}</span>);
     const label = fileMentionReferenceLabel(reference);
     parts.push(
-      <button key={`reference-${start}`} type="button"
+      <button key={`reference-${start}`} type="button" data-file-mention={window.ave?.env?.transcriptWindow || undefined}
         className="inline rounded bg-message-user-muted/(--opacity-soft) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-muted) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         title={reference.turnId}
         onClick={() => onPreviewTarget(fileMentionPreviewTarget(reference))}>

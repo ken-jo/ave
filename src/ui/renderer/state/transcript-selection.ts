@@ -88,7 +88,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
       const walker = root.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const parent = node.parentElement;
-        if (!parent || parent.closest("button,textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none")) continue;
+        if (!parent || parent.closest("button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none")) continue;
         if (node.nodeName === "BR") text += "\n";
         if (node.nodeType !== Node.TEXT_NODE) continue;
         const next = parent.closest("div,p,li,pre,td,th,h1,h2,h3,h4,h5,h6,blockquote");

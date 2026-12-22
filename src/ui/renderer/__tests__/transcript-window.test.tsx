@@ -5,6 +5,7 @@ import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { type ChatEntry, upsertPermissionReview } from "../../../lib/chat-stream-state.js";
+import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { BLOCK_UNITS, blockEnd, lineOffset } from "../../../shared/transcript-blocks.js";
 import { ContentTransferContext, ProgressiveContent } from "../components/LargeContentDialog.js";
@@ -21,6 +22,28 @@ function makeTurn(start: number, entries: ChatEntry[], active = false): Transcri
   const turn = { start, identity: String(start), messageKey: String(start), occurrence: 0, entries,
     classes: classifyTurnEntries(entries, active).entryClassMap, active, followsAnswer: false };
   return turn;
+}
+
+function retainedCopy(entry: ChatEntry) {
+  vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  Object.defineProperty(host, "clientHeight", { value: 600 });
+  const mounted = render(<TooltipProvider><TranscriptRenderer entries={[entry]} currentSessionId="s" streaming={false}
+    onPreviewTarget={vi.fn()} windowing={{ viewport: { current: host }, hidden: false }} /></TooltipProvider>, { container: host });
+  const turns = [makeTurn(0, [entry])];
+  const selection = new TranscriptSelection();
+  selection.anchor = selection.focus = { turn: 0, offset: 0 };
+  const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn());
+  try {
+    const end = selection.rows.get(0)?.text.length ?? 0;
+    return selectedText(turns, selection.rows, selection.anchor, { turn: 0, offset: end });
+  } finally {
+    release?.();
+    mounted.unmount();
+    host.remove();
+    vi.unstubAllGlobals();
+  }
 }
 
 describe("transcript window", () => {
@@ -110,6 +133,12 @@ describe("transcript window", () => {
     expect(selectedText([...turns].reverse(), rows, from, to)).toBeUndefined();
     rows.delete(1);
     expect(selectedText(turns, rows, from, to)).toBeUndefined();
+  });
+
+  it("copies the file mentioned in a prompt but not the message controls", () => {
+    const mention = formatFileMentionReference(1, { path: "src/pay.ts", startLine: 3, endLine: 9, turnId: "turn" });
+    expect(retainedCopy({ kind: "user", messageId: "u", text: `Fix the bug in ${mention} please ${"x".repeat(BLOCK_UNITS)}` }))
+      .toMatch(/^Fix the bug in src\/pay\.ts:3-9 please x+$/);
   });
 
   it("finds a case-sensitive match across an inline block edge and restores the original excerpt", () => {
