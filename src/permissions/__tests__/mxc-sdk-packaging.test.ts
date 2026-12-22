@@ -353,6 +353,25 @@ describe("strict bootstrap native directory inventory", () => {
 });
 
 describe("packaged supervisor runtime byte inventory", () => {
+  it("requires the provisioned supervisor to match the checkout before testing its launch behavior", async () => {
+    const { verifyMxcFixtureSupervisor, withoutAsar } = await import("../../__tests__/support/mxc-supervisor-install.js");
+    const root = createTemporaryDirectory(path.join(tmpdir(), "ave-supervisor-fixture-"));
+    const directory = path.join(root, "app.asar", "dist", "src", "main");
+    const scratch = path.join(root, "scratch");
+    const installed = path.join(directory, "mxc-extension-supervisor.js");
+    try {
+      withoutAsar(() => {
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(installed, "different supervisor");
+      });
+      await expect(verifyMxcFixtureSupervisor(root, scratch)).rejects.toThrow(/expected sha256 [0-9a-f]{64}, found [0-9a-f]{64}/);
+      withoutAsar(() => copyFileSync(path.join(scratch, "mxc-extension-supervisor.mjs"), installed));
+      await expect(verifyMxcFixtureSupervisor(root, scratch)).resolves.toBeUndefined();
+    } finally {
+      withoutAsar(() => rmSync(root, { recursive: true, force: true }));
+    }
+  });
+
   it("records target runtime bytes and rejects altered or newly planted DLLs", async () => {
     const { recordMxcSupervisorRuntime } = await import("../../../scripts/lib/mxc-sdk-packaging.mjs");
     const { verifyMxcSupervisorRuntime } = await import("../../../scripts/lib/mxc-sdk-integrity.mjs");

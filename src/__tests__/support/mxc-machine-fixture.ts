@@ -13,7 +13,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { admitWindowsReparse, readWindowsDacls } from "../../shared/windows-path-facts.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
-import { stageMxcSupervisor } from "./mxc-supervisor-install.js";
+import { stageMxcSupervisor, verifyMxcFixtureSupervisor } from "./mxc-supervisor-install.js";
 
 const FIXTURE_ENV = "AVE_TEST_MXC_MACHINE_FIXTURE";
 const PROVISION_SCRIPT = "provision-mxc-native-fixture.ps1";
@@ -78,15 +78,17 @@ function verifyProvisionedFixture(programFiles: string, install: string): string
   return current;
 }
 
-async function acquireMachineInstall(prefix: string, executable: string): Promise<MxcMachineFixture> {
+async function acquireMachineInstall(prefix: string, executable: string, scratch: string): Promise<MxcMachineFixture> {
   const programFiles = programFilesDirectory();
   const provisioned = process.env[FIXTURE_ENV];
   if (provisioned !== undefined) {
     try {
       const install = verifyProvisionedFixture(programFiles, provisioned);
+      const resources = realpathSync.native(join(install, "resources"));
+      await verifyMxcFixtureSupervisor(resources, scratch);
       return {
         executable: realpathSync.native(join(install, "node.exe")),
-        resources: realpathSync.native(join(install, "resources")),
+        resources,
         dispose() {},
       };
     } catch (error) {
@@ -152,7 +154,7 @@ export async function openMxcMachineFixture(prefix: string, executable: string):
     renameSync(join(mainDir, `${name}.mjs`), entry);
     writeFileSync(join(mainDir, "package.json"), '{"type":"module"}');
     if (getWindowsPathFactsWorkerEntry() !== entry || !statSync(entry).isFile()) throw new Error("Missing path facts worker");
-    install = await acquireMachineInstall(prefix, executable);
+    install = await acquireMachineInstall(prefix, executable, mainDir);
     verifyWindowsPathKindHelper(install.resources);
     // Begin retirement at disposal. The runner also waits for verified exit if a test fails early.
     let closing: Promise<void> | undefined;
