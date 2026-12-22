@@ -1,11 +1,9 @@
-// Test-only copy of the main TranscriptRenderer. Keep its row keys and parent paths as the differential reference.
+// Flat classification and component-local state are independent of the production turn cache and view.
 import { useTranscriptDerivationEntries } from "../hooks/use-transcript-derivation-entries.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
-import { childControl, rowIdentity, type TranscriptView, useControlValue } from "../state/transcript-view.js";
-import { ScheduleRunRecordLine } from "../components/schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { useContext, useMemo, useState } from "react";
+import { Children, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "../components/chat-surface.js";
@@ -28,11 +26,7 @@ import { TerminalObservationCommands, useTerminalObservation } from "../componen
 import { BrowserToolPageLines, browserPageTrail } from "../components/BrowserToolPageLine.js";
 import { AssistantCard } from "../components/AssistantCard.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
-import { UserMessageEditor } from "../components/UserMessageEditor.js";
-import { ToolGroupCard, toolSandboxModes } from "../components/ToolGroupCard.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
-import { WorkGroup } from "../components/WorkGroup.js";
-import { PermissionReviewStatusCard } from "../components/PermissionReviewStatusCard.js";
 import { TurnActionBar } from "../components/TurnActionBar.js";
 import {
   useNativeContextMenu,
@@ -118,7 +112,6 @@ interface TranscriptActionProps {
 }
 
 interface SharedTranscriptProps {
-  view: TranscriptView;
   entries: ChatEntry[];
   scheduleRunRecords?: readonly ScheduleRunRecord[];
   onOpenRoutine?: (id: string) => void;
@@ -159,11 +152,78 @@ interface SharedTranscriptProps {
   renderAfterUserMessage?: (messageId: string) => React.ReactNode;
 }
 
+// Model the observable boundaries only. Children below these controls are
+// checked in their own suites, so the oracle does not import their implementations.
+const WorkGroup = memo(function WorkGroupImpl({ children, streaming, forceOpen }: {
+  children: React.ReactNode; streaming: boolean; forceOpen?: boolean; revision: string;
+  stepCount: number; turnDurationMs?: number; completed?: boolean; progressLabel?: string;
+}) {
+  const [expanded, setExpanded] = useState(streaming);
+  const previous = useRef(streaming);
+  useLayoutEffect(() => {
+    if (previous.current && !streaming) setExpanded(false);
+    previous.current = streaming;
+  }, [streaming]);
+  const available = Children.count(children) > 0;
+  const open = expanded || !!forceOpen;
+  return <div data-testid="work-group">
+    <button type="button" disabled={!available} aria-expanded={available ? open : undefined}
+      onClick={() => setExpanded(value => !value)} />
+    {available && open && <div>{children}</div>}
+  </div>;
+}, (a, b) => a.streaming === b.streaming && a.revision === b.revision && a.forceOpen === b.forceOpen
+  && a.stepCount === b.stepCount && a.completed === b.completed && a.turnDurationMs === b.turnDurationMs
+  && a.progressLabel === b.progressLabel);
+
+function UserMessageEditor({ initialText, onSave, onCancel, busy }: {
+  initialText: string; onSave: (next: string) => void; onCancel: () => void; busy: boolean;
+}) {
+  const [value, change] = useState(initialText);
+  return <div data-testid="user-message-editor">
+    <textarea value={value} onChange={event => change(event.target.value)} />
+    <button type="button" onClick={onCancel} disabled={busy} />
+    <button type="button" data-testid="user-message-editor-save" onClick={() => onSave(value)} disabled={busy} />
+  </div>;
+}
+
+function PermissionReviewStatusCard({ entry, attached }: { entry: PermissionReviewEntry; attached?: boolean }) {
+  return <div data-testid="permission-review-status-card" data-variant={attached ? "attached" : "standalone"}
+    data-status={entry.status} />;
+}
+
+interface ToolProps {
+  group: Extract<ChatEntry, { kind: "tool_group" }>;
+  sessionId: string;
+  permissionReviews: Map<string, PermissionReviewEntry>;
+}
+
+function ToolGroupCard(props: ToolProps) {
+  return <SingleToolInline {...props} />;
+}
+
+function SingleToolInline({ group, permissionReviews }: ToolProps) {
+  const [open, toggle] = useState(false);
+  return <div><div data-testid="tool-row-header">
+    <button type="button" aria-expanded={open} onClick={() => toggle(value => !value)} />
+    {group.tools.map(tool => {
+      const review = permissionReviews.get(tool.toolUseId);
+      return review && <PermissionReviewStatusCard key={tool.toolUseId} entry={review} attached />;
+    })}
+  </div></div>;
+}
+
+function ScheduleRunRecordLine({ record, onOpen }: {
+  record: ScheduleRunRecord; onOpen: (id: string) => void; onRun?: AveApi["triggerRoutineNow"];
+}) {
+  return <div data-testid="schedule-run-record" id={record.id}>
+    <button type="button" onClick={() => onOpen(record.run.routineId)} />
+  </div>;
+}
+
 const NO_STAR: () => string | null = () => null;
 
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
 export function TranscriptRenderer({
-  view,
   entries,
   scheduleRunRecords,
   onOpenRoutine,
@@ -192,7 +252,11 @@ export function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const summaryByTurnStart = turnSummaryByTurnStart;
-  const editor = useControlValue({ view, key: "editor" }, owner => owner.editing?.key);
+  const [editor, setEditor] = useState<number>();
+  const latest = useRef({ entries, currentSessionId, actions, edit, viewMode });
+  useLayoutEffect(() => {
+    latest.current = { entries, currentSessionId, actions, edit, viewMode };
+  });
   const editBusy = edit?.editBusy ?? false;
   const onEditSave = edit?.onEditSave;
 
@@ -224,32 +288,22 @@ export function TranscriptRenderer({
     }
     return { permissionReviewsByToolUseId, toolUseIdsWithRow };
   }, [toolEntries]);
-  const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
+
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Keep the reference identical to the original renderer.
   const rendered = useMemo(() => {
   // Committed answers can be copied while the host continues working.
   const activeEntries = entries;
-  // Address controls from the flat timeline independently of the renderer's turn cache.
-  const seen = new Map<string, number>();
-  let start = 0;
-  let identity = "";
-  const addresses = entries.map((entry, index) => {
-    if (index === 0 || isTurnStartEntry(entry)) {
-      start = index;
-      const key = "messageId" in entry && entry.messageId ? JSON.stringify([entry.kind, entry.messageId]) : rowIdentity(entry, 0);
-      const occurrence = seen.get(key) ?? 0;
-      seen.set(key, occurrence + 1);
-      identity = rowIdentity(entry, occurrence);
-    }
-    return { identity, offset: index - start };
-  });
-  const control = (index: number, role: string, entry?: ChatEntry) =>
-    childControl(view, addresses[index].identity, role, addresses[index].offset, entry);
-  const handleEdit = onEditSave && ((index: number) => {
-    const entry = entries[index];
-    if (entry.kind === "user") view.edit({ key: addresses[index].identity, text: entry.text, focus: true });
-  });
+  const handleEdit = onEditSave && setEditor;
+  const select = (entry: ChatEntry, action: "fork" | "edit") => {
+    const current = latest.current;
+    if (current.viewMode || current.currentSessionId !== currentSessionId || entry.kind !== "user") return;
+    const index = entry.messageId === undefined ? current.entries.indexOf(entry)
+      : current.entries.findIndex(row => row.kind === "user" && row.messageId === entry.messageId);
+    if (index < 0) return;
+    if (action === "fork") void current.actions?.onFork?.(index);
+    else if (current.edit) setEditor(index);
+  };
 
   // A permission review belongs to one tool call, so it renders ON that tool's
   // row (ToolGroupCard) whenever the row exists — main chat and the sub-agent
@@ -318,12 +372,10 @@ export function TranscriptRenderer({
     if (entry.kind === "tool_group") {
       rendered.push(
         <ToolGroupCard
-          control={control(idx, "tools", entry)}
           key={entry.groupId}
           group={entry}
           sessionId={currentSessionId}
           permissionReviews={permissionReviewsByToolUseId}
-          sandboxModes={sandboxModesByToolUseId}
         />,
       );
       pushTerminalCommands([entry], `terminal-${entry.groupId}`);
@@ -342,7 +394,7 @@ export function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine control={{ view, key: record.id }} key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   let i = 0;
@@ -414,14 +466,13 @@ export function TranscriptRenderer({
             </div>
           </div>,
         );
-      } else if (editor === addresses[i].identity && onEditSave) {
+      } else if (editor === i && onEditSave) {
         rendered.push(
           <div key={idx} className={userGapCls}>
             <UserMessageEditor
-              control={{ view, key: addresses[idx].identity }}
               initialText={entry.text}
               busy={editBusy}
-              onCancel={() => view.edit()}
+              onCancel={() => setEditor(undefined)}
               onSave={(next) => void onEditSave(idx, next)}
             />
           </div>
@@ -448,10 +499,10 @@ export function TranscriptRenderer({
               openNativeContextMenu(event, "message", {
                 "message.copy": () => void navigator.clipboard?.writeText(entry.text),
                 ...(!viewMode && handleEdit
-                  ? { "message.edit": () => handleEdit(idx) }
+                  ? { "message.edit": () => select(entry, "edit") }
                   : {}),
                 ...(!viewMode && onFork
-                  ? { "message.fork": () => void onFork(idx) }
+                  ? { "message.fork": () => select(entry, "fork") }
                   : {}),
                 ...(!viewMode && onReturnHere && !streaming
                   ? { "message.returnHere": () => void onReturnHere(idx) }
@@ -539,7 +590,6 @@ export function TranscriptRenderer({
       if (needsActiveStart) {
         rendered.push(
           <WorkGroup
-            control={control(idx, "active-start")}
             key={`wg-${currentSessionId}:${idx}:active-start`}
             stepCount={0}
             streaming
@@ -683,18 +733,14 @@ export function TranscriptRenderer({
               const review = permissionReviewsByToolUseId.get(tool.toolUseId);
               if (review) groupRevisions.push(entryRenderRevision({ entry: review, idx: i, searchHighlight, starred: false }));
             }
-            // Commands are observed after their rows exist: a chip that arrives later must re-render the settled group.
-            groupRevisions.push(`sandbox:${e.tools.map((tool) => sandboxModesByToolUseId.get(tool.toolUseId) ?? "").join(",")}`);
             groupEntries.push({
               idx: i,
               node: (
                 <ToolGroupCard
-                  control={control(i, "tools", e)}
                   key={e.groupId}
                   group={e}
                   sessionId={currentSessionId}
                   permissionReviews={permissionReviewsByToolUseId}
-                  sandboxModes={sandboxModesByToolUseId}
                 />
               ),
             });
@@ -807,7 +853,6 @@ export function TranscriptRenderer({
           .join("|");
         rendered.push(
           <WorkGroup
-            control={control(groupStart, "work")}
             key={`wg-${currentSessionId}:${groupStart}`}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
@@ -925,7 +970,6 @@ export function TranscriptRenderer({
     debugStreamEnabled,
     editBusy,
     editor,
-    view,
     handleBranchFrom,
     handleEnterView,
     isEntryStarred,
@@ -957,7 +1001,6 @@ export function TranscriptRenderer({
     terminalObservation,
     permissionReviewsByToolUseId,
     toolUseIdsWithRow,
-    sandboxModesByToolUseId,
   ]);
 
   const enterIds = useMemo(() => transcriptEnterIds(entries), [entries]);

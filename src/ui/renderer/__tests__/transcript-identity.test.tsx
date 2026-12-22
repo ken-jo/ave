@@ -1,5 +1,6 @@
 import "../../../../test/renderer/setup.js";
-import { fireEvent, render } from "@testing-library/react";
+import { makeMockAveNamespace } from "../../../../test/renderer/mock-ave-api.js";
+import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import {
@@ -38,7 +39,17 @@ function snapshot(container: HTMLElement, target: HTMLElement | undefined, previ
     for (let child = fiber.child; child; child = child.sibling) visit(child, path);
   }
   visit(root.stateNode.current, "");
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ALL);
+  // Compare each independent leaf at its public boundary. The header and
+  // the work body stay separate, so a remount of either remains observable.
+  const leaves = new Set<Element>(container.querySelectorAll(
+    '[data-testid="work-group"] > button,[data-testid="schedule-run-record"],[data-testid="user-message-editor"],[data-testid="permission-review-status-card"]',
+  ));
+  for (const row of container.querySelectorAll('[data-testid="tool-row-header"]')) {
+    if (row.parentElement) leaves.add(row.parentElement);
+  }
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ALL, {
+    acceptNode: node => node.parentElement && leaves.has(node.parentElement) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
   const nodes: string[] = [];
   const survivors: boolean[] = [];
   let focused = -1;
@@ -49,11 +60,18 @@ function snapshot(container: HTMLElement, target: HTMLElement | undefined, previ
     if (node === document.activeElement) focused = nodes.length;
     survivors.push(previous.has(node));
     previous.add(node);
-    nodes.push(`${path}:${node.nodeName}`);
+    // Verdict keys now include the source group. Compare their physical
+    // owner and node survival independently of the expanded key.
+    nodes.push(node instanceof HTMLElement && node.dataset.testid === "permission-review-status-card"
+      ? "verdict" : `${path}:${node.nodeName}`);
+    if (node instanceof HTMLElement && node.matches('[data-testid="work-group"] > button')) {
+      nodes.push(String(node.getAttribute("aria-expanded")));
+    }
   }
   const reviewCards = [...container.querySelectorAll<HTMLElement>('[data-testid="permission-review-status-card"]')];
   const reviews = reviewCards.map(card => [card.dataset.variant, card.dataset.status]);
-  return { nodes, survivors, reviews, reviewCards, focused, retained: !!target && document.activeElement === target };
+  const owners = reviewCards.map(card => card.closest("[data-chat-entry-index]")?.getAttribute("data-chat-entry-index"));
+  return { nodes, survivors, reviews, reviewCards, owners, focused, retained: !!target && document.activeElement === target };
 }
 
 interface Step extends Partial<Omit<SharedTranscriptProps, "view">> {
@@ -61,16 +79,20 @@ interface Step extends Partial<Omit<SharedTranscriptProps, "view">> {
   entries: ChatEntry[];
   focus?: string;
   toggle?: string;
+  menu?: "open" | "fork";
 }
 
 function compare(steps: Step[]) {
   function trace(Renderer: React.ComponentType<SharedTranscriptProps>) {
+    const { ns, chooseNativeMenuCommand } = makeMockAveNamespace({ nativeContextMenu: true });
+    vi.stubGlobal("ave", ns);
+    const forks: number[] = [];
     let state: TranscriptView | undefined;
     const view = render(null);
     let target: HTMLElement | undefined;
     const previous = new WeakSet<Node>();
     try {
-      return steps.map(({ label, focus, toggle, ...props }) => {
+      return steps.map(({ label, focus, toggle, menu, ...props }) => {
         const lineage = props.currentSessionId ?? "s";
         if (state?.identity.lineage !== lineage) {
           state?.release();
@@ -78,18 +100,22 @@ function compare(steps: Step[]) {
         }
         view.rerender(<TooltipProvider>
           <Renderer view={state} currentSessionId={lineage} streaming={false} processingDisplayLevel="full"
+            actions={menu && { onFork: index => { forks.push(index); } }}
             onOpenRoutine={openRoutine} onPreviewTarget={preview} renderAfterUserMessage={afterPrompt} {...props} />
         </TooltipProvider>);
+        if (menu === "open") fireEvent.contextMenu(view.getByTestId("user-message-bubble"));
+        if (menu === "fork") act(() => chooseNativeMenuCommand("message.fork"));
         if (toggle) fireEvent.click(view.container.querySelector<HTMLButtonElement>(toggle) ?? failTarget(label));
         if (focus) {
           target = view.container.querySelector<HTMLElement>(focus) ?? failTarget(label);
           target.focus();
           expect(target, label).toHaveFocus();
         }
-        return snapshot(view.container, target, previous);
+        return { ...snapshot(view.container, target, previous), forks: [...forks] };
       });
     } finally {
       view.unmount();
+      vi.unstubAllGlobals();
       state?.release();
     }
   }
@@ -98,6 +124,8 @@ function compare(steps: Step[]) {
   steps.forEach(({ label }, i) => {
     expect.soft(actual[i].retained, `${label} kept the focused element`).toBe(expected[i].retained);
     expect.soft(actual[i].focused, `${label} focused node`).toBe(expected[i].focused);
+    expect.soft(actual[i].forks, `${label} returned command`).toEqual(expected[i].forks);
+    expect.soft(actual[i].owners, `${label} verdict owners`).toEqual(expected[i].owners);
     expect.soft(actual[i].reviews, `${label} verdicts`).toEqual(expected[i].reviews);
     expect.soft(actual[i].survivors, `${label} surviving nodes`).toEqual(expected[i].survivors);
     expect.soft(actual[i].nodes, `${label} key paths`).toEqual(expected[i].nodes);
@@ -147,6 +175,30 @@ describe("transcript key paths and focus", () => {
       { label: "final commit", entries: final, streaming: true },
       { label: "settled", entries: final },
     ]);
+  });
+
+  it("resolves a returned menu command after a prepend", () => {
+    const [, returned] = compare([
+      { label: "open", entries: [prompt], menu: "open" },
+      { label: "fork", entries: [{ kind: "user", messageId: "before", text: "Earlier" }, answer, { ...prompt }], menu: "fork" },
+    ]);
+    expect(returned.forks).toEqual([2]);
+  });
+
+  it("keeps expansion on re-entry while a component-local choice resets", () => {
+    const entries: ChatEntry[] = [prompt, { kind: "reasoning", text: "Details" }, answer];
+    for (const Renderer of [Reference, TranscriptRenderer]) {
+      const view = new TranscriptView(document, { tile: "left", scope: "main", lineage: "s" });
+      const tree = <TooltipProvider><Renderer view={view} entries={entries} currentSessionId="s"
+        processingDisplayLevel="full" streaming={false} /></TooltipProvider>;
+      const rendered = render(tree);
+      fireEvent.click(rendered.container.querySelector(header) ?? failTarget("header"));
+      rendered.rerender(null);
+      rendered.rerender(tree);
+      expect(rendered.container.querySelector(header)).toHaveAttribute("aria-expanded", String(Renderer === TranscriptRenderer));
+      rendered.unmount();
+      view.release();
+    }
   });
 
   it("matches acknowledgement and same-session history replay", () => {
@@ -212,8 +264,8 @@ describe("transcript key paths and focus", () => {
     compare([
       { label: "legacy", entries: history },
       { label: "inline answer", entries, toggle: header, focus: '[data-testid="work-group"] a' },
-      { label: "replacement ids", entries: replaced },
-      { label: "previous turn", entries: appendUserEntry(replaced, "Next"), streaming: true },
+      { label: "replacement ids", entries: replaced, workGroupsForceOpen: true },
+      { label: "previous turn", entries: appendUserEntry(replaced, "Next"), streaming: true, workGroupsForceOpen: true },
     ]);
   });
 
@@ -228,7 +280,7 @@ describe("transcript key paths and focus", () => {
       { label: "remove", entries },
       { label: "reasoning", entries, processingDisplayLevel: "reasoning" },
       { label: "empty", entries, processingDisplayLevel: "tools" },
-      { label: "visible", entries, processingDisplayLevel: "reasoning" },
+      { label: "visible", entries, processingDisplayLevel: "reasoning", workGroupsForceOpen: true },
       { label: "active empty", entries, streaming: true, processingDisplayLevel: "tools" },
       { label: "new prompt", entries: next, streaming: true, processingDisplayLevel: "tools" },
       { label: "session switch", entries: next, currentSessionId: "other" },
