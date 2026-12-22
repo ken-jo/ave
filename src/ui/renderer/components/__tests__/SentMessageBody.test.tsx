@@ -1,5 +1,5 @@
 import { triggerIntersection } from "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -143,7 +143,44 @@ describe("sent message", () => {
     }
   });
 
-  it("opens the card or the folded words that hold the current find match, and folds them again afterwards", () => {
+  it("copies only what a triple click selects, and a card that the selection enters above and leaves below", () => {
+    vi.useFakeTimers();
+    const next = document.createElement("p");
+    next.textContent = "10:42";
+    try {
+      const view = render(draw(sent("Look here [Pasted text #1]", paste(1, log))));
+      document.body.append(next);
+      const bubble = view.getByTestId("user-message-bubble");
+      const words = within(bubble).getByText("Look here").firstChild;
+      if (!words) throw new Error("Missing typed words");
+      // The browser ends a triple click at the start of the next selectable text.
+      const copy = (from: Node, offset: number) => {
+        window.getSelection()?.setBaseAndExtent(from, offset, next.firstChild ?? next, 0);
+        let copied = "";
+        document.addEventListener("copy", () => { copied = window.getSelection()?.toString() ?? ""; }, { once: true });
+        fireEvent.copy(bubble);
+        vi.runAllTimers();
+        return copied;
+      };
+      expect(copy(words, 0)).not.toContain("line 0 ");
+      fireEvent.click(view.getByRole("button", { name: new RegExp(t("attachmentChip.pasteLabel", { n: 1 })) }));
+      const shown = view.getByRole("region").firstChild;
+      const line = shown?.textContent?.lastIndexOf("\n") ?? 0;
+      if (!shown) throw new Error("Missing pasted text");
+      expect(copy(shown, line + 1)).toBe(shown.textContent?.slice(line + 1));
+      expect(copy(words, 0)).toContain(`\n----- Pasted text #1 (6000 lines) -----\n${log}\n----- end Pasted text #1 -----\n`);
+    } finally {
+      next.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the indentation of a line typed below a paste", () => {
+    const view = render(draw(sent("[Pasted text #1 +1 lines]\n    return x", paste(1, "one"))));
+    expect(view.getByTestId("user-message-bubble").textContent).toMatch(/^ {4}return x/);
+  });
+
+  it("opens the card or the folded words that hold the current find match and leaves them to the person", () => {
     layOut();
     const text = sent("1\n2\n3\n4\n5\n6 typed\n[Pasted text #1]", paste(1, log));
     const view = render(draw(text));
@@ -152,10 +189,15 @@ describe("sent message", () => {
     expect(card()).toHaveAttribute("aria-expanded", "true");
     expect(view.getByRole("region").querySelector("mark")?.textContent).toBe("line 5999");
     expect(view.getByRole("button", { name: t("sentMessage.showAll") })).toBeTruthy();
+    view.rerender(draw(text));
+    expect(view.getByRole("region").textContent).toContain("line 5999");
+    view.rerender(draw(text, "LINE 5999"));
+    fireEvent.click(card());
+    expect(card()).toHaveAttribute("aria-expanded", "false");
     view.rerender(draw(text, "typed"));
     expect(card()).toHaveAttribute("aria-expanded", "false");
     expect(view.getByRole("button", { name: t("sentMessage.showLess") })).toBeTruthy();
     view.rerender(draw(text));
-    expect(view.getByRole("button", { name: t("sentMessage.showAll") })).toBeTruthy();
+    expect(view.getByRole("button", { name: t("sentMessage.showLess") })).toBeTruthy();
   });
 });

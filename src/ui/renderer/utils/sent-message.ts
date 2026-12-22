@@ -28,8 +28,10 @@ export function splitSentMessage(text: string): { typed: string; pastes: SentPas
   }
   if (!pastes.length) return { typed: text, pastes };
   typed.push(text.slice(position));
-  // The composer surrounds each block with blank lines that the person did not type.
-  return { typed: typed.map(part => part.trim()).filter(Boolean).join("\n"), pastes };
+  // The composer surrounds each block with blank lines that the person did not type. Words that went on behind the chip lose
+  // the space there; words on a line of their own keep their indentation.
+  const own = typed.map(part => part.replace(/^(?:\n\n[ \t]+(?=\S)|(?:[ \t]*\n)+)/, "").trimEnd());
+  return { typed: own.filter(Boolean).join("\n"), pastes };
 }
 
 /** One line that names a message without printing its pastes, each as the marker the composer showed for it. */
