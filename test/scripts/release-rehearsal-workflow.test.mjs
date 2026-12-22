@@ -9,8 +9,6 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { releaseInventory } from "../../scripts/lib/release-inventory.mjs";
 import { recordDraftRequests, requireRehearsalSource, verifyRehearsalAssets } from "../../scripts/release-rehearsal-ci.mjs";
-import { installerArguments } from "./probes/installer-workflow.mjs";
-import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const workflow = parse(read(".github/workflows/build-installers.yml"));
@@ -121,7 +119,7 @@ function graph(event, ref, { scope, protectedRef = true, version = VERSION, sign
         const match = /^\$\{\{ needs\.([\w-]+)\.(result|outputs\.build) \}\}$/u.exec(expression);
         if (match) env[key] = match[2] === "result" ? needs[match[1]].result : needs[match[1]].outputs.build ?? "";
       }
-      const check = spawnWorkflow("bash", ["-c", step.run], { env: { ...process.env, ...env }, encoding: "utf8" });
+      const check = spawnSync("bash", ["-c", step.run], { env: { ...process.env, ...env }, encoding: "utf8" });
       assert.ifError(check.error);
       result = check.status === 0 ? "success" : "failure";
     }
@@ -226,8 +224,8 @@ test("keeps tag, dev and ordinary dispatch job definitions byte-equivalent withi
   const baseline = {
     "release-profile": "fc19e94eba334ba144178e8f956bc3571f4dad715fa6e76151899005f33dd45d",
     "dev-plan": "ef437b7abffd0f9e1c34d2272d06cf76b44462e26840ff92149822cb6c05df3f",
-    installers: "e0047bcaf323a20432722fc3e401004e8bbe760d180f3b860e7087dbe5bfc083",
-    "dev-installers": "d684b894da81454720daede937535fb798a483a5b16001d3cef5ddd62205221b",
+    installers: "7083b2d700094141359e8667e61aaa4f8cc79df0398e3a8583722832b96d42f6",
+    "dev-installers": "fae5affb238e604d4bf122b07db057b90fdf5e23db544cdafaa8dcb44855ccc4",
     "publish-release": "67a4d434ca276bf7d4580063ead2b39cac92b5864b805c1bbdfbbbcd25c05449",
     "publish-r2": "78c70bb9064f0c62144504a173f1735b1fae1dfe7e82603b22c571cb9121f6a0",
     "installer-gate": "e6144d6f505ddb0135ef070fba605a2e8703ec5f549fd7271c393a3c30d9db10",
@@ -260,11 +258,20 @@ test("keeps reachable rehearsal actions and artifacts scoped to read-only and th
         assert.deepEqual(invocation, ['node scripts/upload-release-r2.mjs --dir release-staging --tag "$virtualTag" --dry-run > rehearsal-plan/r2-dry-run.json']);
       }
       if (step.run?.includes("scripts/build-installers.mjs")) {
-        const args = installerArguments(step.run, {
-          GITHUB_EVENT_NAME: "workflow_dispatch", INSTALLER_ARCH: context.matrix.arch,
+        const installArch = context.matrix.arch;
+        const command = spawnSync("bash", ["-c", `
+          node() {
+            if [ "$1" = -p ]; then printf '%s' "$INSTALLER_ARCH"
+            else printf '%s\\n' "$@"; fi
+          }
+          ${step.run}
+        `], { encoding: "utf8", env: { ...process.env,
+          GITHUB_EVENT_NAME: "workflow_dispatch", INSTALLER_ARCH: installArch,
           INSTALLER_TARGET: context.matrix.target, DEV_VERSION: context.inputs?.["dev-version"] ?? "",
           SKIP_CODE_SIGN: context.inputs?.["skip-code-sign"] ?? "",
-        });
+        } });
+        assert.equal(command.status, 0, command.stderr);
+        const args = command.stdout.trim().split(/\r?\n/u);
         assert.ok(args.includes("--skip-code-sign"));
         assert.equal(args[args.indexOf("--publish") + 1], "never");
         assert.ok(!args.some((arg) => ["--dev-version", "--fast"].includes(arg)));
@@ -413,7 +420,7 @@ test("selects the matrix architecture for the audited DMG bundle", () => {
   assert.equal(job.env.INSTALLER_ARCH, `\${{ matrix.arch }}`);
   const launcher = read(".github/scripts/release-rehearsal-smoke.sh");
   assert.match(launcher, /mac_app="\$layout\/mac-\$INSTALLER_ARCH\/Ave\.app"/u);
-  assert.match(launcher, /verify-macos-package-arch\.mjs "\$mac_app" --skip-code-sign/u);
+  assert.match(launcher, /verify-macos-package-arch\.mjs "\$mac_app"/u);
 });
 
 test("downloads the Windows producer receipt without rebuilding helpers", () => {
@@ -449,12 +456,12 @@ test("macOS rehearsal launches both checks directly with the tag arguments", (t)
   const tagSteps = jobs.installers.steps;
   const env = { PATH: `${fixture}:/usr/bin:/bin`, BASH_ENV: "/dev/null", HOME: fixture, WRAPPER_TRACE: wrapperTrace };
   for (const [phase, stepName] of [["smoke", "Smoke launch packaged app"], ["escape", "Packaged escape gate"]]) {
-    const tag = spawnWorkflow("/bin/bash", ["--noprofile", "--norc", "-c", tagSteps.find(({ name }) => name === stepName).run], {
+    const tag = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", tagSteps.find(({ name }) => name === stepName).run], {
       cwd: fixture,
       encoding: "utf8",
       env: { ...env, INSTALLER_TARGET: "mac" },
     });
-    const rehearsal = spawnWorkflow("/bin/bash", [launcher, phase, "mac"], {
+    const rehearsal = spawnSync("/bin/bash", [launcher, phase, "mac"], {
       cwd: fixture,
       encoding: "utf8",
       env: { ...env, RUNNER_ENVIRONMENT: "github-hosted" },

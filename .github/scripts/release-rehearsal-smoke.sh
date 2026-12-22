@@ -69,7 +69,7 @@ if [ "$phase" = prepare ]; then
       verify_asar "$mac_app/Contents/Resources/app.asar"
       verify_asar "$layout/zip/Ave.app/Contents/Resources/app.asar"
       codesign --display --verbose=2 "$mac_app" || true
-      node scripts/verify-macos-package-arch.mjs "$mac_app" --skip-code-sign
+      node scripts/verify-macos-package-arch.mjs "$mac_app"
       # Keep the DMG bundle as the sole launch candidate.
       rm -rf "$layout/zip"
       ;;

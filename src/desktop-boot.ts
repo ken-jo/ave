@@ -1,4 +1,3 @@
-import { createLogger } from "./lib/logger.js";
 import { getWindowsDesktopHomeSeal } from "./shared/ave-home.js";
 import type { MainWindow } from "./main/main-window-host.js";
 import { acquireHostInstanceLock } from "./main/host-instance-lock.js";
@@ -25,21 +24,7 @@ export async function bootstrap(
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
   const host = createDesktopBootHost(projectRoot);
-  const start = async () => {
-    const services = await bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);
-    if (services && ["win32", "darwin", "linux"].includes(process.platform) && launch === "interactive" && process.env.AVE_HELPER_DAEMON === "1") {
-      try {
-        const { startDesktopHelper } = await import("./main/desktop-helper.js");
-        startupSignal?.throwIfAborted();
-        if (!isAppQuitRequested()) await startDesktopHelper(host);
-      } catch (error) {
-        startupSignal?.throwIfAborted();
-        createLogger("helper-daemon").error({ err: error }, "Helper daemon unavailable at startup");
-      }
-      startupSignal?.throwIfAborted();
-    }
-    return services;
-  };
+  const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);
   if (process.platform !== "win32") return start();
   const lease = leaseDesktopFacts && launch === "interactive" && mainWindow !== null
     ? (result: Awaited<ReturnType<typeof start>>) => {

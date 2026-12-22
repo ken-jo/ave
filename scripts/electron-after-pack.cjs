@@ -207,10 +207,6 @@ module.exports = async function afterPack(context) {
   process.noAsar = true;
   try {
     assertPdfRuntimeEntries(listPackage(join(electronResourcesDir(context), "app.asar")));
-    if (context.electronPlatformName === "darwin" || context.electronPlatformName === "linux") {
-      const { assertPosixDaemon } = await import("./lib/posix-daemon-package.mjs");
-      assertPosixDaemon(electronResourcesDir(context), ARCH_DIR_BY_ENUM[context.arch]);
-    }
   } finally {
     process.noAsar = previousNoAsar;
   }
