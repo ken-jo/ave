@@ -215,10 +215,11 @@ export class PluginContributionTrustStore {
     this.approvals = next;
   }
 
-  clearMcpAccess(pluginId: string): void {
+  clearMcpAccess(pluginId: string, localId?: string): void {
     if (this.kind !== "mcpServer") throw new Error("Expected MCP contribution trust");
-    if (![...this.approvals.values()].some(record => record.pluginId === pluginId && record.mcpAccess)) return;
-    const next = this.withoutMcpAccess(record => record.pluginId === pluginId);
+    const selects = (record: PluginContributionTrustRecord) => record.pluginId === pluginId && (localId === undefined || record.localId === localId);
+    if (![...this.approvals.values()].some(record => selects(record) && record.mcpAccess)) return;
+    const next = this.withoutMcpAccess(selects);
     this.persist(next);
     this.approvals = next;
   }

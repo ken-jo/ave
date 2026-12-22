@@ -59,8 +59,8 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     this.store.setMcpAccess(projection.owner, access);
   }
 
-  clearAccess(pluginId: string): void {
-    this.store.clearMcpAccess(pluginId);
+  clearAccess(pluginId: string, localId?: string): void {
+    this.store.clearMcpAccess(pluginId, localId);
   }
 
   isApproved(projection: PreparedPluginMcpProjection): boolean {

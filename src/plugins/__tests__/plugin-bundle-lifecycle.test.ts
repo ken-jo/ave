@@ -1550,6 +1550,27 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
     await lifecycle.waitForRetirements();
   });
 
+  it("forgets a server's reviewed access when the user withdraws trust after an update", async () => {
+    const { lifecycle, release } = await updatable();
+    await lifecycle.activate("sampleportal");
+    const approve = () => lifecycle.approveMcpServer("sampleportal", "portal", reviewed(lifecycle, "mcpServer", "portal"));
+    const access = () => {
+      const active = (lifecycle as unknown as { requireActive(id: string): { state: { mcpServers: Parameters<PluginMcpTrustStore["access"]>[0][] } } }).requireActive("sampleportal");
+      const projection = active.state.mcpServers[0];
+      if (!projection) throw new Error("Expected an active server");
+      return { projection, stored: lifecycle.mcpTrust.access(projection) };
+    };
+    await approve();
+    lifecycle.mcpTrust.setAccess(access().projection, "reviewed-access");
+    await release("1.1.0");
+    await lifecycle.activate("sampleportal");
+    expect(access().stored).toBe("reviewed-access");
+    await lifecycle.revokeMcpServer("sampleportal", "portal");
+    await approve();
+    expect(access().stored).toBeUndefined();
+    await lifecycle.waitForRetirements();
+  });
+
   it("does not carry an approval to a server whose declaration changed", async () => {
     const { lifecycle, release, row } = await updatable();
     await lifecycle.activate("sampleportal");

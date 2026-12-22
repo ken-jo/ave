@@ -495,6 +495,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         if (wasApproved) this.mcpTrust.approve(projection);
         else this.mcpTrust.revoke(projection);
       });
+      // An update leaves the reviewed scope on the older version's record, which revoke() does not touch.
+      if (!approve) this.mcpTrust.clearAccess(pluginId, localId);
     });
   }
 
