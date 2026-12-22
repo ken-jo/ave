@@ -9,7 +9,7 @@ const HEADER = 24;
 export const ROOT_BYTES = 4096;
 const FORMAT = 1;
 const NORMALIZATION = 1;
-const PROJECTION = 1;
+const PROJECTION = 3;
 const POINTER = 64;
 const CHILD = POINTER + 88;
 const MANIFEST = 255;
@@ -18,6 +18,7 @@ const MANIFEST = 255;
 // followed by a tie breaker for reverse postings. Turn leaves carry the four display counts.
 export const TABLES = {
   rows: 80, turns: 104, navigation: 32, ids: 16, tools: 32, blocks: 40, checkpoints: 40, schedules: 40, skipped: 40, claims: 16,
+  resultFields: 40,
 } as const;
 export type Table = keyof typeof TABLES;
 const KINDS = Object.keys(TABLES) as Table[];

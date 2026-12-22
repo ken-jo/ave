@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { SubAgentRunner } from "../subagent-runner.js";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../../memory/memory-manager.js";
+import { question, SESSION_ID, transcriptFixture } from "../../__tests__/support/transcript-index.js";
+import { TranscriptPageService, type PageOwner } from "../../ipc/transcript-page-service.js";
+import { randomId } from "../../memory/transcript-index-format.js";
+import { pageBinding } from "../../shared/transcript-pages.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 // Transcript ownership requires a subagent session with this exact host-recorded origin.
@@ -34,6 +38,48 @@ describe("SubAgentRunner persisted session existence", () => {
       expect(runner.hasPersistedSession("../missing")).toBe(false);
     } finally {
       await cleanupTmpDir(directory);
+    }
+  });
+});
+
+describe("child display ownership", () => {
+  const fixture = transcriptFixture();
+
+  it("bounds metadata before child admission and every lease revalidation", async () => {
+    vi.stubEnv("AVE_TRANSCRIPT_PAGES", "1");
+    const { sessions, write, dir } = fixture();
+    write([question("q")]);
+    const path = join(dir, "sessions", `${SESSION_ID}.meta.json`);
+    const valid = () => writeFileSync(path, JSON.stringify({ sessionKind: "subagent", originSessionId: PARENT }));
+    const runner = new SubAgentRunner({ subAgentMemoryManager: { sessions } } as never);
+    const service = new TranscriptPageService();
+    const owner: PageOwner = {
+      group: "main", document: new AbortController().signal, current: () => true, notify: vi.fn(),
+      admit() {
+        const repository = runner.childTranscriptRepository(PARENT, SESSION_ID);
+        return repository && { repository, active: false };
+      },
+    };
+    const open = () => service.dispatch(owner, "open", { sessionId: SESSION_ID, requestId: randomId(),
+      surface: { kind: "child", originSessionId: PARENT, scope: "sidebar" } });
+    const load = vi.spyOn(sessions, "loadSessionMetadata");
+    try {
+      valid();
+      expect(runner.childTranscriptRepository(OTHER_PARENT, SESSION_ID)).toBeUndefined();
+      const { handle, version } = pageBinding.parse(await open());
+      load.mockClear();
+      truncateSync(path, 32 * 1024 * 1024 + 1);
+      expect(await service.dispatch(owner, "read", { handle, version, requestId: randomId(),
+        range: { direction: "latest" } })).toMatchObject({ error: "stale" });
+      expect(owner.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: "invalidated", handle, version }));
+      expect(await open()).toMatchObject({ error: "unauthorized-frame" });
+      unlinkSync(path);
+      mkdirSync(path);
+      expect(await open()).toMatchObject({ error: "unauthorized-frame" });
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      service.invalidate();
     }
   });
 });

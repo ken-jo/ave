@@ -7,6 +7,7 @@ import { createBenchmarkRoot, runChild, withBenchmarkCleanup } from "./transcrip
 import { MIB, STRIDE } from "./transcript-scale/fixture.js";
 import { repositoryTable, compareTable, ITERATIONS, parseOptions, type SizeRow, type Stage } from "./transcript-scale/results.js";
 import type { Job } from "./transcript-scale/worker.js";
+import { pageTable, type PageResult } from "./transcript-scale/page-results.js";
 
 const repo = resolve(import.meta.dirname, "../..");
 const harness = join(import.meta.dirname, "transcript-scale");
@@ -28,6 +29,7 @@ function target(cwd: string, sha: string, scripts: string) {
   const dir = mkdtempSync(join(root, "build-"));
   const rows: (SizeRow & { status: Stage["status"] })[] = [];
   const report = {
+    pages: [] as PageResult[],
     indexTrials: options.trials,
     workingTree: cwd === repo && !!git("status", "--porcelain"),
     sha,
@@ -57,6 +59,22 @@ function target(cwd: string, sha: string, scripts: string) {
     }
 
     try {
+      if (options.pages) {
+        try {
+          const supported = existsSync(join(cwd, "src/ipc/transcript-page-service.ts"));
+          console.error(sha.slice(0, 10), sizeMiB, "MiB pages", supported ? "measuring" : "unavailable");
+          await runChild(signal, supported ? cwd : repo, "node", ["--expose-gc", "--import", "tsx",
+            join(supported ? scripts : harness, "page-worker.ts"), home, String(sizeMiB), String(options.trials),
+            supported ? "measure" : "fixture"], { ...process.env, AVE_HOME: home, HOME: home, NODE_ENV: "production" });
+          report.pages.push(JSON.parse(readFileSync(join(home, "pages.json"), "utf8")));
+        } catch (error) {
+          signal.throwIfAborted();
+          failure(error, "pages");
+          report.pages.push({ sizeMiB, status: "failed" });
+          process.exitCode = 1;
+        }
+        return;
+      }
       try {
         await worker("fixture");
       } catch (error) {
@@ -115,6 +133,9 @@ async function installBase(sha: string, signal: AbortSignal) {
   if (options.repositoryOnly) git("clone", "--local", "--bare", "--shared", repo, local);
   worktree("add", "--detach", checkout, sha);
   attached = true;
+  if (options.pages && !existsSync(join(checkout, "src/ipc/transcript-page-service.ts"))) {
+    return target(checkout, sha, harness);
+  }
   await runChild(signal, checkout, "bun", ["install", "--frozen-lockfile"]);
   // Use the caller's probes even when the historical checkout predates the benchmark.
   const perf = join(checkout, "scripts/perf");
@@ -139,7 +160,8 @@ await withBenchmarkCleanup(root, () => {
   if (options.repositoryOnly && (head.report.rows.some(row => row.status === "failed" || !row.index)
     || base?.report.rows.some(row => row.status === "failed"))) process.exitCode = 1;
   if (base) {
-    const markdown = options.repositoryOnly ? repositoryTable(base.report, head.report) : compareTable(base.report, head.report);
+    const markdown = options.pages ? pageTable(base.report.pages, head.report.pages)
+      : options.repositoryOnly ? repositoryTable(base.report, head.report) : compareTable(base.report, head.report);
     if (options.json) {
       console.error(markdown);
       console.log(JSON.stringify({ base: base.report, head: head.report, markdown }, null, 2));

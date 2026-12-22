@@ -301,6 +301,22 @@ describe("ave:chat:* with chat groups", () => {
     expect(main.abortCurrentTurn).not.toHaveBeenCalled();
   });
 
+  it("refuses display page requests from another frame, an unallocated tile or a mismatched live session", async () => {
+    const { invoke, createGroupLoop } = await registerWithGroups();
+    vi.stubEnv("AVE_TRANSCRIPT_INDEX", "1");
+    vi.stubEnv("AVE_TRANSCRIPT_PAGES", "1");
+    try {
+      const channel = CHANNELS.transcript.open;
+      const request = { sessionId: sessionUuid("other"), requestId: "a".repeat(32), surface: { kind: "live" } };
+      const event = nativeChatFrameEvent();
+      const refusal = { ok: false, error: "unauthorized-frame" };
+      expect(await handlers.get(channel)!({ ...event, senderFrame: { url: event.senderFrame?.url } }, request, MAIN_CHAT_GROUP_ID)).toEqual(refusal);
+      expect(await invoke(channel, request, "unused")).toEqual(refusal);
+      expect(await invoke(channel, request, MAIN_CHAT_GROUP_ID)).toEqual(refusal);
+      expect(createGroupLoop).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("keeps a panel schedule unlinked when the model omits the link option", async () => {
     const { tempRoutinesStore, futureIso } = await import("../../../main/__tests__/routines-fixture.js");
     const { createRoutineScheduleTool } = await import("../../../tools/routine-schedule.js");
