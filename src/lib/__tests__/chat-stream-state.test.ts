@@ -642,6 +642,17 @@ describe("finalizeStreamingAssistant — the turn that owns the entry", () => {
 });
 
 describe("imported_trigger helpers (overlay import marker lifecycle)", () => {
+  it("keeps the card and drops its interrupted answer when a retry sends only the visible body", () => {
+    const origin = "plugin-prompt-emitted";
+    const card = { kind: "imported_trigger", sessionId: "s1", source: "plugin", prompt: "Summarize", summary: "Summarize",
+      toolCallCount: 0, importedAt: "2026-12-22T00:00:00.000Z", messageId: "old" } as ChatEntry;
+    const entries = [card, { kind: "assistant", text: "interrupted" } as ChatEntry];
+
+    expect(applyUserMessageFrame(entries, {
+      origin, text: "Summarize", messageId: "new", replayState: "accepted", replacesMessageId: "old",
+    })).toEqual([{ ...card, messageId: "new" }]);
+  });
+
   const trigger = {
     sessionId: "s1",
     source: "overlay:meeting-detection",
