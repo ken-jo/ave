@@ -15,6 +15,7 @@ import type { PluginOperationPrincipal } from "../permissions/plugin-operation-g
 import type { PermissionReviewEvent } from "../shared/permission-review-status.js";
 import type { ApprovalMemory } from "../shared/permissions-events.js";
 import type { ToolOutputCaptureFactory } from "../shared/tool-output-artifact.js";
+import type { RationaleEligibilityProvenance } from "./pipeline/rationale-control.js";
 import type { RationaleExecutorControlOutcome } from "./pipeline/rationale-pr1-contract.js";
 import type { RationaleHostRuntime } from "./pipeline/rationale-orchestrator.js";
 import type { RationaleResumeHostRuntime } from "./pipeline/rationale-resume-runner.js";
@@ -59,6 +60,8 @@ export interface ToolResult {
   tool_use_id: string;
   content: string;
   is_error?: boolean;
+  /** Only the original host-marked result carries evidence of inner calls. */
+  readonly trustOriginAfter?: ToolTrustOrigin;
   /** Host refusal evidence for workflow verdicts. Tool output cannot set this field. */
   hostRefused?: true;
   uiPayload?: McpUiPayload;
@@ -92,6 +95,7 @@ export interface ToolExecutorCallbacks {
 export interface ToolPermissionContext {
   /** The host prepared a request-scoped rationale runtime for this invocation. */
   rationaleAvailable?: boolean;
+  rationaleProvenance?: RationaleEligibilityProvenance;
   /** A fresh user-requested replay still passes every admission and forced floor. */
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */
@@ -167,6 +171,17 @@ export interface ExecuteOptions {
   callbacks?: ToolExecutorCallbacks;
   /** When set, only names advertised in the provider request may be invoked. */
   advertisedToolNames?: ReadonlySet<string>;
+  /** The browser action API tool an inner browser_execute call runs. Bound by object, never resolved by name; set only by
+   * browser_execute's dispatcher. */
+  browserAction?: import("./base.js").Tool;
+  /** Called once, right before the bound browser action executes (after its approval), unless it was aborted first. */
+  onBrowserActionActing?: () => void;
+  /** The dispatching browser_execute call's own signal; set only by its dispatcher. Its abort is the user's Stop. */
+  browserCallerAbortSignal?: AbortSignal;
+  /** Called at most once per bound browser action, when the host fixes its refusal: before the refusal's bookkeeping,
+   * post hooks or audit await, so browser_execute stops its other calls before one approved meanwhile acts. The
+   * refused result still follows and carries the refusal's text. */
+  onBrowserActionRefused?: () => void;
   /** Final model-facing result, after invocation cleanup; awaited before ordered execution continues. */
   onToolResult?: (result: ToolResult) => void | Promise<void>;
   sessionId?: string;
@@ -179,11 +194,15 @@ export interface ExecuteOptions {
   turnMessageId?: string;
   /** True unless the host saw only the user's own keyboard text in this turn; memory_write and memory_delete refuse while true. */
   memoryWriteTainted?: boolean;
+  /** Set when the taint is external tool output taken in this turn, so memory tools name that reason (owner decision 2026-12-21). */
+  memoryExternalToolResult?: true;
   supportsA2AParentDelivery?: boolean;
   approvalReasonPrefix?: string;
   a2aCausalContext?: A2AAgentCausalContext;
   abortSignal?: AbortSignal;
   toolResultChunkReader?: ToolResultChunkReader;
+  /** The model round's result cap (`toolResultTokenCap`); without one, `MIN_TOOL_RESULT_TOKENS`. */
+  toolResultTokenCap?: number;
   toolOutputCaptureFactory?: ToolOutputCaptureFactory;
   permissionContext?: ToolPermissionContext;
   executionCwd?: string;

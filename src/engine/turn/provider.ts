@@ -1,6 +1,7 @@
+import type { ModelCallFunctionId } from "../telemetry/model-call-ids.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
-import type { LLMProvider, LLMVendor, ProviderConfig } from "../llm/types.js";
+import type { LLMProvider, LLMVendor, ProviderConfig, StreamTurnParams, TokenUsage } from "../llm/types.js";
 import type { LLMSettings, SettingsService } from "../../data/settings-store.js";
 import {
   canUseLlmVendorWithoutApiKey,
@@ -11,7 +12,10 @@ import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-pac
 import { resolveModelRetirement } from "../../shared/context-budget.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { selectProviderRuntimeFetch } from "../llm/marketplace-provider-fetch.js";
+import { systemSubagentCurrentRouteIdentity } from "../system-subagent-route.js";
+import { sameSystemSubagentRouteIdentity, type SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import type { ConversationLoopDeps } from "./types.js";
+import type { PreviousCompactionTurn } from "./compaction.js";
 import {
   MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH,
   subscriptionAcceptsModelOverride,
@@ -29,6 +33,8 @@ export interface GenerateTextOptions {
   // Validate and clamp internal output limits before transport.
   outputTokenLimit?: number;
   modelOverride?: string;
+  /** The call class the one-shot request is recorded under. */
+  functionId?: ModelCallFunctionId;
 }
 
 // Native transports may need estimated local output bounds; adding an ellipsis would exceed the cap.
@@ -88,11 +94,25 @@ export function providerMatchesActiveChatRuntime(
   return provider.subscriptionRuntime?.provider === activeChatRuntime.provider;
 }
 
+/** The configured destination of the API route `llm` selects; null once its preset is gone. */
+export function apiRouteIdentity(settingsService: SettingsService, llm: LLMSettings): SystemSubagentRouteIdentity | null {
+  const vendor = llm.provider;
+  const presetId = vendor === "openai-compatible" ? llm.marketplaceProviderPresetId : undefined;
+  const presets = presetId ? settingsService.get("marketplace").installedProviderPresets : undefined;
+  const route = systemSubagentCurrentRouteIdentity(llm, presets, vendor, presetId);
+  // The shared identity reads a cleared address as the vendor's default address.
+  return route && !presetId && !getLlmVendorSettings(llm.vendors, vendor).baseUrl?.trim() ? { ...route, baseUrl: "" } : route;
+}
+
+/** `previous` rebuilds the route an earlier turn used, and only while its destination is unchanged. */
 export async function buildProvider(
   deps: ConversationLoopDeps,
-  { fallbackEnabled = true }: { fallbackEnabled?: boolean } = {},
+  { fallbackEnabled = true, previous }: {
+    fallbackEnabled?: boolean;
+    previous?: Pick<PreviousCompactionTurn, "llmSettings" | "route">;
+  } = {},
 ): Promise<LLMProvider | null> {
-    const llmSettings = deps.settingsService.get("llm");
+    const llmSettings = previous?.llmSettings ?? deps.settingsService.get("llm");
     const activeChatRuntime = llmSettings.activeChatRuntime;
     if (activeChatRuntime?.kind === "subscription") {
       try {
@@ -139,6 +159,13 @@ export async function buildProvider(
         ? marketplaceProviderPresetSecretKey(marketplaceProviderPreset.providerId)
         : secretKeyFor(vendor),
     );
+    if (previous) {
+      // Compared after the key read, with no await before the build: Settings saves an address before its key, so a new
+      // server's key never reaches the old address.
+      const { provider, marketplaceProviderPresetId } = llmSettings;
+      const current = apiRouteIdentity(deps.settingsService, { ...deps.settingsService.get("llm"), provider, marketplaceProviderPresetId });
+      if (!previous.route || !current || !sameSystemSubagentRouteIdentity(previous.route, current)) return null;
+    }
     const effectiveBaseUrl = marketplaceProviderPreset
       ? marketplaceProviderPreset.baseUrl
       : block.baseUrl;
@@ -274,9 +301,49 @@ export async function generateTextForRoute(
     if (!provider || !model || !providerMatchesActiveChatRuntime(provider, llm)) {
       throw new Error("LLM provider not configured");
     }
-    if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     // This background caller owns its ceiling; applying it in shared transport would also clamp chat.
     const outputTokenLimit = clampBackgroundOutputTokenLimit(options?.outputTokenLimit);
+    return collectOneShotText(provider, {
+      systemPrompt,
+      messages: [{ role: "user", content: prompt }],
+      tools: [],
+      model,
+      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+      ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),
+    }, abortSignal, outputTokenLimit);
+}
+
+/**
+ * Compaction's cached-prefix request: the last chat request exactly as it was sent (system prompt, tools, model, thinking
+ * and output controls, cache key and messages), with one user message appended. Everything before that message is the
+ * prefix the provider already holds in its prompt cache. The request's own output controls stay as they were, since a
+ * changed thinking setting would invalidate the cached messages; the text is cut at `textTokenLimit` instead. A tool
+ * call the model makes is not executed and yields no text.
+ */
+export async function generateTextOnCachedPrefix(
+  provider: LLMProvider,
+  llm: LLMSettings,
+  params: Omit<StreamTurnParams, "abortSignal" | "onRequestControls">,
+  userText: string,
+  abortSignal?: AbortSignal,
+  textTokenLimit?: number,
+  onUsage?: (usage: TokenUsage | undefined) => void,
+): Promise<string> {
+  if (!providerMatchesActiveChatRuntime(provider, llm)) throw new Error("LLM provider not configured");
+  return collectOneShotText(provider, {
+    ...params,
+    messages: [...params.messages, { role: "user", content: userText }],
+  }, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage);
+}
+
+async function collectOneShotText(
+  provider: LLMProvider,
+  request: Omit<StreamTurnParams, "abortSignal">,
+  abortSignal: AbortSignal | undefined,
+  outputTokenLimit: number | undefined,
+  onUsage?: (usage: TokenUsage | undefined) => void,
+): Promise<string> {
+    if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     const outputLimitController = outputTokenLimit === undefined
       ? undefined
       : new AbortController();
@@ -288,14 +355,7 @@ export async function generateTextForRoute(
     let outputLimitReached = false;
     let text = "";
     try {
-    for await (const ev of provider.streamTurn({
-      systemPrompt,
-      messages: [{ role: "user", content: prompt }],
-      tools: [],
-      model,
-      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
-      abortSignal: providerAbortSignal,
-    })) {
+    for await (const ev of provider.streamTurn({ ...request, functionId: request.functionId, abortSignal: providerAbortSignal })) {
       if (abortSignal?.aborted) throw new Error("LLM generation aborted");
       if (ev.type === "text_delta" && ev.text) {
         const nextText = text + ev.text;
@@ -313,7 +373,10 @@ export async function generateTextForRoute(
           }
         }
       }
-      if (ev.type === "message_complete") break;
+      if (ev.type === "message_complete") {
+        onUsage?.(ev.usage);
+        break;
+      }
       if (ev.type === "error") throw new Error(`LLM stream error: ${ev.error}`);
     }
     } catch (error) {

@@ -252,7 +252,13 @@ function entriesToConfig(entries: KV[]): Record<string, unknown> {
   return sanitizePluginConfig(out);
 }
 
-export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: AveApi; initialPluginId?: string | null; onNavigate?: (tab: string) => void } = {}) {
+export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, onNavigate }: {
+  api?: AveApi;
+  initialPluginId?: string | null;
+  /** Called once the target is selected, so the owner can clear it and a repeat request selects it again. */
+  onInitialPluginApplied?: () => void;
+  onNavigate?: (tab: string) => void;
+} = {}) {
   const alertsApi = api ?? (() => { try { return getApi(); } catch { return null; } })();
   const alerts = useAlertKinds(alertsApi);
   const { t, locale } = useTranslation();
@@ -267,7 +273,11 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   const [plugins, setPlugins] = useState<PluginCardSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const pluginSettingsRequestId = JSON.stringify([selectedId, reloadEpoch, registryRevision]);
-  useEffect(() => { if (initialPluginId) setSelectedId(initialPluginId); }, [initialPluginId]);
+  useEffect(() => {
+    if (!initialPluginId) return;
+    setSelectedId(initialPluginId);
+    onInitialPluginApplied?.();
+  }, [initialPluginId, onInitialPluginApplied]);
   const unseen = new Map<string, number>();
   for (const row of alerts.rows) { if (!row.choice.seenByUser) unseen.set(row.pluginId, (unseen.get(row.pluginId) ?? 0) + 1); }
   const [uninstallTarget, setUninstallTarget] = useState<PluginCardSummary | null>(null);

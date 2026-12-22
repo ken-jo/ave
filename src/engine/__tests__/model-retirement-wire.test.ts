@@ -15,6 +15,7 @@ import { RetiredModelError } from "../llm/retired-model-error.js";
 import { FallbackProvider, type FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import { createSystemSubagentProviderPlan } from "../system-subagent-route.js";
 import { buildProvider } from "../turn/provider.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 /**
  * Each production wiring site, on the real SDK transport with an offline fetch: once live evidence retires the route,
@@ -60,6 +61,7 @@ function settingsService(llm: LLMSettings, getSecret: (key: string) => Promise<s
   return {
     get: (key: string) => key === "llm" ? structuredClone(llm) : { installedProviderPresets: [] },
     getSecret,
+    getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
   };
 }
 
@@ -200,7 +202,7 @@ describe("no model request leaves after the route retires", () => {
     } as unknown as Parameters<typeof createSystemSubagentProviderPlan>[0], "deepseek");
     const provider = plan?.build("fixture-key");
     assert(provider);
-    const reviewer = new LlmReviewerProviderAdapter(provider);
+    const reviewer = new LlmReviewerProviderAdapter(provider, "ave.reviewer");
     const complete = () => {
       const pending = reviewer.complete({ model: "deepseek-v4-pro", systemPrompt: "sys", userPrompt: "review" })
         .catch((error: unknown) => error);

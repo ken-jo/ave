@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Duplex, Readable, Writable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { getHostResources, type HostResources } from "../main/host-resources.js";
+import { hostExecutable, getHostResources, type HostResources } from "../main/host-resources.js";
 import { assertManagedChildProcessAdmissionOpen, trackManagedChildProcess } from "../main/managed-child-processes.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -153,7 +153,7 @@ function spawnShellSupervisor(location: ShellSupervisorLocation, label: string):
   const key = randomBytes(32);
   const generation = randomBytes(32).toString("hex");
   const env = Object.fromEntries(Object.entries(buildSafeChildEnv()).filter(([name]) => !isMxcSupervisorLoaderOverride(name)));
-  const child = spawn(process.execPath, [location.entry, location.nodeModules, generation,
+  const child = spawn(hostExecutable(), [location.entry, location.nodeModules, generation,
     location.isPackaged ? "packaged" : "development"], {
     env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
   }) as ChildProcessByStdio<null, Readable, Readable>;

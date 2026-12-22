@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
@@ -153,6 +154,8 @@ export interface AuthorizationStageContext {
   auditCancelledToolCall: AuditToolCall;
   /** True once this attempt claimed its terminal row. */
   terminalClaimed?: () => boolean;
+  /** A browser_execute inner call's refusal, heard by its run as the host fixes it. */
+  onBrowserActionRefused?: () => void;
   auditCurrentPermissionAsk: AuditPermissionAsk;
   withHostShellExecutionPlan: (result: ToolResult) => ToolResult;
   abortDeps: (input: Record<string, unknown>) => UserAbortDeps;
@@ -191,6 +194,7 @@ export interface AuthorizedInvocation {
   permissionRecheckResult?: PermissionCheckResult;
   checkCurrentPermission?: () => PermissionCheckResult;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
+  hostTerminalRuleVersions?: () => readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined;
   checkCurrentHostTerminalPermission?: () => PermissionCheckResult;
   permissionResult: PermissionCheckResult | undefined;
   /** The standing answer to the card that carried the explicit host shell binding. */
@@ -392,6 +396,7 @@ export async function authorizeToolInvocation(
     code: "other-principal" as const,
     reason: "another principal's request requires local allow-once approval",
   } : undefined);
+  let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let checkCurrentPermission: (() => PermissionCheckResult) | undefined;
   let authorizeGrepCandidate: AuthorizedInvocation["authorizeGrepCandidate"];
@@ -544,6 +549,7 @@ export async function authorizeToolInvocation(
     }
     if (hostTerminalScope && services.permissionManager) {
       const manager = services.permissionManager;
+      hostTerminalRuleVersions = () => manager.loadedPermissionRuleVersions(projectRulesCwd);
       checkCurrentHostTerminalPermission = () => {
         if (!manager.areLoadedPermissionRulesCurrent(projectRulesCwd)) {
           return refusal("Permission rules changed before typing.", RULE_PROVENANCE);
@@ -1213,7 +1219,8 @@ export async function authorizeToolInvocation(
               await returnUserAbort(abortDeps(finalInput)),
             );
           }
-          decision = await services.approvalGate.requestAndWait(bindPendingAnswerRequest({
+          const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate;
+          decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
             ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             ...approvalRequest,
@@ -1328,6 +1335,8 @@ export async function authorizeToolInvocation(
           if (hostFailure === null && !cancelled && !isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") {
             noteDeniedInTurn(deniedCall);
           }
+          // The deny is fixed: a browser_execute run stops its other calls before the deny-always save below awaits.
+          if (!cancelled) context.onBrowserActionRefused?.();
           // deny-always: 영구 거부 규칙 추가
           if (
             decision.choice === "deny-always" &&
@@ -1436,6 +1445,7 @@ export async function authorizeToolInvocation(
     checkCurrentPermission,
     authorizeGrepCandidate,
     checkCurrentHostTerminalPermission,
+    hostTerminalRuleVersions,
     permissionResult,
     hostShellAnswer,
     // Only while no later lane replaced the rule decision: a reviewer, hook or

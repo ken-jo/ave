@@ -1,3 +1,5 @@
+import { RunTrustCell } from "../engine/turn/trust-origin.js";
+import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
@@ -18,7 +20,7 @@ import type { PermissionEvaluationContext } from "../permissions/evaluation-cont
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
-import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
+import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, BrowserApprovalError, browserApprovalErrorOf, hostShutdownDenial, isSettledRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import { disposableContainerCapability, resolveReviewerSandboxCapability } from "../permissions/sandbox-capability.js";
 import type { ToolOutputArtifactInfo, ToolOutputCapture } from "../shared/tool-output-artifact.js";
@@ -34,21 +36,10 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { browserApprovalCardFacts, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
+import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
-const BROWSER_BATCH_STEP_TOOLS: ReadonlySet<BrowserToolName> = new Set([
-  BROWSER_TOOL.click,
-  BROWSER_TOOL.type,
-  BROWSER_TOOL.pressKey,
-  BROWSER_TOOL.select,
-  BROWSER_TOOL.hover,
-  BROWSER_TOOL.scroll,
-  BROWSER_TOOL.wait,
-]);
-
-const BROWSER_CODE_CALL_TOOLS: ReadonlySet<BrowserToolName> = new Set(Object.values(BROWSER_CODE_METHODS));
-import { trimOversizedToolResult } from "../shared/tool-result-trim.js";
+import { assertToolResultTokenCap, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../shared/tool-result-trim.js";
 import { validateExternalUrl } from "../shared/external-url.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
 import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permissions/effect-enforcement.js";
@@ -192,6 +183,8 @@ export interface ExecutionStageContext {
   services: InvocationRunnerServices;
   tool: Tool;
   pluginRuntimeInstance?: RuntimePlugin;
+  /** The batch keeps this object across hook input replacements. */
+  originalToolUse: ToolUseBlock;
   toolUse: ToolUseBlock;
   source: ToolSource;
   trust: TrustLevel;
@@ -228,6 +221,9 @@ export interface ExecutionStageContext {
   replayRootBinding?: ReplayRootBinding;
   approvedInvocation?: ExecuteOptions["approvedInvocation"];
   refreshApprovedInvocation?: ExecuteOptions["refreshApprovedInvocation"];
+  onBrowserActionActing?: ExecuteOptions["onBrowserActionActing"];
+  browserCallerAbortSignal?: ExecuteOptions["browserCallerAbortSignal"];
+  onBrowserActionRefused?: ExecuteOptions["onBrowserActionRefused"];
   /** The file targets and project anchors the authorization judged; verified at handler admission. */
   fileTargetSeal?: TargetSeal;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
@@ -244,6 +240,7 @@ export interface ExecutionStageContext {
   finalizeExecutionRouteGrant?: () => Promise<ExecutionGrant | undefined>;
   hostTerminalRoute?: { recheck(): Promise<void>; decidedBackend: string; backendIdentity(): string | undefined; floorPlan?: HostShellExecutionPlan };
   checkCurrentPermission?: AuthorizedInvocation["checkCurrentPermission"];
+  hostTerminalRuleVersions?: () => readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined;
   checkCurrentHostTerminalPermission?: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   onHostTerminalWriteRefused?: (releasedGeneration: number, policyEpoch: string) => void;
   preparedShellInvocation?: import("./prepared-shell-invocation.js").PreparedShellInvocation;
@@ -257,8 +254,10 @@ export interface ExecutionStageContext {
   memoryIncludeUnscoped: boolean | undefined;
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
+  memoryExternalToolResult: true | undefined;
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
+  toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
   evaluationContext: PermissionEvaluationContext;
@@ -271,7 +270,7 @@ export interface ExecutionStageContext {
   hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin?: string | null;
-  stepBasePermissionContext?: ToolPermissionContext;
+  stepBasePermissionContext: ToolPermissionContext;
   parentEffectLedger: EffectLedger | undefined;
   effectLedger: EffectLedger;
   targetFilePath: string | undefined;
@@ -329,8 +328,10 @@ export async function executeAuthorizedToolInvocation(
     memoryIncludeUnscoped,
     turnMessageId,
     memoryWriteTainted,
+    memoryExternalToolResult,
     a2aCausalContext,
     toolResultChunkReader,
+    toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
     evaluationContext,
@@ -352,6 +353,8 @@ export async function executeAuthorizedToolInvocation(
     pluginOperationPrincipal,
     pluginAuthLifecycle,
   } = context;
+  // No model round named a window: the smallest cap, which fits every window.
+  const resultTokenCap = assertToolResultTokenCap(requestedToolResultTokenCap ?? MIN_TOOL_RESULT_TOKENS);
   let sandboxBlock: SandboxBlock | undefined;
   let shellExecutableRefused = false;
   // Execution without an authorization result is a broken contract, never an allow; the admission writes the host's row.
@@ -500,6 +503,14 @@ export async function executeAuthorizedToolInvocation(
       durationMs,
     });
   }
+  const canonicalBrowser = isCanonicalBrowserTool(tool);
+  const runTrust = canonicalBrowser && tool.name === BROWSER_TOOL.execute
+    ? new RunTrustCell(invocationPermissionContext.trustOrigin)
+    : undefined;
+  const withRunTrust = (result: ToolResult): ToolResult =>
+    runTrust && runTrust.current !== invocationPermissionContext.trustOrigin
+      ? runTrust.markResult(result, context.originalToolUse)
+      : result;
   let content: string;
   let isError = false;
   let handlerRefused = false;
@@ -797,7 +808,25 @@ export async function executeAuthorizedToolInvocation(
       refusal("approval rejected by host", HOST_PROVENANCE),
     );
   };
+  // Set when the user's Stop lands while a site or destination card is open (from its request until its answer is
+  // admitted): the call ends at that card, so its row is the Stop's cancellation, not the admission's allow. For a
+  // browser_execute step the Stop is its dispatcher's signal; a script failure that ends only the step keeps the allow.
+  let browserCardAborted = false;
+  const openBrowserCards = new Set<ApprovalRequestInput>();
+  const userStopSignal = context.browserCallerAbortSignal ?? abortSignal;
+  const markBrowserCardAbort = (): void => { if (userStopSignal?.aborted) browserCardAborted = true; };
+  const openBrowserCard = (opened: ApprovalRequestInput[], request: ApprovalRequestInput): void => {
+    // A call already stopped opens no card: its row is settled, and the card would only log a stray cancellation.
+    abortSignal?.throwIfAborted();
+    if (openBrowserCards.size === 0) abortSignal?.addEventListener("abort", markBrowserCardAbort, { once: true });
+    openBrowserCards.add(request);
+    opened.push(request);
+  };
+  const closeBrowserCard = (request: ApprovalRequestInput): void => {
+    if (openBrowserCards.delete(request) && openBrowserCards.size === 0) abortSignal?.removeEventListener("abort", markBrowserCardAbort);
+  };
   const admitBrowserApproval = (decision: ApprovalDecision, request: ApprovalRequestInput): void => {
+    closeBrowserCard(request);
     try {
       admitApprovalAnswer(decision, { requestId: request.id, toolName: request.toolName, toolUseId: request.invocationToolUseId });
     } catch (error) {
@@ -805,7 +834,13 @@ export async function executeAuthorizedToolInvocation(
       throw error;
     }
     const failure = approvalFailureOutcome(decision, tool.name);
-    if (failure !== null) throw new BrowserApprovalError(failure.content, failure.permission, isHostApprovalCancelledDecision(decision));
+    if (failure !== null) {
+      const cancelled = isHostApprovalCancelledDecision(decision);
+      // A card its control lifetime cancelled, such as by the user's takeover, reports why that lifetime ended.
+      // The reason is the registry's host text, which safely() already returns as is for the same aborts after approval.
+      const ended = cancelled && request.abortSignal?.aborted && !abortSignal?.aborted ? request.abortSignal.reason : undefined;
+      throw new BrowserApprovalError(ended instanceof Error ? ended.message : failure.content, failure.permission, cancelled);
+    }
     if (decision.choice.startsWith("deny")) {
       throw new BrowserApprovalError(t("be_executor.approvalDeniedByUser", { name: tool.name }),
         refusal("user denied approval request", answeredApprovalProvenance(decision)));
@@ -814,68 +849,77 @@ export async function executeAuthorizedToolInvocation(
   };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
-    ...(isCanonicalBrowserTool(tool) ? {
+    ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
-        const unattended = unattendedApprovalDenial();
-        if (unattended) throw markHostRefusal(new Error(unattended));
-        const siteSignal = AbortSignal.any([...(abortSignal ? [abortSignal] : []), ...(lifecycleSignal ? [lifecycleSignal] : [])]);
-        const manager = services.permissionManager;
-        const gate = services.approvalGate;
-        const origin = browserOrigin(url);
-        if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error(NO_APPROVER_MESSAGE);
-        if (!manager || !gate || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
-          throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
-        }
-        siteSignal.throwIfAborted();
-        if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
-        const rules = await manager.checkNetworkRules(url, executionCwd, false);
-        if (rules.admissionDenial || rules.decision === "deny") throw new Error(rules.admissionDenial ?? "Browser destination denied");
-        let destinationEpochs = rules.answerEpochs;
-        const recheckDestination = async () => {
-          const now = await manager.checkNetworkRules(url, executionCwd, false);
-          const eligible = !now.admissionDenial && now.decision !== "deny"
-            && (now.decision !== "ask" || rules.decision === "ask") && (!now.exfiltration || Boolean(rules.exfiltration));
-          if (!eligible) return { decision: "deny" } as const;
-          destinationEpochs = now.answerEpochs;
-          return { decision: "allow" } as const;
-        };
-        const screened = screenEgressRequest({ url, allowPrivateNetwork: false });
-        if (rules.decision === "ask" || (rules.exfiltration || screened.outcome === "screened") && !(humanApproved && url === finalInput.url)) {
-          const actionOpened = destinationEpochs;
-          const actionRequest = {
-            id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network", args: { url },
-            reason: rules.decision === "ask" ? "A destination rule requires approval for this navigation." : "This navigation carries an exfiltration signal and requires human consent.",
-            reasonCode: rules.decision === "ask" ? "destination-rule-ask" : "exfiltration-guardrail", createdAt: Date.now(), sessionId, abortSignal: siteSignal,
-            remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, forceExplicit: true,
-            durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
+        const openedCards: ApprovalRequestInput[] = [];
+        try {
+          const unattended = unattendedApprovalDenial();
+          if (unattended) throw markHostRefusal(new Error(unattended));
+          const siteSignal = AbortSignal.any([...(abortSignal ? [abortSignal] : []), ...(lifecycleSignal ? [lifecycleSignal] : [])]);
+          const manager = services.permissionManager;
+          const recipient = services.approvalGate;
+          const origin = browserOrigin(url);
+          if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error(NO_APPROVER_MESSAGE);
+          if (!manager || !recipient || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
+            throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
+          }
+          siteSignal.throwIfAborted();
+          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
+          const gate: Pick<ApprovalPort, "requestAndWait"> = recipient;
+          const rules = await manager.checkNetworkRules(url, executionCwd, false);
+          if (rules.admissionDenial || rules.decision === "deny") throw new Error(rules.admissionDenial ?? "Browser destination denied");
+          let destinationEpochs = rules.answerEpochs;
+          const recheckDestination = async () => {
+            const now = await manager.checkNetworkRules(url, executionCwd, false);
+            const eligible = !now.admissionDenial && now.decision !== "deny"
+              && (now.decision !== "ask" || rules.decision === "ask") && (!now.exfiltration || Boolean(rules.exfiltration));
+            if (!eligible) return { decision: "deny" } as const;
+            destinationEpochs = now.answerEpochs;
+            return { decision: "allow" } as const;
+          };
+          const screened = screenEgressRequest({ url, allowPrivateNetwork: false });
+          if (rules.decision === "ask" || (rules.exfiltration || screened.outcome === "screened") && !(humanApproved && url === finalInput.url)) {
+            const actionOpened = destinationEpochs;
+            const actionRequest = {
+              id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network", args: { url },
+              reason: rules.decision === "ask" ? "A destination rule requires approval for this navigation." : "This navigation carries an exfiltration signal and requires human consent.",
+              reasonCode: rules.decision === "ask" ? "destination-rule-ask" : "exfiltration-guardrail", createdAt: Date.now(), sessionId, abortSignal: siteSignal,
+              remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, forceExplicit: true,
+              durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"], invocationToolUseId: toolUse.id,
+            } satisfies ApprovalRequestInput;
+            if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, recipient);
+            openBrowserCard(openedCards, actionRequest);
+            const actionDecision = await gate.requestAndWait(actionRequest);
+            admitBrowserApproval(actionDecision, actionRequest);
+            siteSignal.throwIfAborted();
+            if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, actionOpened, true, recheckDestination)) throw new Error("Browser navigation authority changed");
+          }
+          if (manager.browserSites.allows(sessionId, url)) {
+            siteSignal.throwIfAborted();
+            if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, destinationEpochs, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Browser navigation authority changed");
+            return;
+          }
+          const siteOpened = destinationEpochs;
+          const siteRequest = {
+            id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network",
+            browserSite: origin, toolUseId: toolUse.id, invocationToolUseId: toolUse.id, args: { url }, reason: "Opening this site requires session consent.", createdAt: Date.now(),
+            sessionId, abortSignal: siteSignal, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority,
+            forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"],
           } satisfies ApprovalRequestInput;
-          if (rules.decision === "ask") bindDestinationRuleAskDisplay(actionRequest, gate);
-          const actionDecision = await gate.requestAndWait(actionRequest);
-          admitBrowserApproval(actionDecision, actionRequest);
+          openBrowserCard(openedCards, siteRequest);
+          const siteDecision = await gate.requestAndWait(siteRequest);
+          admitBrowserApproval(siteDecision, siteRequest);
           siteSignal.throwIfAborted();
-          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, actionOpened, true, recheckDestination)) throw new Error("Browser navigation authority changed");
-        }
-        if (manager.browserSites.allows(sessionId, url)) {
+          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
+          if (!await personAnswerStands(manager, siteOpened, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Permission policy changed during site approval");
+          const choice = recipient.consumeBrowserSiteChoice(siteDecision, sessionId, origin);
+          if (choice === undefined) throw browserApprovalRejected();
           siteSignal.throwIfAborted();
-          if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId) || !await personAnswerStands(manager, destinationEpochs, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Browser navigation authority changed");
-          return;
+          manager.browserSites.allow(sessionId, url, choice);
+        } finally {
+          // A card whose wait threw never reached its admission; it is not open any more.
+          for (const card of openedCards) closeBrowserCard(card);
         }
-        const siteOpened = destinationEpochs;
-        const siteRequest = {
-          id: randomUUID(), category: "tool", toolName: tool.name, source: "builtin", toolCategory: "network",
-          browserSite: origin, toolUseId: toolUse.id, invocationToolUseId: toolUse.id, args: { url }, reason: "Opening this site requires session consent.", createdAt: Date.now(),
-          sessionId, abortSignal: siteSignal, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority,
-          forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"],
-        } satisfies ApprovalRequestInput;
-        const siteDecision = await gate.requestAndWait(siteRequest);
-        admitBrowserApproval(siteDecision, siteRequest);
-        siteSignal.throwIfAborted();
-        if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
-        if (!await personAnswerStands(manager, siteOpened, true, recheckDestination) || !isRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("Permission policy changed during site approval");
-        const choice = gate.consumeBrowserSiteChoice(siteDecision, sessionId, origin);
-        if (choice === undefined) throw browserApprovalRejected();
-        siteSignal.throwIfAborted();
-        manager.browserSites.allow(sessionId, url, choice);
       },
       hasExactBrowserSiteGrant: (url: string) => Boolean(sessionId && services.permissionManager?.browserSites.hasExactOriginGrant(sessionId, url)),
       onBrowserSiteRevoked: (targetUrl: string, listener: () => void) => {
@@ -887,7 +931,7 @@ export async function executeAuthorizedToolInvocation(
           if (revokedOrigin === "*" || revokedOrigin === targetOrigin) listener();
         });
       },
-      ...(tool.name === BROWSER_TOOL.batch || tool.name === BROWSER_TOOL.execute ? (() => {
+      ...(runTrust ? (() => {
         let stepIndex = 0;
         const stepCallbacks = callbacks
           ? {
@@ -899,13 +943,17 @@ export async function executeAuthorizedToolInvocation(
           id: string,
           stepToolName: BrowserToolName,
           stepInput: Record<string, unknown>,
-          stepLifecycleSignal?: AbortSignal,
+          stepLifecycleSignal: AbortSignal | undefined,
+          browserAction: Tool,
+          onActing: (() => void) | undefined,
+          onRefused: (() => void) | undefined,
         ) => {
+          let refusalHeard = false;
           const stepSignal = AbortSignal.any([
             ...(abortSignal ? [abortSignal] : []),
             ...(stepLifecycleSignal ? [stepLifecycleSignal] : []),
           ]);
-          const stepResult = await services.executeReplay(
+          const stepResult = await runTrust.replay(
             { id, name: stepToolName, input: stepInput },
             {
               ...(stepCallbacks ? { callbacks: stepCallbacks } : {}),
@@ -916,15 +964,23 @@ export async function executeAuthorizedToolInvocation(
               ...(memoryIncludeUnscoped === undefined ? {} : { memoryIncludeUnscoped }),
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
+              ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
+              browserAction,
+              ...(onActing ? { onBrowserActionActing: onActing } : {}),
+              ...(abortSignal ? { browserCallerAbortSignal: abortSignal } : {}),
+              // Several stages may each see the same refusal; the run hears it once.
+              ...(onRefused ? { onBrowserActionRefused: () => { if (refusalHeard) return; refusalHeard = true; onRefused(); } } : {}),
               ...(a2aCausalContext === undefined ? {} : { a2aCausalContext }),
               ...(toolResultChunkReader === undefined ? {} : { toolResultChunkReader }),
+              toolResultTokenCap: resultTokenCap,
               ...(toolOutputCaptureFactory === undefined ? {} : { toolOutputCaptureFactory }),
               executionCwd,
-              ...(stepBasePermissionContext === undefined ? {} : { permissionContext: stepBasePermissionContext }),
+              permissionContext: stepBasePermissionContext,
             },
+            services.executeReplay,
           );
           return {
             content: stepResult.content,
@@ -933,34 +989,21 @@ export async function executeAuthorizedToolInvocation(
             ...(stepResult.image ? { image: stepResult.image } : {}),
           };
         };
-        if (tool.name === BROWSER_TOOL.execute) {
-          return {
-            runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal) => {
-              if (!BROWSER_CODE_CALL_TOOLS.has(name)) {
-                throw new Error(`Tool ${name} is not allowed inside browser_execute`);
-              }
-              return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal);
-            },
-          };
-        }
         return {
-          runBrowserBatchStep: async (
-            stepToolName: BrowserToolName,
-            stepInput: Record<string, unknown>,
-            stepLifecycleSignal?: AbortSignal,
-          ) => {
-            if (!BROWSER_BATCH_STEP_TOOLS.has(stepToolName)) {
-              throw new Error(`Tool ${stepToolName} is not allowed inside browser_batch`);
+          runBrowserCodeCall: async (name: BrowserToolName, input: Record<string, unknown>, signal?: AbortSignal, onActing?: () => void, onRefused?: () => void) => {
+            // The browser action API: the action tool behind this execute tool, bound by object for the pipeline.
+            const action = browserActionToolOf(tool, name);
+            if (!action) {
+              throw new Error(`Tool ${name} is not allowed inside browser_execute`);
             }
-            return replaySubInvocation(`${toolUse.id}:step:${stepIndex++}`, stepToolName, stepInput, stepLifecycleSignal);
+            // A sub-agent scope that names browser actions refuses every other action; the refusal ends the run.
+            if (!services.toolRegistry.allowsBrowserAction(name)) {
+              const method = Object.entries(BROWSER_CODE_METHODS).find(([, action]) => action === name)?.[0];
+              if (!method) throw new Error(`Browser action ${name} has no browser method`);
+              return { content: t("be_browserTools.actionOutOfScope", { method }), isError: true, hostRefused: true as const };
+            }
+            return replaySubInvocation(`${toolUse.id}:code:${stepIndex++}`, name, input, signal, action, onActing, onRefused);
           },
-          runBrowserBatchDeltaSnapshot: (tabId: string, stepLifecycleSignal?: AbortSignal) =>
-            replaySubInvocation(
-              `${toolUse.id}:delta`,
-              BROWSER_TOOL.snapshot,
-              { tabId, interactive: false, delta: true },
-              stepLifecycleSignal,
-            ),
         };
       })() : {}),
     } : {}),
@@ -1014,6 +1057,7 @@ export async function executeAuthorizedToolInvocation(
     blockReadsOutsideWorkingDirectories,
     ...(shellAnalysisLimitAdmitted ? { shellAnalysisLimitAdmitted } : {}),
     headless: invocationPermissionContext.headless === true,
+    toolResultTokenCap: resultTokenCap,
     // Owner plugin sandbox root — same derivation the reviewer uses
     // (executor permission path). Plugin-owned tools confine their OS
     // write-jail to `~/.ave/plugins/<pluginId>/data`, the plugin's own
@@ -1024,6 +1068,7 @@ export async function executeAuthorizedToolInvocation(
     ...(executionRouteGrant ? { executionRouteGrant } : {}),
     ...(hostTerminalRoute ? { hostTerminalRoute: {
       recheck: hostTerminalRoute.recheck,
+      ...(context.hostTerminalRuleVersions && { ruleVersions: context.hostTerminalRuleVersions }),
       refusal: () => {
         if (terminalWriteAuthority === undefined) return HOST_TERMINAL_PERMISSION_CHANGED;
         const refusal = terminalWriteAuthority.refusal();
@@ -1062,6 +1107,7 @@ export async function executeAuthorizedToolInvocation(
       ...(turnMessageId !== undefined ? { turnMessageId } : {}),
       // Fail closed: only an explicit false from the turn lets memory tools write.
       memoryWriteTainted: memoryWriteTainted !== false,
+      ...(memoryExternalToolResult === true ? { memoryExternalToolResult: true } : {}),
       supportsA2AParentDelivery: supportsA2AParentDelivery === true,
       ...(invocationPermissionContext.approvalSurface
         ? { approvalSurface: invocationPermissionContext.approvalSurface }
@@ -1359,7 +1405,8 @@ export async function executeAuthorizedToolInvocation(
     const card = manager ? openPendingAnswerCard(manager, permissionResult,
       () => context.checkCurrentPermission?.() ?? refusal(policyChanged, RULE_PROVENANCE), "stale-reasked",
       { gate: services.approvalGate!, requestId: liveRequest.id, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
-    let decision = await services.approvalGate!.requestAndWait(bindPendingAnswerRequest(liveRequest, card));
+    const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate!;
+    let decision = await approvalPort.requestAndWait(bindPendingAnswerRequest(liveRequest, card));
     if (!abortSignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
     admitApprovalAnswer(decision, { requestId: liveRequest.id, toolName: toolUse.name, toolUseId: toolUse.id });
     lateApprovalDecision = decision;
@@ -1495,6 +1542,19 @@ export async function executeAuthorizedToolInvocation(
                   if (denial) throw new Error(denial);
                   if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error("The approved output changed");
                   handlerAdmissionBlocked = false;
+                  // Every decision for this call, a late card at handler admission included, is final here; the next
+                  // member of a parallel segment may now take its decision while this handler runs.
+                  services.releaseOrderedDecision?.();
+                  // A browser_execute inner call stopped after its approval (a run refusal or a page dialog) never acts. It is
+                  // acting from its first page action, which the handler reports once any site card inside it resolved;
+                  // a run stop then lets it finish.
+                  if (isBrowserActionTool(tool)) {
+                    signal?.throwIfAborted();
+                    ctx.browserActionActing = () => {
+                      signal.throwIfAborted();
+                      context.onBrowserActionActing?.();
+                    };
+                  }
                   return tool.execute(finalInput, ctx);
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);
@@ -1535,6 +1595,7 @@ export async function executeAuthorizedToolInvocation(
   const executeAdmittedHandler = async (): Promise<ToolCeilingOutcome<Awaited<ReturnType<Tool["execute"]>>>> => {
     while (true) {
       const attempt = await runWithCeiling(attemptHandler, effectiveCeilingMs, abortSignal, toolUse.name);
+      if (!attempt.ok && attempt.reason === "user-abort" && browserCardAborted) permissionResult = userAbortRefusal();
       if (attempt.ok || attempt.reason !== "error") return attempt;
       const browserFailure = browserApprovalErrorOf(attempt.error);
       if (browserFailure) {
@@ -1566,6 +1627,7 @@ export async function executeAuthorizedToolInvocation(
   };
   const outcome = await executeAdmittedHandler().finally(() => liveOutputRelay?.end());
   if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
+  if (runTrust) await runTrust.finish({ handlerPending: outcome.settlement !== undefined });
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&
@@ -1930,13 +1992,13 @@ export async function executeAuthorizedToolInvocation(
           completePluginAuthFailure(
             new Error(RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT),
           );
-          return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs });
+          return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs }));
         }
         callbacks?.onToolEnd?.(toolUse.name, displayContent, true, meta, undefined, durationMs);
       }
       completePluginAuthFailure(new Error(content));
       outputArtifactDelivered = outputArtifact !== undefined;
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content, is_error: true, durationMs, ...(outputArtifact ? { outputArtifact } : {}) });
+      return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content, is_error: true, durationMs, ...(outputArtifact ? { outputArtifact } : {}) }));
     } catch (error) {
       completePluginAuthFailure(error);
       if (operationExecutionDomain && resolvedPluginOperation) {
@@ -1948,6 +2010,14 @@ export async function executeAuthorizedToolInvocation(
       releaseOperationLeaseAfterFinalBoundary();
     }
   }
+
+  // The outcome is fixed here, before post hooks and the final audit await: a refusal stops a browser_execute run's
+  // other calls now, and the result below reports it as the same refusal.
+  const auditedPermissionResult = authorizationRequired || effectNoApprover
+    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
+    : permissionResult;
+  const hostRefused = isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny");
+  if (hostRefused) context.onBrowserActionRefused?.();
 
   try {
   // ── Step 7: PostHook + Feedback Merge ───────────
@@ -2000,7 +2070,7 @@ export async function executeAuthorizedToolInvocation(
   if (preResult.feedback) content = `${content}\n\n[Pre-Hook Note]\n${preResult.feedback}`;
   // Keep the snapshot and its existing output budget when hook diagnostics would displace it.
   if (!isError && toolUse.name === BROWSER_TOOL.snapshot && isCanonicalBrowserTool(tool)
-    && content !== contentBeforeFeedback && trimOversizedToolResult(content).truncated) {
+    && content !== contentBeforeFeedback && trimOversizedToolResult(content, resultTokenCap).truncated) {
     content = contentBeforeFeedback;
   }
 
@@ -2036,9 +2106,6 @@ export async function executeAuthorizedToolInvocation(
     hookChainFromDispatch("post", scriptPost),
     latePermissionHookChain,
   );
-  const auditedPermissionResult = authorizationRequired || effectNoApprover
-    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
-    : permissionResult;
   await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, displayContent, isError, startTime, auditedPermissionResult, rateResult.remaining, invocationPermissionContext, invocationCategory, executionCwd, targetFilePath, terminationReason, successHookChain);
   if (rationaleResumeContext?.started) {
     rationaleResumeContext.terminalizationAttempted = true;
@@ -2053,7 +2120,7 @@ export async function executeAuthorizedToolInvocation(
       completePluginAuthFailure(
         new Error(RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT),
       );
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs });
+      return withRunTrust(withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: RATIONALE_TERMINAL_STATE_UNKNOWN_RESULT, is_error: true, durationMs }));
     }
   }
   if (pendingReadReceipt) {
@@ -2083,8 +2150,7 @@ export async function executeAuthorizedToolInvocation(
     tool_use_id: toolUse.id,
     content,
     ...(isError && { is_error: true }),
-    ...(isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny")
-      && { hostRefused: true }),
+    ...(hostRefused && { hostRefused: true }),
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(image && { image }),
@@ -2094,7 +2160,7 @@ export async function executeAuthorizedToolInvocation(
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
   if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
-  return completedResult;
+  return withRunTrust(completedResult);
   } catch (error) {
     completePluginAuthFailure(error);
     if (operationExecutionDomain && resolvedPluginOperation) {

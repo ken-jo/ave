@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Actual effects retain descriptor scope, common policy ordering and effect-before-execution enforcement.
 import { registerRunSession, __resetRunGrantsForTest } from "../run-grants.js";
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -181,6 +182,20 @@ describe("mandatory effect policy and standalone lifecycle", () => {
 
 describe("standalone frames run only the approved background scope", () => {
   const standalone = { headless: false, standalone: true, toolName: "storage.write" } as const;
+
+  it("judges worker output against the caller's data root and refuses a destination outside it", async () => {
+    const { gate, requests } = makeGate("deny-once");
+    const publishWorkerOutput = vi.fn(async (_relPath: string) => {});
+    const api = enforceMutatingEffects({ publishWorkerOutput }, {
+      ...deps(gate), standaloneScope: () => false,
+      resolveWorkerOutputPath: relative => join(tmpdir(), "caller-data", relative),
+    });
+    await runWithEffectGateContext(standalone, () => api.publishWorkerOutput("out"));
+    await expect(runWithEffectGateContext(standalone, () => api.publishWorkerOutput("../peer/out")))
+      .rejects.toBeInstanceOf(EffectBoundaryDeniedError);
+    expect(publishWorkerOutput).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(0);
+  });
 
   it("runs an in-scope effect without asking or reviewing", async () => {
     const log: string[] = [];
@@ -1706,7 +1721,7 @@ describe("configuration control effects", () => {
 describe("human fallback termination", () => {
   it("reports a real approval timeout without attributing a denial", async () => {
     const win = { isDestroyed: () => false, send: vi.fn() };
-    const gate = new ApprovalGate(win as never, undefined, 1);
+    const gate = new ApprovalGate(testSurface(win), undefined, 1);
     const log: string[] = [];
     const api = enforceMutatingEffects(makeApi(log), deps(gate));
     try {

@@ -34,3 +34,52 @@ required-features = ["fixture"]
 [[bin]]
 name = "ave-git-arch"
 path = "src/git-arch.rs"
+
+[[bin]]
+name = "ave-notification-cleanup"
+path = "src/notification-cleanup.rs"
+
+[[bin]]
+name = "ave-notification-cleanup-fixture"
+path = "src/notification-cleanup-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-uninstall-dialog-observer-fixture"
+path = "src/uninstall-dialog-observer-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-owner-flow-probe-fixture"
+path = "src/owner-flow-probe-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-uninstall-dialog-probe-fixture"
+path = "src/uninstall-dialog-probe-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-native-test-fixture"
+path = "src/native-test-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-argv-echo-fixture"
+path = "src/argv-echo-fixture.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-mxc-kernel-objects-probe"
+path = "src/mxc-kernel-objects-probe.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-job-root-probe"
+path = "src/job-root-probe.rs"
+required-features = ["fixture"]
+
+[[bin]]
+name = "ave-job-root-probe-fixture"
+path = "src/job-root-probe-fixture.rs"
+required-features = ["fixture"]

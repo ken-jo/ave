@@ -28,6 +28,44 @@ function install(trusted = false, policy: { policyStatus: string; userServersAll
 }
 
 describe("McpTab server trust", () => {
+  it.each([
+    ["en", "mcp-stop-timeout", "Saved, restart pending.", "Try stopping it again."],
+    ["ko", "mcp-stop-unverified", "저장했지만 서버를 다시 시작하지 못했습니다.", "Ave를 다시 시작"],
+  ])("explains saved changes and recovery in %s", async (locale, code, saved, remedy) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const mcp = install(true);
+      mcp.startServer.mockImplementationOnce(async () => ({ connected: false, warning: `${code}: refused` }));
+      render(<McpTab />);
+      fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.reconnect") }));
+      await waitFor(() => expect(document.body.textContent).toContain(saved));
+      expect(document.body.textContent).toContain(remedy);
+      expect(document.body.textContent).not.toContain(code);
+    } finally { setLocale(previous); }
+  });
+
+  it.each(["mcp-stop-timeout", "mcp-stop-unverified"])("refreshes the badge and explains %s after Stop", async code => {
+    const mcp = install(true);
+    await mcp.startServer();
+    mcp.kill.mockImplementationOnce(async () => {
+      mcp.servers.mockImplementation(async () => [{ id: config.id, status: "error", registeredTools: [], lastError: `${code}: refused` }]);
+      throw new Error(`${code}: refused`);
+    });
+    render(<McpTab />);
+    fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.killButton") }));
+    expect(await screen.findByText(t("mcpTab.statusError"))).toBeVisible();
+    expect(screen.queryByText(t("mcpTab.statusConnected"))).toBeNull();
+    expect(document.body.textContent).not.toContain(code);
+    if (code === "mcp-stop-timeout") {
+      fireEvent.click(screen.getByRole("button", { name: t("mcpTab.killButton") }));
+      await waitFor(() => expect(mcp.kill).toHaveBeenCalledTimes(2));
+    } else {
+      expect(document.body.textContent).toMatch(/restart Ave|Ave.*다시 시작/i);
+      expect(screen.queryByRole("button", { name: t("mcpTab.killButton") })).toBeNull();
+    }
+  });
+
   it("shows policy before editing and reviews exact command and arguments before first start", async () => {
     const mcp = install();
     render(<McpTab />);
@@ -77,6 +115,23 @@ describe("McpTab server trust", () => {
     }
   });
 
+  it.each([
+    ["en", "mcp-isolation-forced", "A local setting requires extension isolation."],
+    ["ko", "mcp-isolation-forced", "로컬 설정에서 확장 프로그램 격리를 강제하고 있습니다."],
+    ["en", "mcp-confined-ancestor", "The parent process requires isolation."],
+    ["ko", "mcp-confined-ancestor", "상위 프로세스의 격리를 유지해야 합니다."],
+  ])("explains %s refusal for %s", async (locale, code, reason) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const mcp = install(true);
+      mcp.startServer.mockRejectedValueOnce(new Error(`${code}: refused`));
+      render(<McpTab />);
+      fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.reconnect") }));
+      expect(await screen.findByText(reason)).toBeVisible();
+    } finally { setLocale(previous); }
+  });
+
   it("offers undo after remove and restores through main without reading secrets", async () => {
     const mcp = install(true);
     render(<McpTab />);
@@ -85,4 +140,54 @@ describe("McpTab server trust", () => {
     await waitFor(() => expect(mcp.undoRemove).toHaveBeenCalledExactlyOnceWith(config.id));
     expect(await screen.findByText(config.id)).toBeVisible();
   });
+});
+
+it("names every blocked site and says when a write folder is too large", async () => {
+  const mcp = install(true);
+  const state = await mcp.getManagementState();
+  Object.assign(state.servers[config.id], { blockedSites: ["cdn.example.test", "fonts.example.test"], unavailableFolders: ["/data/notes"] });
+  mcp.getManagementState.mockResolvedValue(state);
+  mcp.servers.mockImplementation(async () => [{ id: config.id, status: "error", registeredTools: [],
+    lastError: "Container holder write roots could not be protected: /data/archive (entry-budget)" }]);
+  render(<McpTab />);
+  expect(await screen.findByText(t("mcpTab.blockedSites", { sites: "cdn.example.test, fonts.example.test" }))).toBeVisible();
+  expect(screen.getByText(t("mcpTab.unavailableFolders", { folders: "/data/notes" }))).toBeVisible();
+  expect(screen.getByText(t("mcpTab.folderTooLarge"))).toBeVisible();
+});
+
+it("reviews the host choice and displays the effective route", async () => {
+  const mcp = install(true);
+  const state = await mcp.getManagementState();
+  const summary = state.servers[config.id];
+  const image = { path: "/opt/notes", identity: "c".repeat(64) };
+  Object.assign(summary, { route: "unconfined", image, offReviewId: "review" });
+  mcp.getManagementState.mockResolvedValue(state);
+  render(<McpTab />);
+  const control = await screen.findByRole("combobox", { name: t("mcpTab.confinement") });
+  expect(control).toHaveValue("inherit");
+  expect(screen.getByText(t("mcpTab.unconfined"))).toBeVisible();
+  fireEvent.change(control, { target: { value: "off" } });
+  expect(await screen.findByText(t("mcpTab.offReview"))).toBeVisible();
+  expect(mcp.getManagementState).toHaveBeenCalledWith(config.id);
+  expect(screen.getByText(image.path)).toBeVisible();
+  expect(mcp.startServer).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: t("mcpTab.confirmOff") }));
+  await waitFor(() => expect(mcp.startServer).toHaveBeenCalledWith(config.id, fingerprint, { mode: "off", image: image.identity, reviewId: "review" }));
+  expect(screen.getByText(t("mcpTab.unconfined"))).toBeVisible();
+});
+
+it.each([["restart", "mcpTab.restartRequired"], ["checking", "mcpTab.checking"]] as const)("shows %s while a required route is pending", async (route, label) => {
+  const mcp = install(true);
+  const state = await mcp.getManagementState();
+  Object.assign(state.servers[config.id], { route: "unconfined" });
+  mcp.getManagementState.mockResolvedValue(state);
+  mcp.startServer.mockImplementation(async () => {
+    Object.assign(state.servers[config.id], { route });
+    return { connected: false, pending: route };
+  });
+  render(<McpTab />);
+  fireEvent.change(await screen.findByRole("combobox", { name: t("mcpTab.confinement") }), { target: { value: "on" } });
+  fireEvent.click(screen.getByRole("button", { name: t("mcpTab.saveRoute") }));
+  await waitFor(() => expect(mcp.startServer).toHaveBeenCalledWith(config.id, fingerprint, { mode: "on" }));
+  await waitFor(() => expect(screen.getAllByText(t(label)).length).toBeGreaterThan(0));
 });

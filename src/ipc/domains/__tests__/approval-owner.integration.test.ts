@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { choiceOutcomeText, describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
 import { conversationAskDecisionModel, exactDecisionModel, networkAnswer, networkDecisionModel, shellDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
 import { createEgressAskCallback } from "../../../permissions/egress-ask.js";
@@ -12,7 +13,7 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { createPluginReadjudicationBasis } from "../../../permissions/plugin-readjudication-evidence.js";
 import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../../../plugins/runtime-integrity-evidence.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -110,13 +111,15 @@ async function subject(mode: "auto" | "strict" = "auto") {
   const logs = collectPermissionEvents();
   const windowA = appWindow(101);
   const windowB = appWindow(202);
+  testSurface(windowA.webContents);
+  testSurface(windowB.webContents);
   const firstCard = deferred<ApprovalRequest>();
   windowA.webContents.send.mockImplementation((channel: string, card: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) firstCard.resolve(card);
   });
   let owner: AppWindow | undefined = windowA;
   const gate = new ApprovalGate(
-    (sessionId) => sessionId === SESSION_ID && owner ? owner.webContents as unknown as WebContents : null,
+    (sessionId) => sessionId === SESSION_ID && owner ? testSurface(owner.webContents) : null,
     undefined, undefined,
   );
   let level: RiskVerdict["level"] = "low";
@@ -253,8 +256,6 @@ describe("live native approval ownership", () => {
         typeCommand: async (_ref, _window, request) => {
           const effect = await request.effectCheck();
           if (!effect.ok) return { ok: false, reason: "effect-refused", message: effect.message };
-          const refusal = request.writeFence?.();
-          if (refusal !== undefined) return { ok: false, reason: "effect-refused", message: refusal };
           write(request.line);
           return { ok: true, firstBlockId: 1 };
         },

@@ -10,7 +10,7 @@ const completedTurn: TurnResult = {
 
 export function makeLoop() {
   const runTurn = vi.fn(async (..._args: unknown[]): Promise<TurnResult> => completedTurn);
-  const loop = { runTurn } as unknown as ConversationLoop;
+  const loop = { runTurn, getSessionId: () => "session" } as unknown as ConversationLoop;
   return { loop, runTurn };
 }
 

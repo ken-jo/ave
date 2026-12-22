@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -23,7 +24,6 @@ vi.mock("../../shared/windows-drive-locality.js", () => ({
 vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 
 import { EventEmitter } from "node:events";
-import { registerMainWindow, unregisterMainWindow } from "../../main/app-state.js";
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
@@ -57,6 +57,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 import { createDynamicTool, type Tool } from "../base.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
 import * as shellTools from "../shell-tools.js";
+import { containedCommandLengthRefusal } from "../contained-command-length.js";
 import { POWERSHELL_PROVIDER_VARIABLE_REASON } from "../../permissions/rules/powershell-exfiltration.js";
 import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolExecutor, type ToolCallMeta } from "../executor.js";
@@ -195,7 +196,7 @@ function gateResolving(
     });
   });
   gate = new ApprovalGate(
-    { isDestroyed: vi.fn(() => false), send } as never,
+    testSurface({ isDestroyed: vi.fn(() => false), send }),
     undefined,
     undefined,
   );
@@ -357,10 +358,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       registry.register(tool);
       let gate: ApprovalGate;
       const send = vi.fn((channel: string, request: ApprovalRequest) => {
-        if (channel === "ave:approval:request") gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        if (channel === "ave:approval:request") gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
       });
       const webContents = { isDestroyed: () => false, send };
-      gate = new ApprovalGate(webContents as never);
+      gate = new ApprovalGate(testSurface(webContents));
       vi.spyOn(gate, "hasToolApprovalRecipient").mockReturnValue(true);
       try {
         const input = route === "explicit host" ? { command, executionMode: "host", justification: "Use the host execution environment" } : { command };
@@ -497,10 +498,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       registry.register(tool);
       let gate: ApprovalGate;
       const send = vi.fn((channel: string, request: ApprovalRequest) => {
-        if (channel === "ave:approval:request") gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        if (channel === "ave:approval:request") gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
       });
       const webContents = { isDestroyed: () => false, send };
-      gate = new ApprovalGate(webContents as never);
+      gate = new ApprovalGate(testSurface(webContents));
       const hasRecipient = vi.spyOn(gate, "hasToolApprovalRecipient");
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
       const seen: Record<string, string> = {};
@@ -748,6 +749,47 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       });
     });
 
+    it("refuses a command too long to start before its card on every origin and mode, and admits the longest that fits", async () => {
+      vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockResolvedValue(undefined);
+      const limit = Number(/at most (\d+)\./u.exec(containedCommandLengthRefusal("x".repeat(40_000), testRoot) ?? "")?.[1]);
+      const commandOf = (length: number) => `Set-Content out.txt '${"x".repeat(length - 22)}'`;
+      try {
+        for (const mode of ["strict", "auto", "allow"] as const) {
+          for (const headless of [false, true]) {
+            for (const [length, runs] of [[limit, true], [limit + 1, false]] as const) {
+              const manager = new PermissionManager(join(testRoot, "permissions.json"));
+              manager.setMode(mode);
+              const tool = new PowerShellTool();
+              const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+              const registry = new ToolRegistry();
+              registry.register(tool);
+              const { gate, send } = gateResolving("allow-once");
+              const command = commandOf(length);
+              expect(command).toHaveLength(length);
+              try {
+                const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+                  [{ id: "length", name: tool.name, input: { command } }],
+                  { sessionId: "command-length", executionCwd: testRoot, permissionContext: permissionContext({ headless }) });
+                const content = String(result?.content);
+                expect(content.includes("write the script to a .ps1 file"), `${mode} ${headless} ${content}`).toBe(!runs);
+                if (runs) continue;
+                expect(content).toContain(`The command is ${length} characters long`);
+                expect(content).toContain(`at most ${limit}.`);
+                expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toEqual([]);
+                expect(execute).not.toHaveBeenCalled();
+                expect(parse).not.toHaveBeenCalled();
+              } finally { gate.disposeAll(); }
+            }
+          }
+        }
+      } finally { parse.mockRestore(); }
+    });
+
     it("hands the run it admits the parse made before its card, so the parser launches once", async () => {
       // A variable operand passes the text gate; the parse finds nothing to refuse.
       const command = "$p = Get-ChildItem -Filter *.csv | Select-Object -First 1; $p | Get-Content";
@@ -896,10 +938,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     let gate: ApprovalGate;
     const send = vi.fn((channel: string, request: ApprovalRequest) => {
       if (channel !== "ave:approval:request") return;
-      gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, nativeWebContents as never);
+      gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(nativeWebContents));
     });
     const nativeWebContents = { isDestroyed: () => false, send };
-    gate = new ApprovalGate(nativeWebContents as never);
+    gate = new ApprovalGate(testSurface(nativeWebContents));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
     try {
       for (const headless of [false, true]) {
@@ -1002,7 +1044,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         cards.push(request);
         if (cards.length > 1) {
           gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once",
-            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+            nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
           return;
         }
         void (async () => {
@@ -1015,11 +1057,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           saves.push(saved);
           gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
           gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
-            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+            nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
         })();
       }),
     });
-    const gate = new ApprovalGate(webContents as never);
+    const gate = new ApprovalGate(testSurface(webContents));
     try {
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
       const onToolEnd = vi.fn();
@@ -1149,8 +1191,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         expect(cards).toHaveLength(2);
       }
       if (headless && pattern === "GitBash(sort -r)") {
-        const window = { id: 1, isDestroyed: () => false, webContents } as never;
-        registerMainWindow(window, "primary");
         try {
           webContents.emit("unresponsive");
           const cardCount = cards.length;
@@ -1162,7 +1202,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           expect(cards).toHaveLength(cardCount);
           expect(execute).toHaveBeenCalledTimes(executionCount);
         } finally {
-          unregisterMainWindow(window);
+          webContents.emit("responsive");
         }
       }
       if (headless && pattern.startsWith("GitBashPrefix")) {
@@ -1271,7 +1311,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         cards.push(request);
         if (answer === "deny" || request.shellRule?.conversationAllowed !== true) {
           gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once",
-            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+            nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
           return;
         }
         void (async () => {
@@ -1283,11 +1323,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           saves.push(saved);
           gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
           gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
-            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+            nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
         })();
       }),
     };
-    const gate = new ApprovalGate(webContents as never);
+    const gate = new ApprovalGate(testSurface(webContents));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
     const run = async (session: string, command: string, extra: { cwd?: string; context?: Parameters<typeof permissionContext>[0] } = {}) => {
       const [result] = await executor.executeAll([{ id: `${session}-${execute.mock.calls.length}-${cards.length}`, name: "bash",
@@ -1618,10 +1658,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const send = vi.fn((channel: string, request: ApprovalRequest) => {
       if (channel !== "ave:approval:request") return;
       base.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
-        nonce: request.nonce, hmac: request.hmac }, native as never);
+        nonce: request.nonce, hmac: request.hmac }, testSurface(native));
     });
     const native = { isDestroyed: () => false, send };
-    base = new ApprovalGate(native as never, undefined, undefined);
+    base = new ApprovalGate(testSurface(native), undefined, undefined);
     const originalRequest = base.requestAndWait.bind(base);
     let altered = false;
     const relay = vi.spyOn(base, "requestAndWait").mockImplementation(request => originalRequest(altered
@@ -1698,10 +1738,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           firstSaved();
           if (competing) await competingSave;
         } else competingSaved();
-        gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(webContents));
       })();
     } };
-    gate = new ApprovalGate(webContents as never);
+    gate = new ApprovalGate(testSurface(webContents));
     const run = (id: string, command: string) => runWithToolExecutionCwd(testRoot, () =>
       new ToolExecutor(shellProbeRegistry(execute), undefined, pm, undefined, gate, undefined).executeAll(
         [{ id, name: "bash", input: { command } }],
@@ -1753,10 +1793,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const send = vi.fn((channel: string, request: ApprovalRequest) => {
       if (channel !== "ave:approval:request") return;
       expect(request).toMatchObject({ executionPlan: { executionRequest: "host", mode: "plain", fallbackReason: "none", requiresExplicitUserApproval: true }, requireExplicit: true });
-      gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, nativeWebContents as never);
+      gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(nativeWebContents));
     });
     const nativeWebContents = { isDestroyed: () => false, send };
-    gate = new ApprovalGate(nativeWebContents as never);
+    gate = new ApprovalGate(testSurface(nativeWebContents));
     const executor = new ToolExecutor(registry, undefined, pm, undefined, gate);
     const result = await executor.executeAll([{ id: "explicit-host", name: "bash", input: { command: "echo host", executionMode: "host", justification: "Use the host execution environment" } }], { sessionId: "explicit-host", permissionContext: permissionContext() });
     expect(sentApprovalCards({ send })).toHaveLength(1);

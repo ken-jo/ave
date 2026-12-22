@@ -9,9 +9,13 @@ import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
 import { redactNsisLog } from "../../.github/scripts/stage-windows-nsis-evidence.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
+import { planCiJobs, windowsNativeCaptureUiSelected } from "../../scripts/plan-ci-jobs.mjs";
+import { platformChecksRequired } from "../../scripts/run-ci-suite.mjs";
 import {
   checkHelperExecutionOrder, checkWindowsWorkflow, directCommandProblems, powerShellCommandProblems, windowsRegressionSuites, windowsRunSteps,
 } from "../../.github/scripts/check-windows-workflow.mjs";
+import { installerArguments } from "./probes/installer-workflow.mjs";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 // GitHub expression text as it appears in workflow YAML.
 const ghExpr = (expression) => `\${{ ${expression} }}`;
@@ -40,7 +44,7 @@ function runAggregate(step, env) {
   const defaultBackground = env.DOCS_ONLY === "true" ? "false" : "true";
   const defaultPlatform = env.PLATFORM_CHECKS === "true" ? "true" : "false";
   const defaultPrep = env.PLATFORM_CHECKS === "true" || env.WINDOWS_TIER_TESTS === "true" ? "true" : "false";
-  return spawnSync("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
+  return spawnWorkflow("bash", ["-e", "-c", command], { encoding: "utf8", windowsHide: true, env: {
     ...process.env,
     COMPILE_RESULT: "success",
     PACKAGED_SMOKE_LINUX: "false",
@@ -103,6 +107,7 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
   const leaf = join(root, "leaf");
   mkdirSync(leaf);
   const hosted = "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)";
+  const filteredLeaf = "O:INSTALLER_SIDG:BAD:P(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;INSTALLER_SID)";
   const command = `
     $ErrorActionPreference = 'Stop'
     $installingUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -116,21 +121,61 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
       $acl.SetSecurityDescriptorSddlForm($sddl.Replace('INSTALLER_SID', $installingUserSid))
       return $acl
     }
-    & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+    if ($env:AVE_ACL_FIXTURE_OMIT_SID -eq '1') {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT
+    } elseif ($env:AVE_ACL_FIXTURE_ROUTE) {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT -ExpectedInstallingUserSid $env:AVE_ACL_FIXTURE_EXPECTED_SID.Replace('INSTALLER_SID', $installingUserSid) -ExpectedRoute $env:AVE_ACL_FIXTURE_ROUTE
+    } else {
+      & $env:AVE_ACL_FIXTURE_SCRIPT -ExtractionDirectory $env:AVE_ACL_FIXTURE_ROOT -ExpectedInstallingUserSid $env:AVE_ACL_FIXTURE_EXPECTED_SID.Replace('INSTALLER_SID', $installingUserSid)
+    }
   `;
   const protectedParent = "O:BAG:BAD:P(A;;FA;;;BA)";
   const mutationDiagnostic = /mutation or replacement rights/u;
-  for (const [sddl, diagnostic, parent = protectedParent] of [
-    [hosted, null],
-    [`${hosted}(A;;0x40000;;;OW)`, null],
-    [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
-    [`${hosted}(A;;0x2;;;WD)`, mutationDiagnostic],
-    [`${hosted}(A;;0x40000;;;BU)`, mutationDiagnostic],
-    [`${hosted}(A;;0x2;;;INSTALLER_SID)`, mutationDiagnostic],
-    [hosted, null, `${protectedParent}(A;OICI;FA;;;INSTALLER_SID)`],
-    [hosted, mutationDiagnostic, `${protectedParent}(A;;FA;;;S-1-5-21-111-222-333-1001)`],
+  const untrustedTrusteeDiagnostic = /leaf ACE to untrusted trustee/u;
+  const foreignUserSid = "S-1-5-21-111-222-333-1001";
+  // This test process runs non-elevated locally (filtered token) or elevated on hosted runners;
+  // check the current token so the live -ExtractionDirectory matrix asserts the real token behavior.
+  const tokenCheck = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    ". $env:AVE_ACL_FIXTURE_SCRIPT -FunctionsOnly; (Get-CurrentTokenState).IsElevated"], {
+    encoding: "utf8", windowsHide: true, env: {
+      ...process.env,
+      AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+    },
+  });
+  assert.equal(tokenCheck.status, 0, tokenCheck.stderr);
+  const runningElevated = tokenCheck.stdout.trim().toLowerCase() === "true";
+  const actualRoute = runningElevated ? "elevated" : "filtered";
+  const oppositeRoute = runningElevated ? "filtered" : "elevated";
+  const liveLeaf = runningElevated ? hosted : filteredLeaf;
+  for (const [sddl, diagnostic, parent = protectedParent, expectedSid = "INSTALLER_SID", route = actualRoute] of [
+    [liveLeaf, null],
+    ...(runningElevated
+      ? [
+        [`${hosted}(A;;0x40000;;;OW)`, null],
+        [hosted.replace("O:BA", "O:INSTALLER_SID"), /untrusted owner/u],
+        [`${hosted}(A;;0x2;;;WD)`, mutationDiagnostic],
+        [`${hosted}(A;;0x40000;;;BU)`, mutationDiagnostic],
+        [`${hosted}(A;;0x2;;;INSTALLER_SID)`, mutationDiagnostic],
+      ]
+      : [
+        [hosted, untrustedTrusteeDiagnostic],
+        [`${filteredLeaf}(A;;FR;;;WD)`, untrustedTrusteeDiagnostic],
+        [`${filteredLeaf}(A;;FR;;;BU)`, untrustedTrusteeDiagnostic],
+        [`${filteredLeaf}(A;;FR;;;AU)`, untrustedTrusteeDiagnostic],
+      ]),
+    [liveLeaf, /NSIS extraction route token mismatch/u, protectedParent, "INSTALLER_SID", oppositeRoute],
+    [liveLeaf, null, `${protectedParent}(A;OICI;FA;;;INSTALLER_SID)`],
+    [liveLeaf, null, "O:INSTALLER_SIDG:BAD:P(A;OICI;FA;;;INSTALLER_SID)(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, `O:${foreignUserSid}G:BAD:P(A;;FA;;;BA)`, "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, "O:BUG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, "O:AUG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /untrusted owner/u, "O:WDG:BAD:P(A;;FA;;;BA)", "INSTALLER_SID"],
+    [liveLeaf, /probing user SID mismatch/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", foreignUserSid],
+    [liveLeaf, /probing user SID mismatch/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", ""],
+    [liveLeaf, /ExpectedInstallingUserSid/u, "O:INSTALLER_SIDG:BAD:P(A;;FA;;;BA)", null],
+    [liveLeaf, mutationDiagnostic, `${protectedParent}(A;;FA;;;${foreignUserSid})`],
     ...["WD", "BU", "AU"].flatMap(sid => ["0x40", "0x10000", "0x40000"].map(mask =>
-      [hosted, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
+      [liveLeaf, mutationDiagnostic, `${protectedParent}(A;;${mask};;;${sid})`],
     )),
   ]) {
     const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
@@ -140,13 +185,131 @@ it("checks hosted extraction leaf rights and retains ancestor checks", { skip: p
         AVE_ACL_FIXTURE_ROOT: leaf,
         AVE_ACL_FIXTURE_LEAF: sddl,
         AVE_ACL_FIXTURE_PARENT: parent,
+        AVE_ACL_FIXTURE_EXPECTED_SID: expectedSid ?? "",
+        AVE_ACL_FIXTURE_OMIT_SID: expectedSid === null ? "1" : "",
+        AVE_ACL_FIXTURE_ROUTE: route ?? "",
         AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
       },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, diagnostic ? 1 : 0, `${sddl}\n${parent}\n${result.stdout}${result.stderr}`);
+    assert.equal(result.status, diagnostic ? 1 : 0, `${sddl}\n${parent}\n${expectedSid}\n${route}\n${result.stdout}${result.stderr}`);
     if (diagnostic) assert.match(result.stderr, diagnostic);
   }
+});
+
+it("checks extraction descriptors through Assert-ExtractionEntryDescriptor without touching files", { skip: process.platform !== "win32" }, () => {
+  const installingSid = "S-1-5-21-10-20-30-1001";
+  const foreignSid = "S-1-5-21-111-222-333-1002";
+  const capabilitySid = "S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575";
+  const filteredLeafSddl = `O:${installingSid}G:BAD:P(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${installingSid})`;
+  const cases = [
+    { name: "ancestor owned by foreign standard user", sddl: `O:${foreignSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by BU", sddl: "O:BUG:BAD:P(A;;FA;;;BA)", isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by AU", sddl: "O:AUG:BAD:P(A;;FA;;;BA)", isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by Everyone (WD)", sddl: "O:WDG:BAD:P(A;;FA;;;BA)", isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "ancestor owned by installing user (elevated)", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: installingSid, expected: null },
+    { name: "ancestor owned by installing user (filtered)", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: false, expectedSid: installingSid, expected: null },
+    { name: "elevated token with user-owned leaf", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expected: /untrusted owner/u },
+    { name: "elevated token with BA-owned hosted leaf", sddl: "O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)", isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expected: null },
+    { name: "elevated token with user write ACE on leaf", sddl: `O:BAG:BAD:P(A;OICI;0x130041;;;WD)(A;OICI;FA;;;BA)(A;;0x2;;;${installingSid})`, isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expected: /mutation or replacement rights/u },
+    { name: "filtered route with SY/BA/user-only leaf", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: null },
+    { name: "filtered route with WD ACE on leaf", sddl: `${filteredLeafSddl}(A;OICI;0x130041;;;WD)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-1-0/u },
+    { name: "filtered route with BU ACE on leaf", sddl: `${filteredLeafSddl}(A;;FR;;;BU)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-5-32-545/u },
+    { name: "filtered route with AU ACE on leaf", sddl: `${filteredLeafSddl}(A;;FR;;;AU)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-5-11/u },
+    { name: "filtered route with capability SID ACE on leaf", sddl: `${filteredLeafSddl}(A;;0x100020;;;${capabilitySid})`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-15-3-/u },
+    { name: "filtered route with foreign-user owner on leaf", sddl: `O:${foreignSid}G:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /untrusted owner/u },
+    { name: "filtered route with foreign-user ACE on leaf", sddl: `${filteredLeafSddl}(A;;FR;;;${foreignSid})`, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "filtered", expected: /leaf ACE to untrusted trustee S-1-5-21-111-222-333-1002/u },
+    { name: "route switch filtered disagrees with elevated token", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: true, expectedSid: installingSid, expectedRoute: "filtered", expected: /NSIS extraction route token mismatch: expected filtered, got elevated/u },
+    { name: "route switch elevated disagrees with filtered token", sddl: filteredLeafSddl, isLeaf: true, tokenIsElevated: false, expectedSid: installingSid, expectedRoute: "elevated", expected: /NSIS extraction route token mismatch: expected elevated, got filtered/u },
+    { name: "expected SID mismatch", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: foreignSid, expected: /NSIS extraction probing user SID mismatch/u },
+    { name: "empty expected SID", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: true, expectedSid: "", expected: /NSIS extraction probing user SID mismatch/u },
+    { name: "no expected SID supplied", sddl: `O:${installingSid}G:BAD:P(A;;FA;;;${installingSid})(A;;FA;;;BA)`, isLeaf: false, tokenIsElevated: false, expectedSid: null, expected: /NSIS extraction probing user SID mismatch/u },
+  ];
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    . $env:AVE_ACL_FIXTURE_SCRIPT -FunctionsOnly
+    $cases = $env:AVE_ACL_CASES | ConvertFrom-Json
+    $results = foreach ($c in $cases) {
+      $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($c.sddl)
+      $err = $null
+      try {
+        $params = @{
+          Path = 'C:\\synthetic\\entry'
+          Descriptor = $descriptor
+          IsLeaf = [bool]$c.isLeaf
+          InstallingUserSid = '${installingSid}'
+          TokenIsElevated = [bool]$c.tokenIsElevated
+        }
+        if ($null -ne $c.expectedSid) { $params.ExpectedInstallingUserSid = [string]$c.expectedSid }
+        if ($c.expectedRoute) { $params.ExpectedRoute = [string]$c.expectedRoute }
+        Assert-ExtractionEntryDescriptor @params
+      } catch {
+        $err = $_.Exception.Message
+      }
+      [pscustomobject]@{ name = $c.name; error = $err }
+    }
+    $results | ConvertTo-Json -Compress
+  `;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(command, "utf16le").toString("base64")], {
+    encoding: "utf8", windowsHide: true, env: {
+      ...process.env,
+      AVE_ACL_FIXTURE_SCRIPT: fileURLToPath(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
+      AVE_ACL_CASES: JSON.stringify(cases.map(({ name, sddl, isLeaf, tokenIsElevated, expectedSid, expectedRoute = "" }) => ({
+        name, sddl, isLeaf, tokenIsElevated, expectedSid, expectedRoute,
+      }))),
+    },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const outcomes = JSON.parse(result.stdout.trim());
+  for (let i = 0; i < cases.length; i += 1) {
+    const { name, expected } = cases[i];
+    const { error } = outcomes[i];
+    if (expected === null) assert.equal(error, null, `${name}: unexpected error: ${error}`);
+    else assert.match(error ?? "", expected, `${name}: expected ${expected}, got ${error}`);
+  }
+});
+
+it("classifies NSIS extraction identity mismatch distinctly from ACL refusal and incomplete capture", () => {
+  const smoke = readFileSync(new URL("../../scripts/smoke-windows-nsis-installer.mjs", import.meta.url), "utf8");
+  const acl = readFileSync(new URL("../../scripts/lib/assert-windows-nsis-install-acl.ps1", import.meta.url), "utf8");
+  const observer = smoke.slice(
+    smoke.indexOf("function observeHostedHelperExtraction("),
+    smoke.indexOf("function assertHostedGitPlacement("),
+  );
+  assert.ok(observer.includes('"-ExpectedInstallingUserSid", expectedInstallingUserSid'));
+  assert.match(
+    observer,
+    /EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused: \$\{directory\}: \$\{error\.message\}`[\s\S]*capture incomplete[\s\S]*was not observed/u,
+  );
+  const routeLiteral = smoke.match(/const EXTRACTION_ROUTE_MISMATCH = (\/.*\/u);/)?.[1];
+  const identityLiteral = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
+  const refusalLiteral = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+  assert.ok(routeLiteral);
+  assert.ok(identityLiteral);
+  assert.ok(refusalLiteral);
+  const routePattern = new RegExp(routeLiteral.slice(1, -2), "u");
+  const identityPattern = new RegExp(identityLiteral.slice(1, -2), "u");
+  const refusalPattern = new RegExp(refusalLiteral.slice(1, -2), "u");
+  let routeThrows = 0;
+  let identityThrows = 0;
+  let refusalThrows = 0;
+  for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/gu)) {
+    const isRoute = routePattern.test(text);
+    const isIdentity = identityPattern.test(text);
+    const isRefusal = refusalPattern.test(text);
+    assert.equal([isRoute, isIdentity, isRefusal].filter(Boolean).length, 1, `throw must belong to exactly one outcome: ${text}`);
+    if (isRoute) routeThrows += 1;
+    else if (isIdentity) identityThrows += 1;
+    else refusalThrows += 1;
+  }
+  assert.ok(routeThrows >= 2, "expected route mismatch throws");
+  assert.ok(identityThrows >= 2, "expected SID mismatch throws");
+  assert.ok(refusalThrows >= 9, "expected ACL refusal throws");
+  assert.equal(routePattern.test("Cannot find path because it does not exist."), false);
+  assert.equal(identityPattern.test("Cannot find path because it does not exist."), false);
+  assert.equal(refusalPattern.test("Cannot find path because it does not exist."), false);
 });
 
 it("walks an NSIS ACL fixture under Windows PowerShell 5.1", { skip: process.platform !== "win32" }, (t) => {
@@ -260,7 +423,7 @@ it("verifies the aggregate shard count with only built-in and local modules", (t
     [{ PLATFORM_CHECKS: "unknown" }, /native platform selection was not resolved/u],
     [{ VITEST_SHARD_COUNT: "2" }, /expected 4 Vitest shard\(s\)/u],
   ]) {
-    const result = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
+    const result = spawnWorkflow(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(importGuard)}`, entry, ...args], {
       cwd: dir,
       encoding: "utf8",
       env: {
@@ -334,13 +497,11 @@ it("preserves manual Linux signing and keeps tags and CI unsigned", () => {
     ["push", "", true],
     ["pull_request", action.inputs["skip-code-sign"].default, true],
   ]) {
-    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input, INSTALLER_ARCH: action.inputs.arch.default },
+    const args = installerArguments(build.run, {
+      GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: input,
+      INSTALLER_TARGET: "linux", INSTALLER_ARCH: action.inputs.arch.default,
     });
-    assert.ifError(run.error);
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
+    assert.deepEqual(args, [
       "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
       ...(skipSigning ? ["--skip-code-sign"] : []),
     ], `${event} with skip-code-sign=${input}`);
@@ -740,8 +901,7 @@ const EXEMPTIONS = [
   "node .github/scripts/python-archive-cache.mjs",
   "node .github/scripts/install-windows-path-kind-rust.mjs x64",
   "node scripts/build-windows-path-kind.mjs --arch x64 --fixture",
-  ...["", " -FailureFixture", " -QueryFailureFixture", " -PolicyReaderFixture"]
-    .map(option => `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1${option}`),
+  "node scripts/build-windows-job.mjs --arch x64 --fixtures",
   "bun run check:plugin-host-protocol-schema",
   "node scripts/fetch-mxc.mjs --target win32-x64",
   "node .github/scripts/python-download-mirror.mjs",
@@ -850,20 +1010,29 @@ it("runs path classification with the arm64 runtime and native job launcher", ()
   assert.deepEqual(arm64.needs, ["build", "windows-native-preparation"]);
   assert.equal(arm64.if, "always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'");
 
-  const [, node, , isolate, install, rust, build, artifact, test, cleanup] = arm64.steps;
+  const [, node, , rust, probe, isolate, install, build, artifact, test, cleanup] = arm64.steps;
+  assert.equal(arm64.steps.length, 11);
   assert.equal(node.with.architecture, "arm64");
+  assert.equal(probe.id, "windows-job-root-probe-build");
+  assert.deepEqual(probe.run.trimEnd().split("\n"), [
+    "node scripts/build-windows-path-kind.mjs --arch arm64 --job-root-probe",
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+  ]);
+  for (const step of [isolate, cleanup]) assert.deepEqual(step.env, PROBE_BUILD_PINS);
   assert.equal(artifact.with.name, "windows-native-helpers");
   assert.equal(artifact.with.path, "ave/resources");
   assert.equal(isolate.run, "node ave/.github/scripts/isolate-job-home.mjs");
   assert.equal(install.run, "bun install --frozen-lockfile --ignore-scripts");
   assert.equal(rust.run, "node .github/scripts/install-windows-path-kind-rust.mjs arm64");
-  assert.equal(build.run, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -Arch arm64");
+  assert.equal(build.run, "node scripts/build-windows-job.mjs --arch arm64 --fixtures");
   assert.deepEqual(test.run.trimEnd().split("\n"), [
     "node scripts/build-windows-path-kind.mjs --arch arm64 --fixture",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "node .github/scripts/run-in-job.mjs node scripts/test-windows-path-kind.mjs",
     "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
+    "node .github/scripts/run-in-job.mjs node scripts/test-windows-job.mjs",
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "node .github/scripts/run-in-job.mjs node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   ]);
   assert.equal(cleanup.if, "always() && env.AVE_CI_JOB_ROOT != ''");
   assert.equal(cleanup.run, "node ave/.github/scripts/isolate-job-home.mjs --cleanup");
@@ -887,7 +1056,7 @@ it("reads the contained-step manifest without development-only packages", () => 
   assert.equal(result.status, 0, result.stderr);
 });
 
-it("registers both ARM64 disk test receipts in the manifest", async () => {
+it("registers every ARM64 disk test receipt in the manifest", async () => {
   const { containedStepManifest } = await import("../../.github/scripts/run-in-job.mjs");
   const manifest = await containedStepManifest(ARM64_JOB);
   assert.deepEqual(manifest, [{
@@ -897,7 +1066,11 @@ it("registers both ARM64 disk test receipts in the manifest", async () => {
   }, {
     id: "verify-windows-folder-classification-2",
     receipt: "verify-windows-folder-classification-2.receipt",
-    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
+    invocation: "node scripts/test-windows-job.mjs",
+  }, {
+    id: "verify-windows-folder-classification-3",
+    receipt: "verify-windows-folder-classification-3.receipt",
+    invocation: "node node_modules/vitest/vitest.mjs run test/scripts/install-windows-git.test.ts test/scripts/windows-notification-cleanup.test.ts test/scripts/windows-uninstall-dialog-observer.test.ts --config config/vitest-installer.config.mjs --mode windows-arm64",
   }]);
   await assert.rejects(containedStepManifest("example"), /Unknown contained Windows job/u);
 });
@@ -929,6 +1102,85 @@ it("requires the arm64 result for selected runs, including docs-only main pushes
   }
 });
 
+const PROBE_BUILD_PINS = {
+  AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ghExpr("steps.windows-job-root-probe-build.outputs.receipt_sha256"),
+  AVE_CI_JOB_ROOT_PROBE_SHA256: ghExpr("steps.windows-job-root-probe-build.outputs.binary_sha256"),
+};
+const PROBE_PREPARATION_PINS = {
+  AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: ghExpr("needs.windows-native-preparation.outputs.job_root_probe_receipt_sha256"),
+  AVE_CI_JOB_ROOT_PROBE_SHA256: ghExpr("needs.windows-native-preparation.outputs.job_root_probe_sha256"),
+};
+const PROBE_DOWNSTREAM_JOBS = ["windows-permission-tests", "windows-tier-tests", "windows-payload-packaging", "windows-script-tests", "windows-dev-boot"];
+const SETUP = "node ave/.github/scripts/isolate-job-home.mjs";
+// Aliased steps parse as shared objects; a change to one job copies its steps first.
+const ownSteps = (jobs, id) => (jobs[id].steps = structuredClone(jobs[id].steps));
+const moveStep = (steps, from, to) => steps.splice(to, 0, ...steps.splice(from, 1));
+
+it("builds or verifies the pinned job-root probe before every Windows job root", () => {
+  const { jobs } = parse(workflow);
+  const preparation = jobs["windows-native-preparation"];
+  assert.deepEqual({
+    receipt: preparation.outputs.job_root_probe_receipt_sha256, binary: preparation.outputs.job_root_probe_sha256,
+  }, { receipt: PROBE_BUILD_PINS.AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256, binary: PROBE_BUILD_PINS.AVE_CI_JOB_ROOT_PROBE_SHA256 });
+  const steps = preparation.steps;
+  const setup = steps.findIndex(step => step.run === SETUP);
+  assert.ok(steps.findIndex(step => step.run === "node .github/scripts/install-windows-path-kind-rust.mjs x64") < setup);
+  assert.ok(steps.findIndex(step => step.id === "windows-job-root-probe-build") < setup);
+  assert.deepEqual(steps[setup].env, PROBE_BUILD_PINS);
+  for (const id of PROBE_DOWNSTREAM_JOBS) {
+    const jobSteps = jobs[id].steps;
+    const home = jobSteps.findIndex(step => step.run === SETUP);
+    assert.equal(jobSteps[home - 2].with.name, "windows-job-root-probe", id);
+    assert.equal(jobSteps[home - 1].run, "node scripts/lib/windows-job-root-probe.mjs --verify", id);
+    for (const step of [jobSteps[home - 1], jobSteps[home], jobSteps.at(-1)]) assert.deepEqual(step.env, PROBE_PREPARATION_PINS, id);
+  }
+});
+
+for (const [name, change, expected] of [
+  ["a missing probe output", jobs => { delete jobs["windows-native-preparation"].outputs.job_root_probe_sha256; }, /must build the job-root probe/u],
+  ["a probe built after isolation", jobs => {
+    const steps = jobs["windows-native-preparation"].steps;
+    moveStep(steps, steps.findIndex(step => step.id === "windows-job-root-probe-build"), steps.findIndex(step => step.run === SETUP));
+  }, /must build the job-root probe/u],
+  ["an unpinned preparation setup", jobs => {
+    const steps = ownSteps(jobs, "windows-native-preparation");
+    steps.find(step => step.run === SETUP).env.AVE_CI_JOB_ROOT_PROBE_SHA256 = "";
+  }, /must build the job-root probe/u],
+  ["an unpinned preparation cleanup", jobs => {
+    const steps = ownSteps(jobs, "windows-native-preparation");
+    delete steps.find(step => step.run === `${SETUP} --cleanup`).env;
+  }, /must build the job-root probe/u],
+  ["a missing probe upload", jobs => {
+    const steps = jobs["windows-native-preparation"].steps;
+    steps.splice(steps.findIndex(step => step.name === "Upload the checked Windows job-root diagnostic probe"), 1);
+  }, /must build the job-root probe/u],
+  ...PROBE_DOWNSTREAM_JOBS.flatMap(id => [
+    [`${id} without the probe check`, jobs => {
+      const steps = ownSteps(jobs, id);
+      steps.splice(steps.findIndex(step => step.name === "Verify the Windows job-root diagnostic probe"), 1);
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+    [`${id} checking the probe after isolation`, jobs => {
+      const steps = ownSteps(jobs, id);
+      moveStep(steps, steps.findIndex(step => step.name === "Verify the Windows job-root diagnostic probe"), steps.findIndex(step => step.run === SETUP));
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+    [`${id} pinning setup to its own step`, jobs => {
+      ownSteps(jobs, id).find(step => step.run === SETUP).env = PROBE_BUILD_PINS;
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+    [`${id} cleanup without the pins`, jobs => {
+      delete ownSteps(jobs, id).at(-1).env.AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256;
+    }, new RegExp(`${id}: must verify the pinned job-root probe`, "u")],
+  ]),
+  ["script tests without the probe pins", jobs => {
+    delete ownSteps(jobs, "windows-script-tests").find(step => step.name === "Run script tests").env.AVE_CI_JOB_ROOT_PROBE_SHA256;
+  }, /contained script tests must run the pinned job-root probe/u],
+]) {
+  it(`rejects ${name}`, () => {
+    const parsed = parse(workflow);
+    change(parsed.jobs);
+    assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), expected);
+  });
+}
+
 const x64PathKind = (jobs) => jobs["windows-native-preparation"].steps.find(step => step.name === "Verify Windows folder classification");
 
 it("caps the x64 path-kind step at 30 minutes", () => {
@@ -952,10 +1204,24 @@ for (const [name, change, expected] of [
     jobs.build.outputs.windows_arm64_path_kind = jobs.build.outputs.platform_checks;
   }, /path-kind selection/u],
   ["an emulated runtime", jobs => { jobs[ARM64_JOB].steps[1].with.architecture = "x64"; }, /expected arm64 setup/u],
+  ["a probe built after isolation", jobs => { moveStep(jobs[ARM64_JOB].steps, 4, 5); }, /expected arm64 setup/u],
+  ["the toolchain installed after isolation", jobs => { moveStep(jobs[ARM64_JOB].steps, 3, 5); }, /expected arm64 setup/u],
+  ["an unpinned isolation", jobs => { delete jobs[ARM64_JOB].steps[5].env; }, /expected arm64 setup/u],
+  ["cleanup pinned to the preparation probe", jobs => {
+    jobs[ARM64_JOB].steps.at(-1).env = PROBE_PREPARATION_PINS;
+  }, /job-root cleanup/u],
   ["a test outside the launcher", jobs => {
     const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
     step.run = step.run.replace(`${WRAPPER} `, "");
   }, /contained path-kind test/u],
+  ["a missing job launcher test", jobs => {
+    const step = jobs[ARM64_JOB].steps.find(step => step.name === "Verify Windows folder classification");
+    step.run = step.run.replace(`${WRAPPER} node scripts/test-windows-job.mjs\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`, "");
+  }, /job test/u],
+  ["a launcher build without its fixtures", jobs => {
+    jobs[ARM64_JOB].steps.find(step => step.name === "Build the native job launcher").run
+      = "node scripts/build-windows-job.mjs --arch arm64";
+  }, /expected arm64 setup/u],
   ["cleanup without the job-root guard", jobs => {
     jobs[ARM64_JOB].steps.find(step => step.name === "Remove isolated system-volume job directory").if = "always()";
   }, /job-root cleanup/u],
@@ -1043,6 +1309,22 @@ for (const [name, change, expected] of [
   ["a platform-gated preparation", jobs => {
     jobs["windows-native-preparation"].if = "needs.build.outputs.platform_checks == 'true'";
   }, /follow native platform selection/u],
+  ["an aggregate that expects no preparation for a native capture selection", jobs => {
+    const step = jobs["build-and-test"].steps[0];
+    step.run = step.run.replace('if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi\n', "");
+  }, /tier selection through preparation/u],
+  ["an aggregate without the native capture selection", jobs => {
+    delete jobs["build-and-test"].steps[0].env.WINDOWS_NATIVE_CAPTURE_UI;
+  }, /tier selection through preparation/u],
+  ["a preparation that skips renderer-only native capture selections", jobs => {
+    jobs["windows-native-preparation"].if = "needs.build.outputs.platform_checks == 'true' || needs.build.outputs.windows_tier_tests == 'true'";
+  }, /follow native platform selection/u],
+  ["a native capture job without the prepared helpers", jobs => {
+    jobs["windows-native-capture-ui"].if = "needs.build.outputs.windows_native_capture_ui == 'true'";
+  }, /windows-native-capture-ui: must follow its own selection and the prepared helpers/u],
+  ["a platform-gated native capture job", jobs => {
+    jobs["windows-native-capture-ui"].if = "needs.build.outputs.platform_checks == 'true' && needs.windows-native-preparation.result == 'success'";
+  }, /windows-native-capture-ui: must follow its own selection and the prepared helpers/u],
   ["platform-gated tier shards", jobs => {
     const job = jobs["windows-tier-tests"];
     job.if = `needs.build.outputs.platform_checks == 'true' && ${job.if}`;
@@ -1101,7 +1383,42 @@ for (const job of ["windows-permission-tests", "windows-tier-tests"]) {
       assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /must use the producing build's path helper digests/);
     }
   });
+
+  it(`${job} restores and runs the job launcher only against the producing job's digests`, () => {
+    for (const variable of ["AVE_WINDOWS_JOB_SHA256", "AVE_WINDOWS_JOB_RECEIPT_SHA256"]) {
+      const regressions = changedWorkflow((_steps, get) => {
+        delete get("Run Windows regressions").env[variable];
+      }, job);
+      assert.throws(() => checkWindowsWorkflow(regressions, parsedLines), /must use the producing build's job launcher digests/);
+      const restore = changedWorkflow(steps => {
+        delete steps.find(step => step.run?.trim() === "node .github/scripts/restore-windows-ci-inputs.mjs").env[variable];
+      }, job);
+      assert.throws(() => checkWindowsWorkflow(restore, parsedLines), /restoring helpers needs the producing build's job launcher digests/);
+    }
+  });
 }
+
+it("returns the launcher digests from the installed-helper check that runs on every preparation", () => {
+  for (const change of [
+    jobs => { jobs["windows-native-preparation"].outputs.job_sha256 = jobs["windows-native-preparation"].outputs.path_kind_sha256; },
+    jobs => { delete jobs["windows-native-preparation"].outputs.job_receipt_sha256; },
+    jobs => { delete jobs["windows-native-preparation"].steps.find(step => step.id === "windows-native-verify").id; },
+  ]) {
+    const parsed = parse(workflow);
+    change(parsed.jobs);
+    assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), /must return the launcher digests verified by the installed-helper check/);
+  }
+});
+
+it("keeps job launcher builds out of the shards that restore the verified launcher", () => {
+  const changed = changedWorkflow((steps, get) => {
+    steps.splice(steps.indexOf(get("Run script tests")), 0, {
+      name: "Build the launcher query-failure fixture", if: CONDITION, "working-directory": "ave", shell: "powershell",
+      run: "node scripts/build-windows-job.mjs --arch x64 --fixtures",
+    });
+  }, "windows-script-tests");
+  assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /windows-script-tests: Build the launcher query-failure fixture: only the preparation and arm64 jobs build the job launcher/);
+});
 
 it("requires the pinned path helper toolchain before building the Windows development desktop", () => {
   const changed = changedWorkflow((steps, get) => {
@@ -1215,6 +1532,16 @@ for (const [name, job, change, expected, workflowExpected] of [
   }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
   // The command allowlist also refuses this uncontained helper call.
   /command runs outside the job containment launcher: & '\.\/resources\/windows-job\/x64\/ave-job-failure\.exe' --probe/],
+  ["a native test fixture run before the rehash", "windows-native-preparation", (_steps, get) => {
+    const build = get("Build Windows job launcher and fixtures");
+    build.run += "& './resources/windows-path-kind/x64/ave-native-test-fixture.exe' short-path C:\\\n";
+  }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
+  /command runs outside the job containment launcher: & '\.\/resources\/windows-path-kind\/x64\/ave-native-test-fixture\.exe' short-path C:\\/],
+  ["an MXC kernel-objects probe run before the rehash", "windows-native-preparation", (_steps, get) => {
+    const build = get("Build Windows job launcher and fixtures");
+    build.run += "& './resources/windows-path-kind/x64/ave-mxc-kernel-objects-probe.exe' serve ave-mxc-probe-1 100\n";
+  }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
+  /command runs outside the job containment launcher: & '\.\/resources\/windows-path-kind\/x64\/ave-mxc-kernel-objects-probe\.exe' serve ave-mxc-probe-1 100/],
 ]) {
   it(`rejects ${name}`, () => {
     const changed = parse(changedWorkflow(change, job));
@@ -1284,3 +1611,32 @@ for (const [name, change, expected] of [
     assert.throws(() => checkWindowsWorkflow(changedWorkflow(change), parsedLines), expected);
   });
 }
+
+it("requires native preparation in build-and-test for a renderer-only browser UI pull request", () => {
+  const step = parse(workflow).jobs["build-and-test"].steps[0];
+  const path = "src/ui/renderer/components/BrowserWorkspacePanel.tsx";
+  const plan = { mode: "affected", reason: "traced", tests: ["src/engine/__tests__/auto-compact.test.ts"], tracedEvent: "pull_request" };
+  const platformChecks = platformChecksRequired("pull_request", plan, [{ path, status: "M" }], "main");
+  assert.equal(platformChecks, false);
+  const jobs = planCiJobs({ eventName: "pull_request", baseRef: "main", plan, changedPaths: [path], platformChecks, windowsTierTests: false });
+  const capture = windowsNativeCaptureUiSelected({ eventName: "pull_request", changedPaths: [path] });
+  assert.equal(capture, true);
+  const aggregate = (run, preparation) => runAggregate({ run }, {
+    GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+    VITEST_RESULT: "success", DOCS_ONLY: "false", PLATFORM_CHECKS: String(platformChecks),
+    WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped", VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped",
+    WINDOWS_NATIVE_CAPTURE_UI: String(capture), WINDOWS_PREPARATION_RESULT: preparation,
+    WINDOWS_ARM64_PATH_KIND: String(jobs.windows_arm64_path_kind), WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
+    WINDOWS_PACKAGING: String(jobs.windows_payload_packaging), WINDOWS_SCRIPTS: String(jobs.windows_script_tests),
+    WINDOWS_DEV_BOOT: String(jobs.windows_dev_boot), LINUX_X64: String(jobs.linux_confinement_x64),
+    BACKGROUND_UI: String(jobs.background_ui), BACKGROUND_UI_RESULT: jobs.background_ui ? "success" : "skipped",
+    ...Object.fromEntries(Object.values(WINDOWS_VALIDATION_RESULTS).map(variable => [variable, "skipped"])),
+    WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped", LINUX_X64_RESULT: "skipped",
+  });
+  const passed = aggregate(step.run, "success");
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.equal(aggregate(step.run, "skipped").status, 1);
+  const withoutCapture = step.run.replace('if [ "$WINDOWS_NATIVE_CAPTURE_UI" = "true" ]; then preparation=success; fi\n', "");
+  assert.notEqual(withoutCapture, step.run);
+  assert.equal(aggregate(withoutCapture, "success").status, 1);
+});

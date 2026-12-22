@@ -5,8 +5,8 @@ import { createRequire } from "node:module";
 import http from "node:http";
 import path from "node:path";
 import { release } from "node:os";
-import { pathToFileURL, fileURLToPath } from "node:url";
-import { captureChild, cleanCapturedExit, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
+import { pathToFileURL } from "node:url";
+import { captureChild, cleanCapturedExit, safeEnvironment, spawnWithoutTelemetry, stageKernelObjectsProbeExecutable, windowsQuote } from "./probe-common.mjs";
 
 import { assertEnumerationSupport, buildProbeFilesystem, filesystemObservation, recordFilesystemObservation } from "./filesystem-policy.mjs";
 import { runEgressPolicyProbe } from "./egress-policy-run.mjs";
@@ -264,16 +264,7 @@ async function ancestorExposure() {
 }
 
 async function kernelObjects() {
-
-  const source = fileURLToPath(new URL("./kernel-objects.cs", import.meta.url));
-  const executable = path.join(temp, "kernel-objects.exe");
-  await copyFile(source, path.join(temp, "kernel-objects.cs"));
-  const powershell = path.join(process.env.SYSTEMROOT, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const script = path.join(temp, "compile.ps1");
-  await writeFile(script, 'param($Source,$Output)\n$ErrorActionPreference="Stop"\nAdd-Type -Path $Source -OutputAssembly $Output -OutputType ConsoleApplication -ReferencedAssemblies System.dll,System.Core.dll\n');
-  const compile = await captureChild(spawnHost(powershell, ["-NoProfile", "-NonInteractive", "-File", script,
-    path.join(temp, "kernel-objects.cs"), executable], { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
-  if (!cleanCapturedExit(compile)) throw new Error(`Fixture compilation failed: ${compile.stderr}`);
+  const { executable } = await stageKernelObjectsProbeExecutable(temp);
   const hostName = `ave-mxc-probe-${randomUUID()}`;
   const peerName = `ave-mxc-probe-${randomUUID()}`;
   const args = (mode, id) => [mode, id, String(ioBudget)];

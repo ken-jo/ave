@@ -1,14 +1,19 @@
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { get } from "node:http";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
 import {
   classifyMxcRawIpProbe,
+  detectMxcPrerequisites,
   mxcRawIpBlockingRequirement,
   parseMxcRawIpProbeEvidence,
+  pinnedWxcExecSha256,
   probeMxcPowerShellStart,
   type DetectMxcSupportDeps,
 } from "../mxc-windows.js";
@@ -515,5 +520,100 @@ describe("raw IP startup observation", () => {
     await expect(probeMxcPowerShellStart(makeDeps(run), openInvocationProxyListener)).resolves.toMatchObject({
       state: "available", rawIpProbe: { rawIp: "unknown", reason: "no-evidence" },
     });
+  });
+});
+
+describe("start-probe ave-job.exe capability helper (D-L5)", () => {
+  const HELPER = "C:\\Program Files\\Ave\\resources\\windows-job\\x64\\ave-job.exe";
+  const HOST_ROUTE_TO_T6 = `AVE_MXC_IPV6_ROUTES ${JSON.stringify(["::/0"])}\r\n192.0.2.2:49152`;
+
+  // Runs the measuring probe with an empty capability list, which alone would read as a structural refusal.
+  async function probe(intact: readonly boolean[] | undefined) {
+    const checks = [...(intact ?? [])];
+    const requests: { readonly filesystem: unknown; readonly script: string }[] = [];
+    const result = await probeMxcPowerShellStart({
+      ...makeDeps(async (_file, args) => {
+        if (args[0] !== "--config-base64") return { code: 0, stdout: HOST_ROUTE_TO_T6, stderr: "" };
+        const request = JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8"));
+        const script = readMxcRawIpProbeScript(request.process.commandLine);
+        requests.push({ filesystem: request.filesystem, script });
+        const { id, controlHost, proxyUrl } = probeScriptInputs(args);
+        expect(await requestProxyRefusal(proxyUrl, controlHost)).toBe(403);
+        return { code: 0, stdout: evidenceFrame(id, { ...REFUSED, t6: 10051, capabilitySids: [], udp: "unmeasured" }), stderr: "" };
+      }),
+      ...(intact === undefined ? {} : { probeHelper: { path: HELPER, check: () => (checks.shift() ?? false) ? undefined : "identity changed" as const } }),
+    }, openInvocationProxyListener);
+    if (result.state !== "available" || result.rawIpProbe === undefined) throw new Error("Missing raw IP verdict");
+    return { verdict: result.rawIpProbe, requests, remainingChecks: checks.length };
+  }
+
+  it("grants only the measuring probe one exact read of the verified helper", async () => {
+    const { verdict, requests, remainingChecks } = await probe([true, true]);
+    expect(remainingChecks).toBe(0);
+    expect(requests.map(request => request.filesystem)).toEqual([
+      { readwritePaths: ["C:\\example\\scratch"], readonlyPaths: [HELPER], deniedPaths: [] },
+    ]);
+    expect(requests[0]?.script).toContain(`'${Buffer.from(HELPER, "utf16le").toString("base64")}'`);
+    expect(requests[0]?.script).not.toContain(HELPER);
+    expect(verdict).toMatchObject({ rawIp: "unknown", reason: "udp-unmeasured" });
+  });
+
+  it.each([
+    ["no helper", undefined],
+    ["a helper changed before the spawn", [false]],
+    ["a helper changed after the spawn", [true, false]],
+  ] as const)("reports no capability SIDs with %s", async (_label, intact) => {
+    const { verdict, requests } = await probe(intact);
+    expect(requests.map(request => request.filesystem)).toEqual([{
+      readwritePaths: ["C:\\example\\scratch"], readonlyPaths: intact?.[0] === true ? [HELPER] : [], deniedPaths: [],
+    }]);
+    expect(verdict).toMatchObject({ rawIp: "unknown", reason: "ipv6-unmeasured" });
+  });
+
+  it("keeps the plain fallback and the prerequisite probe free of the helper grant", async () => {
+    const readonlyPaths: unknown[] = [];
+    const run: DetectMxcSupportDeps["run"] = async (_file, args) => {
+      const at = args.indexOf("--config-base64");
+      if (at >= 0) readonlyPaths.push(JSON.parse(Buffer.from(args[at + 1] ?? "", "base64").toString("utf8")).filesystem.readonlyPaths);
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const deps = {
+      ...makeDeps(run), sha256: async () => pinnedWxcExecSha256("x64") ?? "", probeHelper: { path: HELPER, check: () => undefined },
+    };
+    await probeMxcPowerShellStart(deps, async () => { throw new Error("No listener"); });
+    await detectMxcPrerequisites(deps);
+    expect(readonlyPaths.length).toBeGreaterThan(0);
+    expect(readonlyPaths.every(paths => Array.isArray(paths) && paths.length === 0)).toBe(true);
+  });
+
+  it("reaches no agent, holder or job container: only the start probe resolves or reads the helper", () => {
+    const src = fileURLToPath(new URL("../..", import.meta.url));
+    const sources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
+      ? entry.name === "__tests__" ? [] : sources(join(dir, entry.name))
+      : /\.tsx?$/u.test(entry.name) && !/\.d\.ts$/u.test(entry.name) ? [join(dir, entry.name)] : []);
+    const needle = /\b(?:probeHelper|mxcStartProbeHelper|resolveOptionalMxcProbeBootstrap|resolveHostMxcStartProbeHelper|MxcStartProbeHelper)\b/u;
+    const owners = new Map<string, Set<string>>();
+    for (const file of sources(src)) {
+      let owner = "<module>";
+      for (const line of readFileSync(file, "utf8").split("\n")) {
+        owner = /^(?:export )?(?:async )?(?:function|interface|type) (\w+)/u.exec(line)?.[1] ?? owner;
+        if (!needle.test(line)) continue;
+        const name = relative(src, file).split("\\").join("/");
+        owners.set(name, (owners.get(name) ?? new Set()).add(owner));
+      }
+    }
+    expect(Object.fromEntries([...owners].map(([file, names]) => [file, [...names].sort()]))).toEqual({
+      "permissions/mxc-holder-bootstrap.ts": ["MxcStartProbeHelper", "mxcStartProbeHelper", "resolveOptionalMxcProbeBootstrap"],
+      "permissions/mxc-windows.ts": [
+        "<module>", "DetectMxcSupportDeps", "probeHostMxcPowerShellStart", "probeMxcPowerShellStart",
+        "resolveHostMxcStartProbeHelper", "withHostMxcDeps",
+      ],
+    });
+  });
+
+  it("calls the helper without Reflection.Emit or Add-Type", async () => {
+    const { requests } = await probe([true, true]);
+    expect(requests[0]?.script).toContain("'--mxc-token-capabilities'");
+    expect(requests[0]?.script).not.toMatch(/DefineDynamicAssembly|DefinePInvokeMethod|Reflection\.Emit|Add-Type/u);
   });
 });

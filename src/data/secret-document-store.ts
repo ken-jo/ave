@@ -13,7 +13,7 @@ import { createLogger } from "../lib/logger.js";
 import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { isRecord, hasOnlyKeys } from "../shared/is-record.js";
-import { readAveHomeConfigurationFile, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
+import { configurationAncestryStamp, readAveHomeConfigurationFile, readAveHomeConfigurationFileOrAbsence, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 
 const DOCUMENT_VERSION = 1;
 const MAX_SECRET_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -346,6 +346,8 @@ export class SecretDocumentStore {
   // The parsed committed document as stored: encrypted entries stay ciphertext and no decrypted value is kept. A
   // `plain-development` entry is plaintext in the file itself, and the packaged policy refuses those.
   private cachedState?: { stamp: string; state: StoredState; compatible: boolean };
+  // Where the document was last pinned absent: reused only while every ancestor is the same non-link directory and the parent is unchanged since the pin.
+  private cachedAbsence?: { path: string; chain: string };
 
   constructor(options: SecretDocumentStoreOptions) {
     this.originalPath = resolve(options.path);
@@ -418,6 +420,20 @@ export class SecretDocumentStore {
     validateSecretKey(key);
     const state = this.readCommittedState();
     await this.assertCompatibleCommittedDocument(state);
+    return this.committedValue(state, key);
+  }
+
+  /** `get` for each key, all against one committed document. */
+  async getMany(keys: readonly string[]): Promise<Map<string, string | null>> {
+    for (const key of keys) validateSecretKey(key);
+    const state = this.readCommittedState();
+    await this.assertCompatibleCommittedDocument(state);
+    const values = new Map<string, string | null>();
+    for (const key of keys) values.set(key, await this.committedValue(state, key));
+    return values;
+  }
+
+  private async committedValue(state: StoredState, key: string): Promise<string | null> {
     if (!Object.hasOwn(state.document.entries, key)) return null;
     const entry = state.document.entries[key];
     if (entry.encoding === "plain-development") {
@@ -525,6 +541,7 @@ export class SecretDocumentStore {
     }
     // An unstampable entry is left to the guarded read, which reports it.
     const stamp = this.committedStamp();
+    if (stamp === "missing") return this.readAbsentCandidate();
     if (stamp === undefined) return this.readState(false);
     if (this.cachedState?.stamp === stamp) return this.cachedState.state;
     const state = this.readState(false);
@@ -534,11 +551,25 @@ export class SecretDocumentStore {
 
   private committedStamp(): string | undefined {
     try {
-      const stamp = this.statStamp();
-      return stamp === "missing" ? undefined : stamp;
+      return this.statStamp();
     } catch {
       return undefined;
     }
+  }
+
+  private readAbsentCandidate(): StoredState {
+    const path = this.path;
+    const chain = configurationAncestryStamp(path);
+    if (chain !== undefined && this.cachedAbsence?.path === path && this.cachedAbsence.chain === chain) {
+      return { kind: "absent", document: emptyDocument(), raw: null };
+    }
+    this.cachedAbsence = undefined;
+    const read = readAveHomeConfigurationFileOrAbsence(path);
+    if (read.bytes !== undefined) return parseStoredState(new TextDecoder("utf8", { fatal: true }).decode(read.bytes), false);
+    if (read.absentIn !== undefined && read.absentIn === configurationAncestryStamp(path) && this.committedStamp() === "missing") {
+      this.cachedAbsence = { path, chain: read.absentIn };
+    }
+    return { kind: "absent", document: emptyDocument(), raw: null };
   }
 
   private async assertCompatibleCommittedDocument(state: StoredState): Promise<void> {
@@ -760,6 +791,7 @@ export class SecretDocumentStore {
             if (changed.length === 0) changed.push(...(options.forceChangedKeys ?? Object.keys(document.entries)));
             this.cachedIdentity = undefined;
             this.cachedState = undefined;
+            this.cachedAbsence = undefined;
             this.onCommittedSecretsChanged?.(
               changed,
               state.raw === null ? null : { fingerprint: documentFingerprint(state.raw), mutation: state.document.mutation ?? null },

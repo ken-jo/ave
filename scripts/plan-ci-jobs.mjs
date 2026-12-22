@@ -54,6 +54,7 @@ const NSIS_SMOKE_TRIGGERS = [
   "scripts/lib/windows-job-package.mjs",
   "scripts/lib/electron-launch-options.mjs",
   "scripts/lib/assert-windows-nsis-install-acl.ps1",
+  "scripts/lib/windows-uninstall-dialog-tools.mjs",
   "scripts/smoke-windows-nsis-installer.mjs",
   "scripts/fetch-uv.mjs",
   "scripts/uv-targets.mjs",
@@ -99,6 +100,31 @@ const BACKGROUND_UI_TRIGGERS = [
   "test/e2e/",
   "webpack.config.cjs",
 ];
+
+// The Windows native-capture UI job (Windows.Graphics.Capture on a hosted runner): the capture fixture and helper, the
+// browser UI specs and fixtures, and the browser UI source they exercise. Pull requests run it only on these paths, never
+// through the fail-closed fallbacks; nightly and manual runs always run it, and pushes never do. Its selection also runs
+// windows-native-preparation, whose verified helpers it restores, including for renderer-only browser UI changes.
+const WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS = [
+  "test/e2e/ui/native-window-capture",
+  "test/e2e/ui/browser-ui-",
+  "native/windows-window-capture/",
+  "scripts/build-windows-window-capture",
+  "rust-toolchain.toml",
+  "src/main/browser/",
+  "src/main/side-browser-webview.ts",
+  "src/shared/side-browser",
+  "src/shared/browser-",
+  "src/ui/renderer/components/Browser",
+  "src/ui/renderer/preview/",
+];
+
+/** Selection for the Windows native-capture UI job; see {@link WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS}. */
+export function windowsNativeCaptureUiSelected({ eventName, changedPaths }) {
+  if (eventName === "schedule" || eventName === "workflow_dispatch") return true;
+  return eventName === "pull_request" && Array.isArray(changedPaths)
+    && changedPaths.some(path => startsWithAny(path, WINDOWS_NATIVE_CAPTURE_UI_TRIGGERS));
+}
 
 const LINUX_X64_TRIGGERS = [
   "src/permissions/",
@@ -185,14 +211,17 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const changedPaths = eventName === "pull_request"
     ? changedPathsFor(eventName, process.env.AVE_CI_DIFF_BASE)
     : [];
-  const selection = planCiJobs({
-    eventName,
-    baseRef: process.env.GITHUB_BASE_REF,
-    plan,
-    changedPaths,
-    platformChecks,
-    windowsTierTests,
-  });
+  const selection = {
+    ...planCiJobs({
+      eventName,
+      baseRef: process.env.GITHUB_BASE_REF,
+      plan,
+      changedPaths,
+      platformChecks,
+      windowsTierTests,
+    }),
+    windows_native_capture_ui: windowsNativeCaptureUiSelected({ eventName, changedPaths }),
+  };
   const { reason, ...flags } = selection;
   const lines = Object.entries(flags).map(([key, value]) => `${key}=${String(value)}`);
   console.log(`[ci-jobs] ${lines.join(" ")}: ${reason}`);

@@ -3,6 +3,7 @@ import { lstat, readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { readWindowsAdminPolicy } from "../shared/windows-admin-policy.js";
 import { checkAdminPolicyPath } from "../shared/ave-home-test-guard.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
 
 export function auditAdminPolicyFailure(_reason: string): void {
@@ -44,13 +45,42 @@ async function hasDirectoryAncestor(filePath: string): Promise<boolean> {
   }
 }
 
-/** Only confirmed absence counts as missing policy; dangling links and inconclusive probes remain unreadable. */
+const timedOutReads = new WeakSet<object>();
+
+/** True when this read failure's absence probe ran out of time; for messages only. */
+export function adminPolicyAbsenceTimedOut(readError: unknown): boolean {
+  return typeof readError === "object" && readError !== null && timedOutReads.has(readError);
+}
+
+/**
+ * Only confirmed absence counts as missing policy; dangling links and inconclusive probes remain unreadable. A probe that does not answer within
+ * `adminPolicyAbsenceProbeMs` is inconclusive too: the answer is settled as unreadable then, and a later probe result cannot change it.
+ */
 export async function isAdminPolicyFileAbsent(
   filePath: string,
   readError: unknown,
   inspectEntry: (path: string) => Promise<unknown> = lstat,
 ): Promise<boolean> {
   if ((readError as NodeJS.ErrnoException | null | undefined)?.code !== "ENOENT") return false;
+  // readAdminPolicyFile probes first and its caller asks again with the same error; a timed-out failure stays unreadable for both.
+  if (timedOutReads.has(readError as object)) return false;
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<false>((resolve) => {
+    timer = setTimeout(() => {
+      timedOutReads.add(readError as object);
+      logPermissionEvent("admin_policy_absence_probe_timed_out", { sessionId: permissionLogId("policy") }, "warn");
+      resolve(false);
+    }, TOOL_TIMEOUT_POLICY.adminPolicyAbsenceProbeMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([probeAbsence(filePath, inspectEntry), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeAbsence(filePath: string, inspectEntry: (path: string) => Promise<unknown>): Promise<boolean> {
   try {
     await inspectEntry(filePath);
     return false;

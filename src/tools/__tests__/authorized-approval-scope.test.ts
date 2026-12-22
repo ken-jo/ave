@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 /** Execution receives only the finalized approval scope; a scope shape does not issue user-owned surface authority. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,11 +95,11 @@ describe("authorized approval scope", () => {
             choice: "allow-once",
             nonce: request.nonce,
             hmac: request.hmac,
-          }, nativeWebContents as never);
+          }, testSurface(nativeWebContents));
         })());
       },
     };
-    const gate = new ApprovalGate(nativeWebContents as never);
+    const gate = new ApprovalGate(testSurface(nativeWebContents));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     let seq = 0;
     const run = async (name: string, input: Record<string, unknown>) => {

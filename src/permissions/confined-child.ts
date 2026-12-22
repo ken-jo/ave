@@ -1,3 +1,4 @@
+import { LINUX_HOLDER_BRIDGE_PORT } from "./mxc-linux.js";
 import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 // Per-command deny arrays replace the shared boot floor, even when empty; this primitive always restates it so children cannot regain secret reads. Callers provide allow paths only.
@@ -122,8 +123,11 @@ export interface ConfinedChildSpawn {
 /** Native holders use owned streams and completion, never a fabricated ChildProcess. */
 export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
+  readonly requiresMcpHolder?: true;
   readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
   readonly assertDirectoryReadAuthorityCurrent?: () => void;
+  readonly posixDependency?: import("./sealed-dependency-worker.js").PosixDependencyWorker;
+  readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
@@ -153,6 +157,9 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   /** This caller can consider a trusted host start after a qualifying Windows MXC refusal. */
   readonly allowProtectedNameLimitation?: boolean;
   readonly allowExternalImageLimitation?: boolean;
+  readonly ownerApprovedMcp?: true;
+  readonly profileHome?: string;
+  readonly approvedWrites?: readonly string[];
   /** Retain a synchronous re-proof for the host create gate while the adapter owns staging. */
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
@@ -161,7 +168,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
   readonly workerTransport?: PluginWorkerControl;
   readonly signal?: AbortSignal;
-  /** POSIX: files the command interprets (a `#!` script); measured into the executable identity with the command. */
+  /** Launcher scripts measured into the same identity as the executable. */
   readonly interpretedFiles?: readonly string[];
 }
 
@@ -334,6 +341,8 @@ async function closePinsAfterRefusal(pins: ReturnType<typeof createWindowsPinSco
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  if ((spec.ownerApprovedMcp || spec.profileHome) && (spec.egressOwner.role !== "mcp-server" || spec.parent
+    || spec.profileHome && spec.profileHome !== spec.home)) throw new MxcProcessContractError("Invalid MCP holder scope");
   const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
   if (approvedDirectoryReads.length > 0 && process.platform !== "win32") {
     throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
@@ -344,6 +353,20 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     for (const grant of approvedDirectoryReads) holdVerifiedPluginDirectoryReadRoot(grant).release();
   }
   const managedPython = spec.managedPython;
+  const dependency = spec.dependency;
+  const sealed = spec.posixDependency;
+  if (sealed) {
+    if ((process.platform !== "linux" && process.platform !== "darwin") || spec.egressOwner.role !== "worker"
+      || !spec.parent || managedPython || dependency || spec.interpretedFiles?.length || !spec.allowRead?.includes(sealed.pin.root)) {
+      throw new MxcProcessContractError("Expected a confined dependency worker");
+    }
+    sealed.assertBound(spec.egressOwner.pluginId, spec.command);
+  }
+  if (dependency) {
+    if (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent || managedPython
+      || approvedDirectoryReads.length > 0) throw new MxcImagePathUnverifiedError();
+    dependency.assertBound(spec.egressOwner.pluginId, spec.command);
+  }
   if (managedPython && (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent
     || spec.command !== managedPython.image)) throw new ManagedPythonUnverifiedError();
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
@@ -351,10 +374,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const linux = process.platform === "linux";
   const windows = process.platform === "win32";
   const hostOffline = windows && spec.egressOwner.pluginId === undefined && spec.egressOwner.network === "offline";
-  const windowsHostOwned = windows && (userHookOwner || hostOffline);
+  const mcpHolder = spec.requiresMcpHolder && spec.egressOwner.role === "mcp-server" && !spec.parent && getExtensionBackendPlan()?.selectedBackend !== "mxc";
+  const windowsHostOwned = windows && (userHookOwner || hostOffline || mcpHolder);
   if (!linux) {
     assertExtensionStartAllowed(hostOffline ? { backend: "mxc", hostOwned: true }
-      : userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
+      : userHookOwner ? { backend: "mxc", userHook: true } : mcpHolder ? { backend: "mxc", mcpServer: true } : { backend: "mxc" });
   }
   assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
   const currentPlan = windowsHostOwned ? getWindowsHolderBackendPlan : getExtensionBackendPlan;
@@ -371,9 +395,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const linuxAdmission = linux ? await import("./holder-admission-linux.js") : undefined;
   const backend = linux ? linuxRoute : plan;
   // A macOS user hook follows the shell setting: the holder route this run proved admits it with extensions off.
-  const userHookOnHolderRoute = darwin && userHookOwner && isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
+  const independentHolder = darwin && (userHookOwner || mcpHolder) && isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
   const extensionReady = plan !== undefined && plan.selectedBackend === "mxc" && plan.readiness === "ready";
-  if (!linux && (plan === undefined || !(extensionReady || userHookOnHolderRoute)
+  if (!linux && (plan === undefined || !(extensionReady || independentHolder)
     || (darwin ? !isMacExtensionPlan(plan) : process.platform !== "win32" || isMacExtensionPlan(plan)))) {
     throw new MxcProcessContractError("Extension container backend is not ready");
   }
@@ -400,7 +424,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     })();
     const images = [outer, inner];
     return {
-      executableIdentity: createHash("sha256").update(images.map(image => image.digest).join("\0")).digest("hex"),
+      executableIdentity: createHash("sha256").update([
+        ...images.map(image => image.digest), ...(spec.interpretedFiles ?? []).map(file => measureExecutableIdentity(file).digest),
+      ].join("\0")).digest("hex"),
       images: images.map(image => image.held),
       innerDigest: inner.digest,
     };
@@ -475,14 +501,33 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   spec.assertStillValid?.();
   if (!linux) assertManagedChildProcessAdmissionOpen(spec.label);
   // The floor and the admission share one Ave home boundary snapshot.
-  const homeBoundary = createAveHomeBoundarySnapshot();
+  const homeBoundary = createAveHomeBoundarySnapshot(undefined, spec.profileHome);
+  const holderEnvironment = (proxy: string) => {
+    if (!spec.profileHome) return spec.holderEnv;
+    const environment = Object.fromEntries(Object.entries(spec.holderEnv ?? {}).map(([key, value]) =>
+      [key, value.replaceAll(/\$\{MCP_HOME\}/gu, () => spec.home).replaceAll(/\$\{MCP_PROXY\}/gu, () => proxy)]));
+    Object.assign(environment, { XDG_CACHE_HOME: join(spec.home, ".cache"), XDG_CONFIG_HOME: join(spec.home, ".config"),
+      XDG_DATA_HOME: join(spec.home, ".local", "share"), XDG_STATE_HOME: join(spec.home, ".local", "state"),
+      UV_CACHE_DIR: join(spec.home, ".cache", "uv"), npm_config_cache: join(spec.home, ".npm"),
+      NODE_USE_ENV_PROXY: "1" });
+    return environment;
+  };
+  const assertMcpWrites = (writeRoots: readonly string[]) => {
+    for (const path of [ ...(spec.approvedWrites ?? []), ...(spec.profileHome ? [spec.profileHome] : []) ]) {
+      if (!writeRoots.some(root => paths.atOrUnder(path, root))) {
+        throw new MxcProcessContractError("An approved MCP write folder is denied");
+      }
+    }
+  };
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
-    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal))
+    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])],
+      ...(spec.profileHome ? { mcp: { home: spec.profileHome, folders: spec.approvedWrites ?? [] } } : {}) }, spec.signal))
     : undefined;
   const seatbeltInput = (network: SeatbeltHolderLaunchInput["network"], labels: SeatbeltHolderLaunchInput["labels"]): SeatbeltHolderLaunchInput => ({
     command: spec.command, args: spec.args, cwd: spec.cwd,
-    env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
+    env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv,
+      holderEnv: holderEnvironment(network === "offline" ? "" : network.proxyUrl), home: spec.home, temp: spec.temp, cwd: spec.cwd }),
     readRoots: [...(spec.allowRead ?? [])], writeRoots: [...(spec.allowWrite ?? [])], floorPierces: [...(spec.floorPierces ?? [])],
     network, labels,
   });
@@ -536,7 +581,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot);
+      }, spec.filesystemOwnership, spec.stagingRoot, dependency);
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
         ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
@@ -562,6 +607,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         for (const notice of userDenyInsidePierceNotices(spec.floorPierces ?? [])) log.warn(notice);
       });
     }
+    assertMcpWrites(grants.readwrite);
     assertMxcHolderPrivateDirectories({ home: spec.home, temp: spec.temp, ownership: spec.filesystemOwnership,
       sharedPrivateRoots: [appOwnedSandboxHomeRoot(), appOwnedSandboxTempRoot(), appOwnedTerminalHandoffRoot()], contains: paths.atOrUnder });
     const footprintList = [
@@ -614,9 +660,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
     const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
     // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
-    const measureIdentity = interpreted.length === 0 ? measurePosixExecutableIdentity
-        : (command: string): string => createHash("sha256")
-          .update([command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
+    const measureIdentity = (expected?: string): string => {
+      if (sealed) {
+        sealed.assertBound(spec.egressOwner.pluginId, spec.command);
+        return sealed.measureIdentity(expected);
+      }
+      const identity = interpreted.length === 0 ? measurePosixExecutableIdentity(spec.command)
+        : createHash("sha256").update([spec.command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
+      if (expected !== undefined && identity !== expected) throw new MxcProcessContractError("Container executable changed after admission");
+      return identity;
+    };
     const assertNesting = (): void => assertNoCoHolderNesting(ownRoots);
     assertNesting();
     const assertHolderIdentity = (): void => {
@@ -634,7 +687,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       const home = lookup.get(spec.home), temp = lookup.get(spec.temp);
       if (home?.kind !== "dir" || temp?.kind !== "dir"
         || (spec.stagingRoot !== undefined && (
-          winPath.relative(spec.stagingRoot, spec.home) !== "home" || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
+          (spec.profileHome === undefined && winPath.relative(spec.stagingRoot, spec.home) !== "home") || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
           || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
         throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
       }
@@ -665,11 +718,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
 
       assertNoCoHolderNesting(prepared.ownRoots);
-      if (launch === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
+      if (launch === undefined || bootstrap === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
       const { cwd, executableIdentity, images } = launch;
       const network = launch.request.network;
       if (network === undefined) throw new MxcProcessContractError("Missing extension network policy");
-      const request = { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
+      const request = spec.profileHome ? buildMxcConfinedChildRequest({
+        ...spec, bootstrap: bootstrap.path, imageIdentity: images[1].identity, cwd,
+        grants: grants as MxcFilesystemGrants, proxyUrl, holderEnv: holderEnvironment(proxyUrl),
+      }) : { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
       const admissionInput = { request, holder: spec.holder, executableIdentity, bootPlan };
       spec.assertRequest?.(structuredClone(request), cwd);
       const admission = createMxcExtensionAdmission(admissionInput);
@@ -832,7 +888,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         let pinsRetired = false;
         const checkHolder = () => withLocalityDecision(assertHolder);
         try {
-          const portLease = await openMxcEgressLease(egress.token, () => pinsRetired ? checkHolder() : leasePins.run(checkHolder),
+          const portLease = await openMxcEgressLease(egress.token,
+            () => pinsRetired ? withWindowsRuntimePathFacts(checkHolder) : leasePins.run(checkHolder),
             darwin ? { holdPortAfterRelease: true } : { beforePublish: async () => {
               await leasePins.close();
               pinsRetired = true;
@@ -859,18 +916,23 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const identity = withLocalityDecision(() => {
           assertHolder();
           assertNesting();
-          return measureIdentity(spec.command);
+          return measureIdentity();
         });
         const staging = linuxStaging;
         starting = linuxAdmission.startLinuxContainerHolder({
           label: spec.label, route: linuxRoute, rows: linuxRows, staging,
+          ...(sealed ? { sealed: { worker: sealed, identity } } : {}),
           argv: [spec.command, ...spec.args], cwd: spec.cwd,
-          env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
+          env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: holderEnvironment(`http://127.0.0.1:${LINUX_HOLDER_BRIDGE_PORT}`),
+            home: spec.home, temp: spec.temp, cwd: spec.cwd }),
           proxySocket: "staging", commandId: egress.token,
-          assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
+          assertGrants: (ranked) => {
+            assertWritesInsideEnvelope(ranked, spec.filesystemOwnership);
+            assertMcpWrites(ranked.readwrite);
+          },
           recheck: () => withLocalityDecision(() => {
             recheck("before native creation");
-            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+            measureIdentity(identity);
           }),
           signal: parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]),
         }).then((holder) => { child = linuxAdmission.linuxHolderProcess(holder); native = child; }, (error: unknown) => {
@@ -886,7 +948,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
           const launch = composeSeatbeltHolderLaunch(seatbeltInput({ proxyUrl }, labels), seatbeltFloors);
           assertNesting();
-          return { launch, identity: measureIdentity(spec.command) };
+          return { launch, identity: measureIdentity() };
         });
         // Between the gate and the ready byte, a revocation stops the holder at once instead of at the post-start recheck.
         const revokeStart = new AbortController();
@@ -895,7 +957,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           try {
             withLocalityDecision(() => {
               recheck("during native start");
-              if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+              measureIdentity(identity);
             });
           } catch { revoke(); }
         };
@@ -904,9 +966,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // The launch gate holds the holder until this recheck passed; the gate then compares the launch record with this digest.
         starting = startSeatbeltHolder(launch, {
           label: spec.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
+          ...(sealed ? { verifyBeforeLaunch: sealed.verifyBeforeLaunch } : {}),
           assertStillValid: () => withLocalityDecision(() => {
             recheck("before native creation");
-            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+            measureIdentity(identity);
           }),
           egress: { release: egress.release, lease },
           revoked: revokeStart.signal,
@@ -947,11 +1010,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             for (const grant of approvedDirectoryReads) approvedReadHolds.push(holdVerifiedPluginDirectoryReadRoot(grant));
           }
           if (spec.beforeCreate) {
-            withLocalityDecision(() => {
+            withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
               recheck("before native creation");
               assertPreparation();
               assertMxcExtensionAdmission(admission, currentIdentity());
-            });
+            }));
             startSignal.throwIfAborted();
             await spec.beforeCreate();
           }
@@ -959,6 +1022,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           owned = await spawnMxcExtensionProcess(request, {
             cwdHold: hold,
             ...windowsLaunch?.managedPythonPin,
+            ...(dependency === undefined ? {} : { sealedDependency: dependency.pin }),
             ...(dataHold === undefined ? {} : { dataHold }),
             ...(approvedReadHolds.length === 0 ? {} : {
               approvedReadHolds,
@@ -980,6 +1044,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
               if (event.type !== "creating") return;
               const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
               for (const [index, expected] of images.entries()) {
+                if (index === 1 && spec.ownerApprovedMcp) continue;
                 const actual = leaves[index];
                 if (!actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity) {
                   if (index === 1 && managedPython) throw new ManagedPythonUnverifiedError();

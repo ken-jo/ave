@@ -2,16 +2,11 @@ import { spawnSync } from "node:child_process";
 import { windowsPowerShellEnv } from "../../src/shared/windows-powershell-env.js";
 import { randomUUID } from "node:crypto";
 import {
-  existsSync,
   lstatSync,
   realpathSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it, type TestContext, vi } from "vitest";
 import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-job-home.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
@@ -89,14 +84,34 @@ describe("uninstall dialog observations", () => {
     expect(smoke).toMatch(/assertUserDataTargetsExist\(\);\s+assertUninstallDialogReport/);
     expect(smoke).toContain("dataState");
     expect(smoke).not.toContain("guiReply");
-    const observer = readRepoFile("scripts/lib/windows-uninstall-dialog-observer.cs");
-    expect(observer).toContain("SetWinEventHook");
-    expect(observer).toContain("QueryFullProcessImageName");
-    expect(observer).toContain("identity.User.Value == ownerSid");
-    expect(observer).toContain('answer = data ? "No" : "OK"');
-    expect(observer).toContain('IsWindowVisible(child)');
-    expect(observer).toContain('IsWindowEnabled(button)');
-    expect(observer).not.toContain("Thread.Sleep");
+    const observerMod = readRepoFile("native/windows-path-kind/src/uninstall_dialog/mod.rs");
+    const observerWin32 = readRepoFile("native/windows-path-kind/src/uninstall_dialog/win32.rs");
+    const tools = readRepoFile("scripts/lib/windows-uninstall-dialog-tools.mjs");
+    const ownerFlowProbe = readRepoFile("test/scripts/probes/windows-owner-flow.mjs");
+    const dialogProbe = readRepoFile("test/scripts/probes/windows-uninstall-dialogs.mjs");
+    expect(observerWin32).toContain("SetWinEventHook");
+    expect(observerWin32).toContain("QueryFullProcessImageNameW");
+    expect(observerWin32).toContain("OpenProcessToken");
+    expect(observerMod).toContain("sid == self.owner_sid");
+    expect(observerMod).toContain('if data { "No" } else { "OK" }');
+    expect(observerMod).toContain("if data { IDNO } else { IDOK }");
+    expect(observerWin32).toContain("IsWindowVisible");
+    expect(observerWin32).toContain("IsWindowEnabled");
+    expect(observerMod).not.toContain("thread::sleep");
+    expect(observerWin32).not.toContain("thread::sleep");
+    expect(ownerFlowProbe).not.toContain("Add-Type");
+    expect(dialogProbe).not.toContain("Add-Type");
+    expect(tools).toContain("resolveUninstallDialogTool");
+    expect(tools).toContain("stageFilteredUninstallDialogProbe");
+    const gate = readRepoFile("scripts/lib/windows-disposable-smoke-gate.mjs");
+    const observeBlock = gate.slice(gate.indexOf("export async function observeUninstallDialogs("));
+    expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeGreaterThanOrEqual(0);
+    expect(observeBlock.indexOf("assertDisposableSmokeGate()")).toBeLessThan(observeBlock.indexOf('resolveUninstallDialogTool("uninstallDialogObserver"'));
+    expect(gate.split("resolveUninstallDialogTool(")).toHaveLength(2);
+    expect(smoke).not.toContain("resolveUninstallDialogTool(");
+    expect(smoke).toContain("observeUninstallDialogsWith(");
+    expect(ownerFlowProbe.indexOf('process.argv.includes("--owner")')).toBeLessThan(ownerFlowProbe.indexOf("stageFilteredUninstallDialogProbe("));
+    expect(dialogProbe.indexOf('process.argv.includes("--owner")')).toBeLessThan(dialogProbe.indexOf("stageFilteredUninstallDialogProbe("));
   });
 });
 
@@ -232,74 +247,6 @@ it.each([
   expect(run).not.toHaveBeenCalled();
 });
 
-function buildShortcutCleanupFixture(cleanup: string) {
-  const programsLookup = /\[Environment\]::GetFolderPath\(\s*\[Environment\+SpecialFolder\]::Programs,\s*\[Environment\+SpecialFolderOption\]::DoNotVerify\s*\)/;
-  const lockLookup = /\[Environment\]::GetFolderPath\(\[Environment\+SpecialFolder\]::ApplicationData\)/;
-  const registryOpen = /\[ToastRegistryKey\]::OpenCurrentUser\(/g;
-  const fixtureAnchor = "$shortcutMoved = $false";
-
-  if (!programsLookup.test(cleanup)) throw new Error("Missing Programs lookup in shortcut cleanup");
-  if (!lockLookup.test(cleanup)) throw new Error("Missing lock lookup in shortcut cleanup");
-  if (cleanup.match(registryOpen)?.length !== 2 || !cleanup.includes(fixtureAnchor)) {
-    throw new Error("Could not replace shortcut cleanup registry opens");
-  }
-
-  // The shortcut fixture has no notification registration in either registry view.
-  const fixtureRegistry = [
-    "class FixtureRegistryKey {",
-    "  static [object] MissingRegistration([string]$path, [Microsoft.Win32.RegistryView]$view, [bool]$writable) {",
-    "    return $null",
-    "  }",
-    "}",
-  ].join("\n");
-  const fixture = cleanup
-    .replace(programsLookup, "$env:AVE_FIXTURE_DIRECTORY")
-    .replace(lockLookup, "$env:AVE_FIXTURE_DIRECTORY")
-    .replace(registryOpen, "[FixtureRegistryKey]::MissingRegistration(")
-    .replace(fixtureAnchor, () => `${fixtureRegistry}\n${fixtureAnchor}`);
-  const liveLookups = [
-    /\bGetFolderPath\b|\bSpecialFolder\s*\]?\s*(?::\s*:|\.)\s*(?:Programs|ApplicationData)\b/i,
-    /\[\s*ToastRegistryKey\s*\]\s*:\s*:|(?:\.\s*|:\s*:\s*)OpenCurrentUser\b|\bOpenBaseKey\b/i,
-    /\bRegistry\s*:\s*:\s*(?:CurrentUser|HKEY_CURRENT_USER)\b|\bHKCU\s*:|\b(?:HKCU|HKEY_CURRENT_USER)\s*\\/i,
-    /\bMicrosoft\s*\.\s*Win32\s*\.\s*Registry\b/i,
-  ];
-  if (liveLookups.some((lookup) => lookup.test(fixture))) {
-    throw new Error("Shortcut cleanup fixture still contains a live lookup");
-  }
-  return fixture;
-}
-
-it("installer profile guard redirects the shortcut cleanup's external lookups", () => {
-  const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
-  const fixture = buildShortcutCleanupFixture(cleanup);
-  expect(fixture.match(/\[FixtureRegistryKey\]::MissingRegistration\(/g)).toHaveLength(2);
-  expect(fixture.match(/\$env:AVE_FIXTURE_DIRECTORY/g)).toHaveLength(2);
-  expect(fixture).not.toMatch(/\[ToastRegistryKey\]::|::GetFolderPath\(/);
-  expect(() => buildShortcutCleanupFixture(cleanup.replace("::ApplicationData)", "::LocalApplicationData)"))).toThrow(/lock lookup/);
-});
-
-it.each([
-  "[Environment]::getfolderpath([Environment+SpecialFolder]::Programs)",
-  "[Environment] :: GetFolderPath ( [Environment+SpecialFolder] :: ApplicationData )",
-  "[Environment+specialfolder] :: programs",
-  "[Environment+SpecialFolder] :: applicationdata",
-  "[toastregistrykey] :: opencurrentuser ('Software\\Fixture', $view, $true)",
-  "[RegistryKey] :: openbasekey ('CurrentUser', $view)",
-  "Get-Item 'registry :: currentuser\\Software\\Fixture'",
-  "Get-Item 'Registry::HKEY_CURRENT_USER\\Software\\Fixture'",
-  "Get-Item 'hkcu :\\Software\\Fixture'",
-  "rEg.ExE\tAdD\t hKcU\\Software\\Fixture",
-  "REG.EXE  DELETE  'hKeY_cUrReNt_UsEr\\Software\\Fixture'",
-  "[microsoft . win32 . registry] :: CurrentUser",
-])("installer profile guard rejects a residual shortcut lookup before launch: %s", (lookup) => {
-  const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
-  const sourceWithExtraLookup = cleanup.replace(
-    "$shortcutMoved = $false",
-    () => `${lookup}\n$shortcutMoved = $false`,
-  );
-  expect(() => buildShortcutCleanupFixture(sourceWithExtraLookup)).toThrow(/still contains a live lookup/);
-});
-
 function runRegistryQueryScript(overrides: Record<string, string>) {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
   if (!systemRoot) {
@@ -387,8 +334,42 @@ describe("Windows NSIS installer smoke contracts", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const copy = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("function runLimitedUninstaller("));
     expect(copy).toMatch(/copyFileSync\(machineInstall.uninstaller, worker\)[\s\S]*await runProcess\(worker, workerArgs,[\s\S]*windowsVerbatimArguments: true[\s\S]*requireUninstallerExit\(result, expectedExit/);
-    expect(smoke).toContain("await runCopiedUninstaller(state.machineInstall, args, timeoutMs)");
+    expect(smoke).toContain("await runCopiedUninstaller(state.machineInstall, args, timeoutMs, { observeExtraction: false })");
     expect(smoke).not.toContain("runProcess(state.machineInstall.uninstaller");
+  });
+
+  it("verifies the protected notification cleanup extraction on every observed hosted uninstall launch", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const wrapper = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("async function runObservedCopiedUninstaller("));
+    expect(wrapper).toMatch(/observeExtraction && isHostedRunner\(\)\s*\? observeHostedHelperExtraction\(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs, \{ filtered: Boolean\(options\.filtered\) \}\)[\s\S]*finally \{\s*extraction\?\.close\(\);\s*}\s*await extraction\?\.verify\(\);/);
+    expect(smoke).toContain('script: "uninstall-windows-notification-artifacts.ps1", exe: "ave-notification-cleanup.exe"');
+    expect(smoke).toContain("observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs)");
+    const observer = smoke.slice(smoke.indexOf("function observeHostedHelperExtraction("), smoke.indexOf("function assertHostedGitPlacement("));
+    expect(observer).toContain('"-ExtractionDirectory", directory');
+    expect(observer).toContain('"-ExpectedInstallingUserSid", expectedInstallingUserSid');
+    expect(observer).toMatch(/EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
+    const acl = readRepoFile("scripts/lib/assert-windows-nsis-install-acl.ps1");
+    const routeMismatch = smoke.match(/const EXTRACTION_ROUTE_MISMATCH = (\/.*\/u);/)?.[1];
+    const identityMismatch = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
+    const refusal = smoke.match(/const EXTRACTION_ACL_REFUSAL = (\/.*\/u);/)?.[1];
+    expect(routeMismatch).toBeDefined();
+    expect(identityMismatch).toBeDefined();
+    expect(refusal).toBeDefined();
+    const routePattern = new RegExp((routeMismatch ?? "").slice(1, -2), "u");
+    const identityPattern = new RegExp((identityMismatch ?? "").slice(1, -2), "u");
+    const refusalPattern = new RegExp((refusal ?? "").slice(1, -2), "u");
+    for (const [, text] of acl.matchAll(/throw ["']([^"']+)["']/g)) {
+      const matches = [routePattern.test(text), identityPattern.test(text), refusalPattern.test(text)].filter(Boolean).length;
+      expect(matches, text).toBe(1);
+    }
+    expect(routePattern.test("NSIS extraction route token mismatch: expected filtered, got elevated")).toBe(true);
+    expect(identityPattern.test("NSIS extraction route token mismatch: expected filtered, got elevated")).toBe(false);
+    expect(refusalPattern.test("NSIS extraction route token mismatch: expected filtered, got elevated")).toBe(false);
+    expect(identityPattern.test("NSIS extraction probing user SID mismatch: expected S-1-5-21-1, got S-1-5-21-2")).toBe(true);
+    expect(refusalPattern.test("NSIS extraction probing user SID mismatch: expected S-1-5-21-1, got S-1-5-21-2")).toBe(false);
+    expect(routePattern.test("Cannot find path because it does not exist.")).toBe(false);
+    expect(identityPattern.test("Cannot find path because it does not exist.")).toBe(false);
+    expect(refusalPattern.test("Cannot find path because it does not exist.")).toBe(false);
   });
 
   it("compares the exact toast default before changing it and verifies restoration", () => {
@@ -423,7 +404,8 @@ describe("Windows NSIS installer smoke contracts", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const pass = smoke.slice(smoke.indexOf("async function runInstallerPass("), smoke.indexOf("async function main("));
     const removal = smoke.slice(smoke.indexOf("async function uninstallAndVerify("), smoke.indexOf("export function assertLimitedUninstallResult("));
-    expect(smoke.slice(smoke.indexOf("async function main("))).toMatch(/RUNNER_ENVIRONMENT === "github-hosted"[\s\S]*for \(const toastRefusalRoute of hosted \? \["elevated", "filtered"\] : \[undefined\]\) \{\s*await runInstallerPass\(installer, options, \{\s*keepAppData: true,\s*launchInstalledApp: true,\s*toastRefusalRoute,\s*\}\);/);
+    expect(smoke).toMatch(/function isHostedRunner\(\) \{\s*return process\.env\.GITHUB_ACTIONS === "true" && process\.env\.RUNNER_ENVIRONMENT === "github-hosted";\s*\}/);
+    expect(smoke.slice(smoke.indexOf("async function main("))).toMatch(/const hosted = isHostedRunner\(\);[\s\S]*for \(const toastRefusalRoute of hosted \? \["elevated", "filtered"\] : \[undefined\]\) \{\s*await runInstallerPass\(installer, options, \{\s*keepAppData: true,\s*launchInstalledApp: true,\s*toastRefusalRoute,\s*\}\);/);
     expect(pass).toMatch(/await seedOwnedCurrentUserProtocol[\s\S]*launchToastControl = \(expectedExit\) => runCopiedUninstaller\(machineInstall, args, timeoutMs, \{\s*filtered: toastRefusalRoute === "filtered", expectedExit, lifecycle, workerDirectory,[\s\S]*await probeForeignToastUninstall\(state, launchToastControl, timeoutMs,/);
     expect(pass).toMatch(/await uninstallAndVerify\(\s*state\.machineInstall,\s*keepAppData,\s*options\.uninstallTimeoutMs,\s*state\.foreignProtocolFixture,\s*gui,\s*deleteAppData,\s*hostedProfile\s*\? [^\n]+\s*: launchToastControl,\s*\);/);
     expect(pass.indexOf("await probeForeignToastUninstall")).toBeLessThan(pass.indexOf("await uninstallAndVerify"));
@@ -822,180 +804,6 @@ describe("Windows NSIS installer smoke contracts", () => {
       }
     },
   );
-  it.runIf(process.platform === "win32")(
-    "preserves a real same-target partial-owned shortcut without aborting",
-    () => {
-      // The fixture avoids live HKCU writes and write-access opens. Read-only COM class lookup is out of scope.
-      const cleanup = buildShortcutCleanupFixture(
-        readRepoFile("build/uninstall-windows-notification-artifacts.ps1"),
-      );
-      const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
-      if (!systemRoot) {
-        throw new Error("SystemRoot/WINDIR is required for shortcut tests");
-      }
-      const powerShell = join(
-        systemRoot,
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
-      );
-      const installDir = mkdtempSync(
-        join(tmpdir(), "ave-notification-cleanup-"),
-      );
-      const installedExe = join(installDir, `ave-shortcut-fixture-${randomUUID()}.exe`);
-      const installMarker = join(
-        installDir,
-        ".ave-nsis-per-machine-v1",
-      );
-      const shortcutName = `Ave-test-${randomUUID()}`;
-      const appUserModelId = `ai.agent-connector.ave.test.${randomUUID()}`;
-      const shortcutPath = join(installDir, `${shortcutName}.lnk`);
-      const cleanupScript = join(installDir, "cleanup.ps1");
-
-      try {
-        writeFileSync(installedExe, "test executable");
-        writeFileSync(installMarker, "");
-        writeFileSync(cleanupScript, cleanup);
-        expect(existsSync(shortcutPath)).toBe(false);
-
-        const createShortcutScript = buildPowerShellScript([
-          "$shortcutPath = $env:AVE_FIXTURE_SHORTCUT_PATH",
-          "if ([string]::IsNullOrWhiteSpace($shortcutPath) -or -not [IO.Path]::IsPathRooted($shortcutPath)) { throw 'shortcut fixture path is invalid' }",
-          "if (Test-Path -LiteralPath $shortcutPath) { throw 'shortcut fixture already exists' }",
-          "$wscript = $null",
-          "$shortcut = $null",
-          "try {",
-          "  $wscript = New-Object -ComObject WScript.Shell",
-          "  $shortcut = $wscript.CreateShortcut($shortcutPath)",
-          "  $shortcut.TargetPath = $env:AVE_FIXTURE_EXE",
-          "  $shortcut.WorkingDirectory = $env:AVE_FIXTURE_INSTALL_DIR",
-          "  $shortcut.Arguments = ''",
-          "  $shortcut.Description = $env:AVE_FIXTURE_DESCRIPTION",
-          "  $shortcut.Save()",
-          "}",
-          "finally {",
-          "  if ($null -ne $shortcut -and [Runtime.InteropServices.Marshal]::IsComObject($shortcut)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }",
-          "  if ($null -ne $wscript -and [Runtime.InteropServices.Marshal]::IsComObject($wscript)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($wscript) }",
-          "}",
-          "[PSCustomObject]@{ path = $shortcutPath } | ConvertTo-Json -Compress",
-        ]);
-        const createResult = spawnSync(
-          powerShell,
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            createShortcutScript,
-          ],
-          {
-            encoding: "utf8",
-            env: windowsPowerShellEnv({
-              ...process.env,
-              AVE_FIXTURE_SHORTCUT_PATH: shortcutPath,
-              AVE_FIXTURE_EXE: installedExe,
-              AVE_FIXTURE_INSTALL_DIR: installDir,
-              AVE_FIXTURE_DESCRIPTION: `${shortcutName}-foreign`,
-            }),
-            timeout: 30_000,
-            windowsHide: true,
-          },
-        );
-        expect(createResult.error).toBeUndefined();
-        expect(
-          createResult.status,
-          `${createResult.stdout}\n${createResult.stderr}`,
-        ).toBe(0);
-        const created = JSON.parse(createResult.stdout.trim()) as {
-          path?: unknown;
-        };
-        expect(created.path).toBe(shortcutPath);
-        expect(shortcutPath.endsWith(`${sep}${shortcutName}.lnk`)).toBe(true);
-        expect(existsSync(shortcutPath)).toBe(true);
-        const before = readFileSync(shortcutPath);
-
-        const cleanupResult = spawnSync(
-          powerShell,
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            cleanupScript,
-            "-InstalledExecutable",
-            installedExe,
-            "-ShortcutName",
-            shortcutName,
-            "-AppUserModelId",
-            appUserModelId,
-            "-InstallMarker",
-            installMarker,
-          ],
-          {
-            encoding: "utf8",
-            timeout: 60_000,
-            windowsHide: true,
-            env: windowsPowerShellEnv({ ...process.env, AVE_FIXTURE_DIRECTORY: installDir }),
-          },
-        );
-        expect(cleanupResult.error).toBeUndefined();
-        expect(
-          cleanupResult.status,
-          `${cleanupResult.stdout}\n${cleanupResult.stderr}`,
-        ).toBe(0);
-        expect(cleanupResult.stderr.trim()).toBe("");
-        const events = cleanupResult.stdout
-          .split(/\r?\n/)
-          .filter((line) => line.trim().length > 0)
-          .map(
-            (line) =>
-              JSON.parse(line) as {
-                component?: string;
-                status?: string;
-                artifact?: string;
-                detail?: string;
-              },
-          );
-        const preserved = events.find(
-          (event) =>
-            event.component === "ave-notification-cleanup" &&
-            event.status === "foreign-preserved" &&
-            event.artifact === "shortcut" &&
-            event.detail?.includes(
-              "preserved same-target partial-owned shortcut; mismatched fields:",
-            ),
-        );
-        expect(preserved?.detail).toContain("description");
-        expect(
-          events.some(
-            (event) =>
-              event.artifact === "shortcut" && event.status === "removed",
-          ),
-        ).toBe(false);
-        expect(
-          events.some((event) => event.status === "contract-failed"),
-        ).toBe(false);
-        expect(existsSync(shortcutPath)).toBe(true);
-        expect(readFileSync(shortcutPath)).toEqual(before);
-      } finally {
-        const resolvedTemp = resolve(tmpdir()).toLowerCase();
-        const resolvedFixture = resolve(installDir).toLowerCase();
-        if (!resolvedFixture.startsWith(`${resolvedTemp}${sep}`)) {
-          throw new Error(
-            `refusing to remove fixture outside temp: ${installDir}`,
-          );
-        }
-        rmSync(installDir, { recursive: true, force: true });
-      }
-    },
-    90_000,
-  );
-
   it("pre-filters registry trees by an exact display name before enumerating values", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const filterRequired = REGISTRY_QUERY_SCRIPT.indexOf(
@@ -1892,76 +1700,10 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).toContain("machineInstall.registryPath");
     expect(smoke).toContain("key survived in registry views:");
 
-    expect(cleanup).toContain("RegistryView]::Registry64");
-    expect(cleanup).toContain("RegistryView]::Registry32");
-    expect(cleanup).toContain("System.AppUserModel.ID");
-    expect(cleanup).toContain("System.AppUserModel.ToastActivatorCLSID");
-    expect(cleanup).toContain('ReadSlot("CustomActivator", [Microsoft.Win32.RegistryValueKind]::DWord)');
-    expect(cleanup).toContain("RegQueryValueExW(handle, name");
-    expect(cleanup).toContain("SetFileInformationByHandle(stream.SafeFileHandle, FileRenameInfo");
-    expect(cleanup).toContain("SetFileInformationByHandle(stream.SafeFileHandle, FileDispositionInfo");
-    expect(cleanup).toContain("$restoreFile.RenameTo($shortcutPath)");
+    // The transaction itself is covered by the native and registry-free fixture tests.
+    expect(cleanup).toContain("$helper = Join-Path $PSScriptRoot 'ave-notification-cleanup.exe'");
     expect(cleanup).toContain(".ave-nsis-per-machine-v1");
-    expect(cleanup).toContain(
-      'ValidateSet("removed", "foreign-preserved", "verified-absent", "contract-failed")',
-    );
-    expect(cleanup).toContain(
-      'throw "the exact zero-byte regular NSIS marker contract is unavailable:',
-    );
-    expect(cleanup).not.toContain(
-      "Preserved notification artifacts because the exact NSIS marker contract is unavailable.",
-    );
-    expect(cleanup).toContain("Get-ShortcutOwnershipMismatches");
-    expect(cleanup).toContain(
-      "if (-not (Test-SamePath $record.Target $installedExe))",
-    );
-    expect(cleanup).toContain(
-      "preserved same-target partial-owned shortcut; mismatched fields:",
-    );
-    expect(cleanup).toContain(
-      "preserved same-target partial-owned shortcut at final postcondition; mismatched fields:",
-    );
-    expect(cleanup).not.toContain(
-      "same-target shortcut has partial Ave ownership; mismatched fields:",
-    );
-    expect(cleanup).not.toContain(
-      "a same-target partial-owned shortcut survived; mismatched fields:",
-    );
-    const mismatchCheck = cleanup.indexOf("if ($mismatches.Count -ne 0)");
-    const partialPreserve = cleanup.indexOf(
-      "preserved same-target partial-owned shortcut;",
-      mismatchCheck,
-    );
-    const exactOwnedElse = cleanup.indexOf("else {", partialPreserve);
-    const quarantineMove = cleanup.indexOf(
-      "$parkFile.RenameTo($quarantinePath)",
-      exactOwnedElse,
-    );
-    expect(mismatchCheck).toBeGreaterThanOrEqual(0);
-    expect(partialPreserve).toBeGreaterThan(mismatchCheck);
-    expect(exactOwnedElse).toBeGreaterThan(partialPreserve);
-    expect(quarantineMove).toBeGreaterThan(exactOwnedElse);
-    expect(cleanup.slice(mismatchCheck, exactOwnedElse)).not.toContain("throw");
-    expect(cleanup).toContain(
-      "the exact owned shortcut survived the final cleanup postcondition",
-    );
-    expect(cleanup).toContain(
-      'Write-CleanupEvent "contract-failed" "notification-artifacts"',
-    );
-    expect(cleanup).toContain(
-      'Write-CleanupEvent "foreign-preserved" "shortcut"',
-    );
-    const finalToastCheck = cleanup.indexOf(
-      "Confirm-ToastRegistrationsAbsent $installedExe $candidateClsids",
-    );
-    const finalShortcutCheck = cleanup.lastIndexOf(
-      "$shortcutResidue = Get-ShortcutAttributes $shortcutPath",
-    );
-    expect(finalShortcutCheck).toBeGreaterThanOrEqual(0);
-    expect(finalToastCheck).toBeGreaterThan(finalShortcutCheck);
-    const quarantineIdentityCheck = cleanup.indexOf("$deleteFile.Matches($verifiedFile, $digest)");
-    expect(quarantineIdentityCheck).toBeGreaterThan(finalToastCheck);
-    expect(cleanup.indexOf("$deleteFile.Delete()")).toBeGreaterThan(quarantineIdentityCheck);
+    expect(smoke).toContain('"-CleanupSha256",\n        recovery.sha256,');
 
     expect(earlyBoot).toContain(
       '"{62FD3EFB-B3D2-4235-9402-6979F52C0286}"',
@@ -2160,14 +1902,21 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(workflow).not.toContain("--skip-windows-installer-smoke");
     expect(workflow.match(/^ {6}AVE_ALLOW_(DISPOSABLE_WINDOWS_INSTALLER|DESTRUCTIVE_UNINSTALL)_SMOKE: .*$/gmu)).toHaveLength(1);
     const guard = "matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.installer_scope == 'windows-disposable'";
-    expect(workflow).toContain("name: Verify native owner token flow\n        if: " + guard
-      + "\n        run: node test/scripts/probes/windows-owner-flow.mjs");
-    expect(workflow).toContain("name: Verify native uninstall dialog automation\n        if: " + guard
-      + "\n        run: node test/scripts/probes/windows-uninstall-dialogs.mjs");
+    const receiptEnv = `        env:\n          AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256: \${{ steps.uninstall-dialog-tools-build.outputs.receipt_sha256 }}`;
+    expect(workflow).toContain(`name: Build Windows uninstall dialog test tools\n        id: uninstall-dialog-tools-build\n        if: ${guard}\n        run: node scripts/build-windows-path-kind.mjs --arch x64 --uninstall-dialog-tools`);
+    expect(workflow).toContain(`name: Verify native owner token flow\n        if: ${guard}\n        run: node test/scripts/probes/windows-owner-flow.mjs\n${receiptEnv}`);
+    expect(workflow).toContain(`name: Verify native uninstall dialog automation\n        if: ${guard}\n        run: node test/scripts/probes/windows-uninstall-dialogs.mjs\n${receiptEnv}`);
+    expect(workflow).toContain(`name: Smoke launch packaged app\n        if: matrix.target == 'win' || (matrix.target == 'mac' && steps.build.outputs.skip_sign != 'true')\n        run: node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"\n${receiptEnv}`);
 
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
-    expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
+    const gate = readRepoFile("scripts/lib/windows-disposable-smoke-gate.mjs");
+    expect(gate).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
+    expect(smoke).toContain("./lib/windows-disposable-smoke-gate.mjs");
     expect(smoke).toContain("assertDisposableSmokeGate()");
+    const owner = readRepoFile("scripts/lib/run-windows-installer-owner.ps1");
+    expect(owner).toContain("AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256");
+    expect(owner).toContain("SafeCreateFile");
+    expect(owner).toContain("[IO.FileShare]::Read");
   });
 });
 

@@ -25,7 +25,8 @@ const workflow = parse(readFileSync(resolve(root, ".github/workflows/ci.yml"), "
 describe("Vitest tier selection", () => {
   it("names only collected native suites", () => {
     const collected = new Set(collectedVitestFiles(root));
-    expect(NATIVE_TIER_TESTS).toHaveLength(19);
+    expect(NATIVE_TIER_TESTS).toHaveLength(21);
+    expect(NATIVE_TIER_TESTS).toContain("src/permissions/__tests__/sealed-dependency-worker.native.test.ts");
     expect(NATIVE_TIER_TESTS).toContain("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
     for (const test of NATIVE_TIER_TESTS) expect(collected.has(test), test).toBe(true);
   });
@@ -60,7 +61,7 @@ describe("Vitest tier selection", () => {
 
   it("selects the native tier for a pull request that changes permissions, sandbox, native helpers or the container runtime", () => {
     for (const path of ["src/permissions/permission-manager.ts", "src/sandbox/runtime-grant.ts", "src/plugins/isolation/confined-child.ts",
-      "native/windows-job/main.c", "tools/mxc-probes/probe.ts", "patches/some-package.patch", "bun.lock", "scripts/build-windows-job.ps1", "scripts/test-windows-path-kind.mjs",
+      "native/windows-job/src/main.rs", "tools/mxc-probes/probe.ts", "patches/some-package.patch", "bun.lock", "scripts/build-windows-job.mjs", "scripts/test-windows-path-kind.mjs",
       "src/main/mxc-runtime.ts", "scripts/lib/sandbox-paths.mjs", "src/shared/sandbox-paths.ts", NATIVE_TIER_TESTS[0]]) {
       expect(pr([path]).native, path).toBe(true);
     }

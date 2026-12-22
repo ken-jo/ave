@@ -4,6 +4,8 @@ type BoundarySegment = string | ((name: string) => boolean);
 interface AveHomeReadReallow {
   readonly segments: readonly BoundarySegment[];
   readonly why: string;
+  readonly requiresDependency?: true;
+  readonly requiresMcpHome?: true;
   /** The platforms the row applies on; every platform when absent. */
   readonly platforms?: readonly NodeJS.Platform[];
 }
@@ -17,7 +19,7 @@ const payloadDirectory = directoryBeside("plugin-contribution-trust");
 // `McpManager.ensureStdioSandboxRoot` keeps `[A-Za-z0-9._-]` and strips leading dots, so a dotted id such as `build.json` is a server.
 const mcpServerDirectory = (name: string): boolean => /^[a-z0-9_-][a-z0-9._-]*$/iu.test(name) && directoryBeside("servers.json")(name);
 // `McpInstaller.dataDir`: one `assertSafeArtifactSlug` directory per installed marketplace server.
-const marketplaceServerData = (name: string): boolean => /^[a-z0-9][a-z0-9._-]{0,127}$/iu.test(name);
+const artifactSlug = (name: string): boolean => /^[a-z0-9][a-z0-9._-]{0,127}$/iu.test(name);
 
 // `<project>/<run>/<stage>` under `worktrees`: the host's slugs, and a stage id, which never begins with `_`.
 const workspaceSlug = (name: string): boolean => /^[a-z0-9][a-z0-9-]*$/u.test(name);
@@ -36,19 +38,28 @@ export const AVE_HOME_READ_REALLOWS: readonly AveHomeReadReallow[] = Object.free
   { segments: ["agent-plugin-data", directoryBeside()], why: "an agent plugin's data directory for its hooks and bundled servers" },
   { segments: ["packages", "agent-plugin", directoryBeside()], why: "an agent plugin's installed generations" },
   { segments: ["mcp", mcpServerDirectory], why: "an MCP stdio server's installed files and its private sandbox root" },
-  { segments: ["mcp-data", marketplaceServerData], why: "a marketplace MCP server's persistent `$DATA_DIR`, read by that server alone" },
+  { segments: ["mcp-profiles", name => /^[a-f0-9]{32}$/u.test(name), "home"], requiresMcpHome: true,
+    why: "the persistent HOME of the admitted MCP holder" },
+  { segments: ["mcp-data", artifactSlug], why: "a marketplace MCP server's persistent `$DATA_DIR`, read by that server alone" },
+  { segments: ["runtime", "plugin-deps", artifactSlug, name => /^[a-z][a-z0-9_]{0,31}$/u.test(name),
+    name => /^[a-f0-9]{64}$/u.test(name)], requiresDependency: true, why: "one sealed dependency, granted read-only to its owning plugin's worker" },
   { segments: ["runtime", "uv"], why: "host-managed uv, granted to programs inside it and to declaring plugins" },
   { segments: ["runtime", "python-envs"], why: "host-managed Python environments, granted the same way" },
   { segments: ["runtime", "venv"], why: "the default host-managed venv, granted to a program inside it" },
   { segments: ["runtime", "python"], why: "the base interpreter that venv was created from, granted with it" },
+  { segments: ["runtime", "mxc-dev-holder"], why: "a development build's staged Electron image for Windows holders, granted to the holder it runs", platforms: ["win32"] },
   { segments: ["certs"], why: "corporate CA bundle; still floor-protected, opened only by a declared hostDirectory pierce" },
   { segments: ["sessions"], why: "saved sessions; still floor-protected, opened only by the builtin shell's session pierce" },
   { segments: ["worktrees", workspaceSlug, workspaceSlug, stageDirectory], why: "one workflow stage's own workspace; the run root, `_join` and `_out` beside it stay closed" },
 ]);
 
 /** Whether `segments` (relative to the Ave home, case-folded like the path they came from) lie inside a re-allowed child. */
-export function isAveHomeReadReallowed(segments: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
+export function isAveHomeReadReallowed(segments: readonly string[], platform: NodeJS.Platform = process.platform,
+  dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker, approvedMcpHome = false): boolean {
   return AVE_HOME_READ_REALLOWS.some((row) => row.segments.length <= segments.length
+    && (!row.requiresMcpHome || approvedMcpHome && row.segments.length === segments.length)
+    && (!row.requiresDependency || (platform === "win32" && segments.length === row.segments.length
+      && dependency?.pin.root.endsWith(`\\${segments.join("\\")}`)))
     && (row.platforms === undefined || row.platforms.includes(platform))
     && row.segments.every((segment, index) => {
       const value = segments[index];

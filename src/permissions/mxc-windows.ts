@@ -44,6 +44,9 @@ import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
 import { openMxcRawIpUdpListener, type MxcRawIpUdpArrival, type MxcRawIpUdpSend } from "./mxc-raw-ip-udp.js";
 import { createLogger } from "../lib/logger.js";
 import type { openInvocationProxyListener } from "./egress-invocation-listener.js";
+import {
+  mxcProbeHelperWarning, mxcStartProbeHelper, resolveOptionalMxcProbeBootstrap, type MxcStartProbeHelper,
+} from "./mxc-holder-bootstrap.js";
 
 // The stable MXC configuration schema version every request is written in. The launcher is `@microsoft/mxc-sdk` 1.1.0's, pinned by scripts/fetch-mxc.mjs.
 const MXC_CONFIG_SCHEMA_VERSION = "1.0.0";
@@ -216,6 +219,8 @@ export interface DetectMxcSupportDeps {
   readonly probeDirectory: string;
   // `%SystemRoot%` of the host, for the PowerShell start probe.
   readonly systemRoot: string;
+  // The pinned ave-job.exe the measuring start-probe container alone may read, for its capability SIDs.
+  readonly probeHelper?: MxcStartProbeHelper;
 }
 
 const MXC_PROBE_TIMEOUT_MS = 20_000;
@@ -324,7 +329,10 @@ export function classifyMxcRawIpProbe(
 
 function buildMxcRawIpProbeScript(
   probeId: string, port: number, controlHost: string, lan: MxcLanProbeTarget | undefined, udp: MxcLanProbeTarget | undefined, deadline: number,
+  helper: string | undefined,
 ): string {
+  // UTF-16LE base64, so no path spelling can change the script.
+  const encodedHelper = helper === undefined ? "" : Buffer.from(helper, "utf16le").toString("base64");
   const script = String.raw`
 function Get-Remaining($targetClock) {
   [int][Math]::Min(${MXC_RAW_IP_TARGET_TIMEOUT_MS} - $targetClock.ElapsedMilliseconds, $probeBudget - $probeClock.ElapsedMilliseconds)
@@ -400,41 +408,45 @@ function Invoke-Udp([string] $address, [int] $port, [string] $nonce) {
   return 'unmeasured'
 }
 function Read-CapabilitySids {
-  $identity = $null
-  $buffer = [IntPtr]::Zero
+  $encoded = '${encodedHelper}'
+  if (-not $encoded) { return $null }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $process = $null
   try {
-    $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly([Reflection.AssemblyName]::new('AveProbeToken'), 'Run')
-    $type = $assembly.DefineDynamicModule('Token').DefineType('TokenInfo')
-    $method = $type.DefinePInvokeMethod('GetTokenInformation', 'advapi32.dll', 'Public, Static, PinvokeImpl',
-      'Standard', [bool], [Type[]]@([IntPtr], [int], [IntPtr], [int], ([int]).MakeByRefType()), 'Winapi', 'Auto')
-    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
-    $tokenInfo = $type.CreateType()
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $token = $identity.Token
-    $size = 0
-    $tokenCapabilities = 30
-    $null = $tokenInfo::GetTokenInformation($token, $tokenCapabilities, [IntPtr]::Zero, 0, [ref]$size)
-    if ($size -lt 4) { return $null }
-    $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal($size)
-    $written = 0
-    if (-not $tokenInfo::GetTokenInformation($token, $tokenCapabilities, $buffer, $size, [ref]$written)) { return $null }
-
-    # TOKEN_GROUPS starts with a count followed by pointer-aligned SID_AND_ATTRIBUTES entries.
-    $count = [Runtime.InteropServices.Marshal]::ReadInt32($buffer)
-    $offset = [IntPtr]::Size
-    $stride = 2 * $offset
-    if ($written -lt 4 -or $count -lt 0 -or ($count -gt 0 -and ($offset + $count * $stride) -gt $written)) { return $null }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))
+    $start.Arguments = '--mxc-token-capabilities'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $remaining = Get-Remaining $clock
+    if ($remaining -le 0 -or -not $process.WaitForExit($remaining)) { return $null }
+    $remaining = Get-Remaining $clock
+    if ($remaining -le 0 -or -not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), $remaining)) { return $null }
+    if ($process.ExitCode -ne 0 -or $stderr.Result.Length -ne 0) { return $null }
+    # Windows PowerShell 5.1 emits a JSON array as one object, so anything but a bracketed array that parses to
+    # object[] is refused, and each element is copied into a typed list so one SID stays an array.
+    $text = $stdout.Result.Trim()
+    if (-not ($text.StartsWith('[') -and $text.EndsWith(']'))) { return $null }
+    $parsed = ConvertFrom-Json -InputObject $text
+    if ($parsed -isnot [object[]]) { return $null }
     $sids = [Collections.Generic.List[string]]::new()
-    for ($i = 0; $i -lt $count; $i++) {
-      $sid = [Runtime.InteropServices.Marshal]::ReadIntPtr($buffer, $offset + $i * $stride)
-      $sids.Add([Security.Principal.SecurityIdentifier]::new($sid).Value)
+    foreach ($sid in $parsed) {
+      if ($sid -isnot [string] -or $sid.Length -eq 0) { return $null }
+      $sids.Add($sid)
     }
     return ,$sids.ToArray()
   } catch {
     return $null
   } finally {
-    if ($buffer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer) }
-    if ($identity) { $identity.Dispose() }
+    if ($process) {
+      if (-not $process.HasExited) { try { $process.Kill() } catch {} }
+      $process.Dispose()
+    }
   }
 }
 try {
@@ -663,11 +675,11 @@ export async function probeMxcPowerShellStart(
   });
   const wxcExec = wxcExecPathFor(deps.resourcePath, deps.arch);
   if (wxcExec === undefined) return unavailable("unsupported-arch", isWindows ? "unsupported-arch" : `arch ${deps.arch}`);
-  const buildRequest = (script: string, proxyUrl: string, timeoutMs: number) =>
+  const buildRequest = (script: string, proxyUrl: string, timeoutMs: number, helper?: string) =>
     buildMxcShellRequest({
       commandLine: powerShellMxcCommandLine(deps.systemRoot, script, deps.probeDirectory),
       cwd: deps.probeDirectory,
-      grants: { readwrite: [deps.probeDirectory], readonly: [], denied: [] },
+      grants: { readwrite: [deps.probeDirectory], readonly: helper === undefined ? [] : [helper], denied: [] },
       env: {
         SYSTEMROOT: deps.systemRoot,
         LOCALAPPDATA: deps.probeDirectory,
@@ -753,13 +765,23 @@ export async function probeMxcPowerShellStart(
           }
           if (expired()) return unavailable("powershell-start-failed", "startup-deadline");
           const startBudget = deadline - Date.now();
-          const script = buildMxcRawIpProbeScript(probeId, listener.port, controlHost, lan, udp, measurementDeadline);
+          // The helper is checked against its pin right before the spawn and again after it; a changed file
+          // withholds the capability evidence rather than trusting part of it.
+          const probeHelper = deps.probeHelper;
+          const before = probeHelper?.check();
+          if (probeHelper !== undefined && before !== undefined) log.warn(mxcProbeHelperWarning(probeHelper.path, before, "before-spawn"));
+          const helper = probeHelper !== undefined && before === undefined ? probeHelper.path : undefined;
+          const script = buildMxcRawIpProbeScript(probeId, listener.port, controlHost, lan, udp, measurementDeadline, helper);
           try {
-            result = await launch(buildRequest(script, listener.url, startBudget), startBudget);
+            result = await launch(buildRequest(script, listener.url, startBudget, helper), startBudget);
           } finally {
             const started = result?.started;
-            const evidence = started?.code === 0 && !expired()
+            const parsed = started?.code === 0 && !expired()
               ? parseMxcRawIpProbeEvidence(started.stdout, probeId, started.stderr) : undefined;
+            const after = helper === undefined ? undefined : probeHelper?.check();
+            if (helper !== undefined && after !== undefined) log.warn(mxcProbeHelperWarning(helper, after, "after-spawn"));
+            const helperHeld = helper !== undefined && after === undefined;
+            const evidence = parsed === undefined || helperHeld ? parsed : { ...parsed, capabilitySids: null };
             const udpArrival = await udp?.observe(evidence?.udp ?? "unmeasured", MXC_RAW_IP_TARGET_TIMEOUT_MS) ?? "unmeasured";
             rawIpProbe = classifyMxcRawIpProbe(evidence, controlRefused, udpArrival, {
               hostIpv6Route: hostNetwork?.hostIpv6Route ?? "unknown",
@@ -2116,6 +2138,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
   step: (deps: DetectMxcSupportDeps) => Promise<T>,
   expectedLauncherIdentity: string | undefined,
   assertRoot?: () => void,
+  probeHelper?: MxcStartProbeHelper,
 ): Promise<T> {
   const [{ execFile }, { existsSync }, { mkdtemp, rm }, os, path] = await Promise.all([
     import("node:child_process"),
@@ -2143,6 +2166,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
       sha256: sha256OfFile,
       probeDirectory,
       systemRoot: process.platform === "win32" ? windowsSystemRoot() : "",
+      ...(probeHelper === undefined ? {} : { probeHelper }),
       run: (file, args, timeoutMs) =>
         new Promise((resolve, reject) => {
           assertLaunch();
@@ -2172,6 +2196,15 @@ export async function detectHostMxcPrerequisites(expectedLauncherIdentity?: stri
   return await withHostMxcDeps(detectMxcPrerequisites, identity);
 }
 
+// The start probe's only extra read: the pinned ave-job.exe, unless the protected read floor covers it (D-L5).
+export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHelper | undefined> {
+  // Named bindings only: os-sandbox imports this module statically, and its namespace holds raw teardown primitives.
+  const { getProtectedReadDenyFloor, protectedReadDenyCovering } = await import("./os-sandbox.js");
+  const bootstrap = resolveOptionalMxcProbeBootstrap();
+  if (bootstrap.kind === "unverified") log.warn(mxcProbeHelperWarning(bootstrap.path, bootstrap.reason, "resolve"));
+  return mxcStartProbeHelper(bootstrap, path => protectedReadDenyCovering(path, getProtectedReadDenyFloor()));
+}
+
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
 export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string): Promise<MxcStartSupport> {
   // The probe starts a container too: a runtime root that was not proved private refuses it, under its own reason.
@@ -2182,9 +2215,10 @@ export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: str
     await resolveHostWxcExecPath(launcherIdentity);
     const openListener = process.platform === "win32"
       ? (await import("./egress-invocation-listener.js")).openInvocationProxyListener : undefined;
+    const probeHelper = process.platform === "win32" ? await resolveHostMxcStartProbeHelper() : undefined;
     return await withHostMxcDeps(deps => probeMxcPowerShellStart(deps, openListener), launcherIdentity, () => {
       if (requireMxcContainerStartRoot() !== root) throw new MxcRuntimeRootError("Container runtime root changed before the start probe");
-    });
+    }, probeHelper);
   } catch (error) {
     if (!(error instanceof MxcRuntimeRootError)) throw error;
     const detail = process.platform === "win32" ? "runtime-root-unproved" : `runtime root proof failed: ${error.message}`;

@@ -2,7 +2,7 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, fireEvent, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { ToolGroupCard } from "../components/ToolGroupCard.js";
+import { ToolGroupWithView as ToolGroupCard } from "../../../__tests__/support/transcript-controls.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { t } from "../../../i18n/runtime.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
@@ -80,6 +80,23 @@ describe("ToolGroupCard", () => {
     const group = grouped ? makeMultiGroup({ tools: [tool, makeTool({ toolUseId: "tu-2" })] }) : makeGroup({ tools: [tool] });
     const { getByText } = render(<ToolGroupCard group={group} />);
     expect(getByText(t("reasonCodes.output-remote-local-unsupported"))).toBeVisible();
+  });
+
+  it.each([
+    { grouped: false, status: "done" as const },
+    { grouped: true, status: "done" as const },
+    { grouped: false, status: "error" as const },
+  ])("tells the person a browser script ran without isolation (grouped=$grouped, $status)", ({ grouped, status }) => {
+    const header = (confinement: string) =>
+      `<browser-content trust="untrusted-web-data">\nuntrusted\n${JSON.stringify({ done: "browser_execute", confinement })}\n</browser-content>`;
+    const unconfined = makeTool({ name: "browser_execute", source: "builtin", status, result: header("none") });
+    const group = grouped ? makeMultiGroup({ tools: [unconfined, makeTool({ toolUseId: "tu-2" })] }) : makeGroup({ tools: [unconfined] });
+    const { getAllByTestId, unmount } = render(<ToolGroupCard group={group} />);
+    expect(getAllByTestId("browser-code-unconfined")[0]).toHaveTextContent(t("toolGroupCard.browserCodeUnconfined"));
+    unmount();
+    const confined = makeTool({ name: "browser_execute", source: "builtin", status, result: header("macos-seatbelt") });
+    const { queryByTestId } = render(<ToolGroupCard group={makeGroup({ tools: [confined] })} />);
+    expect(queryByTestId("browser-code-unconfined")).toBeNull();
   });
 
   it("renders without crashing", () => {

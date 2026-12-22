@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -6,6 +7,9 @@ import { writeFile } from "node:fs/promises";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, teardownSeededElectron, setWindowSize } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
+import { matchesNativeSize } from "./native-size.js";
+import { windowsOsInput } from "./windows-os-input.js";
+import { BROWSER_E2E_HOOKS_KEY, type BrowserE2eHooks } from "../../../src/main/browser/browser-e2e-hooks.js";
 
 test.use({ trace: "on" });
 for (const width of [1360, 900]) {
@@ -16,7 +20,7 @@ for (const width of [1360, 900]) {
 test("@os-focus parked agent click preserves native composer focus", () => exerciseParkedClick(true));
 test("@os-focus presented agent click preserves native composer focus", () => exerciseParkedClick(true, false, false, true));
 test("@os-focus visible user takeover restores native keyboard ownership before agent resume", () => exerciseParkedClick(true, true));
-if (process.platform === "darwin") {
+if (process.platform === "darwin" || process.platform === "win32") {
   test("@os-focus native pointer takeover routes OS keystrokes before the agent resumes", () => exerciseParkedClick(true, true, true));
 }
 
@@ -55,7 +59,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       res,
       {
         role: "assistant",
-        tool_calls: [{ index: 0, id: `probe-${phase}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+        tool_calls: [{ index: 0, id: `probe-${phase}`, type: "function", function: { name: modelToolCall(name, args).name, arguments: JSON.stringify(modelToolCall(name, args).args) } }],
       },
       null,
     );
@@ -99,7 +103,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       return;
     }
     if (phase === 3) {
-      ref = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      ref = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       release = () => tool(res, "browser_click", { tabId, ref });
       res.flushHeaders();
       return;
@@ -119,7 +123,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       return;
     }
     if (takeover && phase === 6) {
-      const renewedRef = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      const renewedRef = /button "Probe action"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       resumedClick = () => tool(res, "browser_click", { tabId, ref: renewedRef });
       res.flushHeaders();
       return;
@@ -306,7 +310,7 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
     const evidencePath = test.info().outputPath("parked-click-focus.json");
     await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
     await test.info().attach("parked-click-focus.json", { path: evidencePath, contentType: "application/json" });
-    expect(native.owner.content).toMatchObject({ width, height: 800 });
+    expect(matchesNativeSize(native.owner.content, { width, height: 800 }), JSON.stringify(native.owner.content)).toBe(true);
     expect(native.guests).toHaveLength(1);
     expect(native.guests[0]?.clicks).toBe("1");
     expect(native.guests[0]?.trusted).toBe("true");
@@ -368,7 +372,13 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
           const content = owner.getContentBounds();
           return { x: Math.round(content.x + origin.x + rect.x * target.getZoomFactor()), y: Math.round(content.y + origin.y + rect.y * target.getZoomFactor()) };
         }, { windowId: host.windowId, targetId });
-        await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to click at {(item 1 of argv as integer), (item 2 of argv as integer)}\nend run', String(point.x), String(point.y)]);
+        if (process.platform === "win32") {
+          const osInput = await windowsOsInput(ctx.app, host.windowId);
+          await osInput(["mousemove", "--sync", String(point.x), String(point.y)]);
+          await osInput(["click", "1"]);
+        } else {
+          await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to click at {(item 1 of argv as integer), (item 2 of argv as integer)}\nend run', String(point.x), String(point.y)]);
+        }
       } else {
         const focus = await page.evaluate(async target => {
           const tabs = window.aveApi.browserTabs;
@@ -381,10 +391,8 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       const paused = await control();
       expect(paused.generation).toBeGreaterThan(beforeTakeover.generation);
       expect(await browserTargetId(ctx.app, url)).toBe(targetId);
+      // An admitted mutation on a human-paused tab waits for Resume instead of failing at once.
       attemptWhilePaused?.();
-      await expect.poll(() => resumeAgent !== undefined).toBe(true);
-      expect(pausedResult).toMatch(/"error"\s*:/);
-      expect(pausedResult).toContain("paused");
       expect(await ctx.app.evaluate(async ({ webContents }, id) => {
         const target = webContents.fromId(id);
         if (!target) throw new Error("Paused native target unavailable");
@@ -399,7 +407,11 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).focusedContentsId).toBe(targetId);
       }
       if (osTyping) {
-        await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "PAGEKEYS"]);
+        if (process.platform === "win32") {
+          await (await windowsOsInput(ctx.app, host.windowId))(["type", "--", "PAGEKEYS"]);
+        } else {
+          await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "PAGEKEYS"]);
+        }
       } else {
         await ctx.app.evaluate(({ webContents }, id) => {
           const target = webContents.fromId(id);
@@ -415,6 +427,16 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         return target.executeJavaScript("document.getElementById('page-editor').value");
       }, targetId)).toBe(osTyping ? "PAGEKEYS" : "P");
       await expect(composer).toHaveValue("unfinished rename draft");
+      // The script's click is admitted and parked in waitForResume; the page saw no second click.
+      await expect.poll(() => app.evaluate((_main, input) =>
+        (globalThis as unknown as Record<string, BrowserE2eHooks | undefined>)[input.key]?.pendingResumeWaiters(input.handle) ?? -1,
+      { key: BROWSER_E2E_HOOKS_KEY, handle: tabId }), { message: "browser E2E hook missing (-1) or click not parked in waitForResume" }).toBe(1);
+      expect(resumeAgent).toBeUndefined();
+      expect(await app.evaluate(async ({ webContents }, id) => {
+        const target = webContents.fromId(id);
+        if (!target) throw new Error("Paused native target unavailable");
+        return target.executeJavaScript("document.body.dataset.clicks");
+      }, targetId)).toBe("1");
       const resumed = await page.evaluate(async tab => {
         const tabs = window.aveApi.browserTabs;
         if (!tabs) throw new Error("Native browser resume API unavailable");
@@ -424,6 +446,12 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
       const resumedControl = await control();
       expect(resumedControl.generation).toBeGreaterThan(paused.generation);
       expect(resumedControl).toMatchObject({ mode: "agent-active", owner: beforeTakeover.owner });
+      await expect.poll(() => resumeAgent !== undefined).toBe(true);
+      expect(pausedResult).toMatch(/"error"\s*:/);
+      // Resume ends the waiting call with mutationTarget's text in src/tools/browser-tools-execute.ts (not exported).
+      // The outer browser_execute result truncates the nested error, so match its stable leading part.
+      // The "user changed this page" refusal after Resume is covered by browser-ui-keyboard-takeover.spec.ts.
+      expect(pausedResult).toContain("The previous browser action was stopped. Take a fresh browser.snapshot()");
       await page.getByTestId("chat-side-panel-close").click();
       await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).attached).toBe(false);
       await composer.focus();
@@ -436,7 +464,11 @@ async function exerciseParkedClick(foreground: boolean, takeover = false, osTypi
         await expect.poll(async () => (await inspectBrowserTarget(app, host.windowId, url)).focusedContentsId).toBe(host.chromeId);
       }
       if (osTyping) {
-        await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "HOSTKEYS"]);
+        if (process.platform === "win32") {
+          await (await windowsOsInput(ctx.app, host.windowId))(["type", "--", "HOSTKEYS"]);
+        } else {
+          await promisify(execFile)("/usr/bin/osascript", ["-e", 'on run argv\ntell application "System Events" to keystroke item 1 of argv\nend run', "HOSTKEYS"]);
+        }
       } else {
         await page.keyboard.type("HOSTKEYS");
       }

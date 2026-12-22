@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createSharedElectronTest, sharedElectronTest as isolatedTest } from "./shared-electron.js";
 import { closeNativeFixture, launchNativeFixture, nativeFixturePaths } from "./native-fixture-runtime.js";
 import { BROWSER_WORKSPACE_LIMITS } from "../../../src/shared/browser-workspace.js";
+import { en } from "../../../src/i18n/messages/en.js";
 import { buildIsolatedElectronEnv, launchElectron, setWindowSize } from "./seeded-electron.js";
 import type { WorkspaceNativeFixture, WorkspaceNativeState } from "./browser-workspace-native/main.js";
 
@@ -167,11 +168,12 @@ isolatedTest("@os-focus native popup verifies focus, human pause, trusted title 
     await popup.locator("#human").click();
     await expect.poll(async () => (await read(app)).popup?.mode).toBe("human-paused");
     const paused = (await read(app)).popup!;
-    expect(paused.nativeTitle).toMatch(/^Ave · /);
-    expect(paused.nativeTitle).toMatch(/Paused|human-paused/);
+    // Main puts the origin it computed from the page's address ahead of the page-chosen title.
+    const trustedPrefix = `${new URL(popup.url()).origin} · Ave · ${en["browserWorkspace.mode.human-paused"]} · `;
+    expect(paused.nativeTitle).toBe(`${trustedPrefix}${paused.title}`);
     await popup.evaluate(() => { document.title = "Page attempted title"; });
     await expect.poll(async () => (await read(app)).popup?.title).toBe("Page attempted title");
-    expect((await read(app)).popup!.nativeTitle).toMatch(/^Ave · /);
+    await expect.poll(async () => (await read(app)).popup?.nativeTitle).toBe(`${trustedPrefix}Page attempted title`);
     expect(await app.evaluate(() => (globalThis as unknown as { workspaceNativeFixture: WorkspaceNativeFixture }).workspaceNativeFixture.resumePopup())).toBe(true);
     const resumed = (await read(app)).popup!;
     expect(resumed.mode).toBe("agent-active");

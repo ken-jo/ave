@@ -2,7 +2,7 @@
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
@@ -97,6 +97,7 @@ const fixtureBootstrap = vi.hoisted(() => ({ path: "", verifiedInstall: false })
 vi.mock("../mxc-holder-bootstrap.js", async original => {
   const actual = await original<typeof import("../mxc-holder-bootstrap.js")>();
   return {
+    ...actual,
     resolveMxcHolderBootstrap: () => fixtureBootstrap.verifiedInstall ? actual.resolveMxcHolderBootstrap() : ({
       path: fixtureBootstrap.path || join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"),
       sha256: "a".repeat(64),
@@ -314,7 +315,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         fixtureBootstrap.verifiedInstall = true;
         vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", mxcFixtureBootstrapSha256(fixture.resources));
         publishVerifiedLauncher();
-        assertMxcHolderRuntime();
+        await assertMxcHolderRuntime();
         const { substrate } = planWindowsSandbox({
           shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
         });
@@ -403,11 +404,11 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         mkdirSync(approved);
         await expect(startNode()).rejects.toThrow("plugin-read-root-changed");
         expect(start).toHaveBeenCalledTimes(2);
-        rmSync(approved);
+        rmdirSync(approved);
         symlinkSync(moved, approved, "junction");
         await expect(startNode()).rejects.toThrow("plugin-read-root-reparse");
         expect(start).toHaveBeenCalledTimes(2);
-        rmSync(approved);
+        unlinkSync(approved);
         renameSync(moved, approved);
         start.mockImplementationOnce(async (request, options) => {
           const owned = await native.spawnMxcExtensionProcess(request, options);
@@ -970,7 +971,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       publishVerifiedLauncher();
       fixtureBootstrap.verifiedInstall = true;
       vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
-      assertMxcHolderRuntime();
+      await assertMxcHolderRuntime();
       const { substrate } = planWindowsSandbox({
         shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
       });

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -149,8 +150,8 @@ async function boardRun() {
   const engine = createWorkBoardEngine({ store, getRunner: () => runner, emitProgress: () => undefined });
   const approve = (request: ApprovalRequest, contents: WebContents) => gate.resolveFromDesktopRenderer(request.id, {
     requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac,
-  }, contents);
-  const runItem = (approvalSurface?: WebContents) => track(() => engine.runItem(created.itemId, { approvalSurface }));
+  }, testSurface(contents));
+  const runItem = (approvalSurface?: WebContents) => track(() => engine.runItem(created.itemId, { approvalSurface: approvalSurface && testSurface(approvalSurface) }));
   const decide = (surface?: WebContents) => track(() => decideStoredPlan(engine, store, created.itemId, "approve", { surface }));
   return { owner, foreign, execute, gate, engine, store, itemId: created.itemId, events, approve, path, runItem, decide, track };
 }
@@ -171,9 +172,9 @@ describe("Work Board registered approval owner", () => {
     // Default mode: the execute child's write is an ordinary ask, exactly as before the plan approval moved off the gate.
     expect(action.toolName).toBe("board_write");
     expect(action.sessionId).not.toBe(workBoardOriginSessionId(f.itemId));
-    expect(approvalSurfaceRegistry.resolve(action.sessionId)).toBe(f.owner.contents);
+    expect(approvalSurfaceRegistry.resolve(action.sessionId)).toBe(testSurface(f.owner.contents));
     expect(f.foreign.cards).toHaveLength(0);
-    expect(f.gate.listPendingRendererRequests(f.foreign.contents)).toEqual([]);
+    expect(f.gate.listPendingRendererRequests(testSurface(f.foreign.contents))).toEqual([]);
     expect(f.approve(action, f.foreign.contents)).toBeNull();
     expect(f.execute).not.toHaveBeenCalled();
     expect(f.approve(action, f.owner.contents)?.choice).toBe("allow-once");
@@ -200,12 +201,12 @@ describe("Work Board registered approval owner", () => {
     const again = await f.track(() => f.engine.decidePlan(
       f.itemId,
       { runId, planHash, decision: "approve" },
-      { approvalSurface: f.foreign.contents },
+      { approvalSurface: testSurface(f.foreign.contents) },
     ));
     expect(again.result).toEqual({ ok: false, reason: "already_running" });
-    expect(approvalSurfaceRegistry.resolve(workBoardOriginSessionId(f.itemId))).toBe(f.owner.contents);
-    expect(f.gate.listPendingRendererRequests(f.foreign.contents)).toEqual([]);
-    f.gate.resolveFromDesktopRenderer(action.id, { requestId: action.id, choice: "deny-once", nonce: action.nonce, hmac: action.hmac }, f.owner.contents);
+    expect(approvalSurfaceRegistry.resolve(workBoardOriginSessionId(f.itemId))).toBe(testSurface(f.owner.contents));
+    expect(f.gate.listPendingRendererRequests(testSurface(f.foreign.contents))).toEqual([]);
+    f.gate.resolveFromDesktopRenderer(action.id, { requestId: action.id, choice: "deny-once", nonce: action.nonce, hmac: action.hmac }, testSurface(f.owner.contents));
     await running;
     expect(f.execute).not.toHaveBeenCalled();
   });

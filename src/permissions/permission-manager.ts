@@ -68,7 +68,7 @@ import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf 
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
 import { exactShellRuleFor } from "./rules/shell-rule-approval.js";
-import { isHostNetworkSubject } from "./host-network-subject.js";
+import { isHostNetworkSubject, isServerRedirectSubject } from "./host-network-subject.js";
 import { canonicalEgressHost, isValidEgressPort } from "./egress-grants.js";
 import {
   UnavailableRiskClassifier,
@@ -1469,9 +1469,15 @@ export class PermissionManager {
   }
 
   areLoadedPermissionRulesCurrent(projectCwd?: string): boolean {
-    const versions = [this.userRulesVersion];
-    if (projectCwd !== undefined) versions.push(this.projectRuleScopes.policyVersionFor(projectCwd));
-    return versions.every(version => version !== undefined && isPersistedPolicyVersionCurrent(version));
+    return this.loadedPermissionRuleVersions(projectCwd)?.every(isPersistedPolicyVersionCurrent) === true;
+  }
+
+  loadedPermissionRuleVersions(projectCwd?: string): readonly PersistedPolicyVersion[] | undefined {
+    const user = this.userRulesVersion;
+    if (!user) return undefined;
+    if (projectCwd === undefined) return [user];
+    const project = this.projectRuleScopes.policyVersionFor(projectCwd);
+    return project === undefined ? undefined : [user, project];
   }
 
   // Re-evaluate the live scopes at the resolved connection boundary, without another wait.
@@ -2220,7 +2226,8 @@ export class PermissionManager {
       floor ??= { code: scopedRules.floorCode, reason: scopedRules.floor };
     }
     if (scopedRules?.exfiltration) exfiltration ??= scopedRules.exfiltration;
-    const networkScreen = scopedSubject?.kind === "webfetch" ? screenEgressRequest({ url: scopedSubject.url, allowPrivateNetwork: scopedSubject.privateNetwork }) : undefined;
+    const networkScreen = scopedSubject?.kind === "webfetch" ? screenEgressRequest({ url: scopedSubject.url, allowPrivateNetwork: scopedSubject.privateNetwork },
+      { serverRedirect: isServerRedirectSubject(scopedSubject) }) : undefined;
     if (networkScreen?.outcome === "screened") exfiltration ??= { reason: `Network request carries an exfiltration signal: ${networkScreen.signal}` };
     const subject = context.invocationSubject !== null && typeof context.invocationSubject === "object" && !Array.isArray(context.invocationSubject)
       ? context.invocationSubject as Record<string, unknown>

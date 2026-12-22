@@ -450,6 +450,8 @@ export function assertSandboxMacExtensionPlan(value: unknown): asserts value is 
 
 /** Windows only: which substrate carries each kind of process this boot, and how strongly their egress is attributed. Sealed at boot, like the gate. */
 export interface SandboxWindowsSubstrateInfo {
+  /** An admitted parent binds child routes even if global extension isolation is off. */
+  readonly admittedAncestorBackend?: SandboxWindowsExtensionPlan["selectedBackend"] | "unknown";
   /** Whether MXC can confine agent shells here, with the stable reason when not. `checking`: the boot-path
    * checks passed and the PowerShell start probe is still running; shells use the non-MXC route until it settles. */
   readonly mxc:

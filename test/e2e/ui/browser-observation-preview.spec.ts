@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { writeFileSync } from "node:fs";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
@@ -35,7 +36,7 @@ async function exercisePreview(scope: "parked" | "focus" | "closure" | "navigati
   };
   const tool = (response: ServerResponse, name: string, args: Record<string, unknown>) => {
     send(response, { role: "assistant", tool_calls: [{ index: 0, id: `browser-preview-${stage}`, type: "function",
-      function: { name, arguments: JSON.stringify(args) } }] }, null);
+      function: { name: modelToolCall(name, args).name, arguments: JSON.stringify(modelToolCall(name, args).args) } }] }, null);
     send(response, {}, "tool_calls");
     response.end("data: [DONE]\n\n");
   };
@@ -67,8 +68,8 @@ async function exercisePreview(scope: "parked" | "focus" | "closure" | "navigati
     }
     if (stage === 3) { tool(response, "browser_snapshot", { tabId, interactive: true }); return; }
     if (stage === 4) {
-      clickRef = /button "Continue"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
-      selectRef = /combobox "Choice"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      clickRef = /button "Continue"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
+      selectRef = /combobox "Choice"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       tool(response, "browser_click", { tabId, ref: clickRef }); return;
     }
     if (stage === 5) {

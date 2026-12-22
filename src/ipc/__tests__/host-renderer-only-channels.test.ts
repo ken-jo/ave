@@ -12,7 +12,9 @@ import { collectPermissionEvents } from "../../__tests__/support/permission-even
 import { resolve } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../__tests__/test-helpers.js";
+import type { UsageSessionSource } from "../../engine/usage-stats.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import type { SessionRepository } from "../../memory/session-repository.js";
 
 const { CHANNELS } = await import("../../contract/app-contract.js");
 const { ALERTS, ROUTINES, WORK_BOARD, WORK_APPROVALS } = await import("../../shared/ipc-channels.js");
@@ -90,6 +92,11 @@ function registeredHostEvent(): IpcMainInvokeEvent {
 }
 
 function makeDeps(): never {
+  const sessions = {
+    listSessions: () => [],
+    loadSession: () => null,
+    loadSessionMetadata: () => null,
+  } satisfies UsageSessionSource & Pick<SessionRepository, "loadSessionMetadata">;
   return {
     getMainWindow: () => null,
     getAppWindows: () => appWindows,
@@ -100,7 +107,7 @@ function makeDeps(): never {
       generateText: vi.fn(async () => ""),
       getActiveStreamTurn: () => null,
     },
-    memoryManager: { sessions: { loadSessionMetadata: () => null } },
+    memoryManager: { sessions },
     sideChatConversationLoop: undefined,
     approvalGate: undefined,
     settingsService: {
@@ -290,7 +297,7 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["preview", CHANNELS.preview.observationPreview, [{ action: "start", targetId: "11111111-1111-4111-8111-111111111111", sessionId: "session", tabId: "tab-1", frame: 0 }]],
   ["preview", CHANNELS.preview.documentOpenAck, [{ requestId: "request", sessionId: "session", opened: true }]],
   // Usage and cost history.
-  ["usage", CHANNELS.usage.range, [{}]],
+  ["usage", CHANNELS.usage.range, [{ dateFrom: "2026-01-01", dateTo: "2026-01-31" }]],
   ["usage", CHANNELS.usage.pricingOverrides, []],
   // The model catalog the renderer resolves against; only the host renderer installs it.
   ["chat", CHANNELS.llm.getModelCatalog, []],
@@ -423,8 +430,11 @@ describe("host-renderer-only IPC channels", () => {
         || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
         ? registeredHostEvent() : hostFrameEvent();
       if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });
-      await invoke(channel, event, args);
+      const result = await invoke(channel, event, args);
       expect(guardRowsFor(channel)).toEqual([]);
+      if (channel === CHANNELS.usage.range) {
+        expect(result).toMatchObject({ trend: [] });
+      }
       if (channel === CHANNELS.workspace.searchFiles) {
         expect(searchWorkspaceFiles).toHaveBeenCalledTimes(1);
         const query = expect.objectContaining({ query: "src" });

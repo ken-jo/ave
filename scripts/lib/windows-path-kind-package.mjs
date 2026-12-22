@@ -113,7 +113,8 @@ export function assertPackagedWindowsPathKind(appOutDir, arch) {
 
 /** after-sign: signing may change only the fields the image digest leaves out. */
 export function assertSignedWindowsPathKind(appOutDir, arch) {
-  assertWindowsPathKindImages(appOutDir, arch, recordedBuild(appOutDir, arch));
+  const build = recordedBuild(appOutDir, arch);
+  assertWindowsPathKindImages(appOutDir, arch, build);
 }
 
 function assertWindowsPathKindImages(appOutDir, arch, { imageSha256, ownerClaimImageSha256 }) {

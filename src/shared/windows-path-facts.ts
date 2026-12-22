@@ -4,10 +4,11 @@ import { isAbsolute, win32 } from "node:path";
 import type { Duplex } from "node:stream";
 import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
-import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
-import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
+import { isWindowsHelperReplyOverflow } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 /** Match native ledger output to requests; this spelling key is never object identity. */
@@ -172,27 +173,45 @@ function helperLaunchFailureCode(error: unknown): string | undefined {
   return typeof code === "string" && /^E[A-Z0-9]{1,31}$/u.test(code) && code !== "ENOBUFS" ? code : undefined;
 }
 
-function windowsPathBatches(helper: string, prefix: readonly string[], paths: readonly string[]): string[][] {
-  const fixed = windowsCommandLineLength(helper, prefix);
-  const batches: string[][] = [];
-  let batch: string[] = [];
+interface WindowsPathBatch {
+  operands: readonly string[];
+  positions?: readonly number[];
+}
+
+function windowsPathBatches(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[]): WindowsPathBatch[] {
+  const fixed = windowsCommandLineLength(helper, [mode, ...flags]);
+  const batches: WindowsPathBatch[] = [];
+  let operands: string[] = [];
+  let positions: number[] = [];
+  const pins = new Map<string, number>();
   let units = fixed;
   for (const path of paths) {
+    // Share only exact spellings in this read. Each grant still checks its own history.
+    const previous = pins.get(path);
+    if (previous !== undefined) {
+      positions.push(previous);
+      continue;
+    }
     const cost = windowsCommandLineLength(path, []);
-    if (batch.length && units + cost > WINDOWS_COMMAND_LINE_LIMIT) {
-      batches.push(batch);
-      batch = [];
+    if (operands.length && units + cost > WINDOWS_COMMAND_LINE_LIMIT) {
+      batches.push({ operands, positions });
+      operands = [];
+      positions = [];
+      pins.clear();
       units = fixed;
     }
-    batch.push(path);
+    if (mode === "--pin") pins.set(path, operands.length);
+    positions.push(operands.length);
+    operands.push(path);
     units += cost;
   }
-  if (batch.length) batches.push(batch);
+  if (operands.length) batches.push({ operands, positions });
   return batches;
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void,
+  pinDeadline?: number): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
@@ -210,17 +229,17 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     }
     return decodeReply(reply);
   };
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming, pinDeadline) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
-  if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
+  if (home && (flags.length === 0 || (flags.length === 1 && isWindowsDaclAccessFlag(flags[0])))) {
     const keys = paths.map(windowsPathKey);
     if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
-      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
+      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify, pinDeadline);
       if (desktop !== undefined && desktop !== null) return desktop;
     }
   }
-  return boot ?? oneShot();
+  return boot ?? oneShot(pinDeadline);
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {
@@ -252,13 +271,32 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const home = windowsDesktopPathFactsHome()?.home;
   try {
     return withPathFactsHelper(flags, (helper, identify) => {
-      const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
-      return batches.flatMap(operands => {
-        const rows = requestNative(helper, mode, flags, operands,
-          output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
+      const pinDeadline = batch && mode === "--pin" ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : undefined;
+      const batches: WindowsPathBatch[] = batch && !framed ? windowsPathBatches(helper, mode, flags, paths) : [{ operands: paths }];
+      const read = (operands: readonly string[]): WindowsPathFacts[] => {
+        let rows: WindowsPathFacts[];
+        try {
+          rows = requestNative(helper, mode, flags, operands,
+            output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming, pinDeadline);
+        } catch (error) {
+          // Canonical prefixes can be much longer than the operands. Discard the
+          // whole overrun and observe each half under the original deadline.
+          if (pinDeadline === undefined || operands.length < 2 || !isWindowsHelperReplyOverflow(error, MAX_PATH_FACTS_OUTPUT_BYTES)) throw error;
+          const middle = Math.floor(operands.length / 2);
+          return read(operands.slice(0, middle)).concat(read(operands.slice(middle)));
+        }
         const seal = windowsDesktopPathFactsHome();
         if (seal) observeDesktopHome(seal, operands, rows);
         return rows;
+      };
+      return batches.flatMap(({ operands, positions }) => {
+        const rows = read(operands);
+        if (!positions || positions.length === rows.length) return rows;
+        return positions.map(index => {
+          const row = rows[index];
+          if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+          return row;
+        });
       });
     });
   } catch (error) {
@@ -318,7 +356,7 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
       if (parent?.exists === true ? !isDescriptor(row.parent) : row.parent !== null) throw new Error("Invalid Windows parent DACL");
       if (row.parent && (row.parent.identity.volumeSerial !== parent?.volumeSerial || row.parent.identity.fileId !== parent.fileId)) throw new Error("Windows parent DACL identity mismatch");
     }
-    if (flags.includes("--access") && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {
+    if (flags.some(isWindowsDaclAccessFlag) && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {
       throw new Error("Invalid Windows access SACL");
     }
     if (flags.includes("--content") && row.contentHex !== null
@@ -640,12 +678,79 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
-  parent?: boolean; content?: boolean; access?: boolean; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  parent?: boolean; content?: boolean; access?: boolean | "sid-only"; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
-    ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
+    ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []),
+    ...(options.access ? [options.access === "sid-only" ? "--access-no-account" : "--access"] : []),
   ], options.batch, options.onSpawnTiming) as WindowsDaclFacts[];
+}
+
+/**
+ * `readWindowsDacls([path], { parent: true, content: true })` off the main thread. The locked, pin-checked helper is spawned directly, so its
+ * stdout is the snapshot; `--dacl` starts no children, so killing it ends the whole tree. At the deadline it is killed and the read rejects
+ * with ETIMEDOUT whether or not it ever exits, and later output is ignored.
+ */
+export async function readWindowsDaclSnapshot(path: string, deadlineMs: number = TOOL_TIMEOUT_POLICY.windowsAclRequestMs): Promise<WindowsDaclFacts> {
+  assertWindowsNativeHost();
+  if (!isAbsolute(path)) throw new Error("Windows path facts require absolute paths");
+  const flags = ["--parent", "--content"];
+  const args = ["--dacl", ...flags, path];
+  const deadline = new AbortController();
+  const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
+    `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
+  const timer = setTimeout(expireSnapshot, deadlineMs);
+  try {
+    const decode = (status: number | null, bytes: Buffer) => {
+      if (status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
+      if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
+      const [row] = decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), 1, "--dacl", flags) as WindowsDaclFacts[];
+      if (row === undefined) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+      return row;
+    };
+    const oneShot = (helper: string) => new Promise<WindowsDaclFacts>((resolve, reject) => {
+      const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const chunks: Buffer[] = [];
+      let received = 0;
+      let settled = false;
+      const finish = (failed: boolean): boolean => {
+        if (settled) return false;
+        settled = true;
+        deadline.signal.removeEventListener("abort", expire);
+        if (failed) child.kill();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        return true;
+      };
+      const settle = (error: unknown): void => { if (finish(true)) reject(error); };
+      const expire = () => settle(deadline.signal.reason);
+      deadline.signal.addEventListener("abort", expire, { once: true });
+      const events: NodeJS.EventEmitter = child;
+      events.on("error", (error: Error) => settle(error));
+      child.stdout.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > MAX_PATH_FACTS_OUTPUT_BYTES) settle(Object.assign(new Error("Windows path facts reply exceeds its limit"), { code: "ENOBUFS" }));
+        else chunks.push(chunk);
+      });
+      events.once("close", (status: number | null) => {
+        try {
+          const row = decode(status, Buffer.concat(chunks, received));
+          if (finish(false)) resolve(row);
+        } catch (error) {
+          settle(error);
+        }
+      });
+    });
+    return await withWindowsPathKindHelperAsync(helper => {
+      if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
+        throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
+      }
+      return oneShot(helper);
+    }, deadline.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface WindowsIntegrityLabel {

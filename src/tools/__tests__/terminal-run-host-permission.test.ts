@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 /** terminal_run into a pane chat's own host terminal uses its native session surface choice through the real ToolExecutor and PermissionManager.
  * The physical directory, current user turn and final route remain independently enforced.
@@ -20,6 +21,8 @@ import { pendingToolInvocationCount } from "../invocation-ledger.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createTerminalRunTool } from "../terminal-run.js";
+import { createLoopbackCalls } from "../../core-protocol/loopback-method.js";
+import { desktopTerminalCommands } from "../../boot/desktop-terminal-commands.js";
 import { TerminalBlockTracker, registerTerminalBlockTracker } from "../../main/terminal/terminal-blocks.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { cardGate, sessionGate } from "../../__tests__/support/forced-shell-card.js";
@@ -213,19 +216,23 @@ async function run(command: string, options: {
   const refusals: string[] = [];
   const attemptGenerations: number[] = [];
   const registry = new ToolRegistry();
+  const boundSurface = (_windowId: number, candidate: string) => (candidate === sessionId ? { kind: "terminal", tabId: HOST } as const : undefined);
+  const native = {
+    placement: () => "workspace" as const,
+    shellName: () => "zsh",
+    control: editor ? hostTerminalControlState : () => ({ mode: "available", generation: 1, agentInput: "supported" }) as const,
+  };
   registry.register(createTerminalRunTool({
     windowIdForHostedSession: (candidate) => (candidate === sessionId ? WINDOW : null),
     liveOriginSessionId: () => undefined,
-    boundSurface: (_windowId, candidate) => (candidate === sessionId ? { kind: "terminal", tabId: HOST } : undefined),
+    boundSurface,
     auditMismatch: () => {},
     host: {
+      ...native,
       session: (tabId) => (tabId === HOST ? session : undefined),
-      placement: () => "workspace",
-      shellName: () => "zsh",
-      control: editor ? hostTerminalControlState : () => ({ mode: "available", generation: 1, agentInput: "supported" }),
       verifyShell: editor ? verifyHostTerminalShell : async (_ref, _windowId, reportedCwd) => ({ ok: true, cwd: reportedCwd }),
-      // The PTY layer's pre-write effect check, then the write it guards.
-      typeCommand: async (ref, windowId, request, signal) => {
+      // The PTY layer's pre-write effect check, then the write it guards, across the real protocol.
+      ...desktopTerminalCommands({ boundSurface, ...native, typeCommand: async (ref, windowId, request, signal) => {
         if (editor) {
           let checked = false;
           const result = await typeHostTerminalCommand(ref, windowId, {
@@ -243,7 +250,7 @@ async function run(command: string, options: {
             },
             writeFence: () => {
               options.beforeWriteFence?.(editor.bytes);
-              return request.writeFence?.();
+              return undefined;
             },
           }, signal);
           if (!result.ok && result.reason === "effect-refused") refusals.push(result.message);
@@ -253,14 +260,12 @@ async function run(command: string, options: {
         const effect = await request.effectCheck();
         if (!effect.ok) { refusals.push(effect.message); return { ok: false, reason: "effect-refused", message: effect.message }; }
         await options.afterEffectCheck?.();
-        const refusal = request.writeFence?.();
-        if (refusal !== undefined) { refusals.push(refusal); return { ok: false, reason: "effect-refused", message: refusal }; }
         typed.push(request.line);
         return { ok: true, firstBlockId: 1 };
       },
       waitDisclosure: editor ? waitForHostTerminalDisclosure : async (_ref, _windowId, _sessionId, turnId) => ({
         requestingSessionId: sessionId, turnId, command, cwd: dir, blockId: 1, state: "done", exitCode: 0, output: "done\n", outputChars: 5, truncated: false,
-      }),
+      }) }, createLoopbackCalls()),
     },
   }));
   const owner = { isDestroyed: () => false, send: (channel: string, request: ApprovalRequest) => {
@@ -270,9 +275,9 @@ async function run(command: string, options: {
     gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice, nonce: request.nonce, hmac: request.hmac,
       ...(choice === "allow-once" && request.userOwnedSurface && !request.userOwnedSurfaceReviewFallback ? { userOwnedSurfaceChoice: "ask" as const } : {}),
-    }, owner as never);
+    }, testSurface(owner));
   } };
-  const gate = options.approvalGate ?? new ApprovalGate(owner as never);
+  const gate = options.approvalGate ?? new ApprovalGate(testSurface(owner));
   const requestAndWait = vi.spyOn(gate, "requestAndWait");
   const onToolResult = vi.fn<(result: ToolResult) => void>(options.onToolResult);
   const writeCountsAtEnd: number[] = [];
@@ -750,7 +755,7 @@ describe("terminal_run without Windows shell containment", () => {
       await permissionManager.addRulePersist({ ...exactRule, action: "deny" }, { kind: "user" });
     });
     const refused = await run(command, {
-      ...options, choice: "allow-once", ...(authority === "exact rule" ? { rules: [exactRule] } : {}), afterEffectCheck,
+      ...options, choice: "allow-once", ...(authority === "exact rule" ? { rules: [exactRule] } : {}), afterEffectCheck, useHostPty: true,
     });
     expect(refused.decision?.reasonCode).toBe(authority === "allow-once" ? "sandbox-unavailable"
       : authority === "floor waiver" ? "floor-session-allow" : "exact-host-rule");
@@ -784,8 +789,8 @@ describe("terminal_run without Windows shell containment", () => {
     expect(result.typed).toEqual([command]);
   });
 
-  it("refuses a host write if an operator route appears after the final async check", async () => {
-    const result = await run(command, { choice: "allow-once", afterEffectCheck: publishOperatorContainer });
+  it("never presses Enter if an operator route appears between two checks", async () => {
+    const result = await run(command, { choice: "allow-once", useHostPty: true, afterEffectCheck: publishOperatorContainer });
     expect(result.typed).toEqual([]);
     expect(result.result.content).toContain("Call terminal_run again");
   });
@@ -793,8 +798,8 @@ describe("terminal_run without Windows shell containment", () => {
   it.each([
     ["a workload broker becomes active", () => { brokerHarness.active = true; }],
     ["operator route state cannot be read", () => { operatorHarness.unreadable = true; }],
-  ] as const)("refuses a host write after %s", async (_label, afterEffectCheck) => {
-    const result = await run(command, { choice: "allow-once", afterEffectCheck });
+  ] as const)("never presses Enter after %s", async (_label, afterEffectCheck) => {
+    const result = await run(command, { choice: "allow-once", useHostPty: true, afterEffectCheck });
     expect(result.typed).toEqual([]);
     expect(result.result.content).toContain("Call terminal_run again");
   });
@@ -806,11 +811,11 @@ describe("terminal_run without Windows shell containment", () => {
     ["an unrelated deny is removed", (manager: PermissionManager) => manager.removeRulePersist({ pattern: "Bash(printf example)", action: "deny" }, { kind: "user" })],
     ["the rules file is deleted", () => unlinkSync(join(dir, "permissions.json"))],
     ["the surface choice changes", (manager: PermissionManager) => manager.setUserOwnedSurfaceChoice("pane", "host-terminal", "ask")],
-  ] as const)("refuses an exact-rule write when %s after the final async check", async (_label, change) => {
+  ] as const)("never presses Enter for an exact rule when %s between two checks", async (_label, change) => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: dir, sid: "S-1-5-21-1" });
     const permissionManager = new PermissionManager(join(dir, "permissions.json"));
     const result = await run(command, {
-      permissionManager, surfaceChoice: "allow",
+      permissionManager, surfaceChoice: "allow", useHostPty: true,
       rules: [exactRule, { pattern: "Bash(printf example)", action: "deny" }],
       afterEffectCheck: async () => { await change(permissionManager); },
     });

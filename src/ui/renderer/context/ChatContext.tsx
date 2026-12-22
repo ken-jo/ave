@@ -5,6 +5,7 @@ import type { RolePreset } from "../../../data/role-presets.js";
 import type { EstimateBreakdown } from "../../../lib/cost-estimator.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import type { RouteInputModalities } from "../../../shared/context-budget.js";
+import type { ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import type { Attachment } from "../types/attachments.js";
 import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
 import type { SideChatSurface } from "../components/chat-group-session-registry.js";
@@ -22,8 +23,6 @@ export interface ChatContextValue {
   // Chat state
   entries: ChatEntry[];
   streaming: boolean;
-  editingEntryIdx: number | null;
-  setEditingEntryIdx: (i: number | null) => void;
   editBusy: boolean;
   question: string;
   /** Provenance of the current composer text, cleared atomically with that text. */
@@ -153,6 +152,8 @@ export interface ChatContextValue {
   llmModel: string;
   /** The active route's input modalities, for the image gate; `undefined` until settings have resolved. */
   llmRouteModalities: RouteInputModalities | undefined;
+  /** How the model chat sends to counts images (`UseSettingsResult.llmImageTokenRoute`), for the draft meter. */
+  llmImageTokenRoute: ImageTokenRoute;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);

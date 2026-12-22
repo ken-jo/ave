@@ -1,3 +1,5 @@
+import { decorateToolResult } from "../engine/turn/trust-origin.js";
+import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
@@ -8,7 +10,7 @@ import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
-import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, userOwnedBrowserScopeOf } from "./browser-tools.js";
+import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, isBrowserActionTool, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
 import { issueReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { makeRecentlyDeniedInvocationRef } from "../permissions/reviewer/recently-denied-replay.js";
@@ -63,6 +65,7 @@ import {
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
 } from "./shell-tools.js";
+import { containedCommandLengthRefusal } from "./contained-command-length.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { normalizeMcpResourceReadInput } from "./mcp-resource-tools.js";
 import {
@@ -425,11 +428,13 @@ export async function runToolInvocation(
     let mutations = 0;
     while (true) {
       try {
-        const result = await runToolInvocationAttempt(services, current, groupId, displayOrder,
+        const result = await runToolInvocationAttempt(services, toolUse, current, groupId, displayOrder,
           { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
           hostTerminalReapproval === undefined && rationaleResumeContext === undefined
             ? onHostTerminalReapproval : undefined);
-        if ("content" in result) return { ...result, content: appendContext(result.content) };
+        if ("content" in result) {
+          return decorateToolResult(result, { content: appendContext(result.content) });
+        }
         attachHookControlContext(result.control.control, context);
         for (const text of context) {
           if (parentInfluence && !parentInfluence.context.includes(text)) {
@@ -454,10 +459,14 @@ export async function runToolInvocation(
         } else {
           const common = { auditId: randomUUID(), ts: new Date().toISOString(), toolUseId: toolUse.id,
             trustOrigin: provenanceTrustOrigin(RULE_PROVENANCE, "deny", opts.permissionContext?.trustOrigin ?? "unknown" as const), tool: toolUse.name,
-            source: services.toolRegistry.findByName(toolUse.name)?.source ?? "builtin" as const,
-            category: services.toolRegistry.findByName(toolUse.name)?.category ?? "meta" as const, hookChain };
-          await commitTerminalRow(services.invocationTerminal, (row) => row({
-            entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" }));
+            source: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.source ?? "builtin" as const,
+            category: (opts.browserAction ?? services.toolRegistry.findByName(toolUse.name))?.category ?? "meta" as const, hookChain };
+          await commitTerminalRow(services.invocationTerminal, (row) => {
+            const written = row({ entry: { ...common, decision: "deny", denyReasons: [{ reason, source: "hook-input-mutation" }] }, kind: "denied" });
+            // Claimed as a refusal: a browser_execute run stops its other calls before the row's write awaits.
+            if (services.invocationTerminal.denyKind === "denied") opts.onBrowserActionRefused?.();
+            return written;
+          });
         }
         if (denied) {
           const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
@@ -473,6 +482,7 @@ export async function runToolInvocation(
 
 async function runToolInvocationAttempt(
   services: InvocationRunnerServices,
+    originalToolUse: ToolUseBlock,
     toolUse: ToolUseBlock,
     groupId: string,
     displayOrder: number,
@@ -491,11 +501,13 @@ async function runToolInvocationAttempt(
       memoryIncludeUnscoped,
       turnMessageId,
       memoryWriteTainted,
+      memoryExternalToolResult,
       supportsA2AParentDelivery,
       approvalReasonPrefix,
       abortSignal,
       a2aCausalContext,
       toolResultChunkReader,
+      toolResultTokenCap,
       toolOutputCaptureFactory,
       permissionContext: providedPermissionContext,
       executionCwd: requestedExecutionCwd,
@@ -586,6 +598,8 @@ async function runToolInvocationAttempt(
       }
     };
     let denialRecorded = false;
+    // A deny row this invocation writes while returning a plain error rather than a host refusal.
+    let denialIsNotRefusal = false;
     // The invocation's own row writers, one per kind a deny row records: its permission denials, and the
     // cancellations (a user abort or the host's stop of a call no permission refused).
     const auditToolCallAs = (kind: TerminalDenyKind) => async (...args: AuditToolCallArgs): Promise<void> => {
@@ -601,6 +615,12 @@ async function runToolInvocationAttempt(
       if (before !== "open" || terminal.state === "open") return written;
       written.catch(() => {});
       const denied = args[8];
+      // The refusal is decided once its row is claimed: a browser_execute run stops its other calls now, before the
+      // awaits below (Recently denied history), so a sibling approved while they run never acts. The refused result
+      // follows. For a browser action, a denied, erroring row is the refusal its result reports as hostRefused.
+      if (terminal.denyKind === "denied" && denied?.decision === "deny" && args[6] === true && !denialIsNotRefusal) {
+        opts.onBrowserActionRefused?.();
+      }
       if (terminal.denyKind !== undefined && args[14] !== "user-abort" && args[14] !== "host-shutdown") {
         observeShellRefusal(args[4], terminal.denyKind);
       }
@@ -676,7 +696,13 @@ async function runToolInvocationAttempt(
       return services.auditWriter.auditToolCall(sessionId, toolUse.name, hostSource, trustFromSource(hostSource), toolUse.input, detail, true, startTime,
         denial, Infinity, permissionContext, resolvedTool?.category ?? "meta", executionCwd, undefined, selectedRefusal === undefined ? cause : undefined, undefined, currentAuditMetadata(toolUse.input), { row, kind });
     }, denialLifecycle);
-    const candidate = services.toolRegistry.findByName(toolUse.name);
+    // A browser action is bound by its execute dispatcher, never looked up by name: the registry has no such tool, so a
+    // model that names one gets the ordinary unknown-tool result below.
+    const boundAction = opts.browserAction;
+    if (boundAction !== undefined && (!isBrowserActionTool(boundAction) || boundAction.name !== toolUse.name)) {
+      throw new Error(`Browser action binding does not match tool ${toolUse.name}`);
+    }
+    const candidate = boundAction ?? services.toolRegistry.findByName(toolUse.name);
     const tool = (opts.advertisedToolNames && !opts.advertisedToolNames.has(toolUse.name))
       || candidate?.availableInWorkspace?.(executionCwd) === false ? undefined : candidate;
     resolvedTool = tool;
@@ -1309,6 +1335,8 @@ async function runToolInvocationAttempt(
     const returnExecutionRouteFailure = async (error: unknown): Promise<ToolResult> => {
       const reason = `Execution route unavailable: ${errorMessage(error)}`;
       const durationMs = Date.now() - startTime;
+      // A plain error, not a host refusal.
+      denialIsNotRefusal = true;
       emitToolStart(callbacks, toolUse.name, finalInput, meta);
       callbacks?.onToolEnd?.(toolUse.name, reason, true, meta, undefined, durationMs);
       await auditCurrentToolCall(
@@ -1419,6 +1447,8 @@ async function runToolInvocationAttempt(
       callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
       // Never reached a permission decision, and the same call would fail the same way: nothing to rerun from Recently denied.
       denialRecorded = true;
+      // An unavailable tool is a plain error, not a host refusal.
+      denialIsNotRefusal = unavailable;
       await auditCurrentToolCall(
         sessionId,
         toolUse.name,
@@ -2161,7 +2191,8 @@ async function runToolInvocationAttempt(
             invocationPermissionContext,
             outOfAllowedTarget.filePath,
           );
-          decision = await services.approvalGate.requestAndWait(bindPendingAnswerRequest({
+          const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate;
+          decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
             ...approvalRequest,
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             // A directory confirm parks the turn exactly like a tool ask does.
@@ -2503,6 +2534,9 @@ async function runToolInvocationAttempt(
       const cwd = resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined);
       invocationPermissionContext.windowsNativeInvocation = prepareWindowsNativeInvocation(finalInput.command, cwd, "powershell",
         [executionCwd, cwd, ...invocationRuntimeAllowedDirectories]);
+      const tooLong = isWindows
+        ? containedCommandLengthRefusal(finalInput.command, hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? cwd) : undefined;
+      if (tooLong !== undefined) invocationPermissionContext.admissionDenial ??= { code: "contained-command-length", reason: tooLong };
     }
 
     // Path containment runs on the SHAPE of the call — "this invocation carries
@@ -2555,7 +2589,7 @@ async function runToolInvocationAttempt(
             }
           } else if (hostShellExecutionPlan !== undefined && isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string"
             && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.headless !== true && !ownerAwayTurn
-            && registeredUnattendedStageOf(sessionId) === undefined
+            && registeredUnattendedStageOf(sessionId) === undefined && invocationPermissionContext.admissionDenial?.code !== "contained-command-length"
             && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
             // The approved run takes this parse instead of launching its own.
@@ -3220,6 +3254,7 @@ async function runToolInvocationAttempt(
       executionCwd,
       auditCurrentToolCall,
       auditCancelledToolCall,
+      ...(opts.onBrowserActionRefused ? { onBrowserActionRefused: opts.onBrowserActionRefused } : {}),
       terminalClaimed: () => services.invocationTerminal.state !== "open",
       auditCurrentPermissionAsk,
       withHostShellExecutionPlan,
@@ -3333,6 +3368,7 @@ async function runToolInvocationAttempt(
     const terminalScope = approvalMemory.kind === "key" && approvalMemory.scope.kind === "terminal-command" ? approvalMemory.scope : undefined;
     const terminalBackend = hostTerminalRoute?.decidedBackend;
     const executeAuthorized = () => executeAuthorizedToolInvocation({
+      originalToolUse,
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       services,
       tool,
@@ -3355,7 +3391,7 @@ async function runToolInvocationAttempt(
       finalInput,
       sessionId,
       invocationPermissionContext,
-      stepBasePermissionContext: providedPermissionContext,
+      stepBasePermissionContext: permissionContext,
       rationaleResumeContext,
       returnRationaleResumeBlock,
       startTime,
@@ -3374,6 +3410,9 @@ async function runToolInvocationAttempt(
       replayRootBinding: opts.replayRootBinding,
       approvedInvocation: opts.approvedInvocation,
       refreshApprovedInvocation: opts.refreshApprovedInvocation,
+      onBrowserActionActing: opts.onBrowserActionActing,
+      browserCallerAbortSignal: opts.browserCallerAbortSignal,
+      onBrowserActionRefused: opts.onBrowserActionRefused,
       fileTargetSeal,
       imageTargetPath: isWindows && tool.name === "view_image" ? canonicalTargets[0]?.runtimePath : undefined,
       abortSignal,
@@ -3388,6 +3427,7 @@ async function runToolInvocationAttempt(
       finalizeExecutionRouteGrant,
       hostTerminalRoute,
       checkCurrentHostTerminalPermission: authorization.checkCurrentHostTerminalPermission,
+      hostTerminalRuleVersions: authorization.hostTerminalRuleVersions,
       onHostTerminalWriteRefused: onHostTerminalReapproval && terminalScope && terminalBackend !== undefined
         ? (releasedGeneration, policyEpoch) => {
           onHostTerminalReapproval({
@@ -3406,8 +3446,10 @@ async function runToolInvocationAttempt(
       memoryIncludeUnscoped,
       turnMessageId,
       memoryWriteTainted,
+      memoryExternalToolResult,
       a2aCausalContext,
       toolResultChunkReader,
+      toolResultTokenCap,
       toolOutputCaptureFactory,
       executionCwd,
       parentEffectLedger,

@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents, watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -92,12 +93,13 @@ const predecessorGenerationId = "generation-1";
 async function answeringGate(choice: "allow-once" | "deny-once", answeredBy: "desk" | "platform-bridge" = "desk") {
   await import("../../../__tests__/vitest-approval-presentation.js");
   const { ApprovalGate } = await import("../../../permissions/approval-gate.js");
+  const hostSurfaces = await import("../../../main/approval-surfaces.js");
   const card = deferred<ApprovalRequest>();
   const surface = makeMockWebContents();
   surface.send.mockImplementation((channel: string, request: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) card.resolve(request);
   });
-  const gate = new ApprovalGate(surface as never);
+  const gate = new ApprovalGate(testSurface(surface, hostSurfaces));
   const answer = async () => {
     const asked = await card.promise;
     return gate.resolve(asked.id, { requestId: asked.id, choice, nonce: asked.nonce, hmac: asked.hmac }, answeredBy);
@@ -117,6 +119,7 @@ function makeContext(options: {
     setToolInvocationDelegate: vi.fn(),
   };
   return {
+    host: {},
     toolRegistry: {},
     permissionManager: {},
     bashAstValidator: {},
@@ -631,6 +634,7 @@ it.each(["host-shutdown", "scope-before-quit", "refusal-before-quit"] as const)(
   const { assembleAppServices } = await import("../../assemble-services.js");
   // The gate's host-decision markers live in its module, so it comes from the same fresh graph as the executor.
   const { ApprovalGate } = await import("../../../permissions/approval-gate.js");
+  const hostSurfaces = await import("../../../main/approval-surfaces.js");
   const ctx = makeContext();
   const stop = () => {};
   const card = deferred<ApprovalRequest>();
@@ -640,7 +644,7 @@ it.each(["host-shutdown", "scope-before-quit", "refusal-before-quit"] as const)(
   surface.send.mockImplementation((channel: string, request: ApprovalRequest) => {
     if (channel === IPC_APPROVAL_REQUEST) card.resolve(request);
   });
-  const approvalGate = new ApprovalGate(surface as never);
+  const approvalGate = new ApprovalGate(testSurface(surface, hostSurfaces));
   const generationLease = {
     generation: { generationId: activeGenerationId, state: { runtime: { manifest: { version: "2.0.0" } } } },
     release: vi.fn(),
@@ -688,7 +692,7 @@ it.each(["host-shutdown", "scope-before-quit", "refusal-before-quit"] as const)(
   if (settlement === "refusal-before-quit") {
     expect(approvalGate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice: "allow-once", nonce: "invalid", hmac: request.hmac,
-    }, surface as never)?.choice).toBe("deny-once");
+    }, testSurface(surface, hostSurfaces))?.choice).toBe("deny-once");
   }
   const reason = settlement === "scope-before-quit" ? "approval cancelled: project-scope-changed"
     : settlement === "refusal-before-quit" ? "approval rejected by host" : "host-shutdown";

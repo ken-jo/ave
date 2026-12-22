@@ -57,7 +57,7 @@ let aveHome: string;
 let userData: string;
 /** The store the step installs in each test, awaited before the test's directories go. */
 let store: TerminalScrollbackStore;
-const fire = vi.fn();
+const fire = vi.fn(() => ({ accepted: true }));
 
 /** This run's settings, loaded from the file the previous run left: its text, or none at all. */
 const loadSettings = (file: string | null): SettingsService => {
@@ -77,7 +77,7 @@ const settingsWithSystem = (system: unknown): string => settingsFile({ system })
 const boot = (settingsService: SettingsService, options: { desktop?: boolean } = {}) => ({
   host: createBootHostFixture({ userDataPath: userData, ...(options.desktop === false ? {} : { desktop: createDesktopHostFixture() }) }),
   settingsService,
-  notificationService: { fire },
+  notificationService: { deliver: fire },
 }) as unknown as Parameters<typeof setupTerminalScrollback>[0];
 const inLocale = <T>(locale: "en" | "ko", run: () => T): T => {
   const previous = getLocale();
@@ -272,6 +272,7 @@ describe("kept terminal output at boot, when the sweep fails", () => {
     inLocale("en", () => setupTerminalScrollback(boot(settings), (profile) => { asked.push(profile); return store; }));
     expect(asked).toEqual([unresolvedTerminalScrollbackProfile(userData)]);
     expect(keepOnly).not.toHaveBeenCalled();
+    await Promise.resolve();
     expect(fire).toHaveBeenCalledExactlyOnceWith({ kind: "system", title: "Terminal", body: "Saved output of closed terminal tabs couldn't be deleted." });
     // The layout names neither the side tab nor the closed one, and both are kept; the store is installed.
     expect(await kept()).toEqual(EVERYTHING_KEPT);
@@ -291,6 +292,7 @@ describe("kept terminal output at boot, when the sweep fails", () => {
       fire.mockClear();
       vi.spyOn(settings, "loadedMainLayout").mockImplementationOnce(() => { throw new Error("the layout is not readable"); });
       expect(() => inLocale(locale, () => setupTerminalScrollback(boot(settings), () => store))).not.toThrow();
+      await Promise.resolve();
       expect(fire).toHaveBeenCalledExactlyOnceWith({ kind: "system", title, body });
     }
     expect(await restoredScrollback(SHOWN)).toBe("shown\r\n");
@@ -328,6 +330,7 @@ describe("the store boot installs", () => {
       setupTerminalScrollback(boot(settings), () => store);
       fire.mockClear();
       expect(inLocale(locale, () => keepTerminalOutput(SHOWN, WINDOW, null))).toEqual({ ok: true });
+      await Promise.resolve();
       expect(fire).toHaveBeenCalledExactlyOnceWith({ kind: "system", title, body });
     }
   });

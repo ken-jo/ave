@@ -1,3 +1,4 @@
+import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import type { LLMProvider, TokenUsage } from "../llm/types.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { runWithAbortableDeadline } from "../../shared/abortable-deadline.js";
@@ -135,6 +136,7 @@ export async function runRationaleOnlyRound(
       // Never admit schemas from the ordinary conversation round.
       toolSchemas: [...roundContract.schemas],
       llmSettings: input.llmSettings,
+      functionId: MODEL_CALL_FUNCTION_IDS.rationale,
       abortSignal,
     }, {
       getLlm: input.activeRuntime.getLlm,

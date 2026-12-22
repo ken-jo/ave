@@ -99,6 +99,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/fetch-uv.mjs
+      - run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update
+        working-directory: ave
       - run: bun run build
         working-directory: ave
         env:

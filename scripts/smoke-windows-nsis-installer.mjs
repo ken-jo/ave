@@ -11,9 +11,14 @@
  */
 
 import { deepStrictEqual } from "node:assert";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
+import {
+  assertDisposableSmokeGate,
+  assertUninstallDialogReport,
+  observeUninstallDialogs as observeUninstallDialogsWith,
+} from "./lib/windows-disposable-smoke-gate.mjs";
 import {
   copyFileSync,
   existsSync,
@@ -22,6 +27,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   watch,
@@ -43,13 +49,15 @@ import {
   prepareElectronLaunchEnv,
 } from "./lib/electron-launch-options.mjs";
 import { bootReadinessTimestamp, reachedBootReadiness, readProductionLogsSince, snapshotProductionLogs } from "./lib/packaged-smoke-readiness.mjs";
+import { updaterObservation } from "./lib/published-updater-observation.mjs";
 import { seedRehearsalSettings, verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
+import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "./lib/windows-notification-recovery.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 );
 export const MAX_OUTPUT_CHARS = 16_000;
-const DISPOSABLE_SMOKE_ENV = "AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE";
+export { assertDisposableSmokeGate, assertUninstallDialogReport };
 const REGISTRY_VIEWS = ["64", "32"];
 const UNINSTALL_REGISTRY_PATH =
   "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
@@ -75,7 +83,7 @@ function hostedOperationTimeout(timeoutMs) {
 
 function usage() {
   process.stdout.write(
-    [
+    `${[
       "Usage: node scripts/smoke-windows-nsis-installer.mjs [options]",
       "",
       "Options:",
@@ -87,7 +95,7 @@ function usage() {
       "  --hosted-timeout-ms <n> Hosted pass budget before failure cleanup",
       "  --uninstall-timeout-ms <n> Silent uninstall timeout (default: 120000)",
       "  --help                   Show this help",
-    ].join("\n") + "\n",
+    ].join("\n")}\n`,
   );
 }
 
@@ -1187,34 +1195,42 @@ async function cleanupOwnedRuntimeNotificationArtifacts(machineInstall) {
       "refusing failure cleanup without pre-launch absence provenance",
     );
   }
-  const cleanupScript = fileURLToPath(
-    new URL(
-      "../build/uninstall-windows-notification-artifacts.ps1",
-      import.meta.url,
-    ),
-  );
-  await runProcess(
-    powershellExecutable(),
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-File",
-      cleanupScript,
-      "-InstalledExecutable",
-      machineInstall.installedExe,
-      "-ShortcutName",
-      requiredPackageString(packageJson.build?.productName, "build.productName"),
-      "-AppUserModelId",
-      requiredPackageString(packageJson.build?.appId, "build.appId"),
-      "-InstallMarker",
-      machineInstall.markerPath,
-    ],
-    { timeoutMs: 30_000, env: windowsPowerShellEnv() },
-  );
+  const arch = resolveNotificationRecoveryArch({
+    installDir: machineInstall.installDir,
+    buildArch: machineInstall.arch,
+    installerPath: machineInstall.installerPath,
+    receiptPath: process.env.AVE_RELEASE_REHEARSAL === "1" ? process.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT : undefined,
+  });
+  const recovery = prepareNotificationRecoveryPair({ arch });
+  try {
+    await runProcess(
+      powershellExecutable(),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        recovery.script,
+        "-InstalledExecutable",
+        machineInstall.installedExe,
+        "-ShortcutName",
+        requiredPackageString(packageJson.build?.productName, "build.productName"),
+        "-AppUserModelId",
+        requiredPackageString(packageJson.build?.appId, "build.appId"),
+        "-InstallMarker",
+        machineInstall.markerPath,
+        "-CleanupSha256",
+        recovery.sha256,
+      ],
+      { timeoutMs: 30_000, env: windowsPowerShellEnv() },
+    );
+  } finally {
+    rmSync(recovery.directory, { recursive: true, force: true });
+  }
 }
+
 
 export async function assertRuntimeNotificationArtifactsRemoved(
   machineInstall,
@@ -1252,7 +1268,7 @@ export function isExactProtocolCommand(command, executable) {
   if (typeof command !== "string" || typeof executable !== "string") {
     return false;
   }
-  const expected = '\"' + executable + '\" \"%1\"';
+  const expected = `"${executable}" "%1"`;
   return command.toLowerCase() === expected.toLowerCase();
 }
 
@@ -1260,7 +1276,7 @@ export function isExactProtocolIcon(icon, executable) {
   if (typeof icon !== "string" || typeof executable !== "string") {
     return false;
   }
-  const expected = '\"' + executable + '\",0';
+  const expected = `"${executable}",0`;
   return icon.toLowerCase() === expected.toLowerCase();
 }
 
@@ -1401,7 +1417,7 @@ function assertOwnedMachineProtocol(machineProtocol, installedExe) {
     }
     if (!isExactProtocolCommand(registration.command, installedExe)) {
       throw new Error(
-        `HKLM ${registration.view}-bit ave command must exactly equal the quoted installed executable plus \"%1\"`,
+        `HKLM ${registration.view}-bit ave command must exactly equal the quoted installed executable plus "%1"`,
       );
     }
     if (!isExactProtocolIcon(registration.defaultIcon, installedExe)) {
@@ -1889,22 +1905,6 @@ function assertUserDataTargetsExist(targets = userDataTargets()) {
   }
 }
 
-export function assertDisposableSmokeGate(env = process.env) {
-  if (env[DISPOSABLE_SMOKE_ENV] !== "1") {
-    throw new Error(
-      `${DISPOSABLE_SMOKE_ENV}=1 is required because this smoke installs and uninstalls Ave for all users; use only a disposable Windows runner or VM`,
-    );
-  }
-  if (
-    env.GITHUB_ACTIONS === "true" &&
-    env.RUNNER_OS !== "Windows"
-  ) {
-    throw new Error(
-      "GitHub Actions disposable installer smoke requires RUNNER_OS=Windows",
-    );
-  }
-}
-
 async function stopChildProcess(child, label) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise((resolvePromise, reject) => {
@@ -1943,10 +1943,14 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   const cleanupUserData = () => {
     if (!hostedProfile) removeTempDirBestEffort(userDataDir);
   };
-  seedRehearsalSettings(userDataDir);
+  const offerPath = process.env.AVE_PUBLISHED_UPDATER_OFFER;
+  if (offerPath && !hostedProfile) throw new Error("Updater observation requires a fresh hosted profile");
+  seedRehearsalSettings(userDataDir, { autoCheckEnabled: Boolean(offerPath) });
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
   }
+  const updateConfig = join(dirname(executable), "resources", "app-update.yml");
+  const feedConfig = offerPath && existsSync(updateConfig) ? readFileSync(updateConfig, "utf8") : undefined;
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
     ...process.env,
@@ -1981,6 +1985,11 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
         cleanupListeners();
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
+          if (offerPath) {
+            writeFileSync(offerPath, JSON.stringify({
+              ...updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER), feedConfig,
+            }));
+          }
           process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
           const readyAt = bootReadinessTimestamp(productionLog);
           process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
@@ -2133,7 +2142,7 @@ export async function waitForExactUninstallRegistrationRemoved(
 }
 
 async function installAndDiscover(installer, timeoutMs, hosted) {
-  const extraction = hosted ? observeHostedGitExtraction(timeoutMs) : null;
+  const extraction = hosted ? observeHostedHelperExtraction(HOSTED_GIT_EXTRACTION, timeoutMs) : null;
   try {
     await runProcess(installer, ["/S", "/allusers"], { timeoutMs });
   } finally {
@@ -2143,17 +2152,110 @@ async function installAndDiscover(installer, timeoutMs, hosted) {
   const machineInstall = await waitForMachineInstall(30_000);
   machineInstall.runtimeShortcutProvenance =
     await assertInstalledSurface(machineInstall);
+  machineInstall.installerPath = installer;
+  machineInstall.arch = resolveNotificationRecoveryArch({
+    installDir: machineInstall.installDir,
+    installerPath: installer,
+  });
   return machineInstall;
 }
 
-function observeHostedGitExtraction(timeoutMs) {
-  const script = "install-windows-git.ps1";
-  const exe = "ave-git-arch.exe";
+const HOSTED_GIT_EXTRACTION = { label: "Git", script: "install-windows-git.ps1", exe: "ave-git-arch.exe" };
+const HOSTED_NOTIFICATION_EXTRACTION = {
+  label: "notification cleanup", script: "uninstall-windows-notification-artifacts.ps1", exe: "ave-notification-cleanup.exe",
+};
+
+function isHostedRunner() {
+  return process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
+}
+
+let cachedSmokeUserSid;
+function resolveExpectedInstallingUserSid() {
+  if (process.env.AVE_WINDOWS_SMOKE_OWNER_SID !== undefined) {
+    return process.env.AVE_WINDOWS_SMOKE_OWNER_SID;
+  }
+  if (cachedSmokeUserSid === undefined) {
+    const sid = execFileSync(
+      powershellExecutable(),
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+      { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() },
+    ).trim();
+    if (!/^S-1-\d+(?:-\d+)+$/u.test(sid)) {
+      throw new Error(`could not resolve smoke process user SID: ${sid}`);
+    }
+    cachedSmokeUserSid = sid;
+  }
+  return cachedSmokeUserSid;
+}
+
+// Watches one NSIS launch for its $PLUGINSDIR helper pair: the protected-ACL
+// probe runs while the pair exists, and both files must be gone after exit.
+// Refusal texts thrown by assert-windows-nsis-install-acl.ps1 -ExtractionDirectory.
+const EXTRACTION_ROUTE_MISMATCH = /NSIS extraction route token mismatch/u;
+const EXTRACTION_IDENTITY_MISMATCH = /NSIS extraction probing user SID mismatch/u;
+const EXTRACTION_ACL_REFUSAL = /NSIS extraction (?:path|DACL)|Unsupported NSIS extraction DACL entry|Protected path|Unsupported protected DACL/u;
+
+function quoteWindowsArg(arg) {
+  return /[\s"]/u.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg;
+}
+
+async function runFilteredExtractionProbe(scriptPath, directory, expectedInstallingUserSid, timeoutMs) {
+  const ownerDirectory = process.env.AVE_WINDOWS_SMOKE_OWNER_DIRECTORY;
+  if (!ownerDirectory) {
+    throw new Error("The filtered owner launcher is not available for extraction ACL probing");
+  }
+  const deadlineUnixMs = Date.now() + hostedOperationTimeout(timeoutMs);
+  const requestPath = join(ownerDirectory, `${randomUUID()}.probe.json`);
+  const responsePath = `${requestPath}.response`;
+  const args = [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
+    "-ExtractionDirectory", directory,
+    "-ExpectedInstallingUserSid", expectedInstallingUserSid,
+    "-ExpectedRoute", "filtered",
+  ];
+  process.stdout.write(`[windows-installer-smoke] filtered probe: ${powershellExecutable()} ${args.join(" ")}\n`);
+  writeFileSync(`${requestPath}.tmp`, JSON.stringify({
+    filePath: powershellExecutable(),
+    arguments: args.map(quoteWindowsArg).join(" "),
+    workingDirectory: tmpdir(),
+    deadlineUnixMs,
+    userSid: expectedInstallingUserSid,
+  }), "utf8");
+  renameSync(`${requestPath}.tmp`, requestPath);
+  try {
+    while (!existsSync(responsePath)) {
+      if (Date.now() >= deadlineUnixMs) {
+        throw new Error("filtered extraction ACL probe exceeded its timeout");
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+    }
+    const report = JSON.parse(readFileSync(responsePath, "utf8").replace(/^\uFEFF/u, ""));
+    if (report.stdout) process.stdout.write(report.stdout);
+    if (report.error || report.exitCode !== 0) {
+      const detail = [report.stdout, report.stderr, report.error].filter(Boolean).join("\n");
+      throw new Error(`process exited with code=${report.exitCode ?? "null"} signal=none\n${detail}`);
+    }
+  } finally {
+    for (const file of [`${requestPath}.tmp`, requestPath, responsePath]) {
+      rmSync(file, { force: true });
+    }
+  }
+}
+
+function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filtered = false } = {}) {
+  const expectedInstallingUserSid = resolveExpectedInstallingUserSid();
+  const route = filtered ? "filtered" : "elevated";
+  const aclSource = fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url));
+  const stagedRoot = process.env.AVE_WINDOWS_SMOKE_OWNER_DIRECTORY || tmpdir();
+  const stagedAclDir = filtered ? mkdtempSync(join(stagedRoot, "ave-acl-probe-")) : null;
+  const aclScript = stagedAclDir ? join(stagedAclDir, "assert-windows-nsis-install-acl.ps1") : aclSource;
+  if (stagedAclDir) copyFileSync(aclSource, aclScript);
   const observedHelpers = new Set();
   const roots = new Set([tmpdir(), join(process.env.SystemRoot ?? "C:\\Windows", "Temp")]);
   const probes = new Map();
   const watchers = [];
   const errors = [];
+  process.stdout.write(`[windows-installer-smoke] watching ${label} extraction (${route}) under ${JSON.stringify([...roots])}\n`);
   for (const root of roots) {
     if (!existsSync(root)) continue;
     const watcher = watch(root, { recursive: true }, (_event, name) => {
@@ -2164,11 +2266,15 @@ function observeHostedGitExtraction(timeoutMs) {
       if (dirname(directory).toLowerCase() !== root.toLowerCase()) return;
       if (file === exe && existsSync(join(directory, exe))) observedHelpers.add(directory);
       if (file !== script || probes.has(directory) || !existsSync(join(directory, script))) return;
-      const probe = runProcess(powershellExecutable(), [
-        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-        fileURLToPath(new URL("./lib/assert-windows-nsis-install-acl.ps1", import.meta.url)),
-        "-ExtractionDirectory", directory,
-      ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
+      const probe = filtered
+        ? runFilteredExtractionProbe(aclScript, directory, expectedInstallingUserSid, timeoutMs)
+        : runProcess(powershellExecutable(), [
+          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+          aclScript,
+          "-ExtractionDirectory", directory,
+          "-ExpectedInstallingUserSid", expectedInstallingUserSid,
+          "-ExpectedRoute", "elevated",
+        ], { timeoutMs, env: windowsPowerShellEnv(), onStdout: chunk => process.stdout.write(chunk) });
       probes.set(directory, probe.then(() => null, error => error));
     });
     watcher.on("error", error => errors.push(error));
@@ -2177,19 +2283,37 @@ function observeHostedGitExtraction(timeoutMs) {
   return {
     close() {
       for (const watcher of watchers) watcher.close();
+      if (stagedAclDir) {
+        void Promise.allSettled(probes.values()).finally(() => rmSync(stagedAclDir, { recursive: true, force: true }));
+      }
     },
     async verify() {
-      if (errors.length) throw new AggregateError(errors, "Could not observe NSIS extraction");
-      if (probes.size !== 1) throw new Error(`Expected one observed NSIS Git extraction directory, found ${probes.size}`);
-      for (const [directory, probe] of probes) {
-        const error = await probe;
-        if (error) throw error;
-        if (!observedHelpers.has(directory)) throw new Error("NSIS Git architecture helper extraction was not observed");
-        for (const file of [script, exe]) {
-          if (existsSync(join(directory, file))) throw new Error(`NSIS Git extraction left ${file} in ${directory}`);
+      try {
+        if (errors.length) throw new AggregateError(errors, `Could not observe NSIS ${label} extraction`);
+        if (probes.size !== 1) throw new Error(`Expected one observed NSIS ${label} extraction directory, found ${probes.size}`);
+        for (const [directory, probe] of probes) {
+          const error = await probe;
+          if (error && EXTRACTION_ROUTE_MISMATCH.test(String(error.message))) {
+            throw new Error(`NSIS ${label} extraction route token mismatch: ${directory}: ${error.message}`, { cause: error });
+          }
+          if (error && EXTRACTION_IDENTITY_MISMATCH.test(String(error.message))) {
+            throw new Error(`NSIS ${label} extraction installing-user identity mismatch: ${directory}: ${error.message}`, { cause: error });
+          }
+          if (error && EXTRACTION_ACL_REFUSAL.test(String(error.message))) {
+            throw new Error(`NSIS ${label} extraction ACL refused: ${directory}: ${error.message}`, { cause: error });
+          }
+          if (error) {
+            throw new Error(`NSIS ${label} extraction capture incomplete: the ACL probe of ${directory} did not complete: ${error.message}`, { cause: error });
+          }
+          if (!observedHelpers.has(directory)) throw new Error(`NSIS ${label} helper extraction was not observed`);
+          for (const file of [script, exe]) {
+            if (existsSync(join(directory, file))) throw new Error(`NSIS ${label} extraction left ${file} in ${directory}`);
+          }
         }
+        process.stdout.write(`[windows-installer-smoke] verified extracted ${label} helper cleanup after exit\n`);
+      } finally {
+        if (stagedAclDir) rmSync(stagedAclDir, { recursive: true, force: true });
       }
-      process.stdout.write("[windows-installer-smoke] verified extracted Git helper cleanup after setup completed\n");
     },
   };
 }
@@ -2270,58 +2394,14 @@ export function assertLimitedUninstallResult(result, expectedExit = 0) {
   }
 }
 
-export function assertUninstallDialogReport(report, { gui }) {
-  if (report?.error) throw new Error(`dialog observer failed: ${report.error}`);
-  if (!Array.isArray(report?.dialogs)) throw new Error("dialog observer returned no dialog list");
-  if (report.dialogs.some(dialog => dialog.kind === "data")) {
-    throw new Error(`uninstall displayed an unexpected data prompt: ${JSON.stringify(report)}`);
-  }
-  const confirmations = report.dialogs.filter(dialog => dialog.kind === "confirmation");
-  if (gui ? confirmations.length === 0 : report.dialogs.length !== 0) {
-    throw new Error(`unexpected uninstall dialogs: ${JSON.stringify(report)}`);
-  }
-  if (report.dialogs.some(dialog => dialog.visible !== true || dialog.topmost !== true)) {
-    throw new Error(`uninstall dialog was not visible and topmost: ${JSON.stringify(report)}`);
-  }
-}
-
-export async function observeUninstallDialogs({ executable, ownerSid, timeoutMs, launch }) {
-  assertDisposableSmokeGate();
-  const directory = mkdtempSync(join(tmpdir(), "ave-uninstall-dialogs-"));
-  const finishedPath = join(directory, "finished");
-  const reportPath = join(directory, "report.json");
-  const requestPath = join(directory, "request.json");
-  const deadlineUnixMs = Date.now() + timeoutMs;
-  writeFileSync(requestPath, JSON.stringify({
-    executable, ownerSid, finishedPath, deadlineUnixMs,
-  }));
-  let ready;
-  const readiness = new Promise(resolveReady => { ready = resolveReady; });
-  let output = "";
-  const observer = runProcess(powershellExecutable(), [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-File", fileURLToPath(new URL("./lib/observe-windows-uninstall-dialogs.ps1", import.meta.url)),
-    "-RequestPath", requestPath, "-ReportPath", reportPath,
-  ], {
-    timeoutMs, env: windowsPowerShellEnv(),
-    onStdout(chunk) {
-      output += chunk.toString("utf8");
-      if (output.includes("AVE_UNINSTALL_DIALOG_OBSERVER_READY")) ready();
-    },
+async function observeUninstallDialogs({ executable, ownerSid, timeoutMs, launch }) {
+  return await observeUninstallDialogsWith({
+    executable,
+    ownerSid,
+    timeoutMs,
+    launch,
+    runObserver: runProcess,
   });
-  try {
-    let result;
-    let launchError;
-    try {
-      await Promise.race([readiness, observer.then(() => { throw new Error("Dialog observer exited before launch"); })]);
-      result = await launch(deadlineUnixMs);
-    } catch (error) { launchError = error; }
-    finally { writeFileSync(finishedPath, "finished"); }
-    await observer;
-    if (launchError) throw launchError;
-    const report = JSON.parse(readFileSync(reportPath, "utf8").replace(/^\uFEFF/, ""));
-    return { result, report };
-  } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
 function requireUninstallerExit(result, expectedExit, label) {
@@ -2330,7 +2410,19 @@ function requireUninstallerExit(result, expectedExit, label) {
   }
 }
 
-async function runCopiedUninstaller(
+async function runCopiedUninstaller(machineInstall, args, timeoutMs, { observeExtraction = true, ...options } = {}) {
+  const extraction = observeExtraction && isHostedRunner()
+    ? observeHostedHelperExtraction(HOSTED_NOTIFICATION_EXTRACTION, timeoutMs, { filtered: Boolean(options.filtered) })
+    : null;
+  try {
+    await runObservedCopiedUninstaller(machineInstall, args, timeoutMs, options);
+  } finally {
+    extraction?.close();
+  }
+  await extraction?.verify();
+}
+
+async function runObservedCopiedUninstaller(
   machineInstall, args, timeoutMs, { filtered, gui, expectedExit = 0, lifecycle, workerDirectory } = {},
 ) {
   const processState = {};
@@ -2455,6 +2547,7 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
       const entries = await productUninstallEntries("HKLM");
       if (entries.length > 0) {
         state.machineInstall = resolveMachineInstall(entries);
+        state.machineInstall.installerPath = state.installer;
         notes.push(`discovered ${state.machineInstall.installDir} for cleanup`);
       }
     });
@@ -2475,7 +2568,8 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
           "/allusers",
           ...(state.keepAppData ? ["/KEEP_APP_DATA"] : []),
         ];
-        await runCopiedUninstaller(state.machineInstall, args, timeoutMs);
+        // Failure cleanup proves process exit only; extraction is verified on the passing routes.
+        await runCopiedUninstaller(state.machineInstall, args, timeoutMs, { observeExtraction: false });
       },
     );
   } else {
@@ -2516,6 +2610,7 @@ async function runInstallerPass(
 ) {
   const rehearsal = process.env.AVE_RELEASE_REHEARSAL === "1";
   const state = {
+    installer,
     keepAppData,
     machineInstall: null,
     runningApp: null,
@@ -2635,8 +2730,7 @@ async function main() {
   }
 
   assertDisposableSmokeGate();
-  const hosted = process.env.GITHUB_ACTIONS === "true" &&
-    process.env.RUNNER_ENVIRONMENT === "github-hosted";
+  const hosted = isHostedRunner();
   if (options.hostedSilent && (!hosted || !isAbsolute(process.env.RUNNER_TEMP ?? ""))) {
     throw new Error("--hosted-silent requires a hosted Actions runner with an absolute RUNNER_TEMP");
   }

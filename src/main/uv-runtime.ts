@@ -38,6 +38,14 @@ export function resolveBundledUvBinaryPath(options: BundledUvRuntimeOptions = {}
   if (!isPackagedUvRuntime(options)) {
     return resolveDevUvBinaryPath(uvTarget, options);
   }
+  if (uvTarget.platform === "win32" && fs.existsSync(path.join(packagedUvDirectory(uvTarget, options), uvTarget.bin))) {
+    const directory = packagedUvDirectory(uvTarget, options);
+    const binary = path.join(directory, uvTarget.bin);
+    if (sha256Hex(fs.readFileSync(binary)) !== readPackagedUvMetadata(directory, uvTarget, options.requireManagedPython === true)) {
+      throw new Error("Packaged uv binary SHA mismatch");
+    }
+    return binary;
+  }
   return materializePackagedUvBinary(uvTarget, options);
 }
 

@@ -9,7 +9,7 @@ import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-ima
 const io = vi.hoisted(() => ({
   accessHelper: vi.fn(),
   helperBytes: vi.fn(),
-  lockHelper: vi.fn<(path: string) => { path: string; bytes: Buffer; close(): void }>(),
+  lockHelper: vi.fn<(path: string) => { path: string; bytes: Buffer; identity(): string; releaseParents(): void; close(): void }>(),
   spawnHelper: vi.fn(),
   lstat: vi.fn(),
   readlink: vi.fn(),
@@ -51,6 +51,7 @@ vi.mock("electron", () => ({
     getPreferredSystemLanguages: () => ["en"],
   },
   powerMonitor: {},
+  session: { fromPartition: vi.fn() },
 }));
 vi.mock("../host-instance-lock.js", () => ({ acquireHostInstanceLock: io.acquireHostInstanceLock }));
 vi.mock("../../boot.js", () => ({ bootstrap: io.sharedBootstrap }));
@@ -61,7 +62,6 @@ vi.mock("../browser/browser-capture-desktop.js", () => ({ browserCapturePixelRat
 vi.mock("../browser/browser-guest-owner.js", () => ({ browserGuestOwnerWindow: vi.fn() }));
 vi.mock("../../boot/steps/desktop-network-fetch.js", () => ({ createDesktopNetworkFetch: () => ({}) }));
 vi.mock("../../boot/steps/desktop-release.js", () => ({ prepareDesktopRelease: vi.fn() }));
-vi.mock("../idle-scheduler.js", () => ({ adaptPowerMonitor: vi.fn() }));
 vi.mock("../main-window.js", () => ({ getAppWindows: vi.fn() }));
 vi.mock("../global-shortcuts.js", () => ({ unregisterAllGlobalShortcuts: vi.fn() }));
 vi.mock("../auth-window-service.js", () => ({
@@ -72,7 +72,6 @@ vi.mock("../link-window-service.js", () => ({ openLinkWindow: vi.fn() }));
 vi.mock("../auth-partition-viewer-service.js", () => ({ openAuthPartitionViewer: vi.fn() }));
 vi.mock("../audio-capture-surface.js", () => ({ ElectronAudioCaptureSurface: vi.fn() }));
 vi.mock("../floating-dock-surface.js", () => ({ ElectronFloatingDockSurface: vi.fn(), hostDockThemeSource: {} }));
-vi.mock("../../boot/steps/plugin-runtime/host-api-factory.js", () => ({ peekFloatingDock: vi.fn() }));
 vi.mock("../host-api/pick-folders.js", () => ({ pickFoldersForPlugin: vi.fn() }));
 vi.mock("../browser/browser-workspace-desktop.js", () => ({ getBrowserWorkspaceService: vi.fn() }));
 vi.mock("../../boot/desktop-relaunch.js", () => ({ relaunchDesktopHost: vi.fn() }));
@@ -102,7 +101,7 @@ beforeEach(() => {
   }));
   io.accessHelper.mockReset();
   io.helperBytes.mockReturnValue(BUILT_HELPER);
-  io.lockHelper.mockImplementation(path => ({ path, bytes: io.helperBytes(path), close: vi.fn() }));
+  io.lockHelper.mockImplementation(path => ({ path, bytes: io.helperBytes(path), identity: () => path, releaseParents: vi.fn(), close: vi.fn() }));
   io.spawnHelper.mockReturnValue({ status: 0, stdout: Buffer.from("\\Device\\HarddiskVolume1") });
   io.lstat.mockReturnValue({ isSymbolicLink: () => false });
   io.realpath.mockImplementation((path: string) => path);
@@ -118,6 +117,76 @@ afterEach(() => {
 });
 
 describe("desktop host resource startup", () => {
+  it.each(["focused", "primary closed"])("routes link, suggestion and alert to the live secondary when %s", async (state) => {
+    const { app } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const { registerMainWindow, unregisterMainWindow, resetMainWindowsForTests } = await import("../app-state.js");
+    const { openLinkWindow } = await import("../link-window-service.js");
+    const { OVERLAY_V1 } = await import("../../shared/ipc-channels.js");
+    const window = (id: number) => ({
+      id, isDestroyed: () => false, webContents: { id, isDestroyed: () => false, send: vi.fn(), on: vi.fn(), once: vi.fn(), off: vi.fn() },
+    });
+    const primary = window(1);
+    const secondary = window(2);
+    const host = createDesktopBootHost(PROJECT_ROOT);
+    try {
+      registerMainWindow(primary as never, "primary");
+      registerMainWindow(secondary as never, "secondary");
+      if (state === "primary closed") unregisterMainWindow(primary as never);
+      const windows = host.desktop?.pluginWindows;
+      if (!windows) throw new Error("Missing desktop host");
+      const signal = new AbortController().signal;
+      const url = "https://example.test";
+      const results = await Promise.allSettled([
+        windows.link({ url }, signal), windows.overlay({ id: "suggestion" }, signal), windows.alert({ card: { id: "alert" } }),
+      ]);
+      expect({
+        results: results.map(result => result.status),
+        parent: vi.mocked(openLinkWindow).mock.calls[0]?.[0],
+        deliveries: secondary.webContents.send.mock.calls,
+      }).toEqual({
+        results: ["fulfilled", "fulfilled", "fulfilled"],
+        parent: secondary,
+        deliveries: [[OVERLAY_V1.show, { id: "suggestion" }], [OVERLAY_V1.show, { id: "alert" }]],
+      });
+      expect(primary.webContents.send).not.toHaveBeenCalled();
+    } finally {
+      resetMainWindowsForTests();
+      await host.close();
+    }
+  });
+
+  it("routes retirement through the shared partition owner during unattended cleanup", async () => {
+    const { app, session } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { turnExtensionPolicyContext, unattendedApprovalDenial } = await import("../../shared/turn-extension-policy.js");
+    const { getAppWindows } = await import("../main-window.js");
+    const { clearAuthPartition } = await import("../auth-window-service.js");
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const order: string[] = [];
+    vi.mocked(getAppWindows).mockReturnValue([{
+      isDestroyed: () => false, webContents: { send: () => order.push("broadcast") },
+    } as unknown as ReturnType<typeof getAppWindows>[number]]);
+    vi.mocked(session.fromPartition).mockReturnValue({
+      clearStorageData: async () => { order.push("clear"); },
+    } as unknown as Electron.Session);
+    vi.mocked(clearAuthPartition).mockImplementation(async () => { order.push("reserve"); });
+    const host = createDesktopBootHost(PROJECT_ROOT);
+    try {
+      const { desktop } = host;
+      if (!desktop) throw new Error("Missing desktop host");
+      desktop.serverDisconnected("server");
+      await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, async () => {
+        expect(unattendedApprovalDenial()).toBe("unattended-approval-denied");
+        await desktop.pluginWindows.clear("partition", undefined, () => {});
+      });
+      expect(order).toEqual(["broadcast", "clear", "reserve"]);
+      vi.mocked(clearAuthPartition).mockRejectedValueOnce(new Error("busy"));
+      await expect(desktop.pluginWindows.clear("busy", undefined, () => {})).rejects.toThrow("busy");
+    } finally { await host.close(); }
+  });
+
   it("refuses an independently supplied checkout helper image before starting the unpackaged host", async () => {
     const { app } = await import("electron");
     Object.defineProperty(app, "isPackaged", { value: false });

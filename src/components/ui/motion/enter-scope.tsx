@@ -43,7 +43,7 @@ export function EnterScope({ scopeKey, ids, children }: {
   useLayoutEffect(() => {
     const known = state.current.known;
     if (known) for (const id of ids) known.add(id);
-  });
+  }, [ids]);
   return <EnterScopeContext.Provider value={api}>{children}</EnterScopeContext.Provider>;
 }
 

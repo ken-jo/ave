@@ -24,6 +24,8 @@ import { CATALOG_PROVIDERS_BY_VENDOR } from "./model-catalog/provider-map.js";
 import { activeModelCatalog } from "./model-catalog/active.js";
 import { allowsImplicitModelLimits, lookupCatalogModel, resolveCatalogKey, type CatalogModelHit } from "./model-catalog/resolve.js";
 import type { MarketplaceProviderModelDiscoveryPolicy } from "./marketplace-package-assets.js";
+import type { ClaudeImageTier, ImageTokenRoute } from "./multimodal-token-estimate.js";
+import type { SubscriptionChatRuntimeSelection } from "./subscription-runtime.js";
 
 /** Reserve output and safety space; tiny windows retain at least 80% usable capacity. */
 export function getUsableContext(contextWindow: number, inputLimit?: number): number {
@@ -289,6 +291,54 @@ export function resolveInputModalities(params: {
   return resolved;
 }
 
+// "Claude 4.7 and later models" are on the high-resolution image tier; "all other models" are standard.
+// https://platform.claude.com/docs/en/build-with-claude/vision#resolution-and-token-cost
+const CLAUDE_HIGH_RESOLUTION_IMAGES_FROM = { major: 4, minor: 7 } as const;
+// A Claude model id names its generation after the family: `claude-opus-4-7`, `claude-haiku-4-5-20251001`,
+// `anthropic/claude-sonnet-4.6`, `claude-opus-4@20250514`. A trailing date is not a minor version.
+const CLAUDE_GENERATION = /(?:^|\/)claude-[a-z]+-(\d{1,2})(?:[-.](\d{1,2})(?!\d))?/u;
+
+/** The tier of a catalog entry, read from the canonical id the catalog states for it, else its own id. */
+function claudeImageTierOf(hit: CatalogModelHit | undefined): ClaudeImageTier {
+  const generation = hit === undefined ? null : CLAUDE_GENERATION.exec(hit.model.canonicalId ?? hit.id);
+  if (!generation) return "standard";
+  const major = Number(generation[1]);
+  const minor = Number(generation[2] ?? 0);
+  const from = CLAUDE_HIGH_RESOLUTION_IMAGES_FROM;
+  return major > from.major || (major === from.major && minor >= from.minor) ? "high-resolution" : "standard";
+}
+
+/**
+ * The image tokenizer for one route. Claude routes take their tier from the catalog entry the route resolves
+ * to (`catalogModelFor`); a model the catalog cannot name (a custom endpoint, an id newer than the catalog)
+ * is counted on the standard tier, the documented default. Custom endpoints may speak either protocol and
+ * take the conservative maximum; every other vendor keeps the tile formula.
+ */
+export function resolveImageTokenRoute(params: {
+  vendor: string;
+  model: string;
+  catalogModel?: string;
+  baseUrl?: string;
+}): ImageTokenRoute {
+  if (params.vendor === "openai-compatible") return { kind: "conservative" };
+  if (params.vendor !== "claude") return { kind: "openai" };
+  const tier = claudeImageTierOf(catalogModelFor(params.vendor, params.model, params.catalogModel, params.baseUrl));
+  return { kind: "anthropic", tier };
+}
+
+/**
+ * The image tokenizer for a subscription runtime. Claude Code sends images to Claude, on the tier of the model
+ * it runs; the other runtimes keep the tile formula. The renderer's draft meter and the main-process projection
+ * both call this, so they agree.
+ */
+export function resolveSubscriptionImageTokenRoute(
+  selection: Pick<SubscriptionChatRuntimeSelection, "provider" | "model">,
+): ImageTokenRoute {
+  return selection.provider === "claude-code"
+    ? resolveImageTokenRoute({ vendor: "claude", model: selection.model ?? "" })
+    : { kind: "openai" };
+}
+
 /** Absent input modalities mean unknown support. */
 export interface RouteInputModalities {
   readonly inputModalities?: ResolvedInputModalities;
@@ -393,6 +443,8 @@ export interface RouteContextWindow extends ResolvedContextWindow, RouteModelCap
   readonly output: ResolvedOutputTokenLimit;
   /** Report missing named entries once so configuration typos cannot silently become fallback budgets. */
   readonly unresolvedCatalogModel?: string;
+  /** The route's image tokenizer (`resolveImageTokenRoute`), for every estimate that counts images on this route. */
+  readonly imageTokenRoute: ImageTokenRoute;
 }
 
 /** Engine and renderer share active-route capacity; preset reports are keyed by their own endpoint. */
@@ -481,6 +533,12 @@ export function resolveContextWindowForRoute(
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });
+  const imageTokenRoute = resolveImageTokenRoute({
+    vendor: llm.provider,
+    model,
+    ...(catalogModel !== undefined ? { catalogModel } : {}),
+    ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
+  });
   return {
     ...resolved,
     model,
@@ -494,5 +552,6 @@ export function resolveContextWindowForRoute(
     ...(inputModalities !== undefined ? { inputModalities } : {}),
     ...(toolCall !== undefined ? { toolCall } : {}),
     ...(reasoning !== undefined ? { reasoning } : {}),
+    imageTokenRoute,
   };
 }

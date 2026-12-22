@@ -1,3 +1,5 @@
+import { sameSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 import { exactRecord, parseDecidePlanInput, parseDecideStageInput, isStageAttempt, parseJoinBinding, parseTemplateRunTuple, PLAN_HASH_PATTERN, RUN_ID_PATTERN } from "../../work-board/work-decision-input.js";
 import { maskWorkflowText, withoutWorkflowProjection } from "../../work-board/workflow/run-read-projection.js";
@@ -219,7 +221,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     return windows.some((window) => window && !window.isDestroyed() && window.webContents === sender);
   };
 
-  const decisionTokens = new WeakMap<WebContents, { frame: WebFrameMain; token: string; proof: SecuritySettingsGestureProof }>();
+  const decisionTokens = new WeakMap<WebContents, { frame: WebFrameMain; token: string; proof: SecuritySettingsGestureProof; surface: SurfaceRef }>();
   handle(WORK_BOARD.captureDecisionIntent, (e, token: unknown, key: unknown) => {
     if (!validateHostRendererSender(e) || !isBoardOwnerFrame(e)) {
       auditUnauthorized(WORK_BOARD.captureDecisionIntent);
@@ -228,21 +230,28 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     const channel = workBoardDecisionChannel(key);
     if (!channel || typeof token !== "string" || !/^[0-9a-f-]{36}$/u.test(token)) return false;
     const proof = securitySettingsGestures.consume(e.sender, { channel, payload: key });
-    if (!proof) return false;
-    decisionTokens.set(e.sender, { frame: e.sender.mainFrame, token, proof });
+    const surface = surfaceForContents(e.sender);
+    if (!proof || !surface) return false;
+    decisionTokens.set(e.sender, { frame: e.sender.mainFrame, token, proof, surface });
     return true;
   });
 
-  function takeDecisionIntent(e: IpcMainInvokeEvent, channel: WorkBoardDecisionChannel, id: unknown, input: unknown, token: unknown): SecuritySettingsDecision | null {
+  function spendDecisionIntent(
+    e: IpcMainInvokeEvent, channel: WorkBoardDecisionChannel, id: unknown, input: unknown, token: unknown,
+    onProof?: (proof: SecuritySettingsDecision) => void,
+  ): boolean {
     const captured = decisionTokens.get(e.sender);
-    if (!captured || captured.token !== token) return null;
+    if (!captured || captured.token !== token) return false;
     decisionTokens.delete(e.sender);
-    return captured.frame === e.senderFrame
-      && securitySettingsGestures.matches(e.sender, captured.proof, { channel, payload: workBoardDecisionKey(channel, id, input) })
-      ? { surface: e.sender, proof: captured.proof } : null;
+    if (captured.frame !== e.senderFrame || !sameSurface(surfaceForContents(e.sender), captured.surface)) return false;
+    const decision = { surface: e.sender, proof: captured.proof };
+    const operation = { channel, payload: workBoardDecisionKey(channel, id, input) };
+    if (!onProof) return securitySettingsGestures.redeem(decision, operation) !== null;
+    const proof = securitySettingsGestures.attest(decision, operation);
+    if (!proof) return false;
+    onProof(proof);
+    return true;
   }
-
-  const spendDecisionIntent = (...args: Parameters<typeof takeDecisionIntent>): boolean => takeDecisionIntent(...args) !== null;
 
   registerWorkflowTemplateHandlers(deps, isBoardOwnerFrame, spendDecisionIntent);
 
@@ -347,7 +356,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     try {
       const result: WorkItemRunResult = await engine.runItem(
         id,
-        { ...(agentName ? { agentName } : {}), ...(templateSource ? { templateSource } : {}), approvalSurface: sender },
+        { ...(agentName ? { agentName } : {}), ...(templateSource ? { templateSource } : {}), approvalSurface: surfaceForContents(sender) },
       );
       broadcastToAppWindows(deps, WORK_BOARD.runFinished, {
         itemId: id,
@@ -635,7 +644,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       const outcome = await workBoardEngine.decidePlan(
         id,
         { runId: parsed.runId, planHash: parsed.planHash, decision: parsed.decision, ...(note !== undefined ? { note } : {}) },
-        { approvalSurface: e.sender },
+        { approvalSurface: surfaceForContents(e.sender) },
       );
       if (!outcome.result.ok) return outcome.result;
       logPermissionEvent("work_board_decision", {
@@ -664,13 +673,11 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     }
     const stage = channel === WORK_BOARD.decideStage ? parseDecideStageInput(input) : null;
     const decidesOutput = channel === WORK_BOARD.retryOutput || (stage?.decision === "approve" && stage.outputHash !== undefined);
-    const proof = takeDecisionIntent(e, channel, id, input, intent);
-    if (!proof) return { ok: false as const, reason: "user-gesture-required" as const };
+    if (!spendDecisionIntent(e, channel, id, input, intent, decidesOutput ? onProof : undefined)) return { ok: false as const, reason: "user-gesture-required" as const };
     if (typeof id !== "number" || !Number.isInteger(id)) return { ok: false as const, reason: "invalid-input" as const };
     const existing = await loadAuthorizedItem(id);
     if (existing.status !== "found") return { ok: false as const, reason: "not_found" as const };
     if (decidesOutput && !canReadItem(e, existing.item)) return { ok: false as const, reason: "not_found" as const };
-    onProof?.(proof);
     return null;
   };
 
@@ -682,7 +689,6 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
       let proof: SecuritySettingsDecision | undefined;
       const refusal = await stageDecisionRefusal(WORK_BOARD.decideStage, e, id, input, intent, captured => { proof = captured; });
       if (refusal !== null) return refusal;
-      if (!proof) return { ok: false, reason: "user-gesture-required" };
       const parsed = parseDecideStageInput(input);
       if (parsed === null || !workBoardEngine) return { ok: false, reason: "invalid-input" };
       // Bound the note before redaction does any work on it; the engine checks the redacted note again.
@@ -695,7 +701,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         }, parsed.note);
       const { note: _sent, ...bound } = parsed;
       const decision = { ...bound, ...(note !== undefined ? { note } : {}) };
-      const result = await workBoardEngine.decideStageGate(id as number, decision, { kind: "local-desktop", receipt: proof });
+      const result = await workBoardEngine.decideStageGate(id as number, decision, proof && { kind: "local-desktop", receipt: proof });
       if (!result.ok) return result;
       // The decision only; the note body stays on the item.
       logPermissionEvent("work_board_decision", {
@@ -870,7 +876,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
         const result = await workBoardEngine.runBriefing(briefingKind, {
           projectRoot: resolved.project.projectRoot,
           includeUnscoped: resolved.project.isDefault === true,
-          approvalSurface: e.sender,
+          approvalSurface: surfaceForContents(e.sender),
         });
         return workBoardProjectAllows(e.sender, resolved.project.projectRoot) ? result : { status: "error", kind: briefingKind, reason: PROJECT_NOT_ALLOWED_REASON };
       } catch (err) {

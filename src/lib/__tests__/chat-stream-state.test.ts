@@ -254,6 +254,36 @@ describe("chat-stream-state", () => {
     });
   });
 
+  it("preserves distinct verdicts and adjacent calls that reuse an id across groups", () => {
+    const first = { toolUseId: "same", groupId: "a", toolName: "read_file" };
+    const second = { ...first, groupId: "b" };
+    let entries = upsertPermissionReview([], { ...first, status: "reviewing" });
+    entries = upsertPermissionReview(entries, { ...second, status: "failed" });
+    entries = upsertPermissionReview(entries, { ...first, status: "auto_approved" });
+    entries = applyToolStart(entries, { ...first, name: first.toolName });
+    entries = applyToolStart(entries, { ...second, name: second.toolName });
+    expect(entries).toMatchObject([
+      { kind: "permission_review", groupId: "a", status: "auto_approved" },
+      { kind: "permission_review", groupId: "b", status: "failed" },
+      { kind: "tool_group", groupId: "a" },
+      { kind: "tool_group", groupId: "b" },
+    ]);
+  });
+
+  it("keeps both calls when a sibling reuses an id after two groups merged", () => {
+    const first = { groupId: "a", toolUseId: "same", name: "first" };
+    const second = { groupId: "b", toolUseId: "other", name: "second" };
+    const third = { groupId: "b", toolUseId: "same", name: "third" };
+    let entries = applyToolStart(applyToolStart([], first), second);
+    expect(entries).toHaveLength(1);
+    entries = applyToolStart(entries, third);
+    entries = applyToolEnd(entries, { ...third, result: "finished" });
+    expect(entries).toMatchObject([
+      { groupId: "a", tools: [{ name: "first", status: "running" }] },
+      { groupId: "b", tools: [{ name: "second" }, { name: "third", result: "finished" }] },
+    ]);
+  });
+
   it("keeps one verdict per tool call when sibling tools share a group", () => {
     let entries: ChatEntry[] = appendUserEntry([], "여러 도구");
     entries = upsertPermissionReview(entries, {
@@ -612,6 +642,17 @@ describe("finalizeStreamingAssistant — the turn that owns the entry", () => {
 });
 
 describe("imported_trigger helpers (overlay import marker lifecycle)", () => {
+  it("keeps the card and drops its interrupted answer when a retry sends only the visible body", () => {
+    const origin = "plugin-prompt-emitted";
+    const card = { kind: "imported_trigger", sessionId: "s1", source: "plugin", prompt: "Summarize", summary: "Summarize",
+      toolCallCount: 0, importedAt: "2026-12-22T00:00:00.000Z", messageId: "old" } as ChatEntry;
+    const entries = [card, { kind: "assistant", text: "interrupted" } as ChatEntry];
+
+    expect(applyUserMessageFrame(entries, {
+      origin, text: "Summarize", messageId: "new", replayState: "accepted", replacesMessageId: "old",
+    })).toEqual([{ ...card, messageId: "new" }]);
+  });
+
   const trigger = {
     sessionId: "s1",
     source: "overlay:meeting-detection",

@@ -1,3 +1,5 @@
+import { surfaceForContents } from "./approval-surfaces.js";
+import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import { logPermissionEvent } from "../lib/permission-log.js";
 import type { MainWindow } from "./main-window-host.js";
 import { showMainWindowFromNotification } from "./main-window-presentation.js";
@@ -6,7 +8,7 @@ import { showMainWindowFromNotification } from "./main-window-presentation.js";
 import type { ActivationArguments, WebContents } from "electron";
 import { CHANNELS } from "../contract/app-contract.js";
 import { createLogger } from "../lib/logger.js";
-import { stripMarkdown } from "../shared/strip-markdown.js";
+import { capTitle, notificationBodyPreview, stripControlChars, truncateBody } from "../shared/notification-preview.js";
 import { errorMessage } from "../shared/error-message.js";
 import { NOTIFICATION_BODY_MAX_CHARS, NOTIFICATION_HISTORY_LIMIT } from "../shared/notification-types.js";
 import type { NotificationKind, NotificationContextRef, NotificationToastPayload as ToastPayload } from "../shared/notification-types.js";
@@ -46,11 +48,6 @@ export const IPC_NOTIFICATION_TOAST = CHANNELS.notification.toast;
 // handler triggers focus.
 export const IPC_NOTIFICATION_CLICKED = CHANNELS.notification.clicked;
 
-// Output cap — applied to BOTH body (toast / OS / audit) and title (audit). Body and title share the same 80-char limit; the constant name is retained
-// for API stability but is now a single output cap rather than a body-only cap.
-const BODY_MAX_CHARS = NOTIFICATION_BODY_MAX_CHARS;
-const ELLIPSIS = "…";
-
 // Cooldowns reset on restart and bound bursts; zero-cooldown lifecycle kinds always fire.
 const COOLDOWN_MS_BY_KIND: Record<NotificationKind, number> = {
   "turn-end": 30_000,
@@ -65,12 +62,6 @@ const COOLDOWN_MS_BY_KIND: Record<NotificationKind, number> = {
 
 // Kinds whose sound is a renderer accessibility signal (`src/shared/accessibility-signals.ts`); their OS banners are silent.
 const SIGNAL_OWNED_SOUND_KINDS: ReadonlySet<NotificationKind> = new Set(["turn-end", "approval"]);
-
-// Strip C0, DEL, and C1 controls from title and body; native notification renderers may split or misrender them.
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/g;
-function stripControlChars(s: string): string {
-  return s.replace(CONTROL_CHARS_RE, "");
-}
 
 // Minimal Electron Notification surface used by the service. Exposed as an injectable factory so tests can stub it without spinning Electron.
 interface NotificationLike {
@@ -101,23 +92,6 @@ export interface NotificationServiceOptions {
   isTestEnv?: () => boolean;
   // Detect focus across every live app window so focused auxiliary viewers do not trigger an OS notification.
   isAnyWindowFocused?: () => boolean;
-}
-
-// Strip control chars then UTF-16 surrogate-safely cap at BODY_MAX_CHARS. Using `[...str]` decomposes the string into code-point units so a 4-byte emoji
-// at position 80 doesn't get sliced into a lone surrogate.
-function truncateBody(body: string): string {
-  const clean = stripControlChars(body);
-  const codepoints = [...clean];
-  if (codepoints.length <= BODY_MAX_CHARS) return clean;
-  return codepoints.slice(0, BODY_MAX_CHARS).join("") + ELLIPSIS;
-}
-
-// Cap title to BODY_MAX_CHARS with the same surrogate-safe slicing as body. No ellipsis appended — title slicing is for audit-output bounding only.
-function capTitle(title: string): string {
-  const clean = stripControlChars(title);
-  const codepoints = [...clean];
-  if (codepoints.length <= BODY_MAX_CHARS) return clean;
-  return codepoints.slice(0, BODY_MAX_CHARS).join("");
 }
 
 function defaultIsTestEnv(): boolean {
@@ -206,15 +180,15 @@ export class NotificationService {
 
   // Never let dependency, window, or delivery failures escape fire(); passive cues must not interrupt host lifecycle. Returns the window that received
   // the history record, so a caller can retract it there, including when an OS notification also fired.
-  fire(opts: FireOptions): WebContents | null {
+  fire(opts: FireOptions): SurfaceRef | null {
     return this.deliver(opts).toast ?? null;
   }
 
-  deliver(opts: FireOptions): { accepted: boolean; toast?: WebContents } {
+  deliver(opts: FireOptions): { accepted: boolean; toast?: SurfaceRef } {
     // Captured outside the try: a toast already on screen stays retractable even if a later step (the audit) throws.
-    let toast: WebContents | undefined;
+    let toast: SurfaceRef | undefined;
     try {
-      const accepted = this.fireUnguarded(opts, (target) => { toast = target; });
+      const accepted = this.fireUnguarded(opts, (target) => { toast = surfaceForContents(target) ?? undefined; });
       return { accepted, ...(toast !== undefined ? { toast } : {}) };
     } catch (err) {
       // Delivery failure must never propagate into the calling flow. The inner OS/toast paths already degrade individually; this catch is the structural
@@ -251,7 +225,7 @@ export class NotificationService {
 
     // Every surface shows the body as a one-line plain preview: strip markup and fold line breaks before the visible-text cap.
     const cleanTitle = capTitle(opts.title);
-    const truncatedPlainBody = truncateBody(stripMarkdown(opts.body).replace(/\s+/g, " ").trim());
+    const truncatedPlainBody = notificationBodyPreview(opts.body);
     // Critical bypass implies urgency unless the caller explicitly sets urgent:false.
     const urgent =
       opts.urgent ??
@@ -396,6 +370,6 @@ export const __test = {
   truncateBody,
   capTitle,
   stripControlChars,
-  BODY_MAX_CHARS,
+  BODY_MAX_CHARS: NOTIFICATION_BODY_MAX_CHARS,
   COOLDOWN_MS_BY_KIND,
 };

@@ -29,7 +29,7 @@ const originalHome = process.env.AVE_HOME;
 let root: string;
 let project: string;
 
-function makeLoop(): ConversationLoop {
+function makeLoop(projectRoot = project): ConversationLoop {
   const llm = fakeLlmSettings({ model: "gpt-5.4" });
   const loop = new ConversationLoop({
     settingsService: { get: () => llm, getSecret: () => "test-key" },
@@ -38,12 +38,12 @@ function makeLoop(): ConversationLoop {
     memoryManager: { sessions: { saveSession: () => {}, listSessions: () => [] } },
     disableSessionPersistence: true,
   } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
-  loop.initializeConversation("main", { projectRoot: project, projectName: "project" });
+  loop.initializeConversation("main", { projectRoot, projectName: "project" });
   return loop;
 }
 
-function lastUserText(): string {
-  const messages = state.requests.at(-1)?.messages ?? [];
+function lastUserText(request = state.requests.at(-1)): string {
+  const messages = request?.messages ?? [];
   const user = [...messages].reverse().find((message): message is Extract<GenericMessage, { role: "user" }> =>
     message.role === "user");
   const content = user?.content;
@@ -68,6 +68,38 @@ afterEach(async () => {
 });
 
 describe("custom slash commands in a turn", () => {
+  it("expands concurrent first commands in their own projects", async () => {
+    const other = join(root, "other");
+    const commands = join(other, ".ave", "commands");
+    await mkdir(commands, { recursive: true });
+    await writeFile(join(commands, "review.md"), "Check issue $ARGUMENTS.");
+    const first = makeLoop();
+    const second = makeLoop(other);
+    await Promise.all([first.whenProviderReady(), second.whenProviderReady()]);
+    await Promise.all([
+      first.runTurn("/review 12", undefined, undefined, userKeyboardTurn()),
+      second.runTurn("/review 34", undefined, undefined, userKeyboardTurn()),
+    ]);
+    expect(state.requests).toHaveLength(2);
+    expect(state.requests.map(lastUserText)).toEqual(expect.arrayContaining([
+      expect.stringContaining("Review pull request 12 carefully."),
+      expect.stringContaining("Check issue 34."),
+    ]));
+  });
+
+  it("surfaces a command import failure before dispatch or model input", async () => {
+    const loop = makeLoop();
+    const dispatch = vi.spyOn(loop, "handleCommand");
+    const failedImport = vi.fn(() => { throw new Error("Command module unavailable"); });
+    vi.doMock("../../../core/custom-commands.js", failedImport);
+    try {
+      await expect(loop.runTurn("/review 99", undefined, undefined, userKeyboardTurn())).rejects.toThrow();
+      expect(failedImport).toHaveBeenCalledOnce();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(state.requests).toHaveLength(0);
+    } finally { vi.doUnmock("../../../core/custom-commands.js"); }
+  });
+
   it("runs the command file with the typed arguments and shows what was typed", async () => {
     const loop = makeLoop();
     const result = await loop.runTurn("/review 42", undefined, undefined, { ...userKeyboardTurn() });

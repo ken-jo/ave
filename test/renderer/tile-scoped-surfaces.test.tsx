@@ -2290,6 +2290,133 @@ describe("opening a conversation while another is mid-turn", () => {
     });
   });
 
+  it("answers each request once when both cards remount with replies outstanding", async () => {
+    const sessionId = MOCK_DEFAULT_SESSION_ID;
+    const send = deferred<{ ok: true }>();
+    const { container, api, emitApproval, emitAskUserQuestion } = await renderApp({
+      ...withOtherSession, shellWidth: 600, canvasWidth: 600,
+    });
+    api.chatSend.mockImplementationOnce(() => send.promise);
+    await submitChatMessage(container, "Read the notes");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    const tile = collectTiles(container)[0].element;
+    const approval = deferred<{ ok: true }>();
+    const question = deferred<{ ok: true }>();
+    const respond = vi.mocked(window.ave.approval.respond);
+    respond.mockImplementationOnce(() => approval.promise);
+    api.respondAskUserQuestion.mockImplementationOnce(() => question.promise);
+    await act(async () => {
+      emitAskUserQuestion({ id: "question", sessionId, createdAt: 10,
+        questions: [{ question: "Which section?", choices: ["First", "Last"] }] });
+    });
+    const questionCard = await within(tile).findByTestId("question-overlay");
+    fireEvent.click(within(questionCard).getAllByRole("option")[0]);
+    await waitFor(() => expect(api.respondAskUserQuestion).toHaveBeenCalledOnce());
+    await act(async () => {
+      emitApproval(approvalRequest({ id: "decision", sessionId, nonce: "n", hmac: "h" }));
+    });
+    const deny = await within(tile).findByTestId("deny-button");
+    fireEvent.click(deny);
+    await waitFor(() => expect(respond).toHaveBeenCalledOnce());
+
+    await expandSidebar(container);
+    await act(async () => { fireEvent.click(await rowFor(container, OTHER_SESSION)); });
+    await waitFor(() => expect(mountedTileIds(container)).toHaveLength(2));
+    await waitFor(() => {
+      expect(questionCard.isConnected).toBe(false);
+      expect(deny.isConnected).toBe(false);
+    });
+    await expandSidebar(container);
+    await act(async () => { fireEvent.click(await rowFor(container, sessionId)); });
+    const remounted = await within(tile).findByTestId("question-overlay");
+    const nextDeny = await within(tile).findByTestId("deny-button");
+    expect(remounted).not.toBe(questionCard);
+    expect(nextDeny).not.toBe(deny);
+    const other = within(remounted).getAllByRole("option", { hidden: true })[1];
+    expect(other).toBeDisabled();
+    fireEvent.click(other);
+    fireEvent.click(nextDeny);
+    await act(async () => {
+      question.resolve({ ok: true });
+      approval.resolve({ ok: true });
+      send.resolve({ ok: true });
+    });
+    await waitFor(() => {
+      expect(tile.querySelector('[data-testid="question-overlay"]')).toBeNull();
+      expect(tile.querySelector("[data-approval-request-id]")).toBeNull();
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: "decision", choice: "deny-once" }));
+    expect(api.respondAskUserQuestion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "question", answers: [{ choice: "First" }] }),
+    );
+  });
+
+  it("keeps both decisions and the question with the hidden transcript through recovery", async () => {
+    const pending = deferred<{ ok: true }>();
+    const sessionId = MOCK_DEFAULT_SESSION_ID;
+    const card = (id: string) => approvalRequest({ id, sessionId, nonce: id, hmac: id });
+    const options = { ...withOtherSession, shellWidth: 600, canvasWidth: 600 };
+    const first = await renderApp(options);
+    first.api.chatSend.mockImplementationOnce(async () => pending.promise);
+    await submitChatMessage(first.container, "Read the notes");
+    await waitFor(() => expect(first.api.chatSend).toHaveBeenCalled());
+    await expandSidebar(first.container);
+    await act(async () => { fireEvent.click(await rowFor(first.container, OTHER_SESSION)); });
+    await waitFor(() => expect(mountedTileIds(first.container)).toHaveLength(2));
+    const question = { id: "question", sessionId, createdAt: 10,
+      questions: [{ question: "Which section?", choices: ["First", "Last"] }] };
+    await act(async () => {
+      first.emitApproval(card("earlier"));
+      first.emitApproval(card("later"));
+      first.emitAskUserQuestion(question);
+    });
+    expect(first.container.querySelector('[data-testid="approval-dock"]')).toBeNull();
+    expect(first.container.querySelector('[data-testid="question-overlay"]')).toBeNull();
+    await expandSidebar(first.container);
+    await act(async () => { fireEvent.click(await rowFor(first.container, sessionId)); });
+    const head = (container: HTMLElement) => container.querySelector("[data-approval-request-id]")?.getAttribute("data-approval-request-id");
+    await waitFor(() => expect(head(first.container)).toBe("earlier"));
+    const response = deferred<{ ok: true }>();
+    const respond = vi.mocked(window.ave.approval.respond);
+    respond.mockImplementationOnce(() => response.promise);
+    const deny = first.container.querySelector<HTMLElement>('[data-testid="deny-button"]');
+    if (!deny) throw new Error("Missing decision control");
+    fireEvent.click(deny);
+    await waitFor(() => expect(respond).toHaveBeenCalledOnce());
+    expect(respond).toHaveBeenCalledWith(expect.objectContaining({ requestId: "earlier", choice: "deny-once", nonce: "earlier", hmac: "earlier" }));
+    first.unmount();
+    const parked = deferred<Array<typeof question>>();
+    const next = await renderApp({ ...options, pendingApprovals: [card("later")], pendingQuestions: parked.promise });
+    await waitFor(() => expect(head(next.container)).toBe("later"));
+    await act(async () => {
+      next.emitApproval(card("later"));
+      next.emitAskUserQuestion(question);
+      parked.resolve([question]);
+      next.emitApprovalSettled("earlier");
+      response.resolve({ ok: true });
+      pending.resolve({ ok: true });
+    });
+    await waitFor(() => expect(head(next.container)).toBe("later"));
+    expect(next.container.querySelectorAll('[data-testid="approval-dock"]')).toHaveLength(1);
+    expect(next.container.querySelectorAll('[data-testid="question-overlay"]')).toHaveLength(1);
+    expect(window.ave.approval.respond).not.toHaveBeenCalled();
+    expect(next.api.respondAskUserQuestion).not.toHaveBeenCalled();
+    const later = next.container.querySelector<HTMLElement>('[data-testid="deny-button"]');
+    if (!later) throw new Error("Missing recovered decision control");
+    fireEvent.click(later);
+    await waitFor(() => expect(window.ave.approval.respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "later", choice: "deny-once", nonce: "later", hmac: "later" }),
+    ));
+    await waitFor(() => expect(head(next.container)).toBeUndefined());
+    const choice = next.container.querySelector<HTMLElement>('[data-testid="question-overlay"] [role="option"]');
+    if (!choice) throw new Error("Missing recovered question");
+    fireEvent.click(choice);
+    await waitFor(() => expect(next.api.respondAskUserQuestion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "question", answers: [{ choice: "First" }] }),
+    ));
+    await waitFor(() => expect(next.container.querySelector('[data-testid="question-overlay"]')).toBeNull());
+  });
+
   it("keeps a hidden tile's approval parked in it, and marks its sidebar row", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, emitApproval } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });

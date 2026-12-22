@@ -213,6 +213,7 @@ describe("browser tool CDP surface", () => {
       'session.send("Runtime.callFunctionOn", restoreCaptureStickyParameters(executionContextId)',
       'session.send("Runtime.callFunctionOn", clearSomOverlayParameters(executionContextId)',
       'session.send("DOM.getDocument", { depth: -1, pierce: true })',
+      'session.send("Runtime.releaseObject", { objectId })',
       'session.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] })',
       'session.send("Input.dispatchDragEvent", { type: "dragCancel", ...destination })',
       'session.send("Input.cancelDragging")',
@@ -264,7 +265,7 @@ describe("browser tool CDP surface", () => {
   });
 
   it("bans host VM modules, dynamic Function constructors, and direct eval across browser modules", () => {
-    const codeModules = [...new Set([...MODULES, "src/tools/browser-code-catalog.ts"])];
+    const codeModules = [...new Set([...MODULES, "src/tools/browser-code-catalog.ts", "src/shared/browser-code-signatures.ts"])];
     const bans = [
       /["']node:vm["']/,
       /\bnew\s+Function\b/,
@@ -321,6 +322,11 @@ describe("browser tool CDP surface", () => {
       expect(protocol).toContain(cap);
     }
     expect(sandbox).toContain("BrowserCodeHostRefusalAbort");
+    // browser_execute's 120 s deadline is the single policy entry, passed as the run's execution budget.
+    const execute = readFileSync(join(REPO, "src/tools/browser-tools-execute.ts"), "utf8");
+    expect(execute).toContain("executionBudgetMs: TOOL_TIMEOUT_POLICY.browserCodeMaxMs");
+    expect(readFileSync(join(REPO, "src/main/browser/browser-code-sandbox-process.ts"), "utf8"))
+      .toContain("options.executionBudgetMs ?? TOOL_TIMEOUT_POLICY.browserCodeMaxMs");
 
     const processLauncher = readFileSync(join(REPO, "src/main/browser/browser-code-sandbox-process.ts"), "utf8");
     expect(processLauncher).toContain("--disallow-code-generation-from-strings");

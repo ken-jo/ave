@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { claimScheduledSkillEvidence, type SkillMemoryService } from "../../../memory/skill-memory-service.js";
-import { isSensitivePath } from "../../../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, isSensitivePath } from "../../../permissions/sensitive-paths.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { ChangeSignal } from "../../../lib/change-signal.js";
@@ -92,7 +92,7 @@ function wire(
     markRunning: vi.fn(),
     markStopped: vi.fn(),
   };
-  const notificationService = { fire: vi.fn() };
+  const notificationService = { deliver: vi.fn(() => ({ accepted: true })) };
   const scopeResolver = new RoutineEngine({ createConversationLoop: () => { throw new Error("Unexpected loop"); } });
   const ctx = {
     routinesScheduler,
@@ -180,7 +180,8 @@ describe("routine run outcome persistence", () => {
     const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: text,
       schedule: { at: futureIso(), repeat: { kind: "daily" } } }, undefined, true);
     expect(item.skillMemoryOwnerPromptDigest).toBe(sha256Hex(text));
-    expect(isSensitivePath(join(aveHome(), "routine", "routines.json"), "write")).not.toBeNull();
+    const routinesPath = canonicalizePathForMatch(join(aveHome(), "routine", "routines.json"));
+    expect(isSensitivePath(routinesPath, "write")).toBe("ave-home:routine");
     const release = deferred<void>();
     const queueUnattended = vi.fn<SkillMemoryService["queueUnattended"]>(() => release.promise);
     const memory = new MemoryManager({ aveDir: dir });
@@ -445,7 +446,7 @@ it("records a recovered child stream-error and parent end_turn as done with both
 
 it("does not create failure attention when scheduled notification delivery throws", async () => {
   const { handlers, send, routinesStore, notificationService } = wire(async () => ({ summary: "" }));
-  notificationService.fire.mockImplementationOnce(() => { throw new Error("notification delivery failed"); });
+  notificationService.deliver.mockImplementationOnce(() => { throw new Error("notification delivery failed"); });
   handlers.notification!({ routine: { ...routine, execution: "notification-only" } });
   await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
   expect(routinesStore.recordRunOutcome).not.toHaveBeenCalled();

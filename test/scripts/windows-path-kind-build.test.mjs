@@ -1,18 +1,32 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
+import { once } from "node:events";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage, stageWindowsGitArchPackage,
+  assertWindowsGitArchPackage, invalidateWindowsGitArchPackage, reserveWindowsGitArchPackage,
+  retainNotificationRecoveryCopy, stageWindowsGitArchPackage, windowsNotificationRecoveryPath,
 } from "../../scripts/lib/windows-git-arch-package.mjs";
 import { windowsJobLauncherPath, windowsJobSources } from "../../scripts/prepare-windows-job.mjs";
-import { windowsGitArchPath, windowsPathKindPath, windowsPathKindReceiptPath, verifyWindowsPathKindReceipt } from "../../scripts/lib/windows-path-kind-build.mjs";
+import {
+  assertSystemImports, windowsArgvEchoFixturePath, windowsGitArchPath, windowsJobRootProbeDir,
+  windowsJobRootProbeFixturePath, windowsJobRootProbePath, windowsJobRootProbeReceiptPath, windowsMxcKernelObjectsProbePath,
+  windowsNativeTestFixturePath, windowsNotificationCleanupPath, windowsOwnerFlowProbeFixturePath,
+  windowsPathKindPath, windowsPathKindReceipt, windowsPathKindReceiptPath,
+  windowsUninstallDialogObserverFixturePath, windowsUninstallDialogProbeFixturePath,
+  windowsUninstallDialogToolsDir, windowsUninstallDialogToolsReceiptPath,
+  verifyWindowsPathKindReceipt,
+} from "../../scripts/lib/windows-path-kind-build.mjs";
+import { resolveJobRootProbe } from "../../scripts/lib/windows-job-root-probe.mjs";
+import { withVerifiedWindowsFixture } from "../../scripts/lib/windows-native-test-fixture.mjs";
+import { resolveUninstallDialogTool, stageFilteredUninstallDialogProbe } from "../../scripts/lib/windows-uninstall-dialog-tools.mjs";
 import { pathKindPe } from "../../src/__tests__/support/windows-path-kind-pe.mts";
+import { prepareNotificationRecoveryPair, resolveNotificationRecoveryArch } from "../../scripts/lib/windows-notification-recovery.mjs";
 
 function pathKindBuildFixture(t) {
   const root = mkdtempSync(join(tmpdir(), "ave-windows-job-"));
@@ -72,7 +86,19 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     }
     assert.equal(receiptReads, 1);
     assert.equal(readFileSync(receiptPath, "utf8"), "{}");
-    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), JSON.parse(receipt).gitArch.binarySha256);
+    const recorded = JSON.parse(receipt);
+    assert.equal(readFileSync(join(staged, "ave-git-arch.sha256"), "utf8"), recorded.gitArch.binarySha256);
+    assert.equal(readFileSync(join(staged, "ave-notification-cleanup.sha256"), "utf8"), recorded.notificationCleanup.binarySha256);
+    assert.deepEqual(JSON.parse(readFileSync(join(staged, "binding.json"), "utf8")).digests, {
+      gitArch: recorded.gitArch.binarySha256, notificationCleanup: recorded.notificationCleanup.binarySha256,
+    });
+    // Staging removes the checkout helpers; hosted failure recovery uses the retained copy.
+    assert.equal(existsSync(join(root, windowsNotificationCleanupPath(process.arch))), false);
+    writeFileSync(receiptPath, receipt);
+    assert.throws(() => prepareNotificationRecoveryPair({ root, env: {} }), /explicit build arch or receipt target/u);
+    const pair = prepareNotificationRecoveryPair({ root, arch: process.arch, env: {} });
+    t.after(() => rmSync(pair.directory, { recursive: true, force: true }));
+    assert.equal(pair.sha256, recorded.notificationCleanup.binarySha256);
   });
 
   it("pins discovery and records every build tool before using it", { timeout: 60_000 }, (t) => {
@@ -235,10 +261,28 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
     const selected = readFileSync(first.fixture);
     const second = build(outputs[1]);
     assert.deepEqual([first.helper, first.fixture], [join(outputs[0], "ave-path-kind.exe"), join(outputs[0], "ave-path-pin-test.exe")]);
+    assert.deepEqual(
+      [first.nativeTestFixture, first.argvEchoFixture, first.mxcKernelObjectsProbe],
+      [
+        join(outputs[0], "ave-native-test-fixture.exe"),
+        join(outputs[0], "ave-argv-echo-fixture.exe"),
+        join(outputs[0], "ave-mxc-kernel-objects-probe.exe"),
+      ],
+    );
     assert.notEqual(second.fixture, first.fixture);
+    assert.equal(existsSync(join(outputs[0], "ave-uninstall-dialog-observer-fixture.exe")), false);
     for (const [index, result] of [first, second].entries()) {
       const gitArch = readFileSync(join(outputs[index], "ave-git-arch.exe"));
       assert.equal(createHash("sha256").update(gitArch).digest("hex"), result.gitArchBinarySha256);
+      for (const [name, digest] of [
+        ["ave-notification-cleanup.exe", result.notificationCleanupBinarySha256],
+        ["ave-notification-cleanup-fixture.exe", result.notificationCleanupFixtureSha256],
+        ["ave-native-test-fixture.exe", result.nativeTestFixtureSha256],
+        ["ave-argv-echo-fixture.exe", result.argvEchoFixtureSha256],
+        ["ave-mxc-kernel-objects-probe.exe", result.mxcKernelObjectsProbeSha256],
+      ]) {
+        assert.equal(createHash("sha256").update(readFileSync(join(outputs[index], name))).digest("hex"), digest);
+      }
     }
     assert.equal(readFileSync(first.fixture).equals(selected), true);
     assert.equal(createHash("sha256").update(readFileSync(first.helper)).digest("hex"), first.binarySha256);
@@ -305,11 +349,239 @@ describe("Windows path helper build", { skip: process.platform !== "win32" }, ()
 
     const dev = readFileSync(resolve("scripts/run-electron-dev.mjs"), "utf8");
     const bundle = readFileSync(resolve("scripts/build-main-esbuild.mjs"), "utf8");
-    assert.ok(dev.includes('spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"])'));
+    // The development watcher may pass its own build environment; the bundle it runs is still built fresh.
+    assert.ok(dev.includes('spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"]'));
     assert.ok(bundle.includes('process.platform === "win32" ? buildWindowsPathKind({ root: repoRoot })'));
     assert.ok(bundle.includes('__AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration }'));
     assert.ok(bundle.includes('{ platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration }'));
+  });
+
+  it("builds standalone uninstall-dialog tools into build-evidence and keeps packaging builds product-only", (t) => {
+    const { root, runScript } = pathKindBuildFixture(t);
+    const built = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]);"
+      + "console.log(JSON.stringify(buildWindowsPathKind({ root: process.argv[2], uninstallDialogTools: true })));");
+    assert.equal(built.status, 0, built.stderr);
+    const tools = JSON.parse(built.stdout.trim());
+    const toolsDir = join(root, windowsUninstallDialogToolsDir(process.arch));
+    const toolsReceiptPath = join(root, windowsUninstallDialogToolsReceiptPath(process.arch));
+    assert.equal(tools.directory, toolsDir);
+    assert.equal(tools.receiptPath, toolsReceiptPath);
+    assert.equal(createHash("sha256").update(readFileSync(toolsReceiptPath)).digest("hex"), tools.receiptSha256);
+
+    const observer = resolveUninstallDialogTool("uninstallDialogObserver", {
+      root, arch: process.arch, expectedReceiptSha256: tools.receiptSha256,
+    });
+    assert.equal(observer.path, join(toolsDir, "ave-uninstall-dialog-observer-fixture.exe"));
+    assert.equal(observer.binarySha256, tools.uninstallDialogObserverSha256);
+    assert.throws(
+      () => stageFilteredUninstallDialogProbe("uninstallDialogObserver", root, { root, arch: process.arch, expectedReceiptSha256: tools.receiptSha256 }),
+      /must run directly without staging/u,
+    );
+
+    const stageDir = mkdtempSync(join(tmpdir(), "ave-probe-stage-"));
+    t.after(() => rmSync(stageDir, { recursive: true, force: true }));
+    const stagedOwner = stageFilteredUninstallDialogProbe("ownerFlowProbe", stageDir, {
+      root, arch: process.arch, expectedReceiptSha256: tools.receiptSha256,
+    });
+    assert.equal(stagedOwner.path, join(stageDir, "ave-owner-flow-probe-fixture.exe"));
+    assert.equal(stagedOwner.binarySha256, tools.ownerFlowProbeSha256);
+
+    // Packaging build (fixture: false, gitArch: true) must leave build-evidence untouched
+    // and never emit any of the three uninstall-dialog fixtures under resources/.
+    const packBuild = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]); buildWindowsPathKind({ root: process.argv[2], gitArch: true });");
+    assert.equal(packBuild.status, 0, packBuild.stderr);
+    assert.equal(existsSync(join(root, windowsUninstallDialogObserverFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsOwnerFlowProbeFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsUninstallDialogProbeFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsNativeTestFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsArgvEchoFixturePath(process.arch))), false);
+    assert.equal(existsSync(join(root, windowsMxcKernelObjectsProbePath(process.arch))), false);
+    assert.equal(createHash("sha256").update(readFileSync(toolsReceiptPath)).digest("hex"), tools.receiptSha256);
+
+    // Product binaries must continue to reject user32.dll imports, while dialog tools allow them.
+    const packReceipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
+    assert.equal(packReceipt.nativeTestFixture, undefined);
+    assert.equal(packReceipt.argvEchoFixture, undefined);
+    assert.equal(packReceipt.mxcKernelObjectsProbe, undefined);
+    const toolsReceipt = JSON.parse(readFileSync(toolsReceiptPath, "utf8"));
+    const user32Pe = pathKindPe("user32.dll", false);
+    if (process.arch === "arm64") user32Pe.writeUInt16LE(0xaa64, 68);
+    for (const [name, invocation] of [
+      ["ave-path-kind", packReceipt.invocation],
+      ["ave-owner-claim", packReceipt.ownerClaim.invocation],
+      ["ave-git-arch", packReceipt.gitArch.invocation],
+      ["ave-notification-cleanup", packReceipt.notificationCleanup.invocation],
+    ]) {
+      assert.throws(
+        () => windowsPathKindReceipt(root, process.arch, { identity: packReceipt.identity, invocation, targetDir: packReceipt.targetDir }, user32Pe, name),
+        /unapproved DLL: user32\.dll/u,
+        name,
+      );
+    }
+    for (const [name, key] of [
+      ["ave-uninstall-dialog-observer-fixture", "uninstallDialogObserver"],
+      ["ave-owner-flow-probe-fixture", "ownerFlowProbe"],
+      ["ave-uninstall-dialog-probe-fixture", "uninstallDialogProbe"],
+    ]) {
+      assert.doesNotThrow(
+        () => windowsPathKindReceipt(root, process.arch, {
+          identity: toolsReceipt.identity, invocation: toolsReceipt[key].invocation, targetDir: toolsReceipt.targetDir,
+        }, user32Pe, name),
+        name,
+      );
+    }
+
+    // Fixture checkout build emits full audited receipts for the 3 test-fixture/probe bins and rejects user32/oleaut32 on them.
+    const fixtureBuild = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]); buildWindowsPathKind({ root: process.argv[2], fixture: true });");
+    assert.equal(fixtureBuild.status, 0, fixtureBuild.stderr);
+    const verifiedFixtures = verifyWindowsPathKindReceipt(root, process.arch, { fixture: true });
+    const fixtureReceipt = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
+    const oleaut32Pe = pathKindPe("oleaut32.dll", false);
+    if (process.arch === "arm64") oleaut32Pe.writeUInt16LE(0xaa64, 68);
+    for (const [name, key, digestKey, pathFn] of [
+      ["ave-native-test-fixture", "nativeTestFixture", "nativeTestFixtureSha256", windowsNativeTestFixturePath],
+      ["ave-argv-echo-fixture", "argvEchoFixture", "argvEchoFixtureSha256", windowsArgvEchoFixturePath],
+      ["ave-mxc-kernel-objects-probe", "mxcKernelObjectsProbe", "mxcKernelObjectsProbeSha256", windowsMxcKernelObjectsProbePath],
+      ["ave-job-root-probe", "jobRootProbe", "jobRootProbeSha256", windowsJobRootProbePath],
+      ["ave-job-root-probe-fixture", "jobRootProbeFixture", "jobRootProbeFixtureSha256", windowsJobRootProbeFixturePath],
+    ]) {
+      assert.equal(verifiedFixtures[digestKey], fixtureReceipt[key].binarySha256);
+      for (const [pe, dll] of [[user32Pe, "user32\\.dll"], [oleaut32Pe, "oleaut32\\.dll"]]) {
+        assert.throws(
+          () => windowsPathKindReceipt(root, process.arch, {
+            identity: fixtureReceipt.identity, invocation: fixtureReceipt[key].invocation, targetDir: fixtureReceipt.targetDir,
+          }, pe, name),
+          new RegExp(`unapproved DLL: ${dll}`, "u"),
+          `${name} must reject ${dll}`,
+        );
+      }
+      const binPath = join(root, pathFn(process.arch));
+      const originalBytes = readFileSync(binPath);
+      writeFileSync(binPath, Buffer.concat([originalBytes, Buffer.from("tampered")]));
+      try {
+        assert.throws(() => verifyWindowsPathKindReceipt(root, process.arch, { fixture: true }), /build inputs or binary changed/u, name);
+      } finally {
+        writeFileSync(binPath, originalBytes);
+      }
+    }
+
+    // Without a standalone build, a local run uses the fixture build's probe only while it matches the receipt.
+    const local = resolveJobRootProbe({ root, arch: process.arch, env: {} });
+    assert.equal(local.path, join(root, windowsJobRootProbePath(process.arch)));
+    assert.equal(local.binarySha256, fixtureReceipt.jobRootProbe.binarySha256);
+    const probePath = join(root, windowsJobRootProbePath(process.arch));
+    const probeBytes = readFileSync(probePath);
+    writeFileSync(probePath, Buffer.concat([probeBytes, Buffer.from("tampered")]));
+    try {
+      assert.throws(() => resolveJobRootProbe({ root, arch: process.arch, env: {} }), /build inputs or binary changed/u);
+    } finally {
+      writeFileSync(probePath, probeBytes);
+    }
+  });
+
+  it("builds the standalone job-root probe and runs it only against its pins", { timeout: 120_000 }, (t) => {
+    const { root, runScript } = pathKindBuildFixture(t);
+    const arch = process.arch;
+    const rejected = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]);"
+      + "buildWindowsPathKind({ root: process.argv[2], jobRootProbe: true, outDir: process.argv[2] });");
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /jobRootProbe cannot be combined with outDir or uninstallDialogTools/u);
+    const built = runScript("scripts/build-windows-path-kind.mjs",
+      "const { buildWindowsPathKind } = await import(process.argv[1]);"
+      + "console.log(JSON.stringify(buildWindowsPathKind({ root: process.argv[2], jobRootProbe: true })));");
+    assert.equal(built.status, 0, built.stderr);
+    const probe = JSON.parse(built.stdout.trim().split(/\r?\n/u).at(-1));
+    const probePath = join(root, windowsJobRootProbeDir(arch), "ave-job-root-probe.exe");
+    const receiptPath = join(root, windowsJobRootProbeReceiptPath(arch));
+    assert.equal(probe.probe, probePath);
+    assert.equal(probe.receiptPath, receiptPath);
+    assert.equal(createHash("sha256").update(readFileSync(receiptPath)).digest("hex"), probe.receiptSha256);
+    assert.equal(createHash("sha256").update(readFileSync(probePath)).digest("hex"), probe.binarySha256);
+    const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+    assert.deepEqual(Object.keys(receipt).sort(), ["identity", "jobRootProbe", "targetDir"]);
+    assert.equal(existsSync(join(root, windowsJobRootProbePath(arch))), false);
+    assert.equal(existsSync(join(root, windowsPathKindPath(arch))), false);
+
+    const pins = { AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: probe.receiptSha256, AVE_CI_JOB_ROOT_PROBE_SHA256: probe.binarySha256 };
+    const onActions = (env) => resolveJobRootProbe({ root, arch, env: { GITHUB_ACTIONS: "true", ...env } });
+    assert.deepEqual(onActions(pins), { path: probePath, binarySha256: probe.binarySha256, receiptSha256: probe.receiptSha256 });
+    assert.throws(() => onActions({}), /receipt digest is missing or invalid/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: "" }), /receipt digest is missing or invalid/u);
+    assert.throws(() => onActions({ AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: probe.receiptSha256 }), /binary digest is missing or invalid/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_SHA256: "" }), /binary digest is missing or invalid/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_RECEIPT_SHA256: "0".repeat(64) }), /receipt does not match the producing build/u);
+    assert.throws(() => onActions({ ...pins, AVE_CI_JOB_ROOT_PROBE_SHA256: "0".repeat(64) }), /not the output of the producing build/u);
+
+    assert.equal(resolveJobRootProbe({ root, arch, env: {} }).path, probePath);
+    const probeBytes = readFileSync(probePath);
+    writeFileSync(probePath, Buffer.concat([probeBytes, Buffer.from("tampered")]));
+    try {
+      assert.throws(() => resolveJobRootProbe({ root, arch, env: {} }), /build inputs or binary changed/u);
+      assert.throws(() => onActions(pins), /build inputs or binary changed/u);
+    } finally {
+      writeFileSync(probePath, probeBytes);
+    }
+
+    for (const name of ["ave-job-root-probe", "ave-job-root-probe-fixture"]) {
+      for (const dll of ["KERNEL32.dll", "ntdll.dll", "ADVAPI32.dll", "api-ms-win-core-synch-l1-2-0.dll"]) {
+        const pe = pathKindPe(dll, false);
+        if (arch === "arm64") pe.writeUInt16LE(0xaa64, 68);
+        assert.doesNotThrow(() => assertSystemImports(pe, name), `${name} ${dll}`);
+      }
+      for (const dll of ["ws2_32.dll", "ole32.dll", "shell32.dll", "user32.dll", "rstrtmgr.dll", "bcrypt.dll"]) {
+        const pe = pathKindPe(dll, dll === "user32.dll");
+        if (arch === "arm64") pe.writeUInt16LE(0xaa64, 68);
+        assert.throws(() => assertSystemImports(pe, name), new RegExp(`unapproved DLL: ${dll.replace(".", "\\.")}`, "u"), `${name} ${dll}`);
+      }
+    }
+  });
+});
+
+describe("Windows job-root probe wire", { skip: process.platform !== "win32" }, () => {
+  // The legacy query left an unconvertible creation time off the match and failed the scan with this reason.
+  it("omits an unconvertible creation time from the process match and fails the scan", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-job-root-created-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const child = spawn(process.execPath, ["-e", "console.log('ready'); process.stdin.resume();", "--", join(root, "example.log")],
+      { cwd: tmpdir(), windowsHide: true, stdio: "pipe" });
+    const exited = once(child, "exit");
+    try {
+      const [ready] = await Promise.race([once(child.stdout, "data"), exited.then(() => { throw new Error("Process fixture exited early"); })]);
+      assert.equal(ready.toString().trim(), "ready");
+      const query = (...faults) => withVerifiedWindowsFixture("jobRootProbeFixture", executable => spawnSync(executable,
+        ["--mode", "preflight", "--root", root, ...faults.flatMap(fault => ["--fault", fault])],
+        { encoding: "utf8", windowsHide: true, env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR } }));
+      const records = (result) => {
+        assert.equal(result.status, 0, result.stderr);
+        const lines = result.stdout.split("\r\n");
+        assert.equal(lines.pop(), "");
+        return lines;
+      };
+      const match = (lines) => lines.filter(line => line.startsWith(`{"kind":"process","pid":${child.pid},`));
+      const status = (lines) => JSON.parse(lines.at(-1));
+
+      // Working control: the live creation time is a round-trip UTC timestamp.
+      const live = records(query());
+      assert.equal(match(live).length, 1, live.join("\n"));
+      assert.match(JSON.parse(match(live)[0]).created, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u);
+      assert.equal(status(live).failed, false, live.at(-1));
+
+      const faulted = records(query(`invalid-created=${child.pid}`));
+      assert.deepEqual(match(faulted), [JSON.stringify({
+        kind: "process", pid: child.pid, reason: "argument", unresolvedParentPid: process.pid, image: process.execPath,
+      })]);
+      assert.equal(status(faulted).kind, "processes");
+      assert.equal(status(faulted).failed, true);
+      assert.equal(status(faulted).reason, "process match metadata unavailable");
+    } finally {
+      child.stdin.end();
+      await exited;
+    }
   });
 });
 
@@ -330,6 +602,249 @@ describe("Windows installer Git helper staging", () => {
     writeFileSync(join(root, windowsPathKindReceiptPath("x64")), "{}");
     assert.throws(() => stageWindowsGitArchPackage(root, "x64", "0".repeat(64)), /receipt changed/u);
     assert.equal(existsSync(exe), false);
+  });
+
+  it("retains the notification recovery copy exclusively and rejects copy or kept-copy hash mismatches", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-notification-recovery-retain-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const bytes = Buffer.from("producing notification cleanup image");
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(staged, "ave-notification-cleanup.exe"), bytes);
+
+    const receiptPath = join(root, windowsPathKindReceiptPath("x64"));
+    mkdirSync(dirname(receiptPath), { recursive: true });
+    const receipt = Buffer.from(JSON.stringify({
+      identity: { target: "x86_64-pc-windows-msvc" },
+      notificationCleanup: { binarySha256: digest },
+    }));
+    writeFileSync(receiptPath, receipt);
+    const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+
+    const recovery = join(root, windowsNotificationRecoveryPath("x64"));
+    const keptExe = join(recovery, "ave-notification-cleanup.exe");
+    const bindingPath = join(recovery, "binding.json");
+
+    // 1. Exclusive create refuses an existing file without overwriting or deleting it.
+    mkdirSync(recovery, { recursive: true });
+    writeFileSync(keptExe, "pre-existing file");
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged),
+      { code: "EEXIST" },
+    );
+    assert.equal(readFileSync(keptExe, "utf8"), "pre-existing file");
+    assert.equal(existsSync(bindingPath), false);
+
+    // Pre-existing binding.json is also refused exclusively and cleans up the newly created copy.
+    rmSync(keptExe);
+    writeFileSync(bindingPath, "pre-existing binding");
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged),
+      { code: "EEXIST" },
+    );
+    assert.equal(existsSync(keptExe), false);
+    assert.equal(readFileSync(bindingPath, "utf8"), "pre-existing binding");
+    invalidateWindowsGitArchPackage(root, "x64");
+    assert.equal(existsSync(recovery), false);
+
+    // 2. Copy re-hash mismatch fails closed and removes the bad copy.
+    const wrongDigest = "0".repeat(64);
+    assert.throws(
+      () => retainNotificationRecoveryCopy(root, "x64", receiptSha256, wrongDigest, staged),
+      /does not match the producing build/u,
+    );
+    assert.equal(existsSync(keptExe), false);
+    assert.equal(existsSync(bindingPath), false);
+
+    // Valid retention creates the bound copy and passes re-hash.
+    retainNotificationRecoveryCopy(root, "x64", receiptSha256, digest, staged);
+    assert.equal(readFileSync(keptExe).equals(bytes), true);
+    assert.deepEqual(JSON.parse(readFileSync(bindingPath, "utf8")), { arch: "x64", receiptSha256, sha256: digest });
+
+    // Post-copy re-hash mismatch in prepareNotificationRecoveryPair rejects and removes the bad pair dir.
+    const originalCopy = fs.copyFileSync;
+    let copiedTarget;
+    const mockCopy = t.mock.method(fs, "copyFileSync", (source, destination, mode) => {
+      originalCopy(source, destination, mode);
+      if (source === keptExe) {
+        copiedTarget = destination;
+        writeFileSync(destination, "corrupted copy");
+      }
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => prepareNotificationRecoveryPair({ root, arch: "x64", env: {} }),
+        /not the producing build's output/u,
+      );
+    } finally {
+      mockCopy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(copiedTarget);
+    assert.equal(existsSync(copiedTarget), false);
+    assert.equal(existsSync(dirname(copiedTarget)), false);
+
+    // 3. Reusing an existing kept copy re-hashes it before trusting or copying it.
+    writeFileSync(keptExe, "tampered kept copy");
+    let copyCalled = false;
+    const spyCopy = t.mock.method(fs, "copyFileSync", (...args) => {
+      copyCalled = true;
+      return originalCopy(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => prepareNotificationRecoveryPair({ root, arch: "x64", env: {} }),
+        /not the producing build's output/u,
+      );
+    } finally {
+      spyCopy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(copyCalled, false);
+  });
+
+  it("resolves recovery architecture from the explicit build arch or receipt and fails closed when missing", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ave-notification-recovery-arch-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const nonHostArch = process.arch === "arm64" ? "x64" : "arm64";
+    const nonHostTarget = nonHostArch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const staged = join(root, "staged");
+    mkdirSync(staged);
+    const bytes = Buffer.from(`cleanup binary for ${nonHostArch}`);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(staged, "ave-notification-cleanup.exe"), bytes);
+
+    const receiptPath = join(root, windowsPathKindReceiptPath(nonHostArch));
+    mkdirSync(dirname(receiptPath), { recursive: true });
+    const receipt = Buffer.from(JSON.stringify({
+      identity: { target: nonHostTarget },
+      notificationCleanup: { binarySha256: digest },
+    }));
+    writeFileSync(receiptPath, receipt);
+    const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+    retainNotificationRecoveryCopy(root, nonHostArch, receiptSha256, digest, staged);
+
+    // Omitting arch fails closed instead of defaulting to process.arch.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, env: {} }),
+      /explicit build arch or receipt target/u,
+    );
+    // Unsupported arch fails closed.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, arch: "ia32", env: {} }),
+      /arch is unsupported/u,
+    );
+    // Explicit non-host arch resolves the matching arch directory and receipt.
+    const explicitPair = prepareNotificationRecoveryPair({ root, arch: nonHostArch, env: {} });
+    t.after(() => rmSync(explicitPair.directory, { recursive: true, force: true }));
+    assert.equal(explicitPair.sha256, digest);
+
+    // Rehearsal mode resolves arch from the receipt when arch is omitted.
+    const recoveryDir = join(root, windowsNotificationRecoveryPath(nonHostArch));
+    const rehearsalEnv = {
+      AVE_RELEASE_REHEARSAL: "1",
+      AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: receiptPath,
+      AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: recoveryDir,
+    };
+    const receiptPair = prepareNotificationRecoveryPair({ env: rehearsalEnv });
+    t.after(() => rmSync(receiptPair.directory, { recursive: true, force: true }));
+    assert.equal(receiptPair.sha256, digest);
+
+    // Mismatch between explicit arch and receipt target fails closed.
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ env: rehearsalEnv, arch: process.arch }),
+      /arch does not match the producing receipt/u,
+    );
+
+    // Missing arch in both call and receipt fails closed.
+    const archlessReceipt = join(root, "archless.build.json");
+    const archlessBytes = Buffer.from(JSON.stringify({ notificationCleanup: { binarySha256: digest } }));
+    writeFileSync(archlessReceipt, archlessBytes);
+    const archlessRecovery = join(root, "archless-recovery");
+    mkdirSync(archlessRecovery);
+    writeFileSync(join(archlessRecovery, "ave-notification-cleanup.exe"), bytes);
+    writeFileSync(join(archlessRecovery, "binding.json"), JSON.stringify({
+      receiptSha256: createHash("sha256").update(archlessBytes).digest("hex"),
+      sha256: digest,
+    }));
+    assert.throws(
+      () => prepareNotificationRecoveryPair({
+        env: {
+          AVE_RELEASE_REHEARSAL: "1",
+          AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: archlessReceipt,
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: archlessRecovery,
+        },
+      }),
+      /explicit build arch or receipt target/u,
+    );
+
+    // Mismatch between resolved arch and retained binding arch fails closed.
+    writeFileSync(join(archlessRecovery, "binding.json"), JSON.stringify({
+      arch: process.arch,
+      receiptSha256: createHash("sha256").update(archlessBytes).digest("hex"),
+      sha256: digest,
+    }));
+    assert.throws(
+      () => prepareNotificationRecoveryPair({
+        arch: nonHostArch,
+        env: {
+          AVE_RELEASE_REHEARSAL: "1",
+          AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT: archlessReceipt,
+          AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY: archlessRecovery,
+        },
+      }),
+      /arch does not match the retained binding/u,
+    );
+
+    // Installed-tree fallback: uses installed tree when present, falls back to explicit
+    // build arch / installer path / receipt target when absent, and fails closed when none exist.
+    const installDir = join(root, "installed-app");
+    mkdirSync(join(installDir, "resources", "windows-path-kind", nonHostArch), { recursive: true });
+    assert.equal(resolveNotificationRecoveryArch({ installDir }), nonHostArch);
+    rmSync(installDir, { recursive: true, force: true });
+
+    // Once the installed tree is gone, explicit build arch, installer path, or receipt target resolve it.
+    const archFromBuild = resolveNotificationRecoveryArch({ installDir, buildArch: nonHostArch });
+    assert.equal(archFromBuild, nonHostArch);
+    const pairFromBuild = prepareNotificationRecoveryPair({ root, arch: archFromBuild, env: {} });
+    t.after(() => rmSync(pairFromBuild.directory, { recursive: true, force: true }));
+    assert.equal(pairFromBuild.sha256, digest);
+
+    const archFromInstaller = resolveNotificationRecoveryArch({
+      installDir,
+      installerPath: `C:\\release\\Ave-1.2.3-windows-${nonHostArch}-setup.exe`,
+    });
+    assert.equal(archFromInstaller, nonHostArch);
+    const pairFromInstaller = prepareNotificationRecoveryPair({ root, arch: archFromInstaller, env: {} });
+    t.after(() => rmSync(pairFromInstaller.directory, { recursive: true, force: true }));
+    assert.equal(pairFromInstaller.sha256, digest);
+
+    const archFromReceipt = resolveNotificationRecoveryArch({ installDir, receiptPath });
+    assert.equal(archFromReceipt, nonHostArch);
+    const pairFromReceipt = prepareNotificationRecoveryPair({ root, arch: archFromReceipt, env: {} });
+    t.after(() => rmSync(pairFromReceipt.directory, { recursive: true, force: true }));
+    assert.equal(pairFromReceipt.sha256, digest);
+
+    // Conflicting sources fail closed.
+    assert.throws(
+      () => resolveNotificationRecoveryArch({
+        installDir,
+        buildArch: process.arch,
+        installerPath: `C:\\release\\Ave-1.2.3-windows-${nonHostArch}-setup.exe`,
+      }),
+      /architecture sources disagree/u,
+    );
+
+    // When the installed tree is absent and no fallback source provides an arch, recovery fails closed.
+    const missingArch = resolveNotificationRecoveryArch({ installDir, installerPath: "C:\\release\\custom-setup.exe" });
+    assert.equal(missingArch, undefined);
+    assert.throws(
+      () => prepareNotificationRecoveryPair({ root, arch: missingArch, env: {} }),
+      /explicit build arch or receipt target/u,
+    );
   });
 
   it("frees the reservation for the next build when exit cleanup is interrupted", { skip: process.platform !== "win32" }, (t) => {
@@ -403,20 +918,33 @@ describe("Windows installer Git helper staging", () => {
     assert.equal(reserveWindowsGitArchPackage(resources, "arm64"), stale);
   });
 
-  it("checks the staged helper through the installer compiler launch", async (t) => {
+  it("checks the staged helpers through both installer compiler launches", async (t) => {
     const resources = mkdtempSync(join(tmpdir(), "ave-git-arch-embed-"));
     t.after(() => rmSync(resources, { recursive: true, force: true }));
     const directory = join(resources, ".ave-git-arch-x64");
     mkdirSync(directory);
     const image = pathKindPe();
-    const exe = join(directory, "ave-git-arch.exe");
-    const pin = join(directory, "ave-git-arch.sha256");
+    const helpers = {
+      gitArch: { exe: join(directory, "ave-git-arch.exe"), pin: join(directory, "ave-git-arch.sha256") },
+      notificationCleanup: {
+        exe: join(directory, "ave-notification-cleanup.exe"), pin: join(directory, "ave-notification-cleanup.sha256"),
+      },
+    };
+    const { exe, pin } = helpers.notificationCleanup;
     const binding = join(directory, "binding.json");
     const digest = createHash("sha256").update(image).digest("hex");
-    writeFileSync(exe, image);
-    writeFileSync(pin, digest);
-    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    const receiptSha256 = "1".repeat(64);
+    const bind = (arch, digests = { gitArch: digest, notificationCleanup: digest }) =>
+      writeFileSync(binding, JSON.stringify({ arch, receiptSha256, digests, builderPid: process.pid }));
+    for (const helper of Object.values(helpers)) {
+      writeFileSync(helper.exe, image);
+      writeFileSync(helper.pin, digest);
+    }
+    bind("x64");
     assert.doesNotThrow(() => assertWindowsGitArchPackage("x64", resources));
+    bind("x64", { gitArch: digest });
+    assert.throws(() => assertWindowsGitArchPackage("x64", resources), /invocation is invalid/u);
+    bind("x64");
 
     const require = createRequire(import.meta.url);
     const builderRequire = createRequire(require.resolve("electron-builder"));
@@ -441,17 +969,23 @@ describe("Windows installer Git helper staging", () => {
       });
     const project = fileURLToPath(new URL("../../", import.meta.url));
     const script = readFileSync(join(project, "build", "installer.nsh"), "utf8");
-    const compile = () => NsisTarget.prototype.executeMakensis.call(
+    assert.ok(script.indexOf("!system 'node") < script.indexOf("!ifndef BUILD_UNINSTALLER"),
+      "the helper set check runs in the uninstaller pass too");
+    const compileWith = (extra) => NsisTarget.prototype.executeMakensis.call(
       { options: {}, packager: { config: {}, debugLogger: { isEnabled: false } } },
-      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z") },
+      { PROJECT_DIR: project, BUILD_RESOURCES_DIR: resources, APP_64: join(resources, "payload.7z"), ...extra },
       { OutFile: `"${join(resources, "stub.exe")}"` }, script, { skipSizeVerification: true },
     );
+    const compile = async () => {
+      await compileWith({ BUILD_UNINSTALLER: null });
+      await compileWith({});
+    };
 
     await compile();
-    assert.equal(spawnCompiler.mock.callCount(), 1);
-    writeFileSync(binding, JSON.stringify({ arch: "arm64", digest, builderPid: process.pid }));
+    assert.equal(spawnCompiler.mock.callCount(), 2);
+    bind("arm64");
     await assert.rejects(compile, /invocation is invalid/u);
-    writeFileSync(binding, JSON.stringify({ arch: "x64", digest, builderPid: process.pid }));
+    bind("x64");
     const armImage = Buffer.from(image);
     armImage.writeUInt16LE(0xaa64, 68);
     writeFileSync(exe, armImage);

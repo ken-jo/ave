@@ -96,7 +96,8 @@ export function MemoryDetailContent({ detail, onOpenSession, onSameOrigin }: {
         {detail.history.entries.length === 0 && <p className="text-muted-foreground">{t("memorySearchPanel.noHistory")}</p>}
         <ol className="space-y-4 border-l pl-3">
           {[...detail.history.entries].reverse().map((row, index) => <li key={`${row.at}-${index}`} className="space-y-1">
-            <div className="flex flex-wrap justify-between gap-2"><span className="font-medium">{row.op === "created" ? t("memorySearchPanel.created") : row.op === "updated" ? t("memorySearchPanel.updated") : t("memorySaveNotice.delete")}</span><time dateTime={row.at} className="text-muted-foreground">{new Date(row.at).toLocaleString(locale)}</time></div>
+            <div className="flex flex-wrap justify-between gap-2"><span className="font-medium">{row.op === "created" ? t("memorySearchPanel.created") : row.op === "updated" ? t("memorySearchPanel.updated")
+              : row.op === "retired" ? t("memorySearchPanel.historyRetired") : row.op === "restored" ? t("memorySearchPanel.historyRestored") : t("memorySaveNotice.delete")}</span><time dateTime={row.at} className="text-muted-foreground">{new Date(row.at).toLocaleString(locale)}</time></div>
             {row.before !== undefined && <del className="block whitespace-pre-wrap break-words text-destructive">{row.before}</del>}
             {row.after !== undefined && <ins className="block whitespace-pre-wrap break-words">{row.after}</ins>}
             {row.sessionId && <button type="button" disabled={!onOpenSession} className="underline text-muted-foreground" onClick={() => void open(row.sessionId!)}>{t("memorySearchPanel.changeConversation")}</button>}

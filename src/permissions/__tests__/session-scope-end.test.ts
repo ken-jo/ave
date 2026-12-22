@@ -17,6 +17,7 @@ vi.mock("../../tools/agent-browser-observation.js", () => ({ endAgentBrowserObse
 
 const { PermissionManager } = await import("../permission-manager.js");
 const { endSessionScopedPermissions } = await import("../session-scope-end.js");
+const { putBrowserCodeStandby, releaseBrowserCodeStandbys } = await import("../../main/browser/browser-code-standby.js");
 const { lookupUserDecision, dropSessionApprovals, listSessionApprovals, recordApproval, setApprovalConversationRootResolver, __resetSessionStoreForTest } = await import("../user-approval-store.js");
 
 // The sessions the egress release selected, among the ones named.
@@ -150,6 +151,19 @@ describe("ending a conversation's session scope", () => {
     expect(manager.checkDetailed("bash", "builtin", "shell", null, plain("printf ready", "child-2"))).toMatchObject({ decision: "ask" });
     expect(listSessionApprovals().map((entry) => entry.sessionId)).toEqual(["root"]);
     expect(releasedAmong("root", "child-1", "child-2")).toEqual(["child-1"]);
+  });
+
+  it("ends the browser code standbys of the ended sessions only", () => {
+    withTree();
+    const released: string[] = [];
+    for (const key of ["root", "child-1", "child-2", "other", "other-child"]) {
+      putBrowserCodeStandby(key, { release: () => released.push(key) });
+    }
+    endSessionScopedPermissions("child-1", undefined);
+    expect(released).toEqual(["child-1"]);
+    endSessionScopedPermissions("root", undefined);
+    expect(released.sort()).toEqual(["child-1", "child-2", "root"]);
+    releaseBrowserCodeStandbys(() => true);
   });
 
   it("permits independent child cleanup", () => {

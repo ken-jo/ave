@@ -271,7 +271,25 @@ worker.onExit(({ reason }) => {
 const status = await worker.request("index_status", { scope: "all" });
 ```
 
-For a worker or a stdio server entered in MCP settings, use an absolute `command` path or a program name on `PATH`.
+For a string `command`, use an absolute path or a program name on `PATH`.
+A confined worker can also set `command` to `{ dependency: "encoder", executable: "split" }`.
+Declare `encoder` in `runtimeDependencies` and map the key `split` to its relative executable
+path in the platform artifact. On macOS, Linux and Windows the host records the
+tree digest at install and resolves the command from your plugin's committed
+receipt. The confined worker gets read-only access to that sealed root. Immediately
+before launch the host rechecks the SHA-256 digest of the entire tree,
+including the executable and sibling files, then runs the reviewed path.
+A mismatch returns `dependency-seal-mismatch` without exposing a host path. Tell the user to reinstall the extension.
+Reinstall the plugin to recover. A missing seal or unknown key fails the call.
+The host never searches for a substitute program or retries outside confinement.
+
+To collect a finished output, request `stateDirectory: true` and have the worker write a single
+regular file directly there. After the worker closes it, call
+`await api.publishWorkerOutput("segments/part.bin", "indexer", "part.bin")`.
+This publishes up to 64 MiB into the existing `data/segments/` directory by atomic replacement.
+The host copies from the verified file handle and leaves the source in worker state.
+The worker retains read-only access to data and writes only to its state directory.
+Use the protocol capability list to check availability.
 
 `spawnWorker` resolves only after the hello. A worker that writes anything else
 first, answers wrongly or never answers is stopped and the call rejects with

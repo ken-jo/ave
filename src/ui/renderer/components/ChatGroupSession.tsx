@@ -36,6 +36,7 @@ import { CoveredConversationApprovalDock } from "./permissions/ApprovalDock.js";
 import { PendingAnswerDot } from "./PendingAnswerDot.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
 import { useApprovalSurface } from "../hooks/use-approval.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { useChatState } from "../hooks/use-chat-state.js";
 import { useChatStatusIndicators } from "../hooks/use-chat-status-indicators.js";
 import { useContextBudget } from "../hooks/use-context-budget.js";
@@ -52,7 +53,7 @@ import { DEFAULT_TOAST_TTL_MS } from "../constants.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { buildChatGroupActions } from "./PaneFrame.js";
 import { composeOutgoing as composeOutgoingUtil, type ComposedOutgoing } from "../utils/compose.js";
-import { estimateOutgoingUserMessageTokens } from "../../../shared/multimodal-token-estimate.js";
+import { estimateOutgoingUserMessageTokens, type ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { HEADER_BUTTON_CLASS } from "./PaneFrame.js";
 import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
@@ -93,6 +94,8 @@ export interface ChatGroupEnvironment {
   llmRoutePricing?: ModelPricingRoute;
   /** The active route's input modalities, for the image gate; `undefined` until settings have resolved. */
   llmRouteModalities: RouteInputModalities | undefined;
+  /** How the model chat sends to counts images, subscription runtimes included (`UseSettingsResult.llmImageTokenRoute`). */
+  llmImageTokenRoute: ImageTokenRoute;
   settingsLoaded: boolean;
   subscriptionRuntimeSelected: boolean;
   subscriptionRuntimePolicy: SubscriptionRuntimeUiPolicy;
@@ -371,8 +374,8 @@ export function ChatGroupSession({
   const {
     entries, streaming, isStreaming, ownStreamId, isCompacting, compactTriggerSource, isRecoveryExhausted,
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
-    editingEntryIdx, setEditingEntryIdx, editBusy,
-    handleEditSave, handleRetryEffort, handleContinueFromLastUser,
+    editBusy,
+    handleEditSave, retireEdit, handleRetryEffort, handleContinueFromLastUser,
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
@@ -405,6 +408,7 @@ export function ChatGroupSession({
     handleLoadSession: sessionLoad, handleFork: sessionFork,
   } = useCurrentSession(api, {
     applyInitialSession,
+    applyLoadedSession,
     onLoadedSession: resetForNewSession,
     restoreSubAgents: restoreSubAgentSpawns,
     onSessionsChanged: env.refreshSessions,
@@ -530,8 +534,12 @@ export function ChatGroupSession({
       : { text: "", attachments: [] };
   }, [question, composeOutgoing]);
   const draftTokenEstimate = useMemo(
-    () => estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments),
-    [composedDraft],
+    () => estimateOutgoingUserMessageTokens(
+      composedDraft.text,
+      composedDraft.attachments,
+      env.llmImageTokenRoute,
+    ),
+    [composedDraft, env.llmImageTokenRoute],
   );
 
   const { usedTokens, contextBudget, effectiveBudget, contextOverflowPct, tpmLimit, tpmPct, isTpmOverflow } =
@@ -550,6 +558,7 @@ export function ChatGroupSession({
     draft: composedDraft,
     llmVendor: env.subscriptionRuntimeSelected ? undefined : env.llmVendor,
     llmModel: env.subscriptionRuntimeSelected ? undefined : env.llmModel,
+    imageRoute: env.llmImageTokenRoute,
     ...(env.subscriptionRuntimeSelected || env.llmRoutePricing === undefined ? {} : { pricingRoute: env.llmRoutePricing }),
     maxOutputTokens: env.maxOutputTokens,
     outputLimitSource: env.maxOutputTokensSource,
@@ -1225,7 +1234,7 @@ export function ChatGroupSession({
     setComposerDraft(current => current.text ? current : { ...current, text, appSource });
   }, [setComposerDraft]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
-    entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
+    entries, streaming, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
     hasApiKey: env.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
@@ -1256,8 +1265,9 @@ export function ChatGroupSession({
     toggleThinking: env.toggleThinking, costEstimate, costBadgeClass,
     activeVendor: env.apiUsageProjectionAvailable ? env.llmVendor : undefined,
     llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
+    llmImageTokenRoute: env.llmImageTokenRoute,
   }), [
-    entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
+    entries, streaming, editBusy,
     question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
@@ -1265,12 +1275,22 @@ export function ChatGroupSession({
   ]);
 
   const pendingAppDraft = composerDraft.pendingAppDrafts?.[0];
+  const storageScope = JSON.stringify([currentSessionKind, currentSessionProject.projectRoot]);
+  const transcriptView = useTranscriptView({ tile: chatGroupId, scope: storageScope, lineage: currentSessionId });
+  useLayoutEffect(() => {
+    if (!streaming) transcriptView.settle();
+  }, [transcriptView, streaming]);
+  useLayoutEffect(() => () => retireEdit(), [retireEdit, transcriptView]);
+  const handleSave = useCallback((index: number, text: string) =>
+    handleEditSave(index, text, transcriptView), [handleEditSave, transcriptView]);
+
   const content = (
     <ChatContextProvider value={chatContextValue}>
       {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
           Settings or another view routed over it, nor a tile the tree hides). */}
       <GuideReplyShownContext.Provider value={!hidden}>
       <ChatView
+        transcriptView={transcriptView}
         api={api}
         onOpenRoutine={env.onOpenRoutine}
         sessionChangePending={sessionChangePending || newChatDeparturePending}
@@ -1305,7 +1325,7 @@ export function ChatGroupSession({
         }}
         onRunMcpPrompt={handleRunMcpPrompt}
         onRunPluginPrompt={handleRunPluginPrompt}
-        onEditSave={handleEditSave}
+        onEditSave={handleSave}
         onFork={handleFork}
         onReturnHere={handleReturnHere}
         onToggleStar={handleToggleStar}

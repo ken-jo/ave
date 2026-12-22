@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Removes a stale Windows Git architecture build reservation.
+Removes a stale Windows installer helper (Git architecture and notification cleanup) build reservation.
 .EXAMPLE
 powershell.exe -NoProfile -File scripts/recover-windows-git-arch-package.ps1 -Architecture x64
 .DESCRIPTION

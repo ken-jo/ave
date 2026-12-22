@@ -1,3 +1,5 @@
+import type { TerminalTypeTarget } from "../core-protocol/messages.js";
+import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { win32 } from "node:path";
 import { admitLocalPath, decisionMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
@@ -31,6 +33,18 @@ export function captureShellWorkingDirectoryIdentity(
     rethrowLocalityFailure(error);
     return undefined;
   }
+}
+
+/** Check the sealed directory against the shell's latest marker and the physical directory. */
+export function terminalDirectoryChange(target: Pick<TerminalTypeTarget,
+  "tabId" | "cwd" | "physicalCwd" | "cwdDevice" | "cwdInode">, reportedCwd: string | null | undefined): string | undefined {
+  if (reportedCwd !== target.cwd) return `terminal ${target.tabId} moved to another directory`;
+  const identity = captureShellWorkingDirectoryIdentity(target.physicalCwd);
+  if (!identity || canonicalizePathForMatch(identity.realpath) !== target.physicalCwd
+    || identity.dev.toString() !== target.cwdDevice || identity.ino.toString() !== target.cwdInode) {
+    return `terminal ${target.tabId}'s directory was replaced on disk`;
+  }
+  return undefined;
 }
 
 export function batchWindowsShellWorkingDirectories(command: string, cwd: string, facts: ShellExecutionFacts) {

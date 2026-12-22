@@ -119,7 +119,7 @@ export function registerWorkflowTemplateHandlers(
     const result = await store.confirmDraft(id, input, { who: "user", origin: "local-desktop" }, createToolEffectResolver(deps.toolRegistry));
     const { version } = result;
     logPermissionEvent("template_confirmed", { proposalId: permissionLogId(proposalId, "workflow-proposal"), templateId: permissionLogId(version.templateId, "uuid"),
-      version: version.version, graphHash: permissionLogId(version.graphHash), origin: "local-desktop", });
+      version: version.version, graphHash: permissionLogId(version.graphHash, "graph-hash"), origin: "local-desktop", });
     return result;
   });
   handle(WORK_BOARD.templateArchive, async (store, _event, id, ...args) => { requireTemplate(args.length === 0); const record = await load(id); await store.archive(record.template.id); return null; });

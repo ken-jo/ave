@@ -9,7 +9,7 @@ import {
   TOOL_RESULT_WIRE_PREVIEW_CHARS,
 } from "./bounded-tool-output.js";
 import { estimateTokens } from "./token-estimate.js";
-import { MAX_TOOL_RESULT_TOKENS } from "./tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS } from "./tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "./tool-output-artifact.js";
 
 export interface ToolResultTruncatedInfo {
@@ -24,16 +24,26 @@ export interface ToolResultArtifactUnavailableInfo {
   maxBytes: number;
 }
 
-export function buildToolResultStrippedStub(toolName: string | undefined, origLen: number): string {
-  return `[tool_result stripped: tool=${toolName ?? "?"}, origLen=${origLen}]`;
+/** The stub an older result is sent as once the host has cleared it (`meta.compactedAt`). It names the result's id and how to
+ * read it back, since the text stays recoverable through read_tool_result_chunk. */
+export function buildToolResultStrippedStub(toolUseId: string, toolName: string | undefined, origLen: number): string {
+  assertValidToolUseId(toolUseId);
+  const quotedToolUseId = JSON.stringify(toolUseId);
+  // The same name sanitizing as the size-cap stub, so the grammar below always recognizes what was built.
+  const safeName = (toolName ?? "?").replace(/[^A-Za-z0-9_-]/g, "?").slice(0, 128);
+  return `[tool_result stripped: tool=${safeName}, origLen=${origLen}, toolUseId=${quotedToolUseId}.` +
+    ` The host cleared this older result to save context; call read_tool_result_chunk with toolUseId=${quotedToolUseId}` +
+    " and offset=0 to read it again.]";
 }
 
-const STRIPPED_STUB_GRAMMAR = /^\[tool_result stripped: tool=[^,\]]*, origLen=\d+\]$/;
+// Sessions saved before stripped stubs named their result hold the short form; its bytes are kept as they are.
+const LEGACY_STRIPPED_STUB_GRAMMAR = /^\[tool_result stripped: tool=[^,\]]*, origLen=\d+\]$/;
+const STRIPPED_STUB_GRAMMAR = /^\[tool_result stripped: tool=[^,\]]*, origLen=\d+, toolUseId=("(?:[^"\\]|\\.)*")\. The host cleared this older result to save context; call read_tool_result_chunk with toolUseId=\1 and offset=0 to read it again\.\]$/;
 
 /** True only for content that is exactly a stripped stub, never for output that merely starts like one.
  * Re-stubbing such content would record the stub's own length, so the wire and persistence pass it through unchanged. */
 export function isToolResultStrippedStub(value: string): boolean {
-  return STRIPPED_STUB_GRAMMAR.test(value);
+  return LEGACY_STRIPPED_STUB_GRAMMAR.test(value) || STRIPPED_STUB_GRAMMAR.test(value);
 }
 
 export function buildToolResultTruncatedStub(
@@ -121,7 +131,7 @@ export function buildToolResultTruncatedStub(
       toolName: toolName ?? "",
       content: stub,
       isError: false,
-    })) > MAX_TOOL_RESULT_TOKENS &&
+    })) > MIN_TOOL_RESULT_TOKENS &&
     previewBudget > 0
   ) {
     previewBudget = Math.floor(previewBudget * 0.8);

@@ -403,6 +403,7 @@ vi.mock("../../main/ask-user-question-gate.js", () => ({
 }));
 vi.mock("../../main/notification-service.js", () => ({
   NotificationService: class {
+    deliver = vi.fn(() => ({ accepted: true }));
     fire = vi.fn();
   },
 }));
@@ -721,18 +722,22 @@ describe("bootstrap desktop identity registration", () => {
     }
   });
 
-  it.each([true, false])("initializes the presenter before asynchronous startup when support is %s", async (supported) => {
+  it.each([true, false])("initializes the presenter before tracing when support is %s", async (supported) => {
     const failure = new Error("Startup is held before core services");
     let release!: (error: Error) => void;
     const held = new Promise<Awaited<ReturnType<typeof tracing.configureTracing>>>((_resolve, reject) => { release = reject; });
     const configure = vi.spyOn(tracing, "configureTracing").mockReturnValueOnce(held);
-    const initializeNotificationPresenter = vi.fn(() => supported);
+    const registered = deferred<boolean>();
+    const initializeNotificationPresenter = vi.fn(() => registered.promise);
     const window = fakeWindow();
     const boot = bootstrap(`${h.root}/project`, window, () => window, "interactive", createIntegrationHost({
       desktop: createDesktopHostFixture({ initializeNotificationPresenter }),
     }));
     try {
       expect(initializeNotificationPresenter).toHaveBeenCalledOnce();
+      expect(configure).not.toHaveBeenCalled();
+      registered.resolve(supported);
+      await Promise.resolve();
       const tracingOrder = configure.mock.invocationCallOrder[0];
       if (tracingOrder === undefined) throw new Error("Tracing entry was not observed");
       expect(initializeNotificationPresenter.mock.invocationCallOrder[0]).toBeLessThan(tracingOrder);
@@ -758,7 +763,8 @@ describe("bootstrap() integration lock", () => {
     mkdirSync(legacySealPath, { recursive: true });
     const win = fakeWindow();
     vi.mocked(onSandboxStatusChanged).mockClear();
-    services = await bootWithWindow(win, "interactive");
+    services = await bootstrap(`${h.root}/project`, win, () => win, "interactive", createIntegrationHost(),
+      undefined, () => h.rec("desktopImports"));
   }, 180_000);
 
   afterAll(() => {
@@ -848,7 +854,6 @@ describe("bootstrap() integration lock", () => {
         "autoUpdaterStop",
         "bashAstValidator",
         "chatGroupLifecycle",
-        "clearAuthPartitionService",
         "conversationLoop",
         "finalizeBackgroundShellsForExit",
         "findChatGroupLoop",
@@ -879,6 +884,7 @@ describe("bootstrap() integration lock", () => {
         "pluginPaths",
         "pluginRuntime",
         "pluginTelemetry",
+        "pluginWindows",
         "postTurnHookChain",
         "preferenceRefreshService",
         "pythonPath",
@@ -948,6 +954,8 @@ describe("bootstrap() integration lock", () => {
     assertBefore("sandboxGateDecided", "startPlugins");
     // Spawns are refused from the start of boot until that decision.
     assertBefore("sandboxGatePending", "sandboxGateDecided");
+    assertBefore("conversationLoop", "desktopImports");
+    assertBefore("desktopImports", "sandboxGateDecided");
     // Kept terminal output is swept once, inside boot, against the layout settings loaded: IPC, and with it any window's layout save, comes after
     // boot returns. The step tells the user of a failed sweep through the notification service, which exists by then.
     assertBefore("core", "terminalScrollback");
@@ -1053,7 +1061,7 @@ describe("bootstrap() integration lock", () => {
 
   it("stops its own timers and watchers through the shutdown coordinator, not its own listeners", () => {
     // Interactive boot must wire both teardown paths without adding application listeners.
-    expect(h.captured["shutdownHooks"]).toEqual(["watcher-telemetry", "diff-cache"]);
+    expect(h.captured["shutdownHooks"]).toEqual(["isolated-session-indexes", "watcher-telemetry", "diff-cache"]);
     expect(h.captured["appEvents"]).toBeUndefined();
   });
 
@@ -1191,6 +1199,7 @@ describe("bootstrap() headless launch opens no discretionary service connection"
   it("adds no `before-quit` listener of its own, and Node never reports a leak", () => {
     // One-shot stderr exposes listener leaks; unordered teardown hooks must share the main process listener.
     expect((h.captured["shutdownHooks"] as string[])).toEqual([
+      "isolated-session-indexes",
       "watcher-telemetry",
       "diff-cache",
     ]);

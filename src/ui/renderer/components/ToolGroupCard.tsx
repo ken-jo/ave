@@ -1,4 +1,6 @@
+import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { Loader } from "../../../components/ui/loader.js";
+import { type TranscriptControl, useExpansion } from "../state/transcript-view.js";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -13,6 +15,7 @@ import { formatDuration } from "../../../lib/turn-summary-format.js";
 import { STAGE_REQUEST_OUTPUT_TOOL } from "../../../shared/workflow-template-types.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { parseBrowserPreviewImage } from "../../../shared/browser-workspace.js";
+import { BROWSER_TOOL, browserToolResultHeader } from "../../../shared/browser-tools.js";
 import type { RenderHtmlPayload } from "../types.js";
 import { HtmlPreview } from "./HtmlPreview.js";
 import { FileEditDiff } from "./FileEditDiff.js";
@@ -101,6 +104,14 @@ function ToolBrowserPreview({ tool, inset = "px-3" }: { tool: Extract<ChatEntry,
       <img src={image.dataUrl} width={image.width} height={image.height} alt="" className="max-w-full rounded border" data-testid="tool-browser-preview" />
     </div>
   );
+}
+
+/** A browser_execute run that had no OS sandbox says so to the person, not only to the model. */
+function BrowserCodeIsolationNotice({ tool, inset = "px-3" }: { tool: ToolItem; inset?: string }) {
+  const { t } = useTranslation();
+  if (tool.source !== "builtin" || tool.name !== BROWSER_TOOL.execute || (tool.status !== "done" && tool.status !== "error") || typeof tool.result !== "string") return null;
+  if (browserToolResultHeader(tool.result)?.confinement !== "none") return null;
+  return <p className={`${inset} py-1 text-tiny text-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
 }
 
 function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number] }) {
@@ -279,11 +290,13 @@ function isToolResultStub(value: unknown): value is string {
 
 /** Single-tool inline indicator — no collapsible wrapper */
 function SingleToolInline({
+  control,
   tool,
   sessionId,
   review,
   sandbox,
 }: {
+  control: TranscriptControl;
   tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
   sessionId?: string;
   review?: PermissionReviewEntry;
@@ -293,7 +306,7 @@ function SingleToolInline({
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;
   const isRunning = tool.status === "running";
   const isError = tool.status === "error";
-  const [open, setOpen] = useState(false);
+  const { open, toggle } = useExpansion(control);
   const previousToolRef = useRef({ toolUseId: tool.toolUseId, status: tool.status });
   const shouldAutoOpenHtml =
     previousToolRef.current.toolUseId === tool.toolUseId &&
@@ -331,7 +344,7 @@ function SingleToolInline({
     htmlPayload != null && /<script\b|on[a-z]+\s*=|javascript:/i.test(htmlPayload.html);
   const fileDiff: FileEditDiffData | null = extractFileEditDiff(tool);
   return (
-    <div className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
       {/* The header is a wrapping flex surface rather than one <button>: the
           review chip is a focusable tooltip trigger, and interactive content
           cannot nest inside a button. The name group stays the real button
@@ -340,7 +353,7 @@ function SingleToolInline({
           too narrow — the chip is the widest cell, so it drops first. */}
       <div
         className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         data-testid="tool-row-header"
       >
         <button
@@ -366,6 +379,7 @@ function SingleToolInline({
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <LiveToolOutput tool={tool} />
+      <BrowserCodeIsolationNotice tool={tool} />
       <ToolBrowserPreview tool={tool} />
       <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={isError} />
       <ScheduleToolResultLine name={tool.name} input={tool.input} result={tool.result} failed={isError} onOpenRoutine={onOpenRoutine} />
@@ -409,11 +423,13 @@ function SingleToolInline({
 }
 
 export const ToolGroupCard = memo(function ToolGroupCard({
+  control,
   group,
   sessionId,
   permissionReviews,
   sandboxModes,
 }: {
+  control: TranscriptControl;
   group: Extract<ChatEntry, { kind: "tool_group" }>;
   /** Active session id for verbatim IPC fetch. When provided, stub results render as CompactedToolResult. */
   sessionId?: string;
@@ -427,8 +443,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   const enter = useEntersLive(`tool:${group.groupId}`);
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;
   const tools = [...group.tools].sort((a, b) => a.displayOrder - b.displayOrder);
-  const [open, setOpen] = useState(false);
-  const [expandedTools, setExpandedTools] = useState<Set<string>>(() => new Set());
+  const { open, toggle, mask } = useExpansion(control);
   const previousStatusesRef = useRef<Map<string, string>>(
     new Map(tools.map((tool) => [tool.toolUseId, tool.status])),
   );
@@ -452,6 +467,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   if (group.tools.length === 1 && group.tools[0]) {
     return (
       <SingleToolInline
+        control={control}
         tool={group.tools[0]}
         sessionId={sessionId}
         review={permissionReviews?.get(group.tools[0].toolUseId)}
@@ -465,14 +481,6 @@ export const ToolGroupCard = memo(function ToolGroupCard({
     ? "running"
     : hasError ? "error" : "done";
   const groupTitle = groupStatus === "running" ? t("toolGroupCard.toolsRunning") : t("toolGroupCard.toolsResult");
-  function toggleTool(id: string) {
-    setExpandedTools((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
 
   const uniqueToolNames = [...new Set(tools.map((t) => getToolDisplayName(t.name)))].join(" · ");
   const uniqueSourceLabels = [...new Set(tools.map((t) => toolSourceLabel(t)).filter((label): label is string => label !== null))].join(" · ");
@@ -499,10 +507,10 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   }
 
   return (
-    <div className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
       >
         <Wrench className="h-3 w-3 flex-shrink-0" />
         <span className="shrink-0 font-medium">{groupTitle}</span>
@@ -531,21 +539,22 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
       </button>
       {tools.map(tool => <WorkflowOutputRefusal key={tool.toolUseId} tool={tool} />)}
+      {!open && tools.map((tool) => <BrowserCodeIsolationNotice key={tool.toolUseId} tool={tool} />)}
       {/* A collapsed group still shows what its running tools print. */}
       {!open && tools.map((tool) => <LiveToolOutput key={tool.toolUseId} tool={tool} />)}
       {/* A collapsed group shows only its latest page thumbnail. */}
       {!open && latestPreviewTool && <ToolBrowserPreview tool={latestPreviewTool} />}
       {open && (
         <div className="min-w-0 space-y-1 border-t px-3 py-1.5 ave-anim-fade-in">
-          {tools.map((tool) => {
-            const isExpanded = expandedTools.has(tool.toolUseId);
+          {tools.map((tool, index) => {
+            const isExpanded = Boolean(mask & (1n << BigInt(index + 1)));
             const review = permissionReviews?.get(tool.toolUseId);
             return (
-              <div key={tool.toolUseId} className="min-w-0 rounded border border-dashed/50">
+              <div key={tool.toolUseId} ref={transcriptRow(control.calls?.[index])} data-transcript-row={control.calls?.[index]?.key} className="min-w-0 rounded border border-dashed/50">
                 {/* Same row contract as the single-tool header above. */}
                 <div
                   className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 hover:bg-muted/(--opacity-light)"
-                  onClick={() => toggleTool(tool.toolUseId)}
+                  onClick={() => control.view.toggleCall(control, index)}
                   data-testid="tool-row-header"
                 >
                   <button
@@ -569,6 +578,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                     : <ToolDurationBadge durationMs={tool.durationMs} />}
                 </div>
                 <LiveToolOutput tool={tool} />
+                <BrowserCodeIsolationNotice tool={tool} inset="px-2" />
                 <ToolBrowserPreview tool={tool} inset="px-2" />
                 <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={tool.status === "error"} />
                 <ScheduleToolResultLine name={tool.name} input={tool.input} result={tool.result} failed={tool.status === "error"} onOpenRoutine={onOpenRoutine} />

@@ -1,6 +1,7 @@
-use crate::pin::{Facts, pin, pin_local, verify};
+use crate::pin::{Facts, SharedParents, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::{BufRead, Read};
@@ -125,10 +126,11 @@ fn label_json(label: Option<security::IntegrityLabel>) -> String {
 
 /// A resolved account name is reused for its SID within one request; a failed lookup is tried again each time.
 fn cached_account(
-    cache: &mut BTreeMap<String, String>,
+    cache: Option<&mut BTreeMap<String, String>>,
     sid: &str,
     lookup: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
+    let cache = cache?;
     if let Some(account) = cache.get(sid) {
         return Some(account.clone());
     }
@@ -141,7 +143,7 @@ fn descriptor_json(
     handle: Raw,
     facts: &Facts,
     access: bool,
-    account_cache: &mut BTreeMap<String, String>,
+    mut account_cache: Option<&mut BTreeMap<String, String>>,
 ) -> Option<String> {
     let (security, sacl) = if access {
         let (descriptor, label, dynamic_access_control) = Descriptor::read_file_access(handle)?;
@@ -183,7 +185,7 @@ fn descriptor_json(
         let (sid, account) = if let Some(offset) = offset {
             let sid = ace.sid(offset)?;
             let sid_json = json(&security::sid_text(sid).ok()?);
-            let account_json = cached_account(account_cache, &sid_json, || {
+            let account_json = cached_account(account_cache.as_deref_mut(), &sid_json, || {
                 security::account_text(sid).map(|text| json(&text))
             });
             (sid_json, account_json)
@@ -302,16 +304,16 @@ fn file_access(paths: &[Vec<u16>]) -> Result<String, u8> {
 }
 
 // The caller adds any extra fields and closes the object.
-fn path_row(facts: &[Facts], fits: impl Fn(usize) -> bool) -> Option<String> {
+fn path_row(facts: &[impl Borrow<Facts>], fits: impl Fn(usize) -> bool) -> Option<String> {
     let (leaf, ancestors) = facts.split_last()?;
-    let mut row = facts_json(leaf);
+    let mut row = facts_json(leaf.borrow());
     row.pop();
     row.push_str(",\"ancestors\":[");
     for (position, ancestor) in ancestors.iter().enumerate() {
         if position != 0 {
             row.push(',');
         }
-        row.push_str(&facts_json(ancestor));
+        row.push_str(&facts_json(ancestor.borrow()));
         if !fits(row.len()) {
             return None;
         }
@@ -330,20 +332,47 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
     Some(row)
 }
 
-fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
+fn pin_rows(paths: &[Vec<u16>]) -> Result<String, u8> {
+    if paths.first().is_none_or(|path| path.starts_with(&[45, 45])) {
+        return Err(2);
+    }
+    let refused = || {
+        diagnose("could not read path facts");
+        4_u8
+    };
+    let mut parents = SharedParents::default();
+    let mut output = String::from("[");
+    for (index, path) in paths.iter().enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        output.push_str(&path_row(&parents.pin(path).ok_or_else(refused)?, |_| true).ok_or(4_u8)?);
+        output.push('}');
+    }
+    // The rows are one observation: every shared parent must still be what the first walk saw.
+    if !parents.verify() {
+        return Err(refused());
+    }
+    output.push(']');
+    Ok(output)
+}
+
+fn dacl_rows(args: &[Vec<u16>], input: &mut impl Read) -> Result<String, u8> {
     let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
+    let mut account_names = true;
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
         if !flag.starts_with(&[45, 45]) {
             break;
         }
-        if dacl && eq(flag, "--parent") {
+        if eq(flag, "--parent") {
             parent = true;
-        } else if dacl && eq(flag, "--content") {
+        } else if eq(flag, "--content") {
             content = true;
-        } else if dacl && eq(flag, "--access") {
+        } else if eq(flag, "--access") || eq(flag, "--access-no-account") {
             access = true;
-        } else if dacl && !framed && eq(flag, "--stdin") {
+            account_names &= !eq(flag, "--access-no-account");
+        } else if !framed && eq(flag, "--stdin") {
             framed = true;
         } else {
             return Err(2);
@@ -355,7 +384,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         if !parent || content || !operands.is_empty() {
             return Err(2);
         }
-        parsed = parse_frame(&mut std::io::stdin().lock()).ok_or(2_u8)?;
+        parsed = parse_frame(input).ok_or(2_u8)?;
         &parsed[..]
     } else {
         if operands.is_empty() {
@@ -363,14 +392,10 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
         }
         operands
     };
-    let context = if dacl {
-        token_json().ok_or(4_u8)?
-    } else {
-        String::new()
-    };
+    let context = token_json().ok_or(4_u8)?;
     let mut output = String::from("[");
     // Account names are looked up once per SID within this request only; the cache ends with it.
-    let mut account_cache = BTreeMap::new();
+    let mut account_cache = account_names.then(BTreeMap::new);
     for (index, path) in paths.iter().enumerate() {
         let first = index == 0;
         let pin_path = if access { pin_local } else { pin };
@@ -383,50 +408,48 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
             !framed || framed_row_fits(output.len(), len, first)
         })
         .ok_or(4_u8)?;
-        if dacl {
-            row.push_str(&context);
-            let mut bytes = "null".into();
-            if facts.exists == Some(true) {
-                if access
-                    && facts.tag.attributes & (DIRECTORY | REPARSE) == 0
-                    && facts.legacy.links != 1
-                {
+        row.push_str(&context);
+        let mut bytes = "null".into();
+        if facts.exists == Some(true) {
+            if access
+                && facts.tag.attributes & (DIRECTORY | REPARSE) == 0
+                && facts.legacy.links != 1
+            {
+                return Err(4);
+            }
+            let file = pinned.handles.last().ok_or(4_u8)?.raw();
+            let descriptor =
+                descriptor_json(file, facts, access, account_cache.as_mut()).ok_or(4_u8)?;
+            if content && facts.tag.attributes & REPARSE == 0 {
+                if facts.tag.attributes & DIRECTORY != 0 {
                     return Err(4);
                 }
-                let file = pinned.handles.last().ok_or(4_u8)?.raw();
-                let descriptor =
-                    descriptor_json(file, facts, access, &mut account_cache).ok_or(4_u8)?;
-                if content && facts.tag.attributes & REPARSE == 0 {
-                    if facts.tag.attributes & DIRECTORY != 0 {
-                        return Err(4);
-                    }
-                    bytes = content_json(file)?;
-                }
-                row.push(',');
-                row.push_str(&descriptor[1..descriptor.len() - 1]);
+                bytes = content_json(file)?;
+            }
+            row.push(',');
+            row.push_str(&descriptor[1..descriptor.len() - 1]);
+        } else {
+            row.push_str(",\"identity\":null");
+        }
+        if parent {
+            row.push_str(",\"parent\":");
+            let last = pinned.facts.len() - 1;
+            if last > 0 && pinned.facts[last - 1].exists == Some(true) {
+                row.push_str(
+                    &descriptor_json(
+                        pinned.handles[last - 1].raw(),
+                        &pinned.facts[last - 1],
+                        access,
+                        account_cache.as_mut(),
+                    )
+                    .ok_or(4_u8)?,
+                );
             } else {
-                row.push_str(",\"identity\":null");
+                row.push_str("null");
             }
-            if parent {
-                row.push_str(",\"parent\":");
-                let last = pinned.facts.len() - 1;
-                if last > 0 && pinned.facts[last - 1].exists == Some(true) {
-                    row.push_str(
-                        &descriptor_json(
-                            pinned.handles[last - 1].raw(),
-                            &pinned.facts[last - 1],
-                            access,
-                            &mut account_cache,
-                        )
-                        .ok_or(4_u8)?,
-                    );
-                } else {
-                    row.push_str("null");
-                }
-            }
-            if content {
-                write!(row, ",\"contentHex\":{bytes}").unwrap();
-            }
+        }
+        if content {
+            write!(row, ",\"contentHex\":{bytes}").unwrap();
         }
         if !verify(&pinned) {
             return Err(4);
@@ -448,9 +471,14 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
 }
 
 pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
+    request(args, dacl, &mut std::io::stdin().lock())
+}
+
+pub fn request(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> u8 {
     let result = match args.split_first() {
         Some((flag, paths)) if dacl && eq(flag, "--file-access") => file_access(paths),
-        _ => batch(args, dacl),
+        _ if dacl => dacl_rows(args, input),
+        _ => pin_rows(args),
     };
     match result {
         Ok(output) => {
@@ -499,12 +527,16 @@ pub fn serve_boot() -> u8 {
             .collect();
         let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
         let result = match args.split_first() {
-            Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false),
+            Some((verb, rest)) if eq(verb, "--pin") => pin_rows(rest),
             Some((verb, rest))
                 if eq(verb, "--dacl")
-                    && rest.iter().all(|arg| eq(arg, "--access") || !arg.starts_with(&[45, 45])) =>
+                    && rest.iter().all(|arg| {
+                        eq(arg, "--access")
+                            || eq(arg, "--access-no-account")
+                            || !arg.starts_with(&[45, 45])
+                    }) =>
             {
-                batch(rest, true)
+                dacl_rows(rest, &mut std::io::empty())
             }
             _ => Err(2),
         };
@@ -690,7 +722,7 @@ mod tests {
         let mut lookups = 0;
         let mut request = BTreeMap::new();
         let mut resolve = |cache: &mut BTreeMap<String, String>, sid: &str, name: Option<&str>| {
-            cached_account(cache, sid, || {
+            cached_account(Some(cache), sid, || {
                 lookups += 1;
                 name.map(str::to_owned)
             })
@@ -717,5 +749,13 @@ mod tests {
         );
         drop(resolve);
         assert_eq!(lookups, 4);
+    }
+
+    #[test]
+    fn sid_only_access_skips_the_lookup() {
+        assert_eq!(
+            cached_account(None, "S-1-5-18", || panic!("unexpected account lookup")),
+            None
+        );
     }
 }

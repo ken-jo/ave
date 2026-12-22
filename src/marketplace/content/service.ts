@@ -70,6 +70,7 @@ export interface LocalExecutionAuthority {
 export interface InstalledAgentPluginRuntime extends InstalledAgentPlugin {
   dir: string;
   generationId: string;
+  publisher?: string;
   localExecution?: LocalExecutionAuthority;
 }
 
@@ -153,7 +154,8 @@ export class InstalledContentService {
         instructions.push({ kind: content.kind, name: entry.name, dir });
       } else if (content.kind === "agent-plugin") {
         agentPlugins.push({ name: entry.name, version: entry.version, content });
-        agentPluginRuntime.push({ name: entry.name, version: entry.version, content, dir, generationId: entry.origin.contentSha256 });
+        agentPluginRuntime.push({ name: entry.name, version: entry.version, content, dir, generationId: entry.origin.contentSha256,
+          publisher: entry.origin.sourceId ?? undefined });
         if (content.components.routineTemplates.length > 0) {
           const path = content.references ? content.references.routines : "ai.agent-connector.ave/routines.json";
           const bytes = content.files.find((file) => file.path === path)?.data;

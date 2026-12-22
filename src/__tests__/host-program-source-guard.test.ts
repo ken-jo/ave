@@ -31,11 +31,14 @@ function bareLiteralLaunches(files: readonly { path: string; text: string }[]): 
 // Every file that can launch a program, each reviewed: it names its program absolutely, takes it from an absolute-only source, or resolves it with the shared resolver. A new launch site joins this list only after that review.
 const LAUNCH_FILES = [
   "hooks/script-hook-runner.ts",
+  "lib/bounded-probe.ts", // Absolute host queries only.
   "lib/shell-resolver.ts",
   "main/acp-subscription-runtime-client.ts",
   "main/acp-subscription-session-client.ts",
   "main/auto-updater.ts",
   "main/browser/browser-capture-stitch-process.ts", // capture stitch child: fixed entry, Node runtime, safe env, managed kill tree
+  // browser_execute child without an admissible offline holder only: injected host image on the fixed code-sandbox entry, fixed Node permission flags, safe env
+  "main/browser/browser-code-sandbox-process.ts",
   "main/browser/browser-download-files.ts",
   "main/claude-code-authenticity.ts",
   "main/claude-code-conversation-runtime.ts",
@@ -54,6 +57,7 @@ const LAUNCH_FILES = [
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
   "main/terminal/shell-process.ts",
+  "main/windows-folder-capture.ts", // The same verified absolute classifier path as other folder queries.
   "main/windows-job-launcher.ts",
   "main/windows-path-kind-launcher.ts",
   "marketplace/git/global-config.ts",
@@ -62,14 +66,14 @@ const LAUNCH_FILES = [
   "mcp/mcp-client.ts",
   "observation/libreoffice-process.ts",
   "permissions/confined-child.ts",
-  "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, empty env
+  "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, no inherited environment
   "permissions/judge/external-judge.ts",
   "permissions/mxc-extension-process.ts",
   "permissions/mxc-linux.ts", // Linux container probe and canary: the hash-pinned launcher under the absolute resource path
   "permissions/mxc-linux-holder-launch.ts", // Linux holder: the hash-pinned launcher's translation, then the system bwrap through the launch gate
   "permissions/mxc-policy-pipe.ts",
   "permissions/mxc-runtime-root.ts",
-  "permissions/mxc-shell-supervisor-client.ts", // macOS shell supervisor: process.execPath as Node, safe env without loader overrides
+  "permissions/mxc-shell-supervisor-client.ts", // shell supervisor: injected host image, safe env without loader overrides
   "permissions/mxc-windows.ts",
   "permissions/seatbelt-holder-boot.ts", // macOS holder boot check and watcher: the pinned helper and /bin/sleep by absolute path
   "permissions/seatbelt-holder-launch.ts", // macOS holder chain: /bin/sh launch gate, /usr/bin/sandbox-exec, the admitted command
@@ -96,7 +100,7 @@ const LAUNCH_FILES = [
   "tools/shell-tools.ts",
 ];
 
-const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess)\(/u;
+const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess|posix_spawn)\(/u;
 
 // Sites whose program is a variable that may be a bare name; each must pass it through the resolver.
 const RESOLVED_SITES = [
@@ -105,7 +109,6 @@ const RESOLVED_SITES = [
   "lib/shell-resolver.ts",
   "mcp/mcp-client.ts",
   "permissions/worker-spawn.ts",
-  "main/managed-child-processes.ts",
   "main/corp-ca-extract.ts",
   "hooks/script-hook-runner.ts",
   "permissions/confined-child.ts",
@@ -128,6 +131,15 @@ describe("host program launch source guard", () => {
     const file = files.find(({ path }) => path === "permissions/child-termination.ts");
     expect(file?.text).toContain("terminateChildProcess(child,");
     expect(file?.text).not.toMatch(LAUNCH_IMPORT);
+  });
+
+  it.each([
+    "ipc/domains/git-marketplace.ts", "marketplace/app/mcp-installer.ts",
+    "main/browser/browser-code-sandbox-process.ts", "permissions/mxc-holder-host.ts",
+  ])("%s uses the boot image for both launch and matching policy", site => {
+    const file = files.find(({ path }) => path === site);
+    expect(file?.text.includes("process.execPath"), site).toBe(false);
+    expect(file?.text.includes("hostExecutable()"), site).toBe(true);
   });
 
   it("finds no literal bare program name in a launch call", () => {

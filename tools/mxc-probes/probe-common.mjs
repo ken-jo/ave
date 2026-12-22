@@ -1,9 +1,15 @@
 import { completeRun, DiagnosticCompletionTimeoutError, observeDirectChild } from "./process-lifecycle.mjs";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { closeSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import {
+  verifyWindowsPathKindReceipt,
+  windowsMxcKernelObjectsProbePath,
+} from "../../scripts/lib/windows-path-kind-build.mjs";
 
 export const PROBE_NAMES = ["node-ui", "loopback", "stdio-lifetime", "kernel-objects", "shell-ui", "ancestor-exposure", "egress-policy", "holder-mcp-stdio", "holder-hook-json"];
 
@@ -121,4 +127,69 @@ export async function captureChild(child, timeoutMs) {
 export async function spawnWithoutTelemetry(sdk, request, options) {
   if (options !== undefined || Object.hasOwn(request, "telemetry")) throw new Error("Probe telemetry must be omitted");
   return sdk.spawn(request);
+}
+
+const DEFAULT_REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const KERNEL_OBJECTS_PROBE_BUILD_HINT = "Build the fixture first with: bun run build:windows-path-kind --fixture";
+
+function sha256Hex(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+// Pure-Node staging (zero koffi import) for standalone sdk-supervisor.mjs execution.
+export async function stageKernelObjectsProbeExecutable(
+  tempDir,
+  {
+    root = DEFAULT_REPO_ROOT,
+    arch = process.arch,
+    expectedReceiptSha256 = process.env.AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256,
+  } = {},
+) {
+  const resolvedRoot = path.resolve(root);
+  const receiptSha = expectedReceiptSha256 && expectedReceiptSha256 !== "" ? expectedReceiptSha256 : undefined;
+  let verified;
+  try {
+    verified = verifyWindowsPathKindReceipt(resolvedRoot, arch, {
+      fixture: true,
+      expectedReceiptSha256: receiptSha,
+    });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      throw new Error(`Missing verified ave-mxc-kernel-objects-probe.exe or build receipt. ${KERNEL_OBJECTS_PROBE_BUILD_HINT}`, { cause: error });
+    }
+    throw error;
+  }
+  const expectedSha256 = verified?.mxcKernelObjectsProbeSha256;
+  if (typeof expectedSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(expectedSha256)) {
+    throw new Error(`Build receipt is missing ave-mxc-kernel-objects-probe digest. ${KERNEL_OBJECTS_PROBE_BUILD_HINT}`);
+  }
+  const source = path.resolve(resolvedRoot, windowsMxcKernelObjectsProbePath(arch));
+  const stat = lstatSync(source);
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error("Kernel objects probe binary must be an ordinary regular file");
+  }
+  const fd = openSync(source, "r");
+  let bytes;
+  try {
+    bytes = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (sha256Hex(bytes) !== expectedSha256) {
+    throw new Error("Kernel objects probe binary does not match its verified receipt digest");
+  }
+  const executable = path.join(tempDir, "ave-mxc-kernel-objects-probe.exe");
+  let written = false;
+  try {
+    await writeFile(executable, bytes, { flag: "wx" });
+    written = true;
+    const stagedSha256 = sha256Hex(await readFile(executable));
+    if (stagedSha256 !== expectedSha256) {
+      throw new Error("Staged kernel objects probe binary does not match its verified digest");
+    }
+    return { executable, sha256: expectedSha256 };
+  } catch (error) {
+    if (written) await rm(executable, { force: true });
+    throw error;
+  }
 }

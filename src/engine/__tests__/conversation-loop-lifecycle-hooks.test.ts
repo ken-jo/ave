@@ -8,7 +8,7 @@ import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { MAX_STOP_HOOK_CONTINUATIONS } from "../turn/query-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
-import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 import { deferStopHookRevision } from "../../__tests__/support/stop-hook-revision.js";
@@ -173,7 +173,7 @@ describe("ConversationLoop — Stop hook continuation", () => {
   it("publishes the revision as the terminal answer row named by the receipt", async () => {
     const hook = deferStopHookRevision();
     const events: PlatformConversationEvent[] = [];
-    const running = runStreamedTurn(hook.loop, "Question", (event) => { events.push(event); }, userKeyboardTurn());
+    const running = runStreamedTurn(hook.loop, "Question", (event) => { events.push(event); }, streamedKeyboardTurn(hook.loop, "Question"));
     await hook.entered;
     const pendingEvents = [...events];
     hook.release();
@@ -233,7 +233,7 @@ describe("ConversationLoop — Stop hook continuation", () => {
     const loop = buildLoop(provider, manager as unknown as ReturnType<typeof stubManager>);
     loop.provider = provider;
     const events: PlatformConversationEvent[] = [];
-    const running = runStreamedTurn(loop, "Question", (event) => { events.push(event); }, userKeyboardTurn());
+    const running = runStreamedTurn(loop, "Question", (event) => { events.push(event); }, streamedKeyboardTurn(loop, "Question"));
     await entered.promise;
     const pendingRound = events.find((event) => event.kind === "assistant.round.completed");
     const completedWhilePending = events.some((event) => event.kind === "turn.completed");
@@ -357,7 +357,7 @@ describe("ConversationLoop — #811 m2 UserPromptSubmit (BLOCKING, fail-closed)"
     (loop as { provider: LLMProvider | null }).provider = provider;
 
     const sink = vi.fn();
-    const result = await runStreamedTurn(loop, "blocked term", sink, userKeyboardTurn());
+    const result = await runStreamedTurn(loop, "blocked term", sink, streamedKeyboardTurn(loop, "blocked term"));
     expect(result.stopReason).toBe("blocked");
     expect(result.toolCalls).toEqual([]);
     expect(result.text).toContain("policy: blocked term");

@@ -36,7 +36,6 @@ describe("browser tool rule verdicts", () => {
     [BROWSER_TOOL.upload, "write" as const, { tabId: "tab-1", ref: "e3" }],
     [BROWSER_TOOL.type, "write" as const, { tabId: "tab-1", ref: "e3", text: "hello" }],
     [BROWSER_TOOL.pressKey, "write" as const, { tabId: "tab-1", key: "Enter" }],
-    [BROWSER_TOOL.batch, "write" as const, { tabId: "tab-1", steps: [{ action: "click", ref: "e3" }] }],
     [BROWSER_TOOL.tabClose, "write" as const, { tabId: "tab-1" }],
     [BROWSER_TOOL.snapshot, "network" as const, { tabId: "tab-1" }],
     [BROWSER_TOOL.readText, "network" as const, { tabId: "tab-1" }],

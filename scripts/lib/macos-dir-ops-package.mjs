@@ -60,8 +60,16 @@ export function assertSignedMacosDirOps(appOutDir, resourcesDir, app, { verifyAp
   if (seal.error || seal.status !== 0) throw new Error("The signed macOS application seal failed verification");
 }
 
-export function verifyReleasedMacosDirOps(resourcesDir) {
+export function verifyReleasedMacosDirOps(resourcesDir, packageContract) {
   const helper = packagedHelper(resourcesDir);
+  if (packageContract === "0.16.0") {
+    // This release predates the bundle pin. Its arm64 DMG and ZIP ship identical helper bytes.
+    const publishedSha256 = "a2b7dcc91bff95b99e90211cc30a94d4cf0d1a3722110a8205d81d846a0cd7a5";
+    if (createHash("sha256").update(readFileSync(helper)).digest("hex") !== publishedSha256) {
+      throw new Error("The macOS download file helper differs from the published 0.16.0 binary");
+    }
+    return helper;
+  }
   const main = extractFile(join(resourcesDir, "app.asar"), "dist/src/main/main.js");
   if (machoImageDigest(readFileSync(helper)) !== bundlePin(main)) {
     throw new Error("The released macOS download file helper differs from the main bundle pin");

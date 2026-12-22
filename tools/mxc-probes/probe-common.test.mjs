@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { captureChild, loadBudgets, parseOptions, PROBE_NAMES, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
+import {
+  captureChild, loadBudgets, parseOptions, PROBE_NAMES, safeEnvironment, spawnWithoutTelemetry,
+  stageKernelObjectsProbeExecutable, windowsQuote,
+} from "./probe-common.mjs";
+import { windowsMxcKernelObjectsProbePath } from "../../scripts/lib/windows-path-kind-build.mjs";
 
 test("native spawn receives one argument and cannot opt into telemetry", async () => {
   const calls = [];
@@ -101,4 +109,67 @@ test("a stalled child is bounded and cannot be reported as completed", async () 
     stdio: ["ignore", "pipe", "pipe"],
   }), processGroupPollMs);
   assert.equal(result.timedOut, true);
+});
+
+test("kernel-objects probe staging fails closed when the receipt or binary is missing", async (t) => {
+  const emptyRoot = mkdtempSync(join(tmpdir(), "ave-mxc-probe-missing-"));
+  const stageDir = mkdtempSync(join(tmpdir(), "ave-mxc-probe-stage-"));
+  t.after(() => {
+    rmSync(emptyRoot, { recursive: true, force: true });
+    rmSync(stageDir, { recursive: true, force: true });
+  });
+  await assert.rejects(
+    stageKernelObjectsProbeExecutable(stageDir, { root: emptyRoot, arch: "x64", expectedReceiptSha256: undefined }),
+    /Build the fixture first with: bun run build:windows-path-kind --fixture/u,
+  );
+  assert.equal(existsSync(join(stageDir, "ave-mxc-kernel-objects-probe.exe")), false);
+});
+
+test("kernel-objects probe staging verifies the built receipt, writes exclusively, and rejects tampering", { skip: process.platform !== "win32" }, async (t) => {
+  const stageDir = mkdtempSync(join(tmpdir(), "ave-mxc-probe-stage-"));
+  t.after(() => rmSync(stageDir, { recursive: true, force: true }));
+  const staged = await stageKernelObjectsProbeExecutable(stageDir, { arch: process.arch, expectedReceiptSha256: undefined });
+  assert.equal(staged.executable, join(stageDir, "ave-mxc-kernel-objects-probe.exe"));
+  const stagedHash = createHash("sha256").update(readFileSync(staged.executable)).digest("hex");
+  assert.equal(stagedHash, staged.sha256);
+
+  // Exclusive create refuses an existing destination file.
+  await assert.rejects(
+    stageKernelObjectsProbeExecutable(stageDir, { arch: process.arch, expectedReceiptSha256: undefined }),
+    { code: "EEXIST" },
+  );
+
+  // Tampering with the probe binary fails closed before staging.
+  const tamperedRoot = mkdtempSync(join(tmpdir(), "ave-mxc-probe-tamper-"));
+  const tamperedStage = mkdtempSync(join(tmpdir(), "ave-mxc-probe-tamper-stage-"));
+  t.after(() => {
+    rmSync(tamperedRoot, { recursive: true, force: true });
+    rmSync(tamperedStage, { recursive: true, force: true });
+  });
+  const probeRel = windowsMxcKernelObjectsProbePath(process.arch);
+  for (const rel of [
+    "native/windows-path-kind/Cargo.toml",
+    "native/windows-path-kind/Cargo.lock",
+    "native/windows-path-kind/src",
+    "rust-toolchain.toml",
+    "scripts/build-windows-path-kind.mjs",
+    "scripts/lib/windows-path-kind-build.mjs",
+    `resources/windows-path-kind/${process.arch}/ave-path-kind.exe`,
+    `resources/windows-path-kind/${process.arch}/ave-owner-claim.exe`,
+    `resources/windows-path-kind/${process.arch}/ave-native-test-fixture.exe`,
+    `resources/windows-path-kind/${process.arch}/ave-argv-echo-fixture.exe`,
+    `resources/windows-path-kind/${process.arch}/ave-path-kind.exe.build.json`,
+  ]) {
+    const dest = join(tamperedRoot, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(rel, dest, { recursive: true });
+  }
+  const tamperedBin = join(tamperedRoot, probeRel);
+  mkdirSync(dirname(tamperedBin), { recursive: true });
+  writeFileSync(tamperedBin, Buffer.concat([readFileSync(probeRel), Buffer.from("tampered")]));
+  await assert.rejects(
+    stageKernelObjectsProbeExecutable(tamperedStage, { root: tamperedRoot, arch: process.arch, expectedReceiptSha256: undefined }),
+    /build inputs or binary changed|does not match/u,
+  );
+  assert.equal(existsSync(join(tamperedStage, "ave-mxc-kernel-objects-probe.exe")), false);
 });

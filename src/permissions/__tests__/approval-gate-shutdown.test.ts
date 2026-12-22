@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApprovalGate, isHostApprovalRejectedDecision, type ApprovalRequestInput } from "../approval-gate.js";
 
@@ -7,9 +8,9 @@ afterEach(() => { for (const gate of gates.splice(0)) gate.disposeAll(); });
 describe("approval gate shutdown", () => {
   it("does not send a card when an admission observer shuts down the gate", async () => {
     const surface = { send: vi.fn(), isDestroyed: () => false };
-    const gate = new ApprovalGate(() => surface as never);
+    const gate = new ApprovalGate(() => testSurface(surface));
     gates.push(gate);
-    gate.observePendingApprovals({ onPending: () => gate.disposeAll(), onSettled: () => {} });
+    gate.observePending({ onPending: () => gate.disposeAll(), onSettled: () => {} });
     const decision = await gate.requestAndWait({
       id: "observer-shutdown", category: "tool", toolName: "agent_spawn", args: {},
       reason: "State change", source: "builtin", createdAt: Date.now(),
@@ -21,7 +22,7 @@ describe("approval gate shutdown", () => {
 
   it("rejects an approval that reaches the gate after shutdown has drained it", async () => {
     const surface = { send: vi.fn(), isDestroyed: () => false };
-    const gate = new ApprovalGate(() => surface as never);
+    const gate = new ApprovalGate(() => testSurface(surface));
     gates.push(gate);
     const request: ApprovalRequestInput = {
       id: "late-background-approval", category: "tool", toolName: "agent_spawn",

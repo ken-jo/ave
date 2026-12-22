@@ -10,7 +10,6 @@ import {
 
 import {
   planWindowsExtensionHolder,
-  type AdmittedAncestorBackend,
   type WindowsExtensionMxcState,
 } from "../../permissions/mxc-extension-readiness.js";
 
@@ -19,12 +18,12 @@ type WindowsSandboxStart = "proxy-only" | "none";
 export interface WindowsSandboxPlanInputs {
   readonly shellRequested: boolean;
   readonly workerRequested: boolean;
+  readonly mcpRequested?: boolean;
   /** While the post-boot shell probe is checking, prepare the proxy but do not use container shells yet. */
   readonly mxc: SandboxWindowsSubstrateInfo["mxc"];
   /** Live holder capability, independently verified from the shell route. */
   readonly extensionMxc?: WindowsExtensionMxcState;
-  /** Backend of an already-admitted holder/ancestor, if any; boot itself has none. */
-  readonly admittedAncestorBackend?: AdmittedAncestorBackend;
+  readonly admittedAncestorBackend?: SandboxWindowsSubstrateInfo["admittedAncestorBackend"];
   readonly windowsBuild: string | null;
 }
 
@@ -35,7 +34,7 @@ export interface WindowsSandboxPlan {
 
 /** Start the relay for either requested confinement scope. */
 export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSandboxPlan {
-  const start = input.shellRequested || input.workerRequested ? "proxy-only" : "none";
+  const start = input.shellRequested || input.workerRequested || input.mcpRequested ? "proxy-only" : "none";
   return { start, substrate: windowsSubstrateFor(input, start) };
 }
 
@@ -47,11 +46,13 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
     mxc: input.extensionMxc ?? { state: "unavailable", reason: "runtime-unavailable" },
-    ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
+    ...(input.admittedAncestorBackend !== undefined && input.admittedAncestorBackend !== "unknown"
+      ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;
   return {
     mxc: input.mxc,
+    ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
     windowsBuild: input.windowsBuild,
     shells,
     extensions,

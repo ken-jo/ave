@@ -1478,6 +1478,7 @@ export function App() {
     autoCompactEnabled,
     llmRoutePricing,
     llmRouteModalities,
+    llmImageTokenRoute,
     enableThinkingChat,
     processingDisplayLevel,
     busyEnterMode,
@@ -1715,6 +1716,13 @@ export function App() {
     setSettingsTab(normalizeSettingsTab(tab));
     setActiveView("settings");
   }, []);
+  const [pluginSettingsRequest, setPluginSettingsRequest] = useState<{ pluginId: string } | null>(null);
+  const openPluginSettings = useCallback((pluginId: string) => {
+    setPluginSettingsRequest({ pluginId });
+    onOpenSettings("plugin-config");
+  }, [onOpenSettings]);
+  // One-shot like section targets, so a later visit to settings does not select the plugin again.
+  const clearPluginSettingsRequest = useCallback(() => setPluginSettingsRequest(null), []);
   // Updates install only through marketplace review.
   const reviewMarketplaceUpdates = useCallback((updates: PackageUpdateView[]) => {
     requestUpdateReview(updates);
@@ -2367,7 +2375,7 @@ export function App() {
 
   /** Tiles share window-scoped dependencies through one environment object. */
   const chatGroupEnvironment = useMemo<ChatGroupEnvironment>(() => ({
-    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, settingsLoaded,
+    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, llmImageTokenRoute, settingsLoaded,
     subscriptionRuntimeSelected, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
@@ -2412,7 +2420,7 @@ export function App() {
     onProjectError: handleProjectError,
     pendingAnswers,
   }), [
-    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, settingsLoaded, subscriptionRuntimeSelected, subscriptionRuntimePolicy,
+    llmVendor, llmModel, llmContextWindow, llmInputLimit, autoCompactEnabled, llmRoutePricing, llmRouteModalities, llmImageTokenRoute, settingsLoaded, subscriptionRuntimeSelected, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
     apiUsageProjectionAvailable, activeSubscriptionRuntime,
@@ -2437,14 +2445,14 @@ export function App() {
     subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode,
+    llmVendor, llmModel, llmRouteModalities, llmImageTokenRoute, processingDisplayLevel, busyEnterMode,
     usageAvailable: apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   }), [
     effectiveLlmReady, settingsLoaded, onOpenSettings, subscriptionRuntimePolicy,
     subscriptionImageAttachmentProvider, subscriptionFileAttachmentProvider,
     subscriptionUnavailableProvider, subscriptionPendingProvider,
-    llmVendor, llmModel, llmRouteModalities, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,
+    llmVendor, llmModel, llmRouteModalities, llmImageTokenRoute, processingDisplayLevel, busyEnterMode, apiUsageProjectionAvailable,
     llmContextWindow, llmInputLimit, autoCompactEnabled,
   ]);
 
@@ -2637,6 +2645,8 @@ export function App() {
           api={api}
           initialTab={settingsTab}
           sectionTarget={target?.section}
+          pluginTarget={pluginSettingsRequest}
+          onPluginTargetApplied={clearPluginSettingsRequest}
           requireSectionVisibility={target?.onVisible !== undefined}
           onSectionApplied={handleSettingsSectionApplied}
           onSaved={handleInlineSettingsSaved}
@@ -3424,7 +3434,7 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
-            <PluginBackgroundEffectsPrompt />
+            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}

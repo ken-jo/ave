@@ -159,8 +159,10 @@ describe("container route call sites", () => {
     expect(callers(/\brankPosixContainerRows\s*\(/u, "src/permissions/mxc-posix.ts"))
       .toEqual(["src/permissions/holder-admission-linux.ts", "src/permissions/mxc-linux.ts",
         "src/permissions/seatbelt-profile.ts", "src/tools/mxc-posix-shell-launch.ts"]);
+    // The setup benchmark uses the shared builder to generate the profile it runs against its fixture.
     expect(callers(/\bmxc-macos\.[jt]s\b|\bdetectHostMxcMacShellSupport\b/u, "src/permissions/mxc-macos.ts"))
-      .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/mxc-shell-supervisor-service.ts", "src/tools/mxc-posix-shell-launch.ts"]);
+      .toEqual(["scripts/perf/bench-core-a2.ts", "scripts/perf/bench-core-a4.ts", "src/boot/steps/sandbox-init.ts",
+        "src/permissions/mxc-shell-supervisor-service.ts", "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bsetContainerShellSubstrate\s*\(/u, "src/permissions/sandbox-capability.ts"))
       .toEqual(["src/boot/steps/sandbox-init.ts"]);
   });
@@ -190,7 +192,8 @@ describe("container route call sites", () => {
       // Row 2 admits a macOS user hook on the proven holder route; the hook plan puts it there only on that route.
       // A `process` plugin launch is refused wherever the holder route runs plugins (owner card 2026-11-28).
       // The shared Linux launch-readiness gate decides whether the online holder route applies before any holder launch.
-      .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/confined-child.ts",
+      // The web code-mode bench only reads it to skip its macOS holder measurement when the route is off.
+      .toEqual(["scripts/perf/bench-webuse-code-mode.ts", "src/boot/steps/sandbox-init.ts", "src/permissions/confined-child.ts",
         "src/permissions/mxc-linux-launch-readiness.ts", "src/permissions/os-sandbox.ts", "src/permissions/sandbox-capability.ts", "src/plugins/isolation/out-of-process-plugin.ts", "src/sandbox/wrap-bundled-command.ts"]);
   });
 });

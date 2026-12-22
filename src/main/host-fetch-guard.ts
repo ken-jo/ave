@@ -213,7 +213,8 @@ export interface HostFetchHopOptions {
     finish(): void;
   };
   // Authorize the exact actual hop after destination and credential checks, before any transport send.
-  authorizeHop?: (hop: { url: URL; method: string; body: BodyInit | null | undefined; headers: Headers; index: number }) => Promise<void>;
+  // `serverRedirect` is true only for a hop whose URL this loop took from the previous response's Location.
+  authorizeHop?: (hop: { url: URL; method: string; body: BodyInit | null | undefined; headers: Headers; index: number; serverRedirect: boolean }) => Promise<void>;
   // Recheck synchronous authority immediately before transport and again after any deferred body preparation at handoff.
   assertSendAllowed?: () => void;
   // Audit sink for an allowed hop (hop >= 1; the caller logged hop 0).
@@ -292,10 +293,11 @@ export async function runHostFetchHops(options: HostFetchHopOptions): Promise<Re
     throw new Error("hostFetch internal error: credential transport lacks sendWithHandoff");
   }
   await applyInjectedCookie(url);
+  let serverRedirect = false;
   for (let hop = 0; ; hop++) {
     credentialUse?.assertLive(hop === 0 ? "after-await" : "redirect");
     for (const [key, value] of credentialUse?.headersFor(url, hop) ?? []) headers.set(key, value);
-    await authorizeHop?.({ url: new URL(url), method, body, headers: new Headers(headers), index: hop });
+    await authorizeHop?.({ url: new URL(url), method, body, headers: new Headers(headers), index: hop, serverRedirect });
     credentialUse?.assertLive("after-await");
     // Bound each hop until response headers arrive, then clear the timer; body consumption belongs to the caller.
     const hopDeadline = new AbortController();
@@ -416,6 +418,7 @@ export async function runHostFetchHops(options: HostFetchHopOptions): Promise<Re
       headers.delete("anthropic-version");
     }
     url = decision.url;
+    serverRedirect = true;
     // Re-scope the vault's cookies to the NEW hop URL. Placed after the cross-origin strip so a same-origin hop refreshes its cookie and a cross-origin hop
     // — whose prior `cookie` was just dropped — receives only what the vault scopes to the new origin (empty ⇒ header stays removed).
     await applyInjectedCookie(url);

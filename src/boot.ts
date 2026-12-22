@@ -1,10 +1,11 @@
+import { deliverNotice } from "./boot/desktop-loopback.js";
 import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
 import { readPluginRegistry, vouchedInstalledPluginIds } from "./plugins/registry.js";
-import { requireDesktopHost, type BootHost } from "./boot/host-runtime.js";
+import type { BootHost } from "./boot/host-runtime.js";
 import { approvalSurfaceResolver } from "./boot/approval-surface.js";
-import { configureHostResources, getConfiguredHostResources } from "./main/host-resources.js";
+import { configureHostExecutable, configureHostResources, getConfiguredHostResources } from "./main/host-resources.js";
 /**
  * Boot Sequence — §4.2 (thin orchestrator).
  *
@@ -106,6 +107,7 @@ import { setupNetworkFetch } from "./boot/steps/network-fetch-setup.js";
 import { setupNotifications } from "./boot/steps/notifications.js";
 import { t } from "./i18n/index.js";
 import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved, notifyHomeTrustPending } from "./boot/steps/home-privacy-notice.js";
+import { createBootStepMarks } from "./boot/boot-step-marks.js";
 import { setupTerminalScrollback } from "./boot/steps/terminal-scrollback-setup.js";
 import { setupWorkBoard } from "./boot/steps/work-board-setup.js";
 import { setupAlerts } from "./boot/steps/alerts-setup.js";
@@ -132,6 +134,8 @@ import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
 import { configureClaudeCodeReleaseFetch } from "./main/claude-code-authenticity.js";
 const log = createLogger("ave");
+// Passing boots finish the approval-gate window in about 50 ms.
+const APPROVAL_GATE_WATCHDOG_MS = 10_000;
 
 export type { AppServices } from "./boot/types.js";
 
@@ -170,6 +174,7 @@ export async function bootstrap(
   launch: BootLaunch,
   host: BootHost,
   startupSignal?: AbortSignal,
+  onSandboxCheckStarted?: () => void,
 ): Promise<AppServices> {
   startupSignal?.throwIfAborted();
   const resources = getConfiguredHostResources();
@@ -178,6 +183,7 @@ export async function bootstrap(
   } else if (resources.resourcePath !== host.resourcePath || resources.isPackaged !== host.isPackaged) {
     throw new Error("host-resources-mismatch");
   }
+  configureHostExecutable(host.execPath);
   configureAppShutdownHost(host);
   markPreBoot("boot-starting");
   log.info("boot: starting...");
@@ -204,7 +210,7 @@ export async function bootstrap(
   const ctx = createBootContext({ projectRoot, mainWindow, getMainWindow, host });
   // Native identity registration must not wait for home repair or services.
   if (host.desktop) {
-    const supported = host.desktop.initializeNotificationPresenter();
+    const supported = await host.desktop.initializeNotificationPresenter();
     log.info("boot: OS notification presenter initialised (supported=%s)", supported);
   }
 
@@ -320,19 +326,30 @@ export async function bootstrap(
   // Notification service and plugin authentication partitions.
   await setupNotifications(ctx);
   recordBootPhase("notifications");
-  notifyHomeBoundaryRepairs(homePrivacy, ctx);
-  notifyHomeConfigurationPreserved(configurationDiagnostics, ctx);
-  notifyHomeTrustPending(homeTrust, ctx);
-  // With the layout as settings loaded it, before any window can save another.
-  setupTerminalScrollback(ctx);
+  // Issue #1075: a Windows boot stalled in this window; the last sub-step mark names the step that never returned.
+  const approvalGateSteps = createBootStepMarks(log, "approval-gate", APPROVAL_GATE_WATCHDOG_MS);
+  let approvalGate: Awaited<ReturnType<typeof createApprovalGate>>;
+  try {
+    await notifyHomeBoundaryRepairs(homePrivacy, ctx);
+    approvalGateSteps.mark("notify-repairs");
+    await notifyHomeConfigurationPreserved(configurationDiagnostics, ctx);
+    approvalGateSteps.mark("notify-preserved");
+    await notifyHomeTrustPending(homeTrust, ctx);
+    approvalGateSteps.mark("notify-trust");
+    // With the layout as settings loaded it, before any window can save another.
+    setupTerminalScrollback(ctx);
+    approvalGateSteps.mark("terminal-scrollback");
 
-  // Construct the approval gate before services bind effect permissions.
-  const approvalGate = await createApprovalGate(
-    // Resolve the current conversation owner on delivery, listing and response.
-    mainWindow === null ? null : approvalSurfaceResolver(undefined, () => host.desktop?.getAppWindows() ?? []),
-    ctx.notificationService,
-
-  );
+    // Construct the approval gate before services bind effect permissions.
+    approvalGate = await createApprovalGate(
+      // Resolve the current conversation owner on delivery, listing and response.
+      mainWindow === null ? null : approvalSurfaceResolver(undefined, () => host.desktop?.getAppWindows() ?? []),
+      ctx.notificationService,
+      (step, durationMs) => approvalGateSteps.record(step, durationMs),
+    );
+  } finally {
+    approvalGateSteps.done();
+  }
   ctx.approvalGate = approvalGate;
   recordBootPhase("approval-gate");
   const remoteA2AAgentActionApprover = buildSingleFlightAgentActionApprover(
@@ -553,7 +570,7 @@ export async function bootstrap(
   });
   await routinesStore.pruneChatDeletionMarkers((referenced) => memoryManager.sessions.pruneSessionDeletionMarkers(referenced));
   if (failedDeletions > 0 && host.desktop) {
-    ctx.notificationService.deliver({
+    await deliverNotice(ctx.notificationService, {
       kind: "system",
       title: t("schedulePanel.chatDeletionFailedTitle"),
       body: t("schedulePanel.chatDeletionFailed"),
@@ -567,6 +584,10 @@ export async function bootstrap(
   const isolatedConversationMemoryManagers = createSessionRepository === undefined
     ? createIsolatedConversationMemoryManagers()
     : createIsolatedConversationMemoryManagers(createSessionRepository);
+  registerShutdownHook("isolated-session-indexes", () => {
+    isolatedConversationMemoryManagers.sideChatMemoryManager.sessions.closeSearchIndex();
+    isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.closeSearchIndex();
+  });
   const workspaceSessionStores = [
     memoryManager,
     isolatedConversationMemoryManagers.sideChatMemoryManager,
@@ -643,11 +664,6 @@ export async function bootstrap(
     mainWindow,
     networkFetch: ctx.singleHopNetworkFetch,
     getMainWindow,
-    openAuthWindowService: (parent, opts) => requireDesktopHost(host).openAuthWindowService(parent, opts),
-    openLinkWindowService: (parent, opts) => requireDesktopHost(host).openLinkWindowService(parent, opts),
-    openAuthPartitionViewerService: (parent, opts) => requireDesktopHost(host).openAuthPartitionViewerService(parent, opts),
-    clearAuthPartitionService: (partition) => requireDesktopHost(host).clearAuthPartitionService(partition),
-    shellOpenExternal: (url) => requireDesktopHost(host).shellOpenExternal(url),
     approvalGate,
     // Wire PermissionManager so the per-plugin
     // resolveApiKey host implementation can abort outstanding bearers when
@@ -700,7 +716,7 @@ export async function bootstrap(
     pluginRuntime,
     settingsService,
     pluginPaths,
-    clearAuthPartitionService: (partition: string) => requireDesktopHost(host).clearAuthPartitionService(partition),
+    pluginWindows: host.desktop?.pluginWindows,
     listPluginAuthPartitionsService: getTrackedPluginAuthPartitions,
     forgetPluginAuthPartitionsService: forgetTrackedPluginAuthPartitions,
     drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,
@@ -821,7 +837,12 @@ export async function bootstrap(
   // startPluginsOnce refreshes it (same builder, safe global live-swap) after
   // load() and before startAll().
   recordBootPhase("conversation-wiring");
-  await initSandboxGate(ctx, startupSignal);
+  const sandboxCheck = initSandboxGate(ctx, startupSignal);
+  try {
+    onSandboxCheckStarted?.();
+  } finally {
+    await sandboxCheck;
+  }
   recordBootPhase("sandbox-gate");
   if (process.platform === "win32") {
     // Started together so the stores share one evidence refresh. Boot does not wait for the native answer: searches queue behind it.
@@ -829,10 +850,7 @@ export async function bootstrap(
   }
 
   // §9.5: MCP servers + signed marketplace artifact stores.
-  await setupMcp(ctx);
-  // An interrupted bootstrap disconnects MCP before it stops the plugin
-  // runtime, as the normal shutdown does (see runIncompleteBootShutdown).
-  registerBootMcpDisconnect(() => ctx.mcpManager.disconnectAll());
+  await setupMcp(ctx, registerBootMcpDisconnect);
   recordBootPhase("mcp");
 
   // Skills, Hook runtime, and external MCP manager now all exist. Bind the

@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { createChatGroupLifecycle } from "../../../boot/chat-group-lifecycle.js";
 import { EventEmitter } from "node:events";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -138,7 +139,7 @@ describe("cached primary conversation adoption", () => {
       memory.sessions.closeSearchIndex();
 
     });
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(original.contents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(original.contents));
 
     original.state.closed = true;
     unregisterMainWindow(original.window);
@@ -160,7 +161,7 @@ describe("cached primary conversation adoption", () => {
     expect(replacement.cards).toEqual([card]);
     expect(original.cards).toEqual([]);
     expect(write).not.toHaveBeenCalled();
-    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(replacement.contents);
+    expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(replacement.contents));
     expect(card.sessionId).toBe(sessionId);
     expect(callNative(PERMISSIONS.approvalPending, replacement.event)).toHaveLength(1);
     // The response handler awaits a fresh owner-identity check before answering, so it settles asynchronously like every ipcRenderer.invoke.

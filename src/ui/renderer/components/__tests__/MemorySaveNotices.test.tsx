@@ -56,6 +56,15 @@ describe("MemorySaveNotices", () => {
     expect(onOpenMemory).toHaveBeenCalledWith("결제 API 타임아웃은 10초");
   });
 
+  it("names the memories a save retired, and says when the memory manager model was unavailable", () => {
+    const { emit } = harness();
+    emit({ sessionId: SESSION, result: { status: "saved", op: "created", entry: ENTRY, undoToken: TOKEN, retired: [{ id: "m0", title: "결제 API 타임아웃은 8초" }] } });
+    expect(screen.getByTestId("memory-save-notice-retired").textContent).toBe(
+      "메모리 관리가 정리함: 결제 API 타임아웃은 8초. 되돌리기로 다시 살릴 수 있고, 메모리 패널에서도 복원할 수 있어요.");
+    emit({ sessionId: SESSION, result: { status: "saved", op: "created", entry: { ...ENTRY, id: "m2" }, managerUnavailable: true } });
+    expect(screen.getByTestId("memory-save-notice-manager-unavailable").textContent).toContain("메모리 관리 모델을 사용할 수 없어");
+  });
+
   it("undoes an update back to what it replaced", async () => {
     const { emit, api } = harness(async () => ({ ok: true, undone: "updated", title: ENTRY.title }));
     emit({ sessionId: SESSION, result: { status: "saved", op: "updated", entry: ENTRY, undoToken: TOKEN } });

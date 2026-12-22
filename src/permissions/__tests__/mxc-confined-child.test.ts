@@ -7,10 +7,11 @@ vi.mock("../windows-extension-start-integrity.js", async original => ({
   commitWindowsExtensionStart: (spend: () => unknown) => spend(),
 }));
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
+import { build } from "esbuild";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -23,6 +24,8 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { PluginDirectoryReadGrantError } from "../plugin-directory-read-grant-types.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
+import * as proxyListener from "../egress-invocation-listener.js";
+import * as egressRelay from "../egress-relay/relay.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
@@ -34,6 +37,10 @@ import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
 import { createWindowsPinScope } from "../../shared/windows-boot-path-facts.js";
+import * as pathFacts from "../../shared/windows-boot-path-facts.js";
+import { type GrantObservation, startWindowsBootPathFactsProcess } from "../../__tests__/support/windows-path-facts-job.js";
+import * as pathFactsJob from "../../shared/windows-boot-path-facts-job.js";
+import * as runtimePaths from "../../main/runtime-paths.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
@@ -136,6 +143,9 @@ vi.mock("../sandbox-capability.js", async (original) => {
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
+vi.mock("../../shared/windows-boot-path-facts-job.js", async () => ({
+  ...await import("../../__tests__/support/windows-path-facts-job.js"),
+}));
 vi.mock("../mxc-holder-bootstrap.js", async (original) => ({
   ...await original<typeof import("../mxc-holder-bootstrap.js")>(),
   resolveMxcHolderBootstrap: () => {
@@ -404,6 +414,57 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it("rechecks the original cwd spelling after filesystem validation before supervisor startup", async () => {
+    const cwd = "D:\\work\\project";
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      state.validate.mockImplementationOnce(() => { state.junctions.set(cwd, "D:\\work\\other"); });
+      options.beforeSupervisor();
+      throw new Error("Supervisor preparation accepted the redirected working directory");
+    });
+    await expect(spawnMxcConfinedChild({ ...spec(), cwd })).rejects.toMatchObject({
+      name: "MxcProcessContractError", message: "Container working directory admission changed or could not be held",
+    });
+    expect(state.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("reports a revoked directory read grant before a malformed supervisor path pin reply", async () => {
+    const facts = await import("../../shared/windows-path-facts.js");
+    const refusal = new PluginDirectoryReadGrantError("plugin-read-root-changed");
+    const assertDirectoryReadAuthorityCurrent = vi.fn();
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      assertDirectoryReadAuthorityCurrent.mockImplementationOnce(() => { throw refusal; });
+      const pin = vi.spyOn(facts, "pinWindowsPaths").mockImplementation(() => { throw new Error("Invalid Windows path pin"); });
+      try {
+        options.beforeSupervisor();
+      } finally { pin.mockRestore(); }
+    });
+    await expect(spawnMxcConfinedChild({ ...spec(), assertDirectoryReadAuthorityCurrent })).rejects.toBe(refusal);
+  });
+
+  it("refuses a final write grant redirected above a deny between supervisor preparation and creation", async () => {
+    const input = spec();
+    const grant = "D:\\writable";
+    const allowWrite = [input.cwd, grant];
+    const allowRead = [...(input.allowRead ?? []), "D:\\read"];
+    const denied = "D:\\read\\nested\\private";
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead, allowWrite, denyRead: [denied], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const nativeCreate = vi.fn();
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      options.beforeSupervisor();
+      await Promise.resolve();
+      expect(request.filesystem.readwritePaths.at(-1)).toBe(grant);
+      state.junctions.set(grant, "D:\\read");
+      options.beforeSpawn();
+      nativeCreate();
+    });
+    const start = spawnMxcConfinedChild({ ...input, allowRead, allowWrite,
+      filesystemOwnership: { ...input.filesystemOwnership, writeRoots: allowWrite } });
+    await expect(start).rejects.toMatchObject({ code: "writable-deny-ancestor", denied, grant });
+    expect(nativeCreate).not.toHaveBeenCalled();
+  });
+
   it("passes the measured inner image identity and grants only the helper leaf", async () => {
     const input = spec();
     const holder = await spawnMxcConfinedChild(input);
@@ -432,7 +493,7 @@ describe("native confined holder admission", () => {
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previous = getConfiguredHostResources();
     configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
-    const owner = {};
+    const owner = { surfaceId: "desk", generation: 1 };
     const secretValues = new Map<string, string>();
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: key => secretValues.get(key) ?? null, write: (key, value) => { secretValues.set(key, value); } }),
@@ -488,6 +549,18 @@ describe("native confined holder admission", () => {
       vi.unstubAllEnvs();
       configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     }
+  });
+
+  it("uses the owner-approved bootstrap route for a local MCP image outside the protected installation", async () => {
+    const input = spec();
+    const holder = await spawnMxcConfinedChild({ ...input, ownerApprovedMcp: true,
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined } });
+    try {
+      const request = state.spawn.mock.calls[0]?.[0];
+      expect(parseMxcHolderCommand(request.command)).toMatchObject({
+        ownerApprovedMcp: true, imageIdentity: mxcFixtureImageIdentity(input.command),
+      });
+    } finally { await holder.release(); }
   });
 
   it.each(["desktop", "headless", "line break"] as const)("orders the system node.exe image refusal for %s", async mode => {
@@ -704,7 +777,7 @@ describe("native confined holder admission", () => {
     const launch = spec();
     if (scenario === "working directory missing") state.missing.add(launch.cwd);
     const component = egressOwner.role === "mcp-server" ? "mcp-stdio" : egressOwner.role === "hook" ? "plugin-hook" : "plugin-child";
-    const surface = {};
+    const surface = { surfaceId: "desk", generation: 1 };
     state.useRealConsent = true;
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture",
@@ -927,7 +1000,7 @@ describe("native confined holder admission", () => {
         ...input, command: holder.command, args: holder.args, egressOwner: holder.egressOwner,
         allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
       }));
-    const surface = {};
+    const surface = { surfaceId: "desk", generation: 1 };
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => kind,
     });
@@ -999,7 +1072,7 @@ describe("native confined holder admission", () => {
           allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
         }));
       configureWindowsExtensionDesktop({
-        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({}), policyEpoch: () => caller,
+        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }), policyEpoch: () => caller,
       });
       const ask = vi.fn(async () => new Map<string, "no">());
       setExtensionStartAsker({ ask, notify: () => {} });
@@ -1186,6 +1259,142 @@ describe("native confined holder admission", () => {
     });
     await expect(spawnMxcConfinedChild(spec())).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
     expect(revoke).toHaveBeenCalledOnce();
+  });
+
+  it("reuses three transports without dropping repeated grant observations before creation", async () => {
+    const run = async (available: boolean) => {
+      const requests: string[] = [];
+      const launches = new Set<object>();
+      const runtime = {};
+      let active: object | undefined;
+      const scoped = <T>(session: object | undefined, check: () => T): T => {
+        const previous = active;
+        active = session;
+        try { return check(); } finally { active = previous; }
+      };
+      const makeScope = pathFacts.createWindowsPinScope;
+      const entry = vi.spyOn(pathFacts, "getWindowsPathFactsWorkerEntry").mockReturnValue(available ? import.meta.filename : undefined);
+      const pins = vi.spyOn(pathFacts, "createWindowsPinScope").mockImplementation((signal, owner, worker) => {
+        const scope = makeScope(signal, owner, worker);
+        const checkCurrent = scope.run.bind(scope);
+        scope.run = check => checkCurrent(() => scoped(worker ? scope : undefined, check));
+        return scope;
+      });
+      const warm = vi.spyOn(pathFacts, "withWindowsRuntimePathFacts").mockImplementation(
+        (check, worker = entry()) => scoped(worker ? runtime : undefined, check),
+      );
+      const observe = (path: string) => {
+        launches.add(active ?? {});
+        requests.push(path);
+      };
+      const validate = () => {
+        observe("D:\\work");
+        observe("C:\\runtime");
+        observe("D:\\work");
+      };
+      const admission = state.admit.getMockImplementation();
+      if (!admission) throw new Error("Missing fixture admission");
+      state.admit.mockImplementationOnce(() => {
+        observe("C:\\Windows");
+        validate();
+        return admission();
+      });
+      state.validate.mockImplementation(validate);
+      state.lease.mockImplementationOnce(async (_token, check, options) => {
+        check();
+        await Promise.resolve();
+        check();
+        await options.beforePublish();
+        check();
+        return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
+      });
+      try {
+        const result = { requests: [] as string[], launches: 0 };
+        const holder = await spawnMxcConfinedChild({ ...spec(), beforeCreate: async () => {
+          result.requests = [...requests];
+          result.launches = launches.size;
+        } });
+        await holder.release();
+        return result;
+      } finally {
+        entry.mockRestore();
+        pins.mockRestore();
+        warm.mockRestore();
+      }
+    };
+    const direct = await run(false);
+    const shared = await run(true);
+    expect(direct.requests).toEqual(["C:\\Windows", ...Array(7).fill(["D:\\work", "C:\\runtime", "D:\\work"]).flat()]);
+    expect(direct.launches).toBe(direct.requests.length);
+    expect(shared.requests).toEqual(direct.requests);
+    expect(shared.launches).toBe(3);
+  });
+
+  it("requests fresh runtime facts when publishing after the lease worker retires", async () => {
+    const mainDir = mkdtempSync(join(tmpdir(), "ave-publication-"));
+    const path = join(mainDir, "grant");
+    const paths = runtimePaths.getRuntimePaths();
+    const lookup = vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "fixture");
+    const start = vi.spyOn(pathFactsJob, "startWindowsBootPathFactsProcess");
+    const relay = vi.spyOn(egressRelay, "openEgressRelay");
+    const proxy = vi.spyOn(proxyListener, "openInvocationProxyListener");
+    try {
+      // Run the production worker and session with fixture jobs on both sides of the channel.
+      const entry = pathFacts.getWindowsPathFactsWorkerEntry();
+      if (!entry) throw new Error("Missing fixture worker entry");
+      setProcessPlatform(ORIGINAL_PLATFORM);
+      await build({
+        entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"], outfile: entry,
+        bundle: true, platform: "node", format: "esm", packages: "external",
+        plugins: [{
+          name: "fixture-pipe",
+          setup(builder) {
+            builder.onResolve({ filter: /\/windows-boot-path-facts-job\.js$/ }, () => ({
+              path: join(import.meta.dirname, "../../__tests__/support/windows-path-facts-job.ts"),
+            }));
+          },
+        }],
+      });
+      setProcessPlatform("win32");
+      const read = () => pathFacts.readWindowsBootPathFacts("helper", ["--pin", path], 4096,
+        bytes => JSON.parse(Buffer.from(bytes).toString()) as GrantObservation,
+        () => { throw new Error("Expected a framed observation"); }, () => "verified-image");
+      const warm = pathFacts.withWindowsRuntimePathFacts(read);
+      if (!warm) throw new Error("Expected a warm runtime observation");
+      expect(warm).toMatchObject({ path, exists: false });
+      const { openMxcEgressLease } = await vi.importActual<typeof import("../egress-host-listener.js")>("../egress-host-listener.js");
+      state.lease.mockImplementationOnce(openMxcEgressLease);
+      const leaseJob = { ...startWindowsBootPathFactsProcess(), close: vi.fn(() => writeFileSync(path, "granted")) };
+      const observations: ReturnType<typeof read>[] = [];
+      const registered = vi.fn();
+      relay.mockResolvedValueOnce({
+        port: 43209, proxyAuthorization: "fixture", recordRefusal: vi.fn(), close: state.close,
+        registerPort(port) {
+          registered(port, observations.at(-1));
+          state.validate.mockReset();
+        },
+      });
+      proxy.mockImplementationOnce(async () => {
+        // Observe admission from bind through registration. Only releasing the lease job changes the grant.
+        start.mockReturnValueOnce(leaseJob);
+        state.validate.mockImplementation(() => { observations.push(read()); });
+        return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
+      });
+      const holder = await spawnMxcConfinedChild(spec());
+      await holder.release();
+      expect(leaseJob.close).toHaveBeenCalledOnce();
+      expect(observations[0]).toEqual({ threadId: expect.any(Number), id: expect.any(Number), path, exists: false });
+      expect(observations[0]?.threadId).not.toBe(warm.threadId);
+      expect(registered).toHaveBeenCalledExactlyOnceWith(43210, { threadId: warm.threadId, id: warm.id + 1, path, exists: true });
+    } finally {
+      proxy.mockRestore();
+      relay.mockRestore();
+      start.mockRestore();
+      lookup.mockRestore();
+      await pathFacts._retireWindowsRuntimePathFactsForTest(new AbortController().signal);
+      await cleanupTmpDir(mainDir);
+    }
   });
 
   it("revalidates the caller's and the admitted filesystem in one decision per launch pass", async () => {
@@ -2052,7 +2261,7 @@ it.each([
   const { PluginLoopbackManager } = await import("../../mcp/plugin-loopback-manager.js");
   const { consumePluginChildInput } = await import("../../__tests__/support/plugin-child-input.js");
   const { servePluginChild } = await import("../../plugins/isolation/plugin-child-main.js");
-  const { spawnWorker } = await import("../worker-spawn.js");
+  const { spawnWorker, withWorkerCommand } = await import("../worker-spawn.js");
   const root = mkdtempSync(join(tmpdir(), "ave-worker-retirement-"));
   state.nativeRoot = root;
   const paths = { rootDir: root, pluginsRoot: join(root, "plugins"), registryPath: join(root, "registry.json") };
@@ -2128,7 +2337,7 @@ it.each([
   });
   let delegateFailure: unknown;
   const delegated = vi.fn((worker: Parameters<NonNullable<ReturnType<typeof createNoopHostApiForTests>["spawnWorker"]>>[0]) =>
-    spawnWorker({ ...worker, pluginId }).catch((error: unknown) => { delegateFailure = error; throw error; }));
+    withWorkerCommand(pluginId, manifest, worker, resolved => spawnWorker({ ...resolved, pluginId })).catch((error: unknown) => { delegateFailure = error; throw error; }));
   const runtime = makeTestPluginRuntime(paths, { installReceiptCacheRoot: root });
   const lifecycle = new PluginBundleLifecycle({
     pluginRuntime: runtime,

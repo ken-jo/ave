@@ -1,4 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
+import sharp from "sharp";
+import { BROWSER_TOOL } from "../../../src/shared/browser-tools.js";
+import { browserCall, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
@@ -24,9 +27,10 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
       response.write(`data: ${JSON.stringify({ id: "pip", object: "chat.completion.chunk", created: 0, model,
         choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
     };
-    const tool = (response: ServerResponse, number: number, name = "browser_tab_new", args: Record<string, unknown> = { url: `${baseUrl}/page-${number}` }) => {
+    const tool = (response: ServerResponse, number: number, name: string = BROWSER_TOOL.tabNew, args: Record<string, unknown> = { url: `${baseUrl}/page-${number}` }) => {
+      const call = modelToolCall(name, args);
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `pip-${stage}`, type: "function",
-        function: { name, arguments: JSON.stringify(args) } }] }, null);
+        function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
       send(response, {}, "tool_calls"); response.end("data: [DONE]\n\n");
     };
     const server = createServer(async (request, response) => {
@@ -49,7 +53,7 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
       if (stage === 1) { tool(response, 1); return; }
       if (stage === 2) {
         firstHandle = /"tabId"\s*:\s*"(tab-\d+)"/.exec(typeof result === "string" ? result : JSON.stringify(result))?.[1] ?? "";
-        releaseActivity = () => tool(response, 2, "browser_snapshot", { tabId: firstHandle });
+        releaseActivity = () => tool(response, 2, BROWSER_TOOL.snapshot, { tabId: firstHandle });
         response.flushHeaders(); return;
       }
       if (stage === 3) {
@@ -120,6 +124,7 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
         expect(badge.x).toBeGreaterThanOrEqual(picture.x); expect(badge.y).toBeGreaterThanOrEqual(picture.y);
         expect(badge.x + badge.width).toBeLessThanOrEqual(picture.x + picture.width);
         expect(badge.y + badge.height).toBeLessThanOrEqual(picture.y + picture.height);
+        if (height === 800) await expectPaintedPreview(image);
       }
       else await expect(cards.getByTestId("browser-observation-preview")).toHaveCount(0);
       const assertControlsClear = async () => {
@@ -276,7 +281,7 @@ test("keeps the overflow chip above a native browser guest and opens its first h
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     if (++stage <= 12) {
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `overflow-${stage}`, type: "function",
-        function: { name: "browser_tab_new", arguments: JSON.stringify({ url: `${baseUrl}/page-${stage}` }) } }] }, null);
+        function: { name: BROWSER_TOOL.execute, arguments: JSON.stringify(browserCall(BROWSER_TOOL.tabNew, { url: `${baseUrl}/page-${stage}` }).args) } }] }, null);
       send(response, {}, "tool_calls"); response.end("data: [DONE]\n\n"); return;
     }
     finish = () => { send(response, { role: "assistant", content: "Browser work complete." }, null); send(response, {}, "stop"); response.end("data: [DONE]\n\n"); };
@@ -365,3 +370,33 @@ test("keeps the overflow chip above a native browser guest and opens its first h
     server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+async function expectPaintedPreview(image: Locator) {
+  // Let the opaque page reach the bottom corners. Give the inset edge and
+  // backdrop distinct colors without changing the clip or stacking order.
+  const style = await image.page().addStyleTag({ content: `
+    [data-testid="agent-browser-pip-picture"] + div { display: none; }
+    [data-testid="agent-browser-pip-layer"] { background: black; }
+    [data-testid="agent-browser-pip-card"] { background: black; --elevation-floating: inset 0 0 0 1px magenta; }
+  ` });
+  try {
+    const png = await image.screenshot({ scale: "css" });
+    const { data, info: { width, height } } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const pixel = (x: number, y: number) => {
+      const offset = (y * width + x) * 4;
+      return data.subarray(offset, offset + 3);
+    };
+    const middle = Math.floor(height / 2);
+    expect(Math.min(...pixel(6, middle))).toBeGreaterThan(200);
+    // A fractional device scale can split the hairline across two columns.
+    expect([0, 1].some((x) => {
+      const [r, g, b] = pixel(x, middle);
+      return Math.min(r, b) - g > 80;
+    })).toBe(true);
+    for (const x of [1, width - 2]) {
+      expect(Math.max(...pixel(x, height - 2))).toBeLessThan(80);
+    }
+  } finally {
+    await style.evaluate((element) => { element.parentNode?.removeChild(element); });
+  }
+}

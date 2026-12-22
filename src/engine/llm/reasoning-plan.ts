@@ -10,6 +10,7 @@ import { isOpenAICompatibleVendor, isSelfHostedVllmVendor, type LLMVendor } from
 import { REASONING_EFFORT_ORDER, reasoningEffortForBudget, assertReasoningEffort, type ReasoningEffort } from "../../shared/reasoning-effort.js";
 import { claudeRequestShape } from "../../shared/model-host-policy.js";
 import { allowsImplicitModelLimits } from "../../shared/model-catalog/resolve.js";
+import type { CatalogModel } from "../../shared/model-catalog/types.js";
 
 // Native origins may select response reasoning controls; custom endpoints require an explicit report.
 export function usesOpenAIResponsesWire(
@@ -136,6 +137,39 @@ function planReasoningLevel(params: {
     const requestedEffort = params.requestedEffort ?? reasoningEffortForBudget(params.budgetTokens);
     const effort = accepted ? nearestAcceptedEffort(requestedEffort, accepted) : undefined;
     return { kind: "anthropic-adaptive", requestedEffort, effort, source };
+  }
+  return undefined;
+}
+
+/**
+ * Reasoning for a one-shot structured call (`generateStructured`), held to the least the catalog allows.
+ * - An OpenAI-family entry that accepts `none` gets `none`: omitting the field is not "off", because OpenAI
+ *   documents per-model defaults (medium for gpt-5.5, GPT-5.6 and GPT-6.x;
+ *   https://developers.openai.com/api/docs/guides/reasoning, "Defaults are also model-dependent").
+ *   Any other OpenAI-family entry gets the nearest accepted level at or below the request.
+ * - A Claude entry that lists qualitative levels, no numeric budget and no off switch (`toggle`) gets the
+ *   nearest accepted level at or below the request. Other Claude entries are sent no thinking setting, which
+ *   leaves thinking off. The catalog is the only source: an entry that omits `toggle` for a model the API can
+ *   in fact switch off still gets the level, which then lowers its text effort.
+ * Other vendors have no structured-call control here and are sent nothing.
+ */
+export function planStructuredReasoning(params: {
+  vendor: LLMVendor;
+  entry: CatalogModel | undefined;
+  requestedEffort: ReasoningEffort;
+}): { readonly kind: "anthropic-adaptive" | "openai-effort"; readonly effort: ReasoningEffort } | undefined {
+  assertReasoningEffort(params.requestedEffort);
+  const reasoning = params.entry?.reasoning;
+  if (reasoning?.supported !== true || reasoning.toggle === true || !reasoning.effort?.length) return undefined;
+  if (params.vendor === "claude") {
+    if (!claudeRequestShape(params.entry).adaptiveThinking) return undefined;
+    const effort = nearestAcceptedEffort(params.requestedEffort, reasoning.effort);
+    return effort === undefined ? undefined : { kind: "anthropic-adaptive", effort };
+  }
+  if (OPENAI_FAMILY.has(params.vendor)) {
+    if (reasoning.effort.includes("none")) return { kind: "openai-effort", effort: "none" };
+    const effort = nearestAcceptedEffort(params.requestedEffort, reasoning.effort);
+    return effort === undefined ? undefined : { kind: "openai-effort", effort };
   }
   return undefined;
 }

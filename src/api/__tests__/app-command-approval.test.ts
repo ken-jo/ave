@@ -1,9 +1,11 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 // The risky app-control rows through the real approval gate and the real single-flight approver: one host-built card,
 // this time only, a target re-check after Allow, and the shared core called at most once.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
+import { fixtureSecret } from "../../audit/__tests__/secret-fixtures.js";
 import { CHANNELS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { buildAppCommandCardApprover } from "../../main/local-api-server.js";
@@ -14,6 +16,7 @@ import { registeredWorkspaceRoots } from "../../permissions/workspace-authorized
 import { aveHome } from "../../shared/ave-home.js";
 import { projectRootKey } from "../../shared/project-identity.js";
 import { SUGGESTIONS_SESSION_ID } from "../../shared/suggestions-session.js";
+import { createAppCommandRunner } from "../app-command-runner.js";
 import { startLocalApiHttpServer } from "../http-server.js";
 import { createLocalApi } from "../local-api.js";
 import { createStreamBroadcaster } from "../stream-broadcaster.js";
@@ -40,7 +43,7 @@ function harness(options: { waitMs?: number; mutations?: boolean } = {}) {
   const host = cardHost();
   const cards: ApprovalRequest[] = [];
   const surface = { isDestroyed: () => false, send: vi.fn((_channel: string, card: ApprovalRequest) => { cards.push(card); }) };
-  const gate = new ApprovalGate(surface as never, undefined, options.waitMs);
+  const gate = new ApprovalGate(testSurface(surface), undefined, options.waitMs);
   const approve = buildAppCommandCardApprover(buildSingleFlightAgentActionApprover(gate));
   const api = createLocalApi({ ipc: host.ipc, conversationCommandPort, ...(options.mutations === false ? {} : { mutations: host.port }), approve });
   const nextCard = async (count = 1): Promise<ApprovalRequest> => {
@@ -124,6 +127,63 @@ const ROWS: Row[] = [
 function commandRows() {
   return permissionEvents().filter((row) => row.event.startsWith("external_command_"));
 }
+
+const DECISION_IDS = [
+  "498de11f-b804-4018-9843-0371a35faec9",
+  "a6011461-5521-4f9e-a8de-2ccc4f07b917",
+  "1ca3fffe-7011-4156-9612-f6c3bb308947",
+  "1594f018-5875-4603-ae86-f97624a6c9ed",
+  "0f2a595b-5eec-4442-8407-759660567267",
+];
+
+it.each(DECISION_IDS)("retains the approval receipt %s but scans the same caller claim", async (decisionId) => {
+  const { ipc, port, state } = cardHost();
+  state.conversations.set(decisionId, conversationRow(state, FIRST));
+  const api = createLocalApi({
+    ipc, conversationCommandPort, mutations: port,
+    approve: async () => ({ approved: true, decisionId, decidedAt: "2026-01-05T00:00:00.000Z" }),
+  });
+  const result = await api.run({ command: "conversation.archive", args: { id: decisionId }, origin: "cli", caller: { ...CLAIM, claimedAgent: decisionId } });
+  expect(result).toEqual({ ok: true, data: { id: decisionId, archived: true, decisionId } });
+  expect(commandRows()).toEqual([expect.objectContaining({
+    event: "external_command_applied", decisionId, sessionId: decisionId, claimedAgent: undefined,
+  })]);
+});
+
+it("retains the host-resolved deletion list after the records have been deleted", async () => {
+  const { ipc, port, state } = cardHost();
+  for (const id of DECISION_IDS) state.conversations.set(id, conversationRow(state, FIRST));
+  const api = createLocalApi({
+    ipc, conversationCommandPort, mutations: port,
+    approve: async () => ({ approved: true, decisionId: FIRST, decidedAt: "2026-01-05T00:00:00.000Z" }),
+  });
+  const result = await api.run({ command: "conversation.delete", args: { ids: DECISION_IDS }, origin: "cli" });
+  expect(result.ok).toBe(true);
+  expect(commandRows()).toMatchObject([{ sessionIds: DECISION_IDS.join(","), sessionCount: DECISION_IDS.length }]);
+});
+
+it("does not treat a channel payload as an approval receipt", async () => {
+  const data = { decisionId: FIRST };
+  const run = createAppCommandRunner({ ipc: cardHost().ipc, dispatchChannel: async () => ({ ok: true, data }) });
+  expect(await run({ command: "conversation.send", args: { text: "hello" }, origin: "cli" })).toEqual({ ok: true, data });
+  expect(commandRows()).toMatchObject([{ event: "external_command_applied", decisionId: undefined }]);
+});
+
+it.each([
+  ...DECISION_IDS,
+  "010-8123-4567",
+  "4111-1111-1111-1111",
+  fixtureSecret("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789"),
+])("omits unmatched caller IDs from single and batch audit targets %#", async (id) => {
+  const { api } = harness();
+  const caller = { ...CLAIM, claimedAgent: id };
+  await api.run({ command: "conversation.archive", args: { id }, origin: "cli", caller });
+  await api.run({ command: "conversation.delete", args: { ids: [id] }, origin: "cli", caller });
+  expect(commandRows()).toEqual([
+    expect.objectContaining({ event: "external_command_refused", sessionId: undefined, claimedAgent: undefined }),
+    expect.objectContaining({ event: "external_command_refused", sessionIds: "unlisted", claimedAgent: undefined }),
+  ]);
+});
 
 describe.each(ROWS)("$command under a card", (row) => {
   let root = "";

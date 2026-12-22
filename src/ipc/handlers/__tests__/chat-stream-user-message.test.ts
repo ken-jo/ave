@@ -4,19 +4,28 @@ import type { PlatformConversationEvent } from "../../../engine/conversation-pla
 import { projectSharedConversationEvent } from "../../../engine/conversation-platform-protocol.js";
 import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
 import { runStreamedTurn } from "../chat-stream.js";
-import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { makeLoop } from "./chat-stream-test-helpers.js";
 
 function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
   return sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
 }
 
+it("rejects an already cancelled stream without announcing it", async () => {
+  const { loop, runTurn } = makeLoop();
+  const sink = vi.fn();
+  await expect(runStreamedTurn(loop, "hello", sink, { ...streamedKeyboardTurn(loop, "hello"), abortSignal: AbortSignal.abort() }))
+    .rejects.toThrow("turn-cancelled-before-start");
+  expect(runTurn).not.toHaveBeenCalled();
+  expect(sink).not.toHaveBeenCalled();
+});
+
 describe("runStreamedTurn answer receipts", () => {
   const round = { roundIndex: 0, text: "Answer", thought: "", stopReason: "end_turn", hasToolCalls: false, messageId: "answer-row" } as const;
   const success: TurnResult = { text: round.text, toolCalls: [], route: "default", stopReason: "end_turn" };
 
   it.each([
-    ["keyboard", userKeyboardTurn()],
+    ["keyboard", undefined],
     ["admitted queue input", { inputOrigin: "queue-auto", queueDelivery: "queue" }],
   ] as const)("announces the canonical answer for %s only after the turn settles", async (_source, options) => {
     const { loop, runTurn } = makeLoop();
@@ -27,7 +36,7 @@ describe("runStreamedTurn answer receipts", () => {
       expect(eventsOf(sink).find(event => event.kind === "turn.completed")).toBeUndefined();
       return success;
     });
-    await runStreamedTurn(loop, "Question", sink, options);
+    await runStreamedTurn(loop, "Question", sink, options ?? streamedKeyboardTurn(loop, "Question"));
     const receipt = { kind: "turn.completed", ownerDetail: { answerMessageId: round.messageId } } as const;
     expect(eventsOf(sink).at(-1)).toEqual(receipt);
     expect(projectSharedConversationEvent(receipt)).toEqual({ kind: "turn.completed" });
@@ -45,7 +54,7 @@ describe("runStreamedTurn answer receipts", () => {
       (callbacks as TurnCallbacks).onAssistantRound?.(round);
       return { ...success, ...outcome };
     });
-    await runStreamedTurn(loop, "Question", sink, userKeyboardTurn());
+    await runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop, "Question"));
     expect(eventsOf(sink).at(-1)).toMatchObject({ kind: "turn.completed" });
     expect(eventsOf(sink).at(-1)).not.toHaveProperty("ownerDetail");
   });
@@ -61,7 +70,7 @@ describe("runStreamedTurn answer receipts", () => {
     });
     const origin = reason === "sub-agent delivery"
       ? { inputOrigin: "agent-message", subAgentReport: {} } as const
-      : userKeyboardTurn();
+      : streamedKeyboardTurn(loop, "Question");
     await runStreamedTurn(loop, "Question", sink, { ...origin, abortSignal: abort.signal });
     expect(eventsOf(sink).at(-1)).toEqual({ kind: "turn.completed" });
   });
@@ -104,7 +113,7 @@ describe("runStreamedTurn user.message emission", () => {
     const { loop } = makeLoop();
     const sink = vi.fn();
 
-    await runStreamedTurn(loop, "local question", sink, userKeyboardTurn());
+    await runStreamedTurn(loop, "local question", sink, streamedKeyboardTurn(loop, "local question"));
 
     expect(eventsOf(sink)).toContainEqual(expect.objectContaining({
       kind: "user.message",
@@ -118,7 +127,7 @@ describe("runStreamedTurn user.message emission", () => {
     const sink = vi.fn();
 
     await runStreamedTurn(loop, "summarize [Resource #1]\n<fenced resource body>", sink, {
-      ...userKeyboardTurn(),
+      ...streamedKeyboardTurn(loop, "summarize [Resource #1]\n<fenced resource body>"),
       displayText: "summarize [Resource #1]",
     });
 

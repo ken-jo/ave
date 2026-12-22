@@ -62,6 +62,7 @@ function busyEnterModeOf(settings: AppSettings): BusyEnterMode {
 type LiveSettingsValues = {
   idlePreferenceRefresh: boolean;
   idleMemoryConsolidation: boolean;
+  memoryRetrievalEmbeddings: boolean;
   automaticSkillMemory: boolean;
   suggestedRepliesEnabled: boolean;
   subAgentAutonomousWake: boolean;
@@ -72,6 +73,7 @@ function liveSettingsValues(settings: AppSettings): LiveSettingsValues {
   return {
     idlePreferenceRefresh: settings.features?.idlePreferenceRefresh ?? false,
     idleMemoryConsolidation: settings.features?.idleMemoryConsolidation ?? false,
+    memoryRetrievalEmbeddings: settings.features?.memoryRetrievalEmbeddings ?? false,
     automaticSkillMemory: settings.features?.automaticSkillMemory ?? true,
     suggestedRepliesEnabled: settings.features?.suggestedRepliesEnabled ?? true,
     subAgentAutonomousWake: settings.features?.subAgentAutonomousWake ?? false,
@@ -129,6 +131,8 @@ export interface SettingsOrchestrationState {
   setIdlePreferenceRefresh: (v: boolean) => void;
   idleMemoryConsolidation: boolean;
   setIdleMemoryConsolidation: (v: boolean) => void;
+  memoryRetrievalEmbeddings: boolean;
+  setMemoryRetrievalEmbeddings: (v: boolean) => void;
   automaticSkillMemory: boolean;
   suggestedRepliesEnabled: boolean;
   setSuggestedRepliesEnabled: (next: boolean) => void;
@@ -229,13 +233,14 @@ export function useSettingsOrchestration(
   const [piiRedactEnabled, setPiiRedactEnabledState] = useState(false);
   const [idlePreferenceRefresh, setIdlePreferenceRefresh] = useState(false);
   const [idleMemoryConsolidation, setIdleMemoryConsolidation] = useState(false);
+  const [memoryRetrievalEmbeddings, setMemoryRetrievalEmbeddings] = useState(false);
   const [automaticSkillMemory, setAutomaticSkillMemory] = useState(true);
   const [suggestedRepliesEnabled, setSuggestedRepliesEnabled] = useState(true);
   const [subAgentAutonomousWake, setSubAgentAutonomousWake] = useState(false);
   const [subAgentMaxRounds, setSubAgentMaxRounds] = useState(SUBAGENT_MAX_ROUNDS_DEFAULT);
-  const liveRevisionsRef = useRef({ idlePreferenceRefresh: 0, idleMemoryConsolidation: 0, automaticSkillMemory: 0, suggestedRepliesEnabled: 0, subAgentAutonomousWake: 0, subAgentMaxRounds: 0 });
+  const liveRevisionsRef = useRef({ idlePreferenceRefresh: 0, idleMemoryConsolidation: 0, memoryRetrievalEmbeddings: 0, automaticSkillMemory: 0, suggestedRepliesEnabled: 0, subAgentAutonomousWake: 0, subAgentMaxRounds: 0 });
   const livePendingRef = useRef(new Set<keyof LiveSettingsValues>());
-  const liveAuthoritativeRef = useRef<LiveSettingsValues>({ idlePreferenceRefresh: false, idleMemoryConsolidation: false, automaticSkillMemory: true, suggestedRepliesEnabled: true, subAgentAutonomousWake: false, subAgentMaxRounds: SUBAGENT_MAX_ROUNDS_DEFAULT });
+  const liveAuthoritativeRef = useRef<LiveSettingsValues>({ idlePreferenceRefresh: false, idleMemoryConsolidation: false, memoryRetrievalEmbeddings: false, automaticSkillMemory: true, suggestedRepliesEnabled: true, subAgentAutonomousWake: false, subAgentMaxRounds: SUBAGENT_MAX_ROUNDS_DEFAULT });
   const [marketplaceProviderPresetId, setMarketplaceProviderPresetId] = useState("");
   const [marketplaceProviderPresets, setMarketplaceProviderPresets] = useState<MarketplaceInstalledProviderPreset[]>([]);
   const [saving, setSaving] = useState(false);
@@ -359,6 +364,7 @@ export function useSettingsOrchestration(
       liveAuthoritativeRef.current = liveValues;
       setIdlePreferenceRefresh(liveValues.idlePreferenceRefresh);
       setIdleMemoryConsolidation(liveValues.idleMemoryConsolidation);
+      setMemoryRetrievalEmbeddings(liveValues.memoryRetrievalEmbeddings);
       setAutomaticSkillMemory(liveValues.automaticSkillMemory);
       setSuggestedRepliesEnabled(liveValues.suggestedRepliesEnabled);
       setSubAgentAutonomousWake(liveValues.subAgentAutonomousWake);
@@ -414,6 +420,7 @@ export function useSettingsOrchestration(
       liveAuthoritativeRef.current = liveValues;
       if (!livePendingRef.current.has("idlePreferenceRefresh")) setIdlePreferenceRefresh(liveValues.idlePreferenceRefresh);
       if (!livePendingRef.current.has("idleMemoryConsolidation")) setIdleMemoryConsolidation(liveValues.idleMemoryConsolidation);
+      if (!livePendingRef.current.has("memoryRetrievalEmbeddings")) setMemoryRetrievalEmbeddings(liveValues.memoryRetrievalEmbeddings);
       if (!livePendingRef.current.has("automaticSkillMemory")) setAutomaticSkillMemory(liveValues.automaticSkillMemory);
       if (!livePendingRef.current.has("suggestedRepliesEnabled")) setSuggestedRepliesEnabled(liveValues.suggestedRepliesEnabled);
       if (!livePendingRef.current.has("subAgentAutonomousWake")) setSubAgentAutonomousWake(liveValues.subAgentAutonomousWake);
@@ -861,6 +868,9 @@ export function useSettingsOrchestration(
   const setIdleMemoryConsolidationLive = useCallback((next: boolean) => {
     if (next !== idleMemoryConsolidation) persistLiveSetting("idleMemoryConsolidation", next, setIdleMemoryConsolidation);
   }, [idleMemoryConsolidation, persistLiveSetting]);
+  const setMemoryRetrievalEmbeddingsLive = useCallback((next: boolean) => {
+    if (next !== memoryRetrievalEmbeddings) persistLiveSetting("memoryRetrievalEmbeddings", next, setMemoryRetrievalEmbeddings);
+  }, [memoryRetrievalEmbeddings, persistLiveSetting]);
   const setSuggestedRepliesEnabledLive = useCallback((next: boolean) => {
     if (next !== suggestedRepliesEnabled) persistLiveSetting("suggestedRepliesEnabled", next, setSuggestedRepliesEnabled);
   }, [suggestedRepliesEnabled, persistLiveSetting]);
@@ -903,6 +913,7 @@ export function useSettingsOrchestration(
     piiRedactEnabled, setPiiRedactEnabled,
     idlePreferenceRefresh, setIdlePreferenceRefresh: setIdlePreferenceRefreshLive,
     idleMemoryConsolidation, setIdleMemoryConsolidation: setIdleMemoryConsolidationLive,
+    memoryRetrievalEmbeddings, setMemoryRetrievalEmbeddings: setMemoryRetrievalEmbeddingsLive,
     automaticSkillMemory, setAutomaticSkillMemory: setAutomaticSkillMemoryLive,
     suggestedRepliesEnabled, setSuggestedRepliesEnabled: setSuggestedRepliesEnabledLive,
     subAgentAutonomousWake, setSubAgentAutonomousWake: setSubAgentAutonomousWakeLive,

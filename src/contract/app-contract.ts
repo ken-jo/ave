@@ -87,6 +87,15 @@ export type PluginRetryStartResult =
   | { ok: false; error: string };
 
 export const CHANNELS = {
+  transcript: {
+    open: "ave:transcript:open",
+    read: "ave:transcript:read",
+    locate: "ave:transcript:locate",
+    ack: "ave:transcript:ack",
+    cancel: "ave:transcript:cancel",
+    close: "ave:transcript:close",
+    changed: "ave:transcript:changed",
+  },
   chat: {
     hasProvider: "ave:chat:has-provider",
     listCustomCommands: "ave:chat:list-custom-commands",
@@ -175,6 +184,8 @@ export const CHANNELS = {
     entriesDelete: "ave:memory:entries:delete",
     // Undo a memory create or delete by the token its notice or delete returned.
     undo: "ave:memory:undo",
+    // Put a memory the memory manager retired back from the retired area (the memory panel's restore action).
+    retiredRestore: "ave:memory:retired:restore",
     // main → host renderer: the live notice for a memory save, update, delete or refusal in a conversation.
     saveResult: "ave:memory:save-result",
     entriesSearch: "ave:memory:entries:search",
@@ -523,8 +534,6 @@ export const CHANNELS = {
   },
   /** Host-owned floating dock window channels. */
   dock: {
-    /** Replace the host's activity line. `null` clears it. */
-    activity: "ave:dock:activity",
     /** Add a plugin card to a slot. */
     mount: "ave:dock:mount",
     /** Change one card's height. */
@@ -703,6 +712,8 @@ export const CHANNELS = {
   dev: {
     setPreflightOverride: "ave:dev:setPreflightOverride",
     getPreflightStatus: "ave:dev:getPreflightStatus",
+    /** E2E runtime only: an empty round trip for the IPC latency metric (core-split design §7.1 M3). */
+    perfNoop: "ave:dev:perfNoop",
   },
   attach: {
     openFile: "ave:attach:openFile",
@@ -947,6 +958,12 @@ export function isPublicChannel(channel: string): channel is PublicChannel {
  */
 export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.app.relaunch]: "required",
+  [CHANNELS.transcript.open]: "none",
+  [CHANNELS.transcript.read]: "none",
+  [CHANNELS.transcript.locate]: "none",
+  [CHANNELS.transcript.ack]: "none",
+  [CHANNELS.transcript.cancel]: "none",
+  [CHANNELS.transcript.close]: "none",
   // ── public subset (reads + chat send) — gesture: none ──
   [CHANNELS.chat.send]: "none",
   [CHANNELS.chat.sessions]: "none",

@@ -5,6 +5,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { execFileSync } from "node:child_process";
+import { withVerifiedWindowsFixture } from "../../../scripts/lib/windows-native-test-fixture.mjs";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -362,14 +363,8 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(createAveHomeIfAbsent(dir)).toBe("created");
     const longPath = realpathSync.native(dir);
     const identity = statSync(longPath, { bigint: true });
-    const shortPath = command(`Add-Type -TypeDefinition @'
-using System; using System.Text; using System.ComponentModel; using System.Runtime.InteropServices;
-public static class NativeShortPath {
-  [DllImport("kernel32.dll", EntryPoint="GetShortPathNameW", ExactSpelling=true, CharSet=CharSet.Unicode, SetLastError=true)] static extern uint GetShortPathName(string path, StringBuilder result, uint length);
-  public static string Read(string path) { var result=new StringBuilder(32768); uint size=GetShortPathName(path,result,(uint)result.Capacity); if(size==0 || size>=result.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error()); return result.ToString(); }
-}
-'@
-[NativeShortPath]::Read($env:AVE_TEST_TARGET)`, longPath);
+    const shortPath = withVerifiedWindowsFixture("nativeTestFixture", (fixture) =>
+      execFileSync(fixture, ["short-path", longPath], { encoding: "utf8", windowsHide: true })).trim();
     if (shortPath.toLowerCase() === longPath.toLowerCase()) {
       if (process.env.AVE_TEST_TMP_ROOT) skip("The configured fixture volume does not issue 8.3 aliases");
       throw new Error("The fixture volume returned no distinct 8.3 short name; the test root (AVE_TEST_TMP_ROOT / LOCALAPPDATA) must be on a volume with 8.3 names.");
@@ -773,21 +768,21 @@ public static class NativeShortPath {
     expect(existsSync(join(boundary, "planted"))).toBe(false);
     expect(readdirSync(dir).some((name) => name.startsWith("secrets.unprotected-abandoned-"))).toBe(false);
   });
-  it("keeps a notice pending when desktop delivery fails or is not ready", () => {
+  it("keeps a notice pending when desktop delivery fails or is not ready", async () => {
     const dir = fixture(); const boundary = join(dir, "secrets"); damage(boundary);
     const privacy = ensureAveHomePrivate(dir);
     const pending = join(boundary, ".ave-repair-notice-pending");
     const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
     const unavailable = new NotificationService({ getMainWindow: () => null, isReady: () => false, isTestEnv: () => false });
-    notifyHomeBoundaryRepairs(privacy, { host, notificationService: unavailable });
+    await notifyHomeBoundaryRepairs(privacy, { host, notificationService: unavailable });
     expect(existsSync(pending)).toBe(true);
     const broken = new NotificationService({ getMainWindow: () => null, isReady: () => true, isTestEnv: () => false,
       notificationFactory: () => { throw new Error("delivery unavailable"); } });
-    notifyHomeBoundaryRepairs(privacy, { host, notificationService: broken });
+    await notifyHomeBoundaryRepairs(privacy, { host, notificationService: broken });
     expect(existsSync(pending)).toBe(true);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ repairs: [boundary] });
   });
-  it("replays a notice after cleanup and clears it only after desktop acceptance", () => {
+  it("replays a notice after cleanup and clears it only after desktop acceptance", async () => {
     const dir = fixture(); const boundary = join(dir, "secrets"); damage(boundary);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ repairs: [boundary] });
     expect(existsSync(`${boundary}.unprotected-complete`)).toBe(false);
@@ -798,10 +793,10 @@ public static class NativeShortPath {
       isTestEnv: () => false, notificationFactory: () => ({ show, on: vi.fn() }) });
     const next = ensureAveHomePrivate(dir);
     expect(next).toMatchObject({ repairs: [boundary] });
-    notifyHomeBoundaryRepairs(next, { host: createBootHostFixture(), notificationService });
+    await notifyHomeBoundaryRepairs(next, { host: createBootHostFixture(), notificationService });
     expect(existsSync(pending)).toBe(true);
     expect(show).not.toHaveBeenCalled();
-    notifyHomeBoundaryRepairs(ensureAveHomePrivate(dir), {
+    await notifyHomeBoundaryRepairs(ensureAveHomePrivate(dir), {
       host: createBootHostFixture({ desktop: createDesktopHostFixture() }), notificationService,
     });
     expect(show).toHaveBeenCalledOnce();
@@ -819,7 +814,7 @@ public static class NativeShortPath {
     expect(readFileSync(join(boundary, "key"), "utf8")).toBe("current");
     expect(existsSync(aside)).toBe(false);
   });
-  it("presents one repair notice and none on the next clean boot", () => {
+  it("presents one repair notice and none on the next clean boot", async () => {
     const dir = fixture();
     const boundary = join(dir, "secrets"); damage(boundary);
     const show = vi.fn();
@@ -832,11 +827,11 @@ public static class NativeShortPath {
     };
     const repaired = ensureAveHomePrivate(dir);
     expect(repaired).toMatchObject({ repairs: [boundary] });
-    notifyHomeBoundaryRepairs(repaired, ctx);
+    await notifyHomeBoundaryRepairs(repaired, ctx);
     expect(show).toHaveBeenCalledOnce();
     const clean = ensureAveHomePrivate(dir);
     expect(clean).not.toHaveProperty("repairs");
-    notifyHomeBoundaryRepairs(clean, ctx);
+    await notifyHomeBoundaryRepairs(clean, ctx);
     expect(show).toHaveBeenCalledOnce();
   });
   it("removes a root-only foreign read grant and keeps confinement enabled", () => {

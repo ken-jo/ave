@@ -1,4 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { ConversationHistory } from "../conversation-history.js";
+import * as tokenEstimate from "../../shared/token-estimate.js";
 
 import {
   dropToolResultImages,
@@ -15,7 +17,7 @@ import {
 } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { estimateUserMessageTokens } from "../../shared/multimodal-token-estimate.js";
-import { MAX_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
+import { MIN_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 import { serializeMessageForEstimation, type GenericMessage } from "../llm/types.js";
 
 function makeToolUseId(i: number): string {
@@ -176,6 +178,105 @@ describe("estimateTokens — chars/4 + 1 with Korean weighting (P11)", () => {
 });
 
 describe("estimateMessagesTokens — provider-wire shape", () => {
+  it("counts edits through the original parts array after append", () => {
+    const history = new ConversationHistory();
+    const parts = [{ type: "text" as const, text: "short" }];
+    const row = history.append({ role: "user", content: parts });
+    expect(estimateMessagesTokens(history.getMessages())).toBe(10);
+    parts[0].text = "x".repeat(1200);
+    expect(estimateMessageTokensForWire(row)).toBe(308);
+    expect(estimateMessagesTokens(history.getMessages())).toBe(308);
+  });
+
+  it("tracks live text, image dimensions, signed reasoning and nested call arguments", () => {
+    const history = new ConversationHistory();
+    const image = { data: "QUJD", mimeType: "image/png" as const, width: 100, height: 100 };
+    const block = { thinking: "short", signature: "signed" };
+    const input = { nested: { value: "short" } };
+    const reply = history.append({ role: "assistant", content: "reply", thinkingBlocks: [block],
+      toolCalls: [{ name: "read", id: "call", input }] });
+    const result = history.append({ role: "tool_result", toolUseId: "call", content: "output", image });
+    const text = history.append({ role: "user", content: "short" });
+    const plain = history.append({ role: "tool_result", toolUseId: "plain", content: "short" });
+    function edit(row: GenericMessage, change: () => void) {
+      const before = estimateMessagesTokens([row]);
+      change();
+      const fresh = estimateMessageTokensForWire(row);
+      expect(fresh).not.toBe(before);
+      expect.soft(estimateMessagesTokens([row])).toBe(fresh);
+    }
+    edit(reply, () => { block.thinking = "long".repeat(100); });
+    edit(reply, () => { input.nested.value = "long".repeat(200); });
+    edit(result, () => { image.width = 2400; });
+    edit(text, () => { text.content = "long".repeat(100); });
+    edit(plain, () => { plain.content = "long".repeat(100); });
+    edit(plain, () => { plain.meta.compactedAt = "2026-01-01T00:00:00.000Z"; });
+  });
+
+  it("reuses committed estimates across appends and interleaved diagnostic recounts", () => {
+    const history = new ConversationHistory();
+    const result = history.append({ role: "tool_result", toolUseId: "read", content: "unchanged" });
+    const route = { vendor: "claude", imageRoute: { kind: "anthropic", tier: "standard" } } as const;
+    const estimate = vi.spyOn(tokenEstimate, "estimateTokens");
+    try {
+      estimateMessagesTokens(history.getMessages(), route);
+      estimateMessagesTokens([result]);
+      history.append({ role: "user", content: "next" });
+      estimate.mockClear();
+      estimateMessagesTokens(history.getMessages(), structuredClone(route));
+      estimateMessagesTokens([result]);
+      expect(estimate).toHaveBeenCalledTimes(1);
+      expect(estimate).toHaveBeenCalledWith(expect.stringContaining("next"));
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
+  it("matches fresh wire totals across edits, route changes, image eviction, stubbing and compaction", () => {
+    const history = new ConversationHistory();
+    function check() {
+      const messages = history.getMessages();
+      for (const route of [
+        undefined,
+        { vendor: "claude", imageRoute: { kind: "anthropic", tier: "standard" } },
+        { vendor: "claude", imageRoute: { kind: "anthropic", tier: "high-resolution" } },
+        { vendor: "openai-compatible", imageRoute: { kind: "openai" } },
+        { vendor: "openai-compatible", imageRoute: { kind: "conservative" } },
+      ] as const) {
+        const fresh = messages.reduce((n, row) => n + estimateMessageTokensForWire(row, route), 0);
+        expect(estimateMessagesTokens(messages, route)).toBe(fresh);
+        expect(estimateMessagesTokens(messages, route)).toBe(fresh);
+      }
+    }
+    const question = history.append({ role: "user", content: "inspect" });
+    const assistant = history.append({
+      role: "assistant", content: "opening", thinkingBlocks: [{ thinking: "reasoning".repeat(60), signature: "signed" }],
+      toolCalls: [{ id: "view", name: "view_image", input: {} }],
+    });
+    check();
+    const image = history.append({
+      role: "tool_result", toolUseId: "view", toolName: "view_image", content: "result".repeat(400),
+      image: { data: "QUJD", mimeType: "image/png", width: 2400, height: 2400 },
+    });
+    check();
+    history.updateRowMeta(assistant, { replayedThinkingWithheld: true });
+    check();
+    history.restore(dropToolResultImages(history.getMessages()).messages, "image-placeholder");
+    check();
+    const result = history.getMessages().find(row => row.meta?.messageId === image.meta.messageId);
+    if (!result) throw new Error("Image placeholder missing");
+    history.updateRowMeta(result, { compactedAt: "2026-01-01T00:00:00.000Z" });
+    check();
+    history.restore([{ ...question, content: "edited".repeat(100) }, ...history.getMessages().slice(1)]);
+    check();
+    history.clear();
+    history.restore([{ role: "user", content: "summary", meta: { ...question.meta, compactBoundary: true } }]);
+    check();
+    history.append({ role: "user", content: [{ type: "image", image: "data:image/png;base64,QUJD", mimeType: "image/png",
+      width: 2400, height: 2400, bytes: 3 }] });
+    check();
+  });
+
   it("delegates user text, resource parts, and image overhead to the shared estimator", () => {
     const content = [
       { type: "text" as const, text: "한글 user body" },
@@ -189,10 +290,22 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
       },
     ];
     const message: GenericMessage = { role: "user", content };
-    const expected = estimateUserMessageTokens(content);
+    // A caller that names no route counts images conservatively: the larger of Claude patches and OpenAI tiles.
+    const expected = estimateUserMessageTokens(content, { kind: "conservative" });
 
     expect(estimateMessageTokensForWire(message)).toBe(expected);
     expect(estimateMessagesTokens([message])).toBe(expected);
+  });
+
+  it("counts images with the route's own tokenizer", () => {
+    const content = [{ type: "image" as const, image: "data:image/png;base64,abc", mimeType: "image/png", width: 1024, height: 1024 }];
+    const message: GenericMessage = { role: "user", content };
+    const claude = { vendor: "claude", imageRoute: { kind: "anthropic", tier: "high-resolution" } } as const;
+    const openai = { vendor: "openai", imageRoute: { kind: "openai" } } as const;
+    expect(estimateMessageTokensForWire(message, claude)).toBe(estimateUserMessageTokens(content, claude.imageRoute));
+    expect(estimateMessageTokensForWire(message, openai)).toBe(estimateUserMessageTokens(content, openai.imageRoute));
+    // 37 x 37 Claude patches against 4 OpenAI tiles.
+    expect(estimateMessageTokensForWire(message, claude) - estimateMessageTokensForWire(message, openai)).toBe(37 * 37 - 765);
   });
 
   it("counts legacy stripped tool_results as serialization stubs, not verbatim memory", () => {
@@ -245,7 +358,7 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     const projectedEstimate = estimateTokens(serializeMessageForEstimation(projected));
 
     expect(wireEstimate).toBe(projectedEstimate);
-    expect(wireEstimate).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    expect(wireEstimate).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
     expect(wireEstimate).toBeLessThan(rawEquivalent);
     expect(msg.content).toBe(verbatim);
   });

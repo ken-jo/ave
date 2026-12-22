@@ -36,7 +36,8 @@ export function buildToolExposureMetrics(
     promotedToolNames: readonly string[] = [],
   ): ToolExposureMetrics {
     const loadedEntries = toolRegistry.getToolSchemasForScope(scope);
-    const catalogEntries = toolRegistry.getToolCatalogForScope(scope);
+    // Builtins deferred for an absent surface are not plugin/external exposure; they stay out of these counts.
+    const catalogEntries = toolRegistry.getToolCatalogForScope(scope).filter((entry) => entry.source !== "builtin");
     const loadedToolSourceCounts = emptyToolSourceCounts();
     for (const entry of loadedEntries) incrementToolSourceCounts(loadedToolSourceCounts, entry.source);
     const deferredCatalogSourceCounts = { plugin: 0, mcp: 0 };

@@ -13,7 +13,7 @@ const windowSource = readFileSync(resolve(process.cwd(), "src/main/main-window.t
   .replace(/\r\n/g, "\n");
 const bootSource = readFileSync(resolve(process.cwd(), "src/boot.ts"), "utf-8")
   .replace(/\r\n/g, "\n");
-const shutdownSource = readFileSync(resolve(process.cwd(), "src/main/app-shutdown.ts"), "utf-8")
+const shutdownSource = readFileSync(resolve(process.cwd(), "src/main/app-quit.ts"), "utf-8")
   .replace(/\r\n/g, "\n");
 
 function beforeQuitHandlerSource(): string {
@@ -36,6 +36,8 @@ function extractExecBranch(text: string): string | null {
   }
   return depth === 0 ? text.slice(start + 1, i - 1) : null;
 }
+
+const BOOT_FAILURE_EXIT_GUARD = "if (process.exitCode === undefined || (ipcLoadFailed && process.exitCode === 0)) {";
 
 describe("main.ts — headless exec branch", () => {
   it("imports the runner from the unit-testable module", () => {
@@ -65,14 +67,13 @@ describe("main.ts — headless exec branch", () => {
   });
 
   it("exits non-zero when bootstrap fails before the turn, keeping a more specific code", () => {
-    expect(mainSource).toContain(
-      "if (process.exitCode === undefined) {",
-    );
-    const guard = mainSource.indexOf("if (process.exitCode === undefined) {");
+    const guard = mainSource.indexOf(BOOT_FAILURE_EXIT_GUARD);
     const bootstrapFailed = mainSource.indexOf('"bootstrap failed"');
     expect(bootstrapFailed).toBeGreaterThanOrEqual(0);
     expect(guard).toBeGreaterThan(bootstrapFailed);
-    expect(mainSource.slice(guard, guard + 200)).toContain(": EXEC_FAILURE_EXIT_CODE;");
+    const quit = mainSource.indexOf("app.quit();", guard);
+    expect(quit).toBeGreaterThan(guard);
+    expect(mainSource.slice(guard, quit)).toContain(": EXEC_FAILURE_EXIT_CODE;");
   });
 
   it("projects bootstrap errors before structured logging can serialize their causes", () => {
@@ -84,7 +85,7 @@ describe("main.ts — headless exec branch", () => {
   it("exits non-zero after an interactive bootstrap failure without changing normal quits", () => {
     const failure = mainSource.slice(mainSource.indexOf('"bootstrap failed"'), mainSource.indexOf("app.quit();", mainSource.indexOf('"bootstrap failed"')));
     expect(failure).toContain("if (execRequest === null) guiBootstrapFailed = true;");
-    expect(failure).toContain("if (process.exitCode === undefined) {");
+    expect(failure).toContain(BOOT_FAILURE_EXIT_GUARD);
     expect(failure).toContain("? GUI_BOOT_FAILURE_EXIT_CODE");
     expect(mainSource).toContain("if (execRequest === null && !guiBootstrapFailed) return;");
     expect(execModeSource).toMatch(/export const GUI_BOOT_FAILURE_EXIT_CODE = 1;/u);
@@ -165,7 +166,7 @@ describe("main.ts — headless exec branch", () => {
     expect(mainSource).toContain("if (win) await showStartupSplash(win);");
     // Both consumers must use the same derived execution-mode value.
     expect(mainSource).toContain(
-      "bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null)",
+      "bootstrap(projectRoot, getMainWindow(), () => getMainWindow(), bootLaunch, resourceStartupController.signal, pluginSmokeIds === null,",
     );
   });
 

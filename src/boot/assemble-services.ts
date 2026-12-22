@@ -1,7 +1,6 @@
 import { abortRunningTurnsForExit } from "../engine/turn/turn-journal.js";
 import { HostExitAbortError } from "../shared/host-exit-abort.js";
 import { sealToolInvocations, closeToolInvocations } from "../tools/invocation-ledger.js";
-import { requireDesktopHost } from "./host-runtime.js";
 /** Lifecycle closures share mutable boot context so timers and event disposers survive window recreation. */
 import {
   forgetTrackedPluginAuthPartitions as forgetPluginAuthPartitionsService,
@@ -96,7 +95,7 @@ export function assembleAppServices(
     pluginTelemetry: ctx.pluginTelemetry,
     autoUpdaterStop: ctx.autoUpdaterStop,
     pluginPaths: ctx.pluginPaths,
-    clearAuthPartitionService: (partition) => requireDesktopHost(ctx.host).clearAuthPartitionService(partition),
+    pluginWindows: ctx.host.desktop?.pluginWindows,
     forgetPluginAuthPartitionsService,
     listPluginAuthPartitionsService,
     startRoutinesScheduler: () => ctx.routinesScheduler.start(),

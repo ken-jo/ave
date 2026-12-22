@@ -15,8 +15,8 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
   return { ...real, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) => platform === "darwin" || real.isContainerHolderRouteEnabled(platform) };
 });
 
+import { strictHolderSweepVerified } from "../../__tests__/support/strict-holder-sweep.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
-import { PROCESS_GROUP_REAPER_SCRIPT } from "../../main/process-group-reaper.js";
 import { __resetOfflineHolderQuarantineForTest, prepareMxcHolderStart, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { containerHolderStartMs, containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { spawnMxcConfinedChild } from "../confined-child.js";
@@ -103,6 +103,11 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
 
   afterAll(() => { __resetManagedChildProcessesForTest(); });
 
+  it("runs the sealed native worker read-only and refuses a changed image at the gate", async () => {
+    const { checkSealedWorkerLaunch } = await import("../../__tests__/support/sealed-worker-launch.js");
+    await checkSealedWorkerLaunch(root);
+  });
+
   it("N1: starts a holder over its own pipes, in its own staging HOME, with fds 0/1/2 only", async () => {
     const started = await holder("fds=; for fd in 3 4 5 6 7 8 9; do [ -e /dev/fd/$fd ] && fds=\"$fds$fd\"; done; echo \"$HOME|$TMPDIR|fds=$fds\"; exec /bin/cat");
     expect(started.confinement).toBe("macos-seatbelt");
@@ -141,10 +146,12 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     await expect(holder("", { command: tool, args: [] })).rejects.toMatchObject({ code: "executable-not-admissible" });
     expect(existsSync(`${tool}.ran`)).toBe(false);
     // Control: the same script outside every writable root starts.
-    const outside = join(root, "tool.sh");
+    const programs = join(root, "programs");
+    mkdirSync(programs);
+    const outside = join(programs, "tool.sh");
     writeFileSync(outside, "#!/bin/sh\necho ran\n");
     chmodSync(outside, 0o755);
-    const started = await holder("", { command: outside, args: [] });
+    const started = await holder("", { command: outside, args: [], allowRead: [programs] });
     expect(await line(started.process.stdout)).toBe("ran");
   });
 
@@ -675,7 +682,7 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       expect(await line(next.process.stdout)).toBe("next");
       await next.release();
     } finally {
-      expect(await watcher.stop()).toBe(true);
+      expect(await watcher.stop()).toBe(await strictHolderSweepVerified(RESOURCES, root));
     }
   }, WATCHER_RECOVERY_CASE_TIMEOUT_MS);
 
@@ -730,14 +737,16 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const result = async () => (await ready).value;
       return { child, result };
     };
-    /** The host's process-group reaper: its `/bin/sh` child running the reaper script (`process-group-reaper.ts`). */
-    const reaperOf = (hostPid: number): number => {
-      const found = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="]).toString().split("\n").flatMap((entry) => {
-        const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(entry);
-        return match && Number(match[2]) === hostPid && match[3]?.startsWith(`/bin/sh -c ${PROCESS_GROUP_REAPER_SCRIPT.split("\n")[0]}`) ? [Number(match[1])] : [];
-      });
-      if (found.length !== 1) throw new Error(`Expected one reaper under host ${hostPid}, found ${found.length}`);
-      return found[0] as number;
+    // The sleep fixture has no descendants. Its only peer in the private group is the host-death watcher.
+    const watcherOf = (leader: number): number => {
+      const members = execFileSync("/bin/ps", ["-axo", "pid=,pgid="], { encoding: "utf8" }).trim().split("\n")
+        .map(row => row.trim().split(/\s+/u).map(Number))
+        .filter(([, pgid]) => pgid === leader)
+        .map(([pid]) => pid);
+      expect(members).toContain(leader);
+      const peers = members.filter(pid => pid !== leader);
+      expect(peers).toHaveLength(1);
+      return peers[0] as number;
     };
     const hosts: ReturnType<typeof host>[] = [];
     const pids: number[] = [];
@@ -746,30 +755,31 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const aPid = (await a.result()).pid as number;
       pids.push(aPid);
       // Another home's boot sweep: A's holder is untouched.
+      const expectedSweep = async (signalled: number) => (await strictHolderSweepVerified(RESOURCES, root))
+        ? { verified: true, signalled }
+        : { verified: false, reason: "the sweep was unclean (exit 3)" };
+      const empty = await expectedSweep(0);
       const b = host(homes.b, "sweep"); hosts.push(b);
-      expect(await b.result()).toEqual({ swept: true });
+      expect(await b.result()).toEqual({ swept: empty });
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // Same home while A runs: no lock, so no sweep; A's holder is untouched.
       const same = host(homes.a, "sweep"); hosts.push(same);
       expect(await same.result()).toMatchObject({ lock: "refused" });
       expect(() => process.kill(aPid, 0)).not.toThrow();
-      // A true leftover: A dies and its process-group reaper never runs. A live reaper reads EOF when its host dies and
-      // kills every registered group within milliseconds (the control below), so A's death alone leaves nothing behind.
-      // Its reaper is held stopped across A's death, then killed: the holder outlives both.
-      const aReaper = reaperOf(a.child.pid as number);
-      pids.push(aReaper);
-      process.kill(aReaper, "SIGSTOP");
+      // Leave a real orphan by removing the group watcher before host EOF.
+      const watcher = watcherOf(aPid);
+      process.kill(watcher, "SIGKILL");
+      await vi.waitFor(() => expect(() => process.kill(watcher, 0)).toThrow(), { timeout: 5_000, interval: 20 });
       a.child.kill("SIGKILL");
       await new Promise(done => a.child.once("exit", done));
-      process.kill(aReaper, "SIGKILL");
-      await vi.waitFor(() => expect(() => process.kill(aReaper, 0)).toThrow(), { timeout: 5_000, interval: 20 });
       await new Promise(done => setTimeout(done, 250));
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // The next run of home A sweeps what A left.
+      const orphan = await expectedSweep(1);
       const later = host(homes.a, "sweep"); hosts.push(later);
-      expect(await later.result()).toEqual({ swept: true });
+      expect(await later.result()).toEqual({ swept: orphan });
       await vi.waitFor(() => expect(() => process.kill(aPid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
-      // Control: with its reaper running, a host's death ends its holder without any sweep.
+      // Control: with its watcher running, a host's death ends its holder without any sweep.
       const c = host(homes.b, "holder"); hosts.push(c);
       const cPid = (await c.result()).pid as number;
       pids.push(cPid);

@@ -637,6 +637,7 @@ describe("preload contextBridge world shape lock", () => {
           ],
           "memoryRefreshLongTerm": "function",
           "memoryRefreshUserPrefs": "function",
+          "memoryRestoreRetired": "function",
           "memorySearchEntries": "function",
           "memorySearchSessions": "function",
           "memoryUndo": "function",
@@ -858,6 +859,15 @@ describe("preload contextBridge world shape lock", () => {
             "setTipsEnabled",
             "start",
           ],
+          "transcriptPages": [
+            "ack",
+            "cancel",
+            "close",
+            "locate",
+            "onChanged",
+            "open",
+            "read",
+          ],
           "transitionWorkBoardItem": "function",
           "triggerRoutineNow": "function",
           "updateRoutine": "function",
@@ -904,7 +914,6 @@ describe("floating dock preload world shape lock", () => {
     // Dock chrome observes mounted-panel auth to remount views without making auth tools app-callable.
     expect(deepShape(dock)).toMatchInlineSnapshot(`
       {
-        "onActivity": "function",
         "onMount": "function",
         "onResize": "function",
         "onRetitle": "function",

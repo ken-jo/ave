@@ -1,5 +1,6 @@
 /** Count FileHandle.sync calls so durability assertions fail for unsynced rename-only writes. */
 import { promises as fsp } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 
 export interface FileHandleSyncObserver {
   calls(): number;
@@ -8,7 +9,7 @@ export interface FileHandleSyncObserver {
 }
 
 export function observeFileHandleSyncs(): FileHandleSyncObserver {
-  const realOpen = fsp.open.bind(fsp);
+  const realOpen = fsp.open;
   let calls = 0;
   const patched = (async (...args: Parameters<typeof fsp.open>) => {
     const handle = await realOpen(...(args as [never]));
@@ -20,10 +21,13 @@ export function observeFileHandleSyncs(): FileHandleSyncObserver {
     return handle;
   }) as typeof fsp.open;
   (fsp as { open: typeof fsp.open }).open = patched;
+  // Keep named imports of open in sync with the promises object during observation.
+  syncBuiltinESMExports();
   return {
     calls: () => calls,
     restore: () => {
       (fsp as { open: typeof fsp.open }).open = realOpen;
+      syncBuiltinESMExports();
     },
   };
 }

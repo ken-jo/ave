@@ -27,10 +27,12 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     domains: ["api.example.test"],
     llm: false,
     saveError: null as string | null,
+    loadStatus: "loaded",
+    unpinned: false,
   };
   const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => state.running
     ? {
-      ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: state.sha, declared: state.sha !== null,
+      ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: state.unpinned ? null : state.sha, declared: state.sha !== null,
       approved: state.sha !== null && state.approved.has(state.sha),
       effects: {
         ownStorage: true as const, networkDestinations: state.domains, alertKinds: [], suggestionSources: [], llm: state.llm, workers: state.llm,
@@ -56,6 +58,7 @@ function fakeHost(upgrade?: { reviews: readonly UpgradeRow[]; incomplete?: true 
     value: {
       getPluginBackgroundEffects,
       approvePluginBackgroundEffects,
+      listPluginCards: vi.fn(async () => [{ id: ID, name: "Digest Plugin", loadStatus: state.loadStatus, active: state.loadStatus === "loaded" }]),
       ...(upgrade === undefined ? {} : { getPluginBackgroundEffectsUpgrade, finishPluginBackgroundEffectsUpgrade }),
       onPluginRuntimeUpdated: subscribe(runtime),
       onPluginEnabledChanged: subscribe(enabled),
@@ -249,6 +252,20 @@ describe("the first-launch background effects card", () => {
     stop();
   });
 
+  it("raises no launch notice while it lists plugins, nor after Later", async () => {
+    const host = fakeHost({ reviews: [{ pluginId: ID, name: "Digest Plugin", reviewSha256: A, effects }] });
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={vi.fn()} />);
+    const dialog = await upgradeCard();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(notice).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "나중에" }));
+    await upgradeClosed();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(notice).not.toHaveBeenCalled();
+    expect(host.approvePluginBackgroundEffects).not.toHaveBeenCalled();
+  });
+
   it("holds per-plugin cards while it is open, and Later leaves each listed review to its Review row", async () => {
     const host = fakeHost({ reviews: [{ pluginId: ID, name: "Digest Plugin", reviewSha256: A, effects }] });
     render(<PluginBackgroundEffectsPrompt />);
@@ -337,5 +354,48 @@ describe("the first-launch background effects card", () => {
     empty.started();
     await answer("허용");
     expect(empty.finishPluginBackgroundEffectsUpgrade).not.toHaveBeenCalled();
+  });
+});
+
+describe("the launch notice for unapproved background effects", () => {
+  it("names each enabled plugin with an unapproved scope once, and its Review link opens that plugin without approving", async () => {
+    const host = fakeHost({ reviews: [] });
+    const notice = vi.fn();
+    const openSettings = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={openSettings} />);
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(1));
+    const [shown] = notice.mock.calls[0] as [{ severity: string; message: string; action: { label: string; run: () => void } }];
+    expect(shown).toMatchObject({ severity: "warning", message: expect.stringContaining("Digest Plugin"), action: { label: "검토" } });
+    act(() => shown.action.run());
+    expect(openSettings).toHaveBeenCalledWith(ID);
+    noCard();
+
+    host.started();
+    await card();
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(host.approvePluginBackgroundEffects).not.toHaveBeenCalled();
+  });
+
+  it("tells an unpinned plugin to be reinstalled instead of reviewed", async () => {
+    const host = fakeHost({ reviews: [] });
+    host.state.unpinned = true;
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={vi.fn()} />);
+    await waitFor(() => expect(notice).toHaveBeenCalledTimes(1));
+    expect(notice.mock.calls[0]?.[0]).toMatchObject({ message: expect.stringContaining("마켓플레이스에서 다시 설치") });
+  });
+
+  it.each([
+    ["approved", (host: ReturnType<typeof fakeHost>) => host.state.approved.add(A)],
+    ["undeclared", (host: ReturnType<typeof fakeHost>) => { host.state.sha = null; }],
+    ["disabled", (host: ReturnType<typeof fakeHost>) => { host.state.loadStatus = "disabled"; }],
+  ])("is not shown for a plugin that is %s", async (_label, arrange) => {
+    const host = fakeHost({ reviews: [] });
+    arrange(host);
+    const notice = vi.fn();
+    render(<PluginBackgroundEffectsPrompt onNotice={notice} onOpenPluginSettings={vi.fn()} />);
+    await waitFor(() => expect(host.finishPluginBackgroundEffectsUpgrade).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(notice).not.toHaveBeenCalled();
   });
 });

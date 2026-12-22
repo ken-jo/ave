@@ -25,7 +25,7 @@ import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { normalizeLocale } from "../i18n/index.js";
 import { DEFAULT_SETTINGS } from "../data/settings-defaults.js";
-import { settingsFilePath } from "../data/settings-store.js";
+import { settingsFilePath } from "../data/settings-file-path.js";
 import { isRecord } from "../shared/is-record.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
@@ -35,7 +35,8 @@ import { isBootstrapSplashUrl, loadBootstrapSplash } from "./bootstrap-splash.js
 import { requestNativeChromeRefresh } from "./native-window-coordinator.js";
 import { killTerminalsOwnedBy } from "./terminal/pty-manager.js";
 import { preloadPreferences } from "./preload-bundles.js";
-import { clearApprovalRendererUnresponsive } from "../permissions/approval-surface-registry.js";
+import { surfaceForContents } from "./approval-surfaces.js";
+import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY } from "../shared/main-window-role.js";
 import {
   getLastRendererReloadAt,
@@ -255,7 +256,8 @@ export function createWindow(
   // Recovery: if the renderer crashes (e.g. GPU-lost after GPU utility failure), reload index.html. IPC handlers are registered on the main-process side
   // and survive a renderer restart — the reloaded renderer reconnects automatically.
   win.webContents.on("render-process-gone", (_e, details) => {
-    clearApprovalRendererUnresponsive(win.webContents);
+    const surface = surfaceForContents(win.webContents);
+    if (surface) updateApprovalSurface({ kind: "surface/responsive", surface });
     log.error({ details }, "main window renderer process gone");
     if (!isRendererReloadReady()) {
       setPendingRendererReload(true);
@@ -324,6 +326,23 @@ export function createWindow(
 }
 
 export async function showStartupSplash(win: MainWindow): Promise<void> {
+  // Start linking the host once the splash has committed. Its preload can
+  // then run concurrently, and native presentation still waits for load.
+  const contents = win.webContents;
+  let release!: () => void;
+  const committed = new Promise<void>((resolve) => { release = resolve; });
+  const handleNavigation = () => {
+    if (!contents.isDestroyed() && isBootstrapSplashUrl(contents, contents.getURL())) release();
+  };
+  contents.on("did-navigate", handleNavigation);
+  try {
+    await Promise.race([committed, navigateStartupSplash(win)]);
+  } finally {
+    contents.removeListener("did-navigate", handleNavigation);
+  }
+}
+
+async function navigateStartupSplash(win: MainWindow): Promise<void> {
   try {
     await loadBootstrapSplash(win, normalizeLocale(readCurrentAppearance().language));
   } catch (err) {

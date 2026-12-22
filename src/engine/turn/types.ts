@@ -78,6 +78,10 @@ export type TurnDecisionKind =
   | "progress.nudge"
   // At a turn boundary, images from earlier turns become a text placeholder.
   | "image.placeholder"
+  // At a turn boundary, older large tool results become a stub that names them, in one batch.
+  | "tool_result.clear"
+  // At a turn boundary, the system prompt differs from the one the last request carried (a resident change).
+  | "system_prompt.changed"
   // In-turn preflight invokes summary compaction.
   | "compact.auto"
   | "early_exit";
@@ -140,6 +144,7 @@ export interface TurnCallbacks {
 
 
     compactStatus?: CompressionStatus;
+    summaryCounts?: import("../../shared/compact-status.js").CompactSummaryCounts;
 
 
 
@@ -164,6 +169,8 @@ export interface TurnCallbacks {
   // Emit completed-turn aggregate usage and duration once; omit per-tool breakdown when no tools ran.
   onTurnSummary?: (summary: TurnSummary) => void;
 }
+
+export type CommandReplay = NonNullable<RunTurnOptions["replay"]> & { signal: AbortSignal };
 
 export interface RunTurnOptions {
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
@@ -198,13 +205,15 @@ export interface RunTurnOptions {
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */
-  userKeyboardIntent?: import("../../shared/chat-origin.js").VerifiedUserKeyboardIntent;
+  userKeyboardIntent?: import("../../shared/keyboard-intent.js").VerifiedUserKeyboardIntent;
   requestAnchorRawIntent?: string;
   rolePrompt?: ActiveRolePrompt;
   // Host-resolved plugin of the user-selected plugin prompt; honored only for plugin-prompt-emitted turns.
   turnScopedPluginIds?: ReadonlySet<string>;
   // Preserve user display text when replay folds server attachment bodies into durable input.
   displayText?: string;
+  /** The original prefix stays live until the replacement commits. Session switches retire their own history. */
+  replay?: { from: number; accept: () => void };
   // Host-exit continuation is a host instruction; retain the original user request as the title source.
   resumesInterruptedTurn?: true;
   // Use the caller-announced ID for the same appended user row.
@@ -279,7 +288,8 @@ export interface ConversationLoopDeps {
   supportsA2AParentDelivery?: boolean;
   memoryManager: MemoryManager;
   // Explicit memory writes require the host-owned review gate.
-  memoryCaptureService?: Pick<MemoryCaptureService, "captureExplicit">;
+  /** `enqueueHarvest` reads memory candidates out of rows a compaction is about to drop. */
+  memoryCaptureService?: Pick<MemoryCaptureService, "captureExplicit"> & Partial<Pick<MemoryCaptureService, "enqueueHarvest">>;
   // Recap generation shares the no-tool reviewer lane.
   memoryReviewer?: Pick<MemoryReviewerService, "review">;
   // Executor-side directory grants must notify permission views in every renderer window.
@@ -351,7 +361,7 @@ export interface ConversationLoopDeps {
   // Indexed non-builtin slash names run as model skill requests rather than unknown commands.
   isSkillName?: (name: string) => boolean;
   // Omit notifications for background loops to avoid turn-end spam.
-  notificationService?: import("../../main/notification-service.js").NotificationService;
+  notificationService?: { fire(cue: import("../../main/notification-service.js").FireOptions): void | Promise<void> };
   // Tool audits append to the shared authenticated chain.
   rewireReviewerAgent?: () => Promise<void>;
   llmFetch?: typeof fetch;
@@ -364,7 +374,7 @@ export interface ConversationLoopDeps {
 export interface RequestProjectionContext {
   systemPrompt: string;
   toolSchemas: ToolSchema[];
-  estimateCurrent: () => RequestInputProjection;
+  estimateCurrent: (history?: GenericMessage[]) => RequestInputProjection;
 }
 
 export type ToolSourceCounts = Record<ToolSource, number>;
@@ -373,10 +383,18 @@ export type CompactTriggerSource =
   | "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | "image-count";
 
 export interface PreflightGuardOptions {
+  turnStartMessageId?: string;
   // `image-count`: the request holds too many images for a provider limit, whatever its token estimate.
   forceReason?: "rate-limit" | "image-count";
   // Mid-turn preservation counts assistant tool rounds; user-turn floors would prevent active-turn reduction.
   intraTurn?: boolean;
+}
+
+/** The scope, role preset and session a turn's context is rendered for: the same ones the turn sends with. */
+export interface TurnContextRequest {
+  scope: ToolScope;
+  rolePrompt: ActiveRolePrompt | undefined;
+  sessionId: string;
 }
 
 export interface ToolScope {
@@ -393,6 +411,8 @@ export interface ToolScope {
   includeMcp: boolean;
   // Eager mode exposes all eligible schemas; deferral loads active names and catalogs the remainder.
   deferral: boolean;
+  // Builtins whose window surface was absent at turn start; independent of `deferral`, fixed for the turn.
+  deferredBuiltinNames?: ReadonlySet<string>;
   // Plugins scoped by a user-selected plugin prompt for this turn only; excluded from carried scope.
   turnOnlyPluginIds?: Set<string>;
 }
@@ -438,4 +458,34 @@ export interface ProviderRequestDiagnostics {
   loadedToolNamesTruncated: number;
   activePluginIds: string[];
   toolExposure: ToolExposureMetrics;
+}
+
+/**
+ * The last chat request that completed with the provider reporting prompt-cache use, kept so compaction can repeat it as
+ * a cached prefix (see compactionCachedPrefix). `params` is the request exactly as handed to the provider, without its
+ * abort signal and control observer.
+ */
+export interface CachedChatRequest {
+  /** The loop's chat provider when the request was sent; a rebuilt provider means a changed route. */
+  chatProvider: import("../llm/types.js").LLMProvider;
+  /** The route that answered, called directly: no turn callbacks, retries or fallback chain. */
+  provider: import("../llm/types.js").LLMProvider;
+  params: Omit<import("../llm/types.js").StreamTurnParams, "abortSignal" | "onRequestControls">;
+  /** The route identity the request was sent on (contextBudgetForCurrentRuntime().identity). */
+  identity: string;
+  sentAt: number;
+  /** The cache lifetime the provider confirmed for this request (writtenPromptCacheTtl); unset means five minutes. */
+  writtenCacheTtl?: import("../llm/types.js").PromptCacheTtl;
+  /** The held history rows the request carried, to prove later that none of them changed. */
+  heldRows: import("../conversation-history.js").HeldRowsSnapshot;
+  /** Summary-input keys of the rows the request carried: `id:<messageId>` and `run:<scheduleRunId>`. */
+  coveredKeys: ReadonlySet<string>;
+  /**
+   * Appending a user message keeps the thinking this request sent in context, so the prefix still matches the cache. A
+   * Claude model that keeps only the turn in progress strips every earlier thinking block once a user message that is not
+   * a tool result follows, so when the request's open turn sent signed thinking the prefix would miss from that block on.
+   * Adaptive thinking runs only on models that keep all prior turns; any other Claude route with thinking in the open
+   * turn counts as not keeping it.
+   */
+  appendKeepsThinking: boolean;
 }

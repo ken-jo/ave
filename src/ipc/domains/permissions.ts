@@ -1,3 +1,5 @@
+import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
@@ -834,6 +836,23 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
   });
 
+  const answerApproval = desktopCalls.request("main", "approval/answer", async ({ decision: wireDecision, answerer }, signal) => {
+    const decision = wireDecision as unknown as ApprovalDecision;
+    const { requestId } = decision;
+    const { surface } = answerer;
+    const snapshot = approvalGate?.getRequestSnapshot?.(requestId);
+    const honoredDecision = await approvalGate?.resolveWithFreshIdentity(decision.requestId, decision, { surface, frame: "main" }, signal);
+    if (honoredDecision && snapshot) {
+      try {
+        const answer = admitApprovalAnswer(honoredDecision, { requestId: decision.requestId, toolName: snapshot.toolName, toolUseId: snapshot.toolUseId });
+        if (answer) reviewSuggestionTracker.record(deps, answer);
+      } catch {
+        // Unbound answers cannot supply review feedback.
+      }
+    }
+    return !!honoredDecision || !approvalGate?.hasRecentRequestedOutputResolution(requestId);
+  });
+
   // ave:approval:request direction is main→renderer (webContents.send); no ipcMain.handle needed
   ipcMain.handle(PERMISSIONS.approvalRespond, async (e, payload: unknown) => {
     if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) { auditUnauthorized(PERMISSIONS.approvalRespond); return UNAUTHORIZED_FRAME; }
@@ -849,26 +868,20 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       return { ok: false, error: "invalid-payload", message: "Invalid approval response" };
     }
     const decision = body as unknown as ApprovalDecision;
-    const snapshot = approvalGate?.getRequestSnapshot?.(decision.requestId);
-    const honoredDecision = await approvalGate?.resolveFromDesktopRendererWithFreshIdentity(decision.requestId, decision, e.sender);
-    if (!honoredDecision && approvalGate?.hasRecentRequestedOutputResolution(decision.requestId)) {
-      return { ok: false, error: "approval-already-resolved" };
-    }
-    if (honoredDecision && snapshot) {
-      try {
-        const answer = admitApprovalAnswer(honoredDecision, { requestId: decision.requestId, toolName: snapshot.toolName, toolUseId: snapshot.toolUseId });
-        if (answer) reviewSuggestionTracker.record(deps, answer);
-      } catch {
-        // Unbound answers cannot supply review feedback.
-      }
-    }
-    return { ok: true };
+    const surface = surfaceForContents(e.sender);
+    if (!surface) { auditUnauthorized(PERMISSIONS.approvalRespond); return UNAUTHORIZED_FRAME; }
+    const accepted = await answerApproval({
+      deadlineMs: Number.MAX_SAFE_INTEGER,
+      decision: wireObject(decision), answerer: { surface },
+    });
+    return accepted ? { ok: true } : { ok: false, error: "approval-already-resolved" };
   });
 
   // Reloads and conversation moves recover only the live owner's signed cards.
   ipcMain.handle(PERMISSIONS.approvalPending, (e) => {
     if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) { auditUnauthorized(PERMISSIONS.approvalPending); return UNAUTHORIZED_FRAME; }
-    return approvalGate ? approvalGate.listPendingRendererRequests(e.sender) : [];
+    const surface = surfaceForContents(e.sender);
+    return approvalGate && surface ? approvalGate.listPendingRendererRequests(surface) : [];
   });
 
   /** Approval-sentence results are proposals only; require the user to confirm an existing pending choice and never resolve the gate here.
@@ -903,7 +916,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         message: "no pending directory approval matches this request id",
       };
     }
-    if (!approvalGate!.canAccessRendererRequest(requestId, e.sender, "desk")) return UNAUTHORIZED_FRAME;
+    if (!approvalGate!.canAccessRendererRequest(requestId, surfaceForContents(e.sender) ?? undefined, "desk")) return UNAUTHORIZED_FRAME;
     const options = buildApprovalScopeOptions({
       candidatePath: state.candidatePath,
       suggestedParent: state.suggestedParent,
@@ -1040,13 +1053,15 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
-    if (typeof body.id !== "string" || !/^[a-f0-9-]{36}$/.test(body.id)) {
+    const id = body.id;
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) {
       return { ok: false, error: "invalid-id" };
     }
     const history = conversationLoop.permissionManager?.getRecentlyDenied();
     if (!history) return { ok: false, error: "rerun-unavailable" };
-    const result = await history.rerun(body.id);
-    logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(body.id, "uuid") });
+    const result = await history.rerun(id);
+    const matched = result.ok || result.error === "rerun-in-progress" || result.error === "rerun-failed";
+    logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(id, matched ? "uuid" : "token") });
     return result;
   });
 
@@ -1155,15 +1170,15 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (!approvalGate || !snapshot) {
       return { ok: false, error: "no-such-request", message: "user-approval record: no in-flight ApprovalRequest for requestId" };
     }
-    if (!approvalGate.canAccessRendererRequest(requestId, e.sender, "desk")) return UNAUTHORIZED_FRAME;
+    if (!approvalGate.canAccessRendererRequest(requestId, surfaceForContents(e.sender) ?? undefined, "desk")) return UNAUTHORIZED_FRAME;
     const capturedAuthority = approvalGate.capturePendingRequestAuthority(requestId);
     const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;
-    const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, e.sender, "desk");
+    const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, surfaceForContents(e.sender) ?? undefined, "desk");
     const settleChangedProjectScope = () => {
-      if (!isControllerCurrent() || !approvalGate.mayRecordFrom(requestId, e.sender)) return authorityUnavailable;
+      if (!isControllerCurrent() || !approvalGate.mayRecordFrom(requestId, surfaceForContents(e.sender) ?? undefined)) return authorityUnavailable;
       return approvalGate.cancelPendingRequest(requestId, snapshot.sessionId, "project-scope-changed")
         ? { ok: false, error: "project-scope-changed" } as const
         : authorityUnavailable;
@@ -1194,7 +1209,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
     if (rulePayload !== undefined) {
       // A card's rule save (owner 2026-10-25, unified approval card): the renderer names the choice's action and scope and, only when the person edited it, the rule text. The host checks an edited rule against the card's own rule grammar and requires it to decide this very request; without one it stores the rule it derived itself.
-      if (!approvalGate?.mayRecordFrom(requestId, e.sender)) {
+      if (!approvalGate?.mayRecordFrom(requestId, surfaceForContents(e.sender) ?? undefined)) {
         return { ok: false, error: "not-request-owner", message: "This request is answered from the window that owns its terminal tab" };
       }
       const manager = conversationLoop.permissionManager;

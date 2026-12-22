@@ -1,0 +1,36 @@
+[package]
+name = "ave-job"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = false
+
+[features]
+fixture-invalid-job = []
+fixture-unqueryable-job = []
+fixture-policy-reader = []
+fixture-token-capabilities = []
+
+[[bin]]
+name = "ave-job"
+path = "src/main.rs"
+
+[[bin]]
+name = "ave-job-failure"
+path = "src/failure-fixture.rs"
+required-features = ["fixture-invalid-job"]
+
+[[bin]]
+name = "ave-job-query-failure"
+path = "src/query-failure-fixture.rs"
+required-features = ["fixture-unqueryable-job"]
+
+[[bin]]
+name = "ave-job-policy-reader-test"
+path = "src/policy-reader-fixture.rs"
+required-features = ["fixture-policy-reader"]
+
+[[bin]]
+name = "ave-job-token-capabilities-fixture"
+path = "src/token-capabilities-fixture.rs"
+required-features = ["fixture-token-capabilities"]

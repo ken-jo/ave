@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export function seedRehearsalSettings(userDataDir) {
+export function seedRehearsalSettings(userDataDir, { autoCheckEnabled = false } = {}) {
   if (process.env.AVE_RELEASE_REHEARSAL !== "1") return;
   mkdirSync(userDataDir, { recursive: true });
   writeFileSync(join(userDataDir, "ave-settings.json"), JSON.stringify({
-    updates: { autoCheckEnabled: false },
+    updates: { autoCheckEnabled },
     telemetry: { enabled: false },
   }));
 }

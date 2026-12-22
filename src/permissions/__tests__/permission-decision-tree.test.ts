@@ -38,11 +38,21 @@ it("records both unattended decisions and retains every other table row", () => 
   expect(agentBrowser).toContain("read-only `GET`/`HEAD` `browser_fetch`");
   expect(agentBrowser).toContain("grants no authority of its own");
   expect(agentBrowser).toContain("routes every `browser.*` call through the standalone tool pipeline");
-  expect(agentBrowser).toContain("mandatory offline OS confinement");
-  expect(agentBrowser).toContain("code sandbox unavailable");
+  // Owner decision 2026-12-20: per-action browser operations are host API calls, and a host without the offline holder runs the interpreter unconfined, disclosed.
+  expect(agentBrowser).toContain("per-action browser operations are not model tools but host API calls from `browser_execute`, each classified and approved exactly as before");
+  expect(agentBrowser).toContain("without an offline holder it runs unconfined in a separate process and the result, transcript and log disclose it");
+  expect(agentBrowser).not.toContain("code sandbox unavailable");
+  expect(tree).toContain("Per-action browser operations are not model tools. They are host API calls made from browser_execute, and each is classified and approved exactly as before. On hosts without the offline holder, the interpreter runs unconfined in a separate process, and the result, transcript and log disclose it.");
+  expect(tree).toContain("A human answer cannot waive the requirement.");
+  expect(tree).toContain("The definition and owner authority are rechecked at process creation.");
+  expect(tree).toContain("Required isolation, forced extension confinement, boot privacy interlocks and confined ancestry prevent this host route.");
+  const optional = rows.findIndex(line => line.includes("extension start with optional confinement and no confinement backend"));
+  expect(optional).toBeGreaterThan(0);
+  expect(rows[optional + 1]).toContain("explicit on: contained with proven holder, pending while checking, otherwise refuse");
+  expect(rows[optional + 1]).toContain("No explicit host route for remote, headless or scheduled starts.");
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("b04cb0f32addc87c77f50a5d757fe27bf26d1a83c9699124d3d91bf4dc306e8f");
+    .toBe("ab0b92cdbe58b04c9e32abc495cd2fd9d1b9228aee9a02232dc741c3c50ed2f5");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });
@@ -83,4 +93,12 @@ it("records the owner's one-line exception for the host run-failure report tool"
   expect(lines.find(line => line.startsWith("| unattended template stage "))).toContain(
     "An all-read-only version has envelope-bound local reads only, plus the host run-failure report tool.");
   expect(lines).toContain('  KU -->|"호스트 실패 보고 (자기 단계 종료만)"| ALLOW');
+});
+
+it("records the owner-reviewed stdio MCP scope and Windows launch rule", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  expect(tree).toContain("An off-list destination is denied; the worker never opens a shell, tool or background approval card.");
+  expect(tree).toContain("Revocation retires every holder carrying the grant");
+  expect(tree).toContain("A previous holder whose release cannot be proved bars profile reuse.");
+  expect(tree).toContain("An MCP server that the owner configured and approved in Settings may run confined from any local path, as on macOS and Linux. The host checks the executable's identity immediately before launch and does not check its location or folder permissions. The protected install requirement stays for Ave's own images and for plugin images.");
 });

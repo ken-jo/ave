@@ -13,6 +13,7 @@ const authority = (): PluginAuthority => ({
   auth: { kind: "none" },
   requires: { capabilities: ["llm.chat"], minAppVersion: "0.12.0" },
   dependencies: [{ id: "notes", version: ">=1.0.0" }],
+  runtimeDependencies: [{ id: "ffmpeg", license: "LGPL-2.1-or-later", sourceUrl: "https://example.com/ffmpeg", artifacts: {} }],
 });
 
 const expected = (): ExpectedPlugin => ({ name: "alpha", version: "1.2.0", minAppVersion: "0.12.0", authority: authority(), platforms: undefined, artifact: undefined });

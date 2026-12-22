@@ -9,6 +9,8 @@ import { currentHostTerminalTurn } from "./host-terminal-turn.js";
 export interface TerminalReadToolDeps extends SessionWindowScopeDeps {
   /** The span one approved host command disclosed to `sessionId` in user turn `turnId` (pty-manager); undefined for anything else. */
   hostDisclosure: (ref: TerminalSessionRef, windowId: number, sessionId: string, turnId: string, blockId: number) => HostTerminalDisclosure | undefined;
+  /** The pane the conversation is bound to, as terminal_run reads it. */
+  boundSurface: (windowId: number, hostSessionId: string) => { kind: "terminal" | "browser"; tabId: string } | undefined;
 }
 
 export function terminalToolFailure(error: string) {
@@ -44,11 +46,18 @@ function neutralizeStrings(value: unknown): unknown {
 export function createTerminalReadTool(deps: TerminalReadToolDeps): Tool {
   return createDynamicTool({
     name: "terminal_read",
+    // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
+    externalContentResult: true,
     description: t("be_terminalRead.toolDescription"),
     source: "builtin",
     category: "read",
     isReadOnly: () => true,
     parallelSafe: true,
+    // It only reads what terminal_run disclosed, so it waits in the deferred catalogue until the chat is bound to a host terminal pane.
+    deferredInSession: (sessionId) => {
+      const window = resolveSessionWindow(sessionId, deps);
+      return window === null || deps.boundSurface(window.windowId, sessionId)?.kind !== "terminal";
+    },
     jsonSchema: {
       type: "object",
       properties: {

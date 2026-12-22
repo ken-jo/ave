@@ -18,7 +18,8 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+  const operations = { ...actual, open: vi.fn(actual.open), rename: vi.fn(actual.rename) };
+  return { ...operations, default: operations };
 });
 
 const SESSION = "7a7a7a7a-1111-2222-3333-444444444444";

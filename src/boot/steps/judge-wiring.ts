@@ -8,6 +8,7 @@ import { LlmRiskClassifier } from "../../permissions/reviewer/risk-classifier.js
 import { traceRiskClassifier } from "../../permissions/judge/builtin-llm-judge.js";
 import { isLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { LlmReviewerProviderAdapter, type WireReviewerResult } from "./reviewer-wiring.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../../engine/telemetry/model-call-ids.js";
 
 interface WireJudgeDeps {
   permissionManager: PermissionManager;
@@ -37,7 +38,7 @@ export function wireJudgeAgent(deps: WireJudgeDeps): JudgeEngineDeps {
       const provider = deps.providerForModel(model);
       return provider
         ? new LlmRiskClassifier(
-          new LlmReviewerProviderAdapter(provider),
+          new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.judge),
           model.model,
           reviewer.appliedSettings.fallbackOnError,
         )

@@ -6,12 +6,14 @@ import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
+  INPUT_ATTESTATION_REFUSED,
+  InputAttestationError,
   isChatSendInputOrigin,
   isChatSendRequestId,
   isRemoteControllerAuthorityCurrent,
   isUserKeyboardOrigin,
-  mintUserKeyboardIntent,
 } from "../../shared/chat-origin.js";
+import { mintUserKeyboardIntent, receiveUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { normalizeLocalUserContentParts } from "../../main/subscription-attachment-input.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { PERSONA_PROMPT_ID_ALLOWLIST } from "../../main/persona-prompt-store.js";
@@ -21,6 +23,7 @@ import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import type { LiveChatHistory, RestoredSubAgentRow, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { TurnResult } from "../../engine/conversation-loop.js";
 import type { ParentMailboxEntry } from "../../engine/subagent-message-mailbox.js";
+import type { SubAgentRunner } from "../../engine/subagent-runner.js";
 import { wrapChildReportForParentJudgment } from "../../engine/a2a-subagent-message-codec.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import { agentPluginPromptEnvelopeSource } from "../../shared/agent-plugin-prompt.js";
@@ -329,20 +332,45 @@ function resolvePluginPromptScope(
   return new Set([template.packageName]);
 }
 
-export interface SanitizedOutgoingTurnContent {
-  input: string;
-  attachments: UserContentPart[] | undefined;
+export type PreparedOutgoingTurn = ReturnType<typeof redactOutgoingContent> & {
+  userKeyboardIntent?: VerifiedUserKeyboardIntent;
+};
+
+/** Bind the final redacted input before publishing any notice or changing replay history. */
+export function prepareOutgoingTurn(
+  settingsService: IpcDeps["settingsService"],
+  input: string,
+  attachments: UserContentPart[] | undefined,
+  keyboard?: {
+    gesture: unknown;
+    surface: ChatSendContext["keyboardSurface"];
+    sessionId: string;
+    loop: IpcDeps["conversationLoop"];
+  },
+): PreparedOutgoingTurn | typeof INPUT_ATTESTATION_REFUSED {
+  const redacted = redactOutgoingContent(settingsService, input, attachments);
+  let userKeyboardIntent: VerifiedUserKeyboardIntent | undefined;
+  if (keyboard) {
+    const { gesture, sessionId, loop, surface } = keyboard;
+    try {
+      const record = mintUserKeyboardIntent(gesture, sessionId, redacted.input, surface);
+      userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), redacted.input, surface);
+    } catch (error) {
+      if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
+      throw error;
+    }
+  }
+  return { ...redacted, userKeyboardIntent };
 }
 
 // Redact input and text attachments as separate DLP spans immediately before provider work.
-export function sanitizeOutgoingTurnContent(
+function redactOutgoingContent(
   settingsService: IpcDeps["settingsService"],
-  sink: ConversationStreamEventSink,
   input: string,
   attachments: UserContentPart[] | undefined,
-): SanitizedOutgoingTurnContent {
+) {
   const privacy = settingsService.get("privacy");
-  if (!privacy?.piiRedactEnabled) return { input, attachments };
+  if (!privacy?.piiRedactEnabled) return { input, attachments, totalCount: 0, counts: {} };
 
   let effectiveInput = input;
   let effectiveAttachments = attachments;
@@ -376,16 +404,14 @@ export function sanitizeOutgoingTurnContent(
   }
 
   if (totalCount > 0) {
-    // Audit hit counts per span but emit one turn-level notice without raw text or resource URIs.
-    sink({
-      kind: "privacy.redacted",
-      count: totalCount,
-      byKind: counts,
-    });
     log.warn({ counts }, `outgoing turn content redacted — count=${totalCount}`);
   }
 
-  return { input: effectiveInput, attachments: effectiveAttachments };
+  return { input: effectiveInput, attachments: effectiveAttachments, totalCount, counts };
+}
+
+export function reportRedaction(sink: ConversationStreamEventSink, result: ReturnType<typeof redactOutgoingContent>): void {
+  if (result.totalCount > 0) sink({ kind: "privacy.redacted", count: result.totalCount, byKind: result.counts });
 }
 
 export function sanitizeOutgoingInput(
@@ -393,7 +419,9 @@ export function sanitizeOutgoingInput(
   sink: ConversationStreamEventSink,
   input: string,
 ): string {
-  return sanitizeOutgoingTurnContent(settingsService, sink, input, undefined).input;
+  const result = redactOutgoingContent(settingsService, input, undefined);
+  reportRedaction(sink, result);
+  return result.input;
 }
 
 /** Display text is a second projection of input already checked and reported at the send boundary. */
@@ -438,6 +466,8 @@ export async function markMainActiveAfterTurn(
 }
 
 export interface ChatSendContext {
+  /** Validated desktop sender, never read from the message body. */
+  keyboardSurface?: import("../../permissions/approval-surface-registry.js").SurfaceRef | null;
   createStreamEventSink: (streamId: number, sendRequestId?: string) => ConversationStreamEventSink;
   allocateStreamId: () => number;
   trackStreamTurn: (factory: (signal?: AbortSignal) => Promise<ChatSendResult>) => Promise<ChatSendResult>;
@@ -519,7 +549,11 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const sanitized = sanitizeOutgoingTurnContent(settingsService, sink, expanded.input, validated);
+      const sanitized = prepareOutgoingTurn(settingsService, expanded.input, validated, inputOrigin === "user-keyboard" ? {
+        gesture: { inputOrigin, userActivation }, sessionId: expectedSessionId, loop: conversationLoop, surface: ctx.keyboardSurface,
+      } : undefined);
+      if ("error" in sanitized) return sanitized;
+      reportRedaction(sink, sanitized);
       const queueDisplayText = ctx.queueAdmission?.displayText;
       const displayText = queueDisplayText !== undefined
         ? redactOutgoingDisplayText(settingsService, queueDisplayText)
@@ -544,9 +578,7 @@ export async function handleChatSend(
           inputOrigin,
           ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
-          // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
-          // user-keyboard payload without it); main mints the turn's one verified intent from it.
-          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }) } : {}),
+          ...(sanitized.userKeyboardIntent ? { userKeyboardIntent: sanitized.userKeyboardIntent } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
             ? { requestAnchorRawIntent: input }
@@ -598,6 +630,8 @@ function requestedSessionFamilies(raw: unknown): ReadonlySet<SessionFamily> | un
   return families.size > 0 ? families : undefined;
 }
 
+type ChildListing = Pick<SubAgentRunner, "listSubAgentSessions" | "listWorkBoardRunSessions" | "getSessionListEntry">;
+
 // Federate requested conversation families across their owning stores with one shared pagination contract.
 export async function handleChatSessions(
   deps: IpcDeps,
@@ -643,11 +677,14 @@ export async function handleChatSessions(
   }
   const pageWindow = { limit, before, beforeId, after, projectRoot, includeUnscoped };
   const sidebar = sessionSidebarQuery(opts?.sidebar);
+  const runner = deps.getSubAgentRunner?.();
+  const listing = sidebar ? runner?.createSidebarListing() : undefined;
+  const children = sidebar ? listing : runner;
   const federated = [
     ...sessions,
-    ...(families.has("work-board") ? await workBoardRunRows(deps, pageWindow) : []),
+    ...(families.has("work-board") ? await workBoardRunRows(deps, children, pageWindow) : []),
     ...(families.has("side-chat") ? sideChatRows(deps, pageWindow) : []),
-    ...(families.has("subagent") ? subAgentRows(deps, pageWindow) : []),
+    ...(families.has("subagent") ? subAgentRows(children, pageWindow) : []),
   ]
     .sort((a, b) => {
       const delta = b.modifiedAt.localeCompare(a.modifiedAt);
@@ -657,9 +694,9 @@ export async function handleChatSessions(
   const expanded: SessionListRow[] = [];
   if (sidebar && families.has("subagent")) {
     for (const id of sidebar.expandedParentIds) {
-      const parent = federated.find((row) => row.id === id) ?? await sessionRowById(deps, id);
+      const parent = federated.find((row) => row.id === id) ?? await sessionRowById(deps, children, id);
       if (!parent || projectRoot !== undefined && !projectRootEquals(parent.projectRoot, projectRoot) && !(includeUnscoped && parent.projectRoot === undefined)) continue;
-      expanded.push(parent, ...subAgentRows(deps, { limit: SESSION_LIST_MAX_LIMIT, originSessionId: id, projectRoot: parent.projectRoot, includeUnscoped: false })
+      expanded.push(parent, ...subAgentRows(children, { limit: SESSION_LIST_MAX_LIMIT, originSessionId: id, projectRoot: parent.projectRoot, includeUnscoped: false })
         .filter((child) => sameSessionProject(parent, child)));
     }
   }
@@ -668,19 +705,19 @@ export async function handleChatSessions(
   if (families.has("subagent")) {
     for (const state of activity) {
       if (!state.running && !state.attention || federated.some((row) => row.id === state.sessionId)) continue;
-      const row = await sessionRowById(deps, state.sessionId);
+      const row = await sessionRowById(deps, children, state.sessionId);
       if (row?.family === "subagent" && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) running.push(row);
     }
   }
   // A conversation the window keeps (open in a pane, waiting) may be older than the page: read it by id, as an expanded parent is.
   for (const id of sidebar?.keptSessionIds ?? []) {
     if (federated.some((row) => row.id === id) || expanded.some((row) => row.id === id)) continue;
-    const row = await sessionRowById(deps, id);
+    const row = await sessionRowById(deps, children, id);
     if (row && families.has(row.family) && (projectRoot === undefined || projectRootEquals(row.projectRoot, projectRoot) || includeUnscoped && row.projectRoot === undefined)) expanded.push(row);
   }
-  const related = [...running, ...expanded, ...await sessionPageParents(deps, [...federated, ...running, ...expanded])];
+  const related = [...running, ...expanded, ...await sessionPageParents(deps, children, [...federated, ...running, ...expanded])];
   const rows = [...new Map([...federated, ...related].map((row) => [row.id, row])).values()];
-  const projection = sidebar ? sidebarSessionRows(deps, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
+  const projection = sidebar ? sidebarSessionRows(listing, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
 }
 
@@ -758,13 +795,13 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
   };
 }
 
-function sameSessionProject(left: SessionListRow, right: SessionListRow): boolean {
+function sameSessionProject(left: Pick<SessionListRow, "projectRoot">, right: Pick<SessionListRow, "projectRoot">): boolean {
   return left.projectRoot === undefined && right.projectRoot === undefined || projectRootEquals(left.projectRoot, right.projectRoot);
 }
 
 /** Choose visible branches once, together with the live state that keeps them reachable. */
 function sidebarSessionRows(
-  deps: IpcDeps,
+  listing: ReturnType<SubAgentRunner["createSidebarListing"]> | undefined,
   rows: SessionListRow[],
   activity: readonly { sessionId: string; running: boolean; attention: boolean }[],
   query: SessionSidebarQuery,
@@ -913,14 +950,14 @@ function sidebarSessionRows(
       grew = true;
     }
   }
-  const parents = deps.getSubAgentRunner?.()?.listSubAgentSessionParents() ?? [];
+  const parents = listing?.listSubAgentSessionParents() ?? [];
   return {
     rows: rows.filter((row) => isArchiveVisible(row.id) && sessionShown(row.id)).map((row) => ({
       ...row,
       context: !query.showArchived && Boolean(row.archivedAt),
       running: active.get(row.id)?.running ?? false,
       attention: active.get(row.id)?.attention ?? false,
-      hasChildren: parents.some((child) => child.originSessionId === row.id && (child.projectRoot === undefined && row.projectRoot === undefined || projectRootEquals(child.projectRoot, row.projectRoot))),
+      hasChildren: parents.some((child) => child.originSessionId === row.id && sameSessionProject(child, row)),
     })),
     hiddenRoots,
     hasArchived,
@@ -931,7 +968,7 @@ function sidebarSessionRows(
 const SESSION_ANCESTOR_MAX_DEPTH = 64;
 
 /** Supplemental rows never change the primary page's last-row cursor. */
-async function sessionPageParents(deps: IpcDeps, page: readonly SessionListRow[]): Promise<SessionListRow[]> {
+async function sessionPageParents(deps: IpcDeps, children: ChildListing | undefined, page: readonly SessionListRow[]): Promise<SessionListRow[]> {
   const present = new Set(page.map((row) => row.id));
   const lookedUp = new Map<string, SessionListRow | null>(page.map((row) => [row.id, row]));
   const parents: SessionListRow[] = [];
@@ -948,7 +985,7 @@ async function sessionPageParents(deps: IpcDeps, page: readonly SessionListRow[]
         break;
       }
       seen.add(id);
-      if (!lookedUp.has(id)) lookedUp.set(id, await sessionRowById(deps, id));
+      if (!lookedUp.has(id)) lookedUp.set(id, await sessionRowById(deps, children, id));
       const parent = lookedUp.get(id);
       if (!parent || !(parent.projectRoot === undefined && current.projectRoot === undefined || projectRootEquals(parent.projectRoot, current.projectRoot))) break;
       if (!present.has(id)) {
@@ -962,7 +999,7 @@ async function sessionPageParents(deps: IpcDeps, page: readonly SessionListRow[]
   return parents;
 }
 
-async function sessionRowById(deps: IpcDeps, id: string): Promise<SessionListRow | null> {
+async function sessionRowById(deps: IpcDeps, children: ChildListing | undefined, id: string): Promise<SessionListRow | null> {
   const main = deps.memoryManager.sessions.getSessionListEntry(id);
   if (main) {
     const legacyDefault = main.projectRoot !== undefined && isDefaultWorkspaceRoot(main.projectRoot);
@@ -971,10 +1008,10 @@ async function sessionRowById(deps: IpcDeps, id: string): Promise<SessionListRow
   }
   const side = deps.sideChatMemoryManager?.sessions.getSessionListEntry(id);
   if (side) return toSessionListRow("side-chat", side);
-  const child = deps.getSubAgentRunner?.()?.getSessionListEntry(id);
+  const child = children?.getSessionListEntry(id);
   if (!child) return null;
   if (child.workBoardItemId !== undefined) {
-    const rows = await workBoardRunRows(deps, { limit: 1, includeUnscoped: false }, [child]);
+    const rows = await workBoardRunRows(deps, children, { limit: 1, includeUnscoped: false }, [child]);
     return rows.at(0) ?? null;
   }
   const row = toSessionListRow("subagent", child);
@@ -982,10 +1019,9 @@ async function sessionRowById(deps: IpcDeps, id: string): Promise<SessionListRow
 }
 
 function subAgentRows(
-  deps: IpcDeps,
+  runner: ChildListing | undefined,
   window: { limit: number; before?: Date; beforeId?: string; after?: Date; projectRoot?: string; includeUnscoped: boolean; originSessionId?: string },
 ): SessionListRow[] {
-  const runner = deps.getSubAgentRunner?.();
   if (!runner) return [];
   return runner.listSubAgentSessions(window).flatMap((session) => {
     const row = toSessionListRow("subagent", session);
@@ -995,6 +1031,7 @@ function subAgentRows(
 
 async function workBoardRunRows(
   deps: IpcDeps,
+  runner: ChildListing | undefined,
   window: {
     limit: number;
     before?: Date;
@@ -1005,7 +1042,6 @@ async function workBoardRunRows(
   },
   listedRuns?: readonly SessionListEntry[],
 ): Promise<SessionListRow[]> {
-  const runner = deps.getSubAgentRunner?.();
   const store = deps.workBoardStore;
   if (!runner || !store) return [];
   const runs = listedRuns ?? runner.listWorkBoardRunSessions({
@@ -1077,14 +1113,13 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredS
     .map((entry) => ({ ...entry, modifiedAt: entry.modifiedAt.toISOString() }));
 }
 
-export function handleChatGetHistory(deps: IpcDeps): LiveChatHistory {
+export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationSurfaceRuntime): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
   const messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
-  const currentListEntry = memoryManager.sessions
-    .listSessions({ kind: "all", limit: Number.POSITIVE_INFINITY })
-    .find((session) => session.id === conversationLoop.getSessionId());
+  const currentListEntry = memoryManager.sessions.getSessionListEntry(conversationLoop.getSessionId());
   return {
     sessionId: conversationLoop.getSessionId(),
+    ...(runtime?.replay ? { replay: runtime.replay } : {}),
     sessionTitle: currentListEntry?.title,
     sessionKind: conversationLoop.getSessionKind(),
     ...(conversationLoop.getSessionRoutineId() ? { routineId: conversationLoop.getSessionRoutineId() } : {}),
@@ -1141,9 +1176,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): Save
   } catch {
   }
   if (!sessionTitle) {
-    sessionTitle = memoryManager.sessions
-      .listSessions({ kind: "all", limit: Number.POSITIVE_INFINITY })
-      .find((session) => session.id === sessionId)?.title;
+    sessionTitle = memoryManager.sessions.getSessionListEntry(sessionId)?.title;
   }
   return {
     ok: true,

@@ -12,6 +12,7 @@ import {
   observeManagedProcessGroup, spawnGatedManagedProcess, terminateManagedProcessGroup, type ConfirmedExit, type ManagedResources,
 } from "../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { captureHolderExitBaseline } from "./holder-exit-baseline.js";
 import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelper } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./os-sandbox.js";
@@ -19,7 +20,7 @@ import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from ".
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
-import { buildSeatbeltSandboxWritePolicy } from "./sandbox-write-policy.js";
+import { buildSeatbeltSandboxWritePolicy, type McpWriteScope } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -80,10 +81,10 @@ export interface SeatbeltHolderFloors {
 }
 
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
-export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
+export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots"> & { mcp?: McpWriteScope }, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const mandatory = await runWithSandboxWritePreflight(signal, () => buildSeatbeltSandboxWritePolicy(
-    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path)));
+    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path), undefined, input.mcp));
   // A shell reports a withheld root beside its result; a holder has no result, and running it without a root it was
   // admitted to write would fail later and opaquely, so the start is refused by name.
   if (mandatory.narrowedWriteRoots.length > 0) {
@@ -248,6 +249,7 @@ export interface SeatbeltHolderProcess {
 
 export interface SeatbeltHolder {
   readonly process: SeatbeltHolderProcess;
+  readonly exitBaseline: string | undefined;
   readonly confinement: "macos-seatbelt";
   readonly labels: SeatbeltHolderLabels;
   /** Group stop, then the label sweep. Resolves with the receipt only when both were verified. */
@@ -266,6 +268,7 @@ export interface StartSeatbeltHolderOptions {
   readonly launchers: SeatbeltHolderLaunchers;
   /** The digest admitted for this launch; the recheck refuses a record that differs from it. */
   readonly admittedDigest: string;
+  readonly verifyBeforeLaunch?: () => Promise<void>;
   /** The row-2 recheck. It runs synchronously after the group is registered and before the release byte. */
   readonly assertStillValid: () => void;
   readonly egress?: SeatbeltHolderEgress;
@@ -329,16 +332,24 @@ export function __resetSeatbeltHolderBootGateForTest(): void {
   holderBootSequence = undefined;
 }
 
+// Once a label could have been inherited, no later census can prove an exit predates it.
+const usedHolderLabels = new Set<string>();
+
 /** The boot check's own canaries start here: they are part of the sequence the gate waits on. */
 export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, options: StartSeatbeltHolderOptions): Promise<SeatbeltHolder> {
   assertSeatbeltHolderLaunchersUnchanged(options.launchers);
   assertHolderSweepHelperUnchanged(options.helper);
   let observed: ReturnType<typeof observeManagedProcessGroup> | undefined;
   let spawned: ChildProcess | undefined;
+  const label = launch.labels.holder;
+  const firstUse = !usedHolderLabels.has(label);
+  usedHolderLabels.add(label);
+  const exitBaseline = firstUse ? captureHolderExitBaseline(label) : undefined;
   const child = await spawnGatedManagedProcess(SANDBOX_EXEC, launch.argv, {
     cwd: launch.cwd, env: { ...launch.env }, stdio: ["pipe", "pipe", "pipe", "ignore", "pipe"],
   }, {
     label: options.label,
+    ...(options.verifyBeforeLaunch ? { verifyBeforeLaunch: options.verifyBeforeLaunch } : {}),
     onSpawn: (started) => {
       spawned = started;
       observed = observeManagedProcessGroup(started, options.resources);
@@ -409,7 +420,7 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
     await Promise.race([streamsClosed, sleep(TOOL_TIMEOUT_POLICY.mxcMacHolderOutputDrainMs, undefined, { ref: false })]);
     for (const stream of [child.stdin, child.stdout, child.stderr, stderr]) stream?.destroy();
     const receipt = await exit.confirmExit(reason);
-    const sweep = await runHolderSweep(options.helper, "sweep", launch.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
+    const sweep = await runHolderSweep(options.helper, "sweep", launch.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs, exitBaseline);
     if (receipt !== undefined && sweep.verified) {
       await options.egress?.lease?.close();
       return receipt;
@@ -433,5 +444,5 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
     stderr,
     completion: closed,
   });
-  return Object.freeze({ process: holderProcess, confinement: "macos-seatbelt" as const, labels: launch.labels, dispose });
+  return Object.freeze({ process: holderProcess, confinement: "macos-seatbelt" as const, labels: launch.labels, exitBaseline, dispose });
 }

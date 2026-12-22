@@ -224,7 +224,7 @@ test("keeps tag, dev and ordinary dispatch job definitions byte-equivalent withi
   const baseline = {
     "release-profile": "fc19e94eba334ba144178e8f956bc3571f4dad715fa6e76151899005f33dd45d",
     "dev-plan": "ef437b7abffd0f9e1c34d2272d06cf76b44462e26840ff92149822cb6c05df3f",
-    installers: "836d59ea7c9e6e7f748a4b84b7f48b89bdc7fa3824a3f9d33785e6d78ac7cb90",
+    installers: "7083b2d700094141359e8667e61aaa4f8cc79df0398e3a8583722832b96d42f6",
     "dev-installers": "fae5affb238e604d4bf122b07db057b90fdf5e23db544cdafaa8dcb44855ccc4",
     "publish-release": "67a4d434ca276bf7d4580063ead2b39cac92b5864b805c1bbdfbbbcd25c05449",
     "publish-r2": "78c70bb9064f0c62144504a173f1735b1fae1dfe7e82603b22c571cb9121f6a0",
@@ -431,6 +431,15 @@ test("downloads the Windows producer receipt without rebuilding helpers", () => 
   assert.equal(download?.if, "matrix.target == 'win'");
   assert.equal(upload.with.path, "resources/windows-path-kind/x64/ave-path-kind.exe.build.json");
   assert.equal(download.with.path, "rehearsal-helper-receipt");
+  const recovery = "ave-rehearsal-win-notification-recovery";
+  const recoveryUpload = jobs["rehearsal-installers"].steps.find((step) => step.with?.name === recovery);
+  const recoveryDownload = jobs["rehearsal-smoke"].steps.find((step) => step.with?.name === recovery);
+  assert.equal(recoveryUpload?.if, "matrix.target == 'win'");
+  assert.equal(recoveryUpload.with.path, "build-evidence/notification-recovery/x64");
+  assert.equal(recoveryDownload?.if, "matrix.target == 'win'");
+  const nsis = jobs["rehearsal-smoke"].steps.find((step) => step.uses === "./.github/actions/windows-nsis-smoke");
+  assert.equal(nsis.env.AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT, "rehearsal-helper-receipt/ave-path-kind.exe.build.json");
+  assert.equal(nsis.env.AVE_REHEARSAL_WINDOWS_NOTIFICATION_RECOVERY, recoveryDownload.with.path);
   assert.match(read(".github/scripts/release-rehearsal-smoke.sh"), /export AVE_REHEARSAL_WINDOWS_HELPER_RECEIPT="\$PWD\/rehearsal-helper-receipt\/ave-path-kind\.exe\.build\.json"/u);
 });
 

@@ -37,6 +37,7 @@ import type { PricingOverride } from "../shared/pricing-overrides.js";
 import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 import type { JudgeModelRef } from "../permissions/judge/judge-settings.js";
 import { isCompactionModelSelection } from "../shared/compaction-model.js";
+import { isMemoryManagerModelSelection } from "../shared/memory-manager-model.js";
 import {
   sanitizePluginConfig,
   sanitizePluginConfigKey,
@@ -106,6 +107,7 @@ import { createLogger } from "../lib/logger.js";
 import type { MainLayoutSnapshot } from "../shared/main-layout.js";
 import { SecretDocumentStore, type SecretDocumentIdentity, type SecretEncryption, type SecretPolicy } from "./secret-document-store.js";
 import { isOwnerAwayAutoSkipMinutes, DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES } from "../shared/owner-away-permission.js";
+import { settingsFilePath } from "./settings-file-path.js";
 import { DEFAULT_SETTINGS } from "./settings-defaults.js";
 import { isAddressSearchEngine, type AddressSearchEngine } from "../shared/browser-address.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode, type AccessibilitySignalMode } from "../shared/accessibility-signals.js";
@@ -354,11 +356,7 @@ export type { LLMVendor, LLMVendorSettings };
 export { LLM_VENDORS };
 export type { ShortcutSettings, ShortcutSettingsPatch };
 
-/** Single source of truth for the settings file path. Both `SettingsService` (writer) and the pre-`whenReady` synchronous readers derive the
- * settings path from this helper so the two can never drift onto different files. `userDataPath` is `app.getPath("userData")` (e.g. on macOS `~/Library/Application Support/Ave`). */
-export function settingsFilePath(userDataPath: string): string {
-  return resolve(userDataPath, "ave-settings.json");
-}
+export { settingsFilePath };
 
 /** Read lazy vendor blocks through getLlmVendorSettings; provider defaults govern sampling and stale controls drop on write. */
 /** One failover route. `midConversation` is the user's explicit choice that this route may serve after the first model turn. */
@@ -371,6 +369,8 @@ interface LlmFallbackEntry {
 export interface LLMSettings {
   /** Saved summarizer destination and model. Null follows the current chat model. */
   compactionModelSelection?: JudgeModelRef | null;
+  /** Saved memory manager destination and model (write decisions, retirement, pre-compaction harvest). Null follows the current chat model. */
+  memoryManagerModelSelection?: JudgeModelRef | null;
   /** Legacy model id retained only when its stored route cannot be migrated. */
   compactionModel?: string;
   /** Legacy authentication route used only to migrate compactionModel. */
@@ -412,6 +412,7 @@ export interface LLMSettings {
 /** Patch shape for `SettingsService.patch()`. Vendor blocks are partial so a UI save touching a single vendor doesn't have to send every default or marketplace provider block. */
 export interface LLMSettingsPatch {
   compactionModelSelection?: JudgeModelRef | null;
+  memoryManagerModelSelection?: JudgeModelRef | null;
   compactionModel?: string;
   compactionModelRoute?: string;
   activeChatRuntime?: ActiveChatRuntime;
@@ -441,6 +442,10 @@ export interface ChatSettings {
   /** Host progress nudges report rounds, elapsed time, and failures at a policy-controlled cadence; zero disables them.
    * Nudges are transient wire guidance, with progress.nudge recording the decision rather than persisting stale numbers. */
   progressNudgeRounds: number;
+  /** Interactive main chats on Anthropic's own endpoint ask for a one-hour prompt-cache lifetime on every breakpoint but
+   * the newest, so a pause between turns longer than five minutes still reads the cache. A custom base URL, headless and
+   * exec runs, unattended stages, routines and sub-agents always keep the provider's default five minutes. */
+  promptCacheExtendedTtl: boolean;
 }
 
 /** A renderer patch named a field that is invalid at the live settings boundary. Disk recovery is deliberately different: malformed persisted settings
@@ -496,6 +501,9 @@ export interface FeatureFlags {
   /** When true, idle IDLE_SCAN may send eligible active global and current explicit-project raw memories to the
    * configured LLM to update a derived long-term overview. Default false: manual consolidation remains available. */
   idleMemoryConsolidation?: boolean;
+  /** When true, memory recall adds cosine similarity from the local embedding model (the memory map's model, run in its
+   * inference child) to BM25. Default false: recall is lexical and the model is never loaded for it. */
+  memoryRetrievalEmbeddings?: boolean;
   /** Review verified skill invocations at task or session completion. */
   automaticSkillMemory?: boolean;
   /** Allow a separate model request for main chat follow-ups. */
@@ -1401,6 +1409,11 @@ export class SettingsService {
           || (partial.llm.compactionModelSelection !== null && !partial.llm.compactionModelSelection?.route))) {
         throw new Error("Invalid compaction model selection");
       }
+      if (Object.hasOwn(partial.llm, "memoryManagerModelSelection")
+        && (!isMemoryManagerModelSelection(partial.llm.memoryManagerModelSelection)
+          || (partial.llm.memoryManagerModelSelection !== null && !partial.llm.memoryManagerModelSelection?.route))) {
+        throw new Error("Invalid memory manager model selection");
+      }
       const nextLlm = mergeLlmPatch(
         this.settings.llm,
         partial.llm,
@@ -2015,6 +2028,30 @@ export class SettingsService {
       log.warn("secret read failed: %s", (err as Error).message);
       throw err;
     }
+  }
+
+  /** `getSecret` for each key, from one read of the committed secret document. */
+  async getSecrets(keys: readonly string[]): Promise<Map<string, string | null>> {
+    const credentialKeys = new Map<string, string>();
+    for (const key of keys) {
+      if (!this.isRetiredLlmCredential(key) && this.secretReadable(key)) credentialKeys.set(key, this.providerContentCredentialKey(key));
+    }
+    let values = new Map<string, string | null>();
+    if (credentialKeys.size > 0) {
+      try {
+        values = await this.secretStore.getMany([...new Set(credentialKeys.values())]);
+      } catch (err) {
+        log.warn("secret read failed: %s", (err as Error).message);
+        throw err;
+      }
+    }
+    return new Map(keys.map((key) => {
+      const credentialKey = credentialKeys.get(key);
+      // As in getSecret: readability may change while decryption is pending.
+      const readable = credentialKey !== undefined && !this.isRetiredLlmCredential(key) && this.secretReadable(key)
+        && credentialKey === this.providerContentCredentialKey(key);
+      return [key, readable ? values.get(credentialKey) ?? null : null];
+    }));
   }
 
   /** Security-sensitive consumers that must reject legacy `plain:` secret entries. */

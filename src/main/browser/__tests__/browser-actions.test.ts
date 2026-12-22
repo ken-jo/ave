@@ -1,5 +1,6 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { buildBrowserCaptureStitchChild } from "../../../__tests__/support/browser-capture-stitch-bundle.js";
-import { deferred } from "../../../__tests__/support/deferred.js";
+import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -41,7 +42,9 @@ import { ownsPageSession, withGuardedAction } from "../browser-action-guard.js";
 import { startBrowserPreview } from "../../browser-observation-preview.js";
 import { BrowserRefTable, SNAPSHOT_MAX_CHARS, SNAPSHOT_MAX_NODES, type AXNode } from "../browser-snapshot.js";
 import { type as typeInto } from "../browser-actions.js";
-import { browserOrigin, createBrowserTools } from "../../../tools/browser-tools.js";
+import { createLoopbackCalls } from "../../../core-protocol/loopback-method.js";
+import { desktopBrowserActions, desktopBrowserTabOp } from "../../../boot/desktop-browser-actions.js";
+import { browserOrigin, createBrowserToolSurface } from "../../../tools/browser-tools.js";
 import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
 import { ApprovalGate } from "../../../permissions/approval-gate.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -49,7 +52,7 @@ import { ToolExecutor } from "../../../tools/executor.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 import { fenceBrowserContent } from "../../../tools/browser-tools-execute.js";
-import { BrowserTabRegistry } from "../browser-tab-registry.js";
+import { BrowserDocumentChangedError, BrowserTabRegistry } from "../browser-tab-registry.js";
 import { BROWSER_ACTION_WORLD, READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION } from "../browser-select-script.js";
 import {
   PAGE_HAS_FOCUS,
@@ -226,7 +229,209 @@ function snapshotFixture() {
   return { refs: new BrowserRefTable(), cdp: new FakeCdp() };
 }
 
+describe("snapshot select ordering", () => {
+  function choices(count = 2) {
+    return page(Array.from({ length: count }, (_, i) => ax(String(i + 1), "combobox", `Choice ${i + 1}`, { backendDOMNodeId: i + 1 })));
+  }
+
+  it("sees an edit to the second select while the first read is pending", async () => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.nodes = choices();
+    let second = "before-edit";
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params) => {
+      if (method !== "Runtime.callFunctionOn") return send(method, params);
+      const first = params?.objectId === "select-1";
+      if (first) {
+        await afterQueuedCallbacks();
+        second = "after-edit";
+      }
+      return { result: { value: { selected: 0, options: [{ value: first ? "first" : second, label: "label", disabled: false }] } } };
+    };
+    const shot = await snapshot(target(cdp), {}, refs);
+    expect([...shot.text.matchAll(/"value":"([^"]*)"/g)].map(match => match[1])).toEqual(["first", "after-edit"]);
+  });
+
+  it("skips only the first select when its isolated world has no context id", async () => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.nodes = choices();
+    cdp.nativeOptions = () => ({ selected: 0, options: [{ value: "second", label: "label", disabled: false }] });
+    let worlds = 0;
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params) => {
+      if (method === "Page.createIsolatedWorld" && ++worlds === 1) return {};
+      return send(method, params);
+    };
+    const shot = await snapshot(target(cdp), {}, refs);
+    expect(shot.text.match(/options=/g)).toHaveLength(1);
+    expect(shot.text).toContain('"value":"second"');
+    expect(cdp.calls.filter(c => c.method === "DOM.resolveNode").map(c => c.params?.backendNodeId)).toEqual([2]);
+  });
+
+  it("reports the first protocol failure before a pending sibling and later cancellation", async () => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.nodes = choices();
+    const controller = new AbortController();
+    const failed = deferred<void>();
+    const sibling = deferred<void>();
+    const error = new Error("first read failed");
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params) => {
+      if (method === "Runtime.callFunctionOn") {
+        if (params?.objectId === "select-1") {
+          failed.resolve();
+          throw error;
+        }
+        await sibling.promise;
+      }
+      return send(method, params);
+    };
+    const outcome = snapshot(target(cdp, { signal: controller.signal }), {}, refs).catch((err: unknown) => err);
+    await failed.promise;
+    await afterQueuedCallbacks();
+    const prior = await Promise.race([outcome, Promise.resolve("pending")]);
+    controller.abort();
+    sibling.resolve();
+    const final = await outcome;
+    expect.soft(prior).toBe(error);
+    expect(final).toBe(error);
+  });
+
+  async function cancelSnapshot(count: number, during: "DOM.resolveNode" | "Runtime.callFunctionOn") {
+    const { cdp, actions, approve } = adapterFixture();
+    cdp.nodes = choices(count);
+    const live = await approve("browser_snapshot");
+    const controller = new AbortController();
+    const outstanding = new Set<unknown>();
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params) => {
+      const result = await send(method, params);
+      if (method === "DOM.resolveNode") outstanding.add(`select-${params?.backendNodeId}`);
+      if (method === "Runtime.releaseObject") outstanding.delete(params?.objectId);
+      if (method === during) {
+        await afterQueuedCallbacks();
+        if (params?.backendNodeId === 1 || params?.objectId === "select-1") controller.abort();
+      }
+      return result;
+    };
+    await expect(actions.snapshot({ ...live, signal: controller.signal }, {})).rejects.toMatchObject({ code: "cancelled" });
+    return { outstanding, calls: cdp.calls };
+  }
+
+  it("never strands sibling handles when the page guard cancels the first read", async () => {
+    const { outstanding, calls } = await cancelSnapshot(2, "Runtime.callFunctionOn");
+    expect([...outstanding].filter(id => id !== "select-1")).toEqual([]);
+    expect(calls.filter(c => c.method === "DOM.resolveNode")).toHaveLength(1);
+  });
+
+  it.each(["DOM.resolveNode", "Runtime.callFunctionOn"] as const)("releases the owned handle after cancellation during %s", async method => {
+    const { outstanding, calls } = await cancelSnapshot(12, method);
+    expect([...outstanding]).toEqual([]);
+    expect(calls.filter(c => c.method === "Runtime.releaseObject").map(c => c.params)).toEqual([{ objectId: "select-1" }]);
+    expect(calls.filter(c => c.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(method === "DOM.resolveNode" ? 0 : 1);
+  });
+
+  it.each(["DOM.resolveNode", "Runtime.callFunctionOn"] as const)("reports cancellation during %s without waiting for the release reply", async method => {
+    const { cdp, actions, approve } = adapterFixture();
+    cdp.nodes = choices();
+    const live = await approve("browser_snapshot");
+    const controller = new AbortController();
+    const release = deferred<void>();
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (name, params) => {
+      const result = await send(name, params);
+      if (name === method) controller.abort();
+      if (name === "Runtime.releaseObject") await release.promise;
+      return result;
+    };
+    const outcome = actions.snapshot({ ...live, signal: controller.signal }, {}).catch((err: unknown) => err);
+    await afterQueuedCallbacks();
+    const beforeReply = await Promise.race([outcome, Promise.resolve("pending")]);
+    release.resolve();
+    expect(await outcome).toMatchObject({ code: "cancelled" });
+    expect(beforeReply).toMatchObject({ code: "cancelled" });
+  });
+
+  it("does not release a snapshot handle through a replacement debugger session", async () => {
+    const { cdp, actions, approve, guest } = adapterFixture();
+    cdp.nodes = choices();
+    const live = await approve("browser_snapshot");
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params) => {
+      if (params?.functionDeclaration === READ_NATIVE_OPTIONS) {
+        guest.debugger.detach();
+        guest.debugger.attach();
+      }
+      return send(method, params);
+    };
+    await expect(actions.snapshot(live, {})).rejects.toMatchObject({ code: "debugger-unavailable" });
+    expect(cdp.calls.some(c => c.method === "Runtime.releaseObject")).toBe(false);
+  });
+});
+
 describe("browser snapshot refs", () => {
+  it("reads the first twelve eligible comboboxes in order in each frame's own world", async () => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.frameTree.childFrames.push({ frame: { ...cdp.frameTree.frame, id: "child", loaderId: "loader-2" } });
+    cdp.nodes = page([
+      ax("missing", "combobox", "No id"),
+      ...Array.from({ length: 13 }, (_, i) => ax(String(i), "combobox", `Choice ${i}`, { backendDOMNodeId: i + 1 })),
+    ]);
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params) => {
+      const result = await send(method, params);
+      if (method === "Page.createIsolatedWorld") return { executionContextId: params?.frameId === "main" ? 23 : 24 };
+      if (method === "Runtime.callFunctionOn") {
+        const id = params?.objectId;
+        if (id === "select-1") return { result: { value: "not-native-select" } };
+        if (id === "select-2") return { result: { value: "ambiguous-select" } };
+        if (id === "select-3") return { result: { value: "wrong-input-target" } };
+        return { result: { value: { options: [{ value: id, label: "x".repeat(201), disabled: true }], selected: 0 } } };
+      }
+      return result;
+    };
+    const shot = await snapshot(target(cdp), {}, refs);
+    expect(shot.text.match(/options=/g)).toHaveLength(18);
+    expect(shot.text).toContain(`options=[{"value":"select-12","label":"${"x".repeat(200)}","disabled":true}]`);
+    expect(cdp.calls.filter(c => c.method === "Page.createIsolatedWorld").map(c => c.params)).toEqual(
+      ["main", "child"].map(frameId => ({ frameId, worldName: BROWSER_ACTION_WORLD })));
+    expect(cdp.calls.filter(c => c.method === "DOM.resolveNode").map(c => c.params)).toEqual(
+      [23, 24].flatMap(executionContextId => Array.from({ length: 12 }, (_, i) => ({ backendNodeId: i + 1, executionContextId }))));
+    const sequence = ["DOM.resolveNode", "Runtime.callFunctionOn", "Runtime.releaseObject"];
+    expect(cdp.calls.map(c => c.method).filter(method => sequence.includes(method))).toEqual(Array(24).fill(sequence).flat());
+  });
+
+  it.each(["cancelled", "document-changed", "resolve", "read"])("stops after the current snapshot probe on %s", async failure => {
+    const { refs, cdp } = snapshotFixture();
+    cdp.nodes = page([1, 2, 3].map(id => ax(String(id), "combobox", "Choice", { backendDOMNodeId: id })));
+    const controller = new AbortController();
+    const send = cdp.send.bind(cdp);
+    const released: unknown[] = [];
+    const error = new Error("Protocol failure");
+    cdp.send = async (method, params) => {
+      const result = await send(method, params);
+      if (method === "DOM.resolveNode" && params?.backendNodeId === 1) {
+        if (failure === "resolve") throw error;
+        if (failure === "cancelled") controller.abort();
+      }
+      if (method === "Runtime.callFunctionOn" && params?.objectId === "select-1") {
+        if (failure === "read") throw error;
+        if (failure === "document-changed") controller.abort(new BrowserDocumentChangedError());
+      }
+      if (method === "Runtime.releaseObject") {
+        await afterQueuedCallbacks();
+        released.push(params?.objectId);
+      }
+      return result;
+    };
+    const shot = snapshot(target(cdp, { signal: controller.signal }), {}, refs);
+    if (failure === "resolve" || failure === "read") await expect(shot).rejects.toBe(error);
+    else await expect(shot).rejects.toMatchObject({ code: failure });
+    expect(released).toEqual(failure === "resolve" ? [] : ["select-1"]);
+    expect(cdp.calls.filter(c => c.method === "DOM.resolveNode")).toHaveLength(1);
+    if (failure === "cancelled") expect(cdp.calls.some(c => c.method === "Runtime.callFunctionOn")).toBe(false);
+  });
+
   it("reads the human-edited value and replaces pre-hand-back refs on the same document", async () => {
     const { refs, cdp } = snapshotFixture();
     const field = (value: string) => page([ax("field", "textbox", "Name", { backendDOMNodeId: 17, value: { value } })]);
@@ -236,13 +441,13 @@ describe("browser snapshot refs", () => {
     if (!oldRef) throw new Error("Expected a ref before hand-back");
     cdp.nodes = field("User edit");
     const resumed = { ...target(cdp), handbackGeneration: 3 };
-    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser\.snapshot\(\)/);
     const fresh = await snapshot(resumed, { delta: true }, refs);
     expect(fresh).toMatchObject({ delta: false, text: expect.stringContaining("User edit") });
     const newRef = /\[ref=(e\d+)\]/.exec(fresh.text)?.[1];
     if (!newRef) throw new Error("Expected a ref after hand-back");
     expect(newRef).not.toBe(oldRef);
-    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser_snapshot/);
+    await expect(resolveRef(resumed, oldRef, refs)).rejects.toThrow(/browser\.snapshot\(\)/);
     await expect(resolveRef(resumed, newRef, refs)).resolves.toBe(17);
   });
 
@@ -1672,14 +1877,16 @@ function adapterFixture(options: {
     decodePng: () => { throw new Error("no image decoder in this fixture"); },
     record: () => {},
   }, () => 1);
-  const tools = createBrowserTools({
+  const desktop = createLoopbackCalls();
+  const surface = createBrowserToolSurface({
     tabs: registry,
-    pickUploadFiles: async () => null,
+    requestTabOp: desktopBrowserTabOp(registry, desktop),
     windowIdForHostedSession: () => 1,
     liveOriginSessionId: () => undefined,
     opensAgentTabs: () => true,
-    loadActions: async () => actions as unknown as import("../../../tools/browser-tools.js").BrowserPageActions<typeof guest>,
+    loadActions: async () => desktopBrowserActions(registry as never, actions, async () => null, desktop) as never,
   });
+  const tools = [...surface.modelTools, ...surface.actionTools.values()];
   const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;
   const approve = async (name: string) => {
     const scope = await tool(name).approvalMemoryScope!({ tabId: tab.handle }, { cwd: tmpdir(), sessionId: "c1000000-0000-4000-8000-000000000001" });
@@ -1689,7 +1896,7 @@ function adapterFixture(options: {
       approval: { tabId: tab.handle, origin: scope.origin, documentId: scope.documentId, controlGeneration: scope.controlGeneration },
     } as unknown as Parameters<typeof actions.pressKey>[0];
   };
-  return { cdp, guest, registry, router, tab, actions, approve, tool, tools, echo, zoom, layoutOps, navigate: (next: string) => {
+  return { cdp, guest, registry, router, tab, actions, approve, tool, tools, surface, echo, zoom, layoutOps, navigate: (next: string) => {
     url = next;
     cdp.frameTree.frame = { ...cdp.frameTree.frame, url, loaderId: "loader-2" };
     registry.navigationStarted(guest.id, url);
@@ -1698,7 +1905,7 @@ function adapterFixture(options: {
 }
 
 it("requires each conversation to observe the resumed page before dispatching fresh production refs", async () => {
-  const { cdp, guest, registry, tab, tools } = adapterFixture({ independent: true });
+  const { cdp, guest, registry, tab, surface } = adapterFixture({ independent: true });
   registry.setActiveSurface(1, { kind: "browser", tabId: "user" });
   Object.assign(guest, { isFocused: () => true });
   const dir = mkdtempSync(join(tmpdir(), "ave-browser-handback-"));
@@ -1710,15 +1917,16 @@ it("requires each conversation to observe the resumed page before dispatching fr
   const first = "c1000000-0000-4000-8000-000000000001";
   const second = "c1000000-0000-4000-8000-000000000002";
   const toolRegistry = new ToolRegistry();
-  for (const tool of tools) toolRegistry.register(tool);
+  for (const tool of surface.modelTools) toolRegistry.register(tool);
   const permissions = new PermissionManager(join(dir, "permissions.json"));
   for (const sessionId of [first, second]) permissions.setUserOwnedSurfaceChoice(sessionId, "browser", "allow");
-  const gate = new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never);
+  const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: vi.fn() }));
   const executor = new ToolExecutor(toolRegistry, undefined, permissions, undefined, gate);
   let sequence = 0;
   const run = async (sessionId: string, name: string, input: Record<string, unknown>) => {
+    const browserAction = surface.actionTools.get(name as never);
     const [result] = await executor.executeAll([{ id: `call-${++sequence}`, name, input: { tabId: tab.handle, ...input } }], {
-      sessionId, executionCwd: dir,
+      sessionId, executionCwd: dir, ...(browserAction ? { browserAction } : {}),
       permissionContext: userPermissionContext({ additionalDirectories: [dir] }),
     });
     if (!result) throw new Error("Expected a browser tool result");
@@ -1751,7 +1959,7 @@ it("requires each conversation to observe the resumed page before dispatching fr
   expect.soft(fresh).toMatchObject({ isError: false, content: expect.stringContaining("January 5") });
   expect.soft(fresh.content).not.toContain('"delta":true');
   expect.soft(await run(first, BROWSER_TOOL.hover, { ref: oldRef })).toMatchObject({
-    isError: true, content: expect.stringContaining("browser_snapshot"),
+    isError: true, content: expect.stringContaining("browser.snapshot()"),
   });
   expect.soft(cdp.inputs()).toEqual([]);
   const freshRef = readRef(fresh.content);
@@ -2040,6 +2248,118 @@ it.each(["allow", "deny", "takeover", "destroy"])("holds the original action lea
       allow();
     }
   } finally { vi.useRealTimers(); }
+});
+
+describe("settle after an action that loads a new document", () => {
+  const clicked = async (authorizeSite?: (url: string) => Promise<void>) => {
+    const f = adapterFixture({ agent: true, independent: true });
+    Object.assign(f.guest, { focus: vi.fn(), isFocused: () => false });
+    const approved = await f.approve("browser_click");
+    const live = authorizeSite ? { ...approved, authorizeSite } : approved;
+    const ref = /\[ref=(e\d+)\]/.exec((await f.actions.snapshot(live, {})).text)?.[1];
+    if (!ref) throw new Error("Missing input ref");
+    await f.actions.click(live, ref);
+    return { ...f, live };
+  };
+  // The click's link commits the next document, which has not parsed any content yet.
+  const commitEmptyDocument = (f: Awaited<ReturnType<typeof clicked>>) => {
+    f.cdp.events.emit("message", "Page.frameRequestedNavigation", { frameId: "main", disposition: "currentTab" });
+    f.cdp.nodes = [];
+    f.navigate("https://a.example/article/103");
+    f.guest.emit("did-navigate", {}, "https://a.example/article/103", 200, "OK");
+  };
+  const settleOf = (f: Awaited<ReturnType<typeof clicked>>, signal = new AbortController().signal) => {
+    let done = false;
+    const settled = f.actions.settle({ tab: f.tab, signal } as typeof f.live).finally(() => { done = true; });
+    // Observe the outcome now so a rejection that lands while timers advance is not reported as unhandled.
+    const outcome = settled.then(value => ({ value }), (error: unknown) => ({ error }));
+    return { settled, outcome, done: () => done };
+  };
+  // Start settle on an empty new document and stop inside the content wait: every stop must end the wait at once, well before its bound.
+  const stoppedDuringContentWait = async (stop: (f: Awaited<ReturnType<typeof clicked>>, controller: AbortController) => void,
+    authorizeSite?: (url: string) => Promise<void>) => {
+    const f = await clicked(authorizeSite);
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const controller = new AbortController();
+      const pending = settleOf(f, controller.signal);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(pending.done()).toBe(false);
+      stop(f, controller);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(pending.done()).toBe(true);
+      return (await pending.outcome) as { error?: unknown };
+    } finally { vi.useRealTimers(); }
+  };
+
+  it("returns once the new page has content, so a read right after the click sees it without a fixed wait", async () => {
+    const f = await clicked();
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const pending = settleOf(f);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(pending.done()).toBe(false);
+      f.cdp.nodes = page([ax("code", "StaticText", "Inspection code: KX-7742")]);
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending.settled).resolves.toEqual({ url: "https://a.example/article/103" });
+    } finally { vi.useRealTimers(); }
+    const read = await f.actions.readText(await f.approve("browser_click"));
+    expect(read.text).toContain("KX-7742");
+  });
+
+  it("proceeds at the existing content bound when the new page never shows named content", async () => {
+    const f = await clicked();
+    vi.useFakeTimers();
+    try {
+      commitEmptyDocument(f);
+      const pending = settleOf(f);
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.browserContentSettleMs - 200);
+      expect(pending.done()).toBe(false);
+      await vi.advanceTimersByTimeAsync(800);
+      await expect(pending.settled).resolves.toEqual({ url: "https://a.example/article/103" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops at once with the cancelled error when the caller aborts during the content wait", async () => {
+    const { error } = await stoppedDuringContentWait((_f, controller) => controller.abort(new Error("the turn was cancelled")));
+    expect(error).toMatchObject({ code: "cancelled", message: "nothing more was done: the turn was cancelled" });
+  });
+
+  it("stops at once with the error browser.navigate gives when the tab closes during the content wait", async () => {
+    const { error } = await stoppedDuringContentWait(f => f.guest.emit("destroyed"));
+    // browser.navigate's control lifecycle aborts with this reason when its tab is destroyed.
+    expect(error).toMatchObject({ code: "cancelled", message: "nothing more was done: the browser tab was closed" });
+  });
+
+  it("stops at once with the site refusal when the page loads a refused site during the content wait", async () => {
+    const refusal = new Error("Site approval denied");
+    const { error } = await stoppedDuringContentWait(f => {
+      f.cdp.events.emit("message", "Fetch.requestPaused", {
+        requestId: "redirect", frameId: "main", resourceType: "Document", request: { url: "https://b.example/elsewhere" },
+      });
+    }, async () => { throw refusal; });
+    // browser.navigate's content wait reports a refused site with the gate's own refusal, which is the authorizer's error.
+    expect(error).toBe(refusal);
+  });
+
+  it("reads nothing more after a click that loaded no document", async () => {
+    const f = await clicked();
+    const before = f.cdp.calls.length;
+    await expect(f.actions.settle(f.live)).resolves.toEqual({ url: "https://a.example/form" });
+    expect(f.cdp.calls.slice(before).filter(call => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
+
+  it("does not wait for content after a same-document navigation", async () => {
+    const f = await clicked();
+    f.cdp.events.emit("message", "Page.frameRequestedNavigation", { frameId: "main", disposition: "currentTab" });
+    f.cdp.nodes = [];
+    f.guest.emit("did-navigate-in-page", {}, "https://a.example/form#details", true);
+    const before = f.cdp.calls.length;
+    await expect(f.actions.settle(f.live)).resolves.toEqual({ url: "https://a.example/form" });
+    expect(f.cdp.calls.slice(before).filter(call => call.method === "Accessibility.getFullAXTree")).toEqual([]);
+  });
 });
 
 it.each(["null", "https://a.example"])("never sends ref-less keys into a child with security origin %s", async origin => {
@@ -3481,7 +3801,8 @@ describe("Stage 1 performance and accuracy refinements", () => {
     await expect(select(target(cdp), "e2", "b", refs)).resolves.toBeUndefined();
     const selection = cdp.calls.slice(selectCallStart);
     expect(selection.filter(call => call.method.startsWith("Accessibility."))).toEqual([]);
-    expect(selection.filter(call => call.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(2);
+    expect(selection.filter(call => call.method === "Runtime.callFunctionOn" && call.params?.objectId === "select-11")
+      .map(call => call.params?.functionDeclaration)).toEqual([READ_NATIVE_OPTIONS, SELECT_NATIVE_OPTION, READ_NATIVE_OPTIONS]);
     expect(selection.some(call => call.method === "DOM.getDocument" || call.method === "DOM.describeNode")).toBe(false);
   });
 

@@ -15,11 +15,33 @@ import { _descriptorFileOperationsForTest } from "../browser-download-files.js";
 const ROOT = join(import.meta.dirname, "../../../..");
 const NATIVE_DIRECTORIES = ["native/windows-path-kind", "native/macos-dir-ops"] as const;
 // Test-only programs that model competing filesystem actors, and prose.
-const NATIVE_FIXTURES = new Set(["native/windows-path-kind/src/fixture.rs", "native/windows-path-kind/src/faults.rs", "native/windows-path-kind/README.md", "native/macos-dir-ops/README.md"]);
+const NATIVE_FIXTURES = new Set([
+  "native/windows-path-kind/src/fixture.rs",
+  "native/windows-path-kind/src/faults.rs",
+  "native/windows-path-kind/src/notification-cleanup-fixture.rs",
+  "native/windows-path-kind/src/notification/tests.rs",
+  "native/windows-path-kind/README.md",
+  "native/macos-dir-ops/README.md",
+]);
 const PRIMITIVES: Readonly<Record<string, readonly string[]>> = {
   "native/windows-path-kind/src/directory/recovery.rs": ["pub(super) fn move_entry(", "pub(super) fn retire_checked(", "unsafe fn set_entry_information("],
+  "native/windows-path-kind/src/native-test-fixture.rs": ["fn mark_delete_pending("],
+  "native/windows-path-kind/src/notification/files.rs": ["pub fn acquire_lock("],
+  "native/windows-path-kind/src/notification/shortcut.rs": ["fn rename_shortcut_handle(", "fn delete_shortcut_handle("],
   "native/macos-dir-ops/src/entry.rs": ["fn mutate_inner<"],
   "native/macos-dir-ops/src/darwin.rs": ["pub fn rename_exclusive(", "pub fn unlink(", "pub fn swap_fixture("],
+};
+// Exact lines whose flag or size shares a delete-on-close spelling; each must appear exactly once.
+const SHARED_NUMBER_LINES: Readonly<Record<string, readonly string[]>> = {
+  "native/windows-path-kind/src/security.rs": ["pub const SE_DACL_PROTECTED: u16 = 0x1000;"],
+  "native/windows-path-kind/src/uninstall_dialog/win32.rs": ["const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;"],
+  "native/windows-path-kind/src/job_root_probe/win32.rs": ["const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;"],
+  "native/windows-path-kind/src/job_root_probe/format.rs": ["const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;"],
+};
+// Exact lines named next to those flags that match no rule; each must still appear exactly once.
+const NAMED_NUMBER_LINES: Readonly<Record<string, readonly string[]>> = {
+  "native/windows-path-kind/src/job_root_probe/win32.rs": ["const OBJ_CASE_INSENSITIVE_DONT_REPARSE: u32 = 0x1040;"],
+  "native/windows-path-kind/src/job_root_probe/process.rs": ["const MAX_CWD_BYTES: usize = 4 * 1024;"],
 };
 const HOST_OWNER = "src/main/browser/browser-download-files.ts";
 
@@ -63,9 +85,12 @@ function nativeViolations(path: string, text: string): string[] {
   }
   const code = source.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/\/\/[^\n]*/gu, "");
   const violations: string[] = [];
-  // The security descriptor flag shares the native open option's number.
-  const mutationCode = path === "native/windows-path-kind/src/security.rs"
-    ? code.replace(/^pub const SE_DACL_PROTECTED: u16 = 0x1000;$/mu, "") : code;
+  let mutationCode = code;
+  for (const line of [...(SHARED_NUMBER_LINES[path] ?? []), ...(NAMED_NUMBER_LINES[path] ?? [])]) {
+    const count = code.split("\n").filter((codeLine) => codeLine === line).length;
+    if (count !== 1) violations.push(`${path}: shared-number line found ${count} times: ${line}`);
+    mutationCode = mutationCode.replace(new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "mu"), "");
+  }
   for (const match of code.matchAll(/\b\w+\s*<[^<>;]*>\s*\(\s*"(\w+)"/gu)) {
     if (!NATIVE_LOOKUPS.has(match[1] ?? "")) violations.push(`${path}: native lookup ${match[1]}: ${lineOf(code, match.index)}`);
   }

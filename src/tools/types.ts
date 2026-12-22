@@ -65,6 +65,9 @@ export interface ToolExecutionContext {
   imageTargetPath?: string;
   /** Host-derived execution surface; UI-opening tools must refuse unattended calls. */
   headless?: boolean;
+  /** Token cap for this call's result, from the model round's window (`toolResultTokenCap`). The executor always sets it;
+   * with no model round behind the call it is `MIN_TOOL_RESULT_TOKENS`, which fits every window. */
+  toolResultTokenCap?: number;
   /** Host-built per-hop permission gate for mediated network requests. */
   authorizeBrowserSite?: (url: string, signal?: AbortSignal) => Promise<void>;
   /** Host-built TOCTOU exact-origin this-site grant check for browser_eval and browser_fetch. */
@@ -73,22 +76,18 @@ export interface ToolExecutionContext {
   onBrowserSiteRevoked?: (urlOrOrigin: string, listener: () => void) => () => void;
   /** Host-built per-hop egress & network-rule check for read-only same-origin browser_fetch. */
   checkBrowserFetchTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
-  /** Host-built single-path invocation runner for browser_batch sub-actions (delegates to the standalone runToolInvocation pipeline). */
-  runBrowserBatchStep?: (
-    stepToolName: import("../shared/browser-tools.js").BrowserToolName,
-    stepInput: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
-  /** Host-built single-path invocation runner for a trailing browser_batch returnDelta snapshot. */
-  runBrowserBatchDeltaSnapshot?: (
-    tabId: string,
-    signal?: AbortSignal,
-  ) => Promise<{ content: string; isError: boolean; hostRefused?: true }>;
+  /** A browser action reports its first page action, after any site card inside its handler resolved; throws instead
+   * when its browser_execute run already stopped it. */
+  browserActionActing?: () => void;
   /** Host-built single-path invocation runner for confined browser_execute SDK calls. */
   runBrowserCodeCall?: (
     targetToolName: import("../shared/browser-tools.js").BrowserToolName,
     targetInput: Record<string, unknown>,
     signal?: AbortSignal,
+    /** Called right before the action executes, after its approval; a call not yet acting is stopped by a page dialog. */
+    onActing?: () => void,
+    /** Called at most once when the host refuses the action, as it decides, before the refused result returns. */
+    onRefused?: () => void,
   ) => Promise<{ content: string; isError: boolean; hostRefused?: true; image?: ToolResultImage }>;
   authorizeNetworkTarget?: (url: URL, signal?: AbortSignal) => Promise<void>;
   /** User-authorized filesystem roots beyond `cwd` for this invocation. The executor derives this once from `permissions.additionalDirectories` and
@@ -116,7 +115,7 @@ export interface ToolExecutionContext {
   preparedShellInvocation?: import("./prepared-shell-invocation.js").PreparedShellInvocation;
   /** Host-private: the route sealed for a command typed into the user's own host terminal. `recheck` re-proves, before each write to that
    * terminal, that the route is still the host and its path-policy relaxations are the ones the permission decision saw; it throws otherwise. */
-  hostTerminalRoute?: { recheck(): Promise<void>; refusal(): string | undefined; onLeaseAbandoned(generation: number): boolean };
+  hostTerminalRoute?: { recheck(): Promise<void>; refusal(): string | undefined; ruleVersions?(): readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined; onLeaseAbandoned(generation: number): boolean };
   /** Host-issued native image and environment proof for this exact shell invocation. */
   verifiedHostRead?: true;
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;

@@ -7,6 +7,7 @@ import { ts } from "ts-morph";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { windowsRegressionSuites } from "../../.github/scripts/check-windows-workflow.mjs";
+import { spawnWorkflow } from "../../test/scripts/probes/workflow-process.mjs";
 import { githubExpression, readRepoFile, useTempDirs } from "./test-helpers.js";
 import {
   TRUSTED_EVENTS,
@@ -184,7 +185,7 @@ function expectPinnedAction(source: string, action: string): void {
 }
 
 describe("installer smoke and packaging discipline", () => {
-  it("requires the audio runtime in Linux installer dependencies", () => {
+  it("requires the audio and helper runtimes in Linux installer dependencies", () => {
     const packageJson = JSON.parse(readRepoFile("package.json")) as {
       build?: {
         deb?: { depends?: string[] };
@@ -480,7 +481,7 @@ describe("installer smoke and packaging discipline", () => {
       const { on } = parseYaml(readRepoFile(`.github/workflows/${name}`)) as { on: unknown };
       return workflowEvents(on).some((event) => !TRUSTED_EVENTS.has(event));
     });
-    expect(reachable).toEqual(["ci.yml", "codeql.yml", "naming-gate.yml", "web-ci.yml"]);
+    expect(reachable).toEqual(["ci.yml", "codeql.yml", "naming-gate.yml", "post-release-e2e.yml", "web-ci.yml"]);
   });
 
   /** A repository file's content, or undefined when the path is no file. */
@@ -1152,7 +1153,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(smoke).toBeGreaterThan(audit);
     expect(steps[audit].run).toBe("node scripts/verify-linux-package-arch.mjs --release-dir release --arch x64 --require-installers");
     expect(steps[audit].if).toBeUndefined();
-    expect(steps[smoke].if).toBe("steps.host.outputs.arch == 'x86_64'");
+    expect(steps[smoke].if).toBe("steps.host.outputs.arch == 'x86_64' && inputs.launch-checks == 'true'");
+    expect(action.inputs["launch-checks"].default).toBe("true");
     expect(steps[smoke].run).toContain("for check in smoke-packaged-app packaged-escape-gate; do");
     expect(steps.every(step => step["continue-on-error"] === undefined)).toBe(true);
 
@@ -1623,6 +1625,15 @@ describe("installer smoke and packaging discipline", () => {
   });
 
   const mockShardJobs = 'gh() { printf "%s" "$SHARD_JOB_EVIDENCE"; return "$SHARD_JOB_EXIT"; }\n';
+  function runAggregate(env: Record<string, string>) {
+    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
+    const command = workflow.jobs["build-and-test"].steps[0].run as string;
+    return spawnWorkflow("bash", ["-e", "-c", mockShardJobs + command], {
+      encoding: "utf8",
+      env: { ...process.env, ...env },
+    });
+  }
+
   const completedShard = (shard: number, conclusion = "success") => ({
     name: `Vitest shard ${shard}`, status: "completed", conclusion,
   });
@@ -1673,10 +1684,8 @@ describe("installer smoke and packaging discipline", () => {
     selected, native, build, vitest, docs, background = docs === "true" ? "skipped" : "success", status,
     count = "1", matrix = "[1]", jobs, jobExit,
   }) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
-    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
+    const result = runAggregate({
+      COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: build,
       BACKGROUND_UI: docs === "true" ? "false" : "true",
       BACKGROUND_UI_RESULT: background, VITEST_RESULT: vitest, DOCS_ONLY: docs,
       PACKAGED_SMOKE_LINUX: docs === "true" ? "false" : "true",
@@ -1693,7 +1702,7 @@ describe("installer smoke and packaging discipline", () => {
       WINDOWS_ARM64_PATH_KIND: "false", WINDOWS_ARM64_PATH_KIND_RESULT: "skipped",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
       WINDOWS_NSIS_SMOKE: "false:skipped",
-    } });
+    });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
 
@@ -1705,10 +1714,8 @@ describe("installer smoke and packaging discipline", () => {
     { preparation: "success", shards: "cancelled", status: 1 },
     { preparation: "success", shards: "skipped", status: 1 },
   ])("gates Windows preparation ($preparation) and shard results ($shards) independently", ({ preparation, shards, status }) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
-    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+    const result = runAggregate({
+      COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
       BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
@@ -1722,7 +1729,7 @@ describe("installer smoke and packaging discipline", () => {
       WINDOWS_ARM64_PATH_KIND: "true", WINDOWS_ARM64_PATH_KIND_RESULT: "success",
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
       WINDOWS_NSIS_SMOKE: "false:skipped",
-    } });
+    });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
 
@@ -1735,10 +1742,8 @@ describe("installer smoke and packaging discipline", () => {
     { smoke: "false:success", status: 1 },
     { smoke: ":skipped", status: 1 },
   ])("gates the Windows NSIS smoke selection and result ($smoke)", ({ smoke, status }) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
-    const result = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-      ...process.env, COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
+    const result = runAggregate({
+      COMPILE_RESULT: "success", GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", BUILD_RESULT: "success",
       BACKGROUND_UI: "true", BACKGROUND_UI_RESULT: "success", VITEST_RESULT: "success",
       VITEST_SHARD_COUNT: "1", VITEST_SHARDS: "[1]",
       SHARD_JOB_EVIDENCE: jobEvidence([completedShard(1)]), SHARD_JOB_EXIT: "0",
@@ -1752,19 +1757,17 @@ describe("installer smoke and packaging discipline", () => {
       VITEST_TIER_JOB: "false", VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_TESTS: "false", WINDOWS_TIER_RESULT: "skipped",
       PACKAGED_SMOKE_LINUX: "true", PACKAGED_SMOKE_LINUX_RESULT: "success",
       WINDOWS_NSIS_SMOKE: smoke,
-    } });
+    });
     expect(result.status, result.stderr + result.stdout).toBe(status);
   });
 
   // gate-core and mxc-pins are not required status checks (gh api repos/ken-jo/ave/branches/main/protection --jq
   // .required_status_checks.contexts lists build-and-test, naming-gate and Linux confinement path tests), so the aggregate must reject any result but success.
   it.each(["GATE_CORE_RESULT", "MXC_PINS_RESULT"])("requires %s success before the docs-only exit", (variable) => {
-    const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
-    const command = workflow.jobs["build-and-test"].steps[0].run as string;
     for (const docs of ["true", "false"]) {
       for (const result of ["failure", "cancelled", "skipped", ""]) {
-        const run = spawnSync("bash", ["-e", "-c", mockShardJobs + command], { encoding: "utf8", env: {
-          ...process.env, COMPILE_RESULT: "success", BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
+        const run = runAggregate({
+          COMPILE_RESULT: "success", BUILD_RESULT: "success", VITEST_RESULT: docs === "true" ? "skipped" : "success",
           BACKGROUND_UI: docs === "true" ? "false" : "true",
           BACKGROUND_UI_RESULT: docs === "true" ? "skipped" : "success",
           PACKAGED_SMOKE_LINUX: "false", PACKAGED_SMOKE_LINUX_RESULT: "skipped",
@@ -1778,7 +1781,7 @@ describe("installer smoke and packaging discipline", () => {
           WINDOWS_RESULT: "skipped", MACOS_RESULT: "skipped", LINUX_RESULT: "skipped",
           LINUX_X64: "false", LINUX_X64_RESULT: "skipped",
           GATE_CORE_RESULT: "success", MXC_PINS_RESULT: "success", [variable]: result,
-        } });
+        });
         expect(run.status, run.stderr + run.stdout).toBe(1);
       }
     }
@@ -2327,7 +2330,9 @@ describe("installer smoke and packaging discipline", () => {
     // local `bun run build` is where that drift has to surface. The protocol
     // schema check is the first kind: it regenerates from the contract and
     // wire sources the build compiles, and compares against the copy
-    // committed beside them. The boot-splash check is the same kind: it
+    // committed beside them. The core protocol schema check is the same kind:
+    // it regenerates from the core protocol method table and compares against
+    // its committed copy. The boot-splash check is the same kind: it
     // regenerates the inline splash from its source and compares it with the
     // committed copy in index.html. The app API docs check is the same kind:
     // it regenerates the guide and skill docs from the command table and
@@ -2345,6 +2350,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:import-cycles",
       "node scripts/check-generated-assets.mjs",
       "bun run check:plugin-host-protocol-schema",
+      "bun run check:core-protocol-schema",
       "bun run check:app-api-docs",
       "bun run check:i18n-catalog",
       "bun run check:boot-splash",
@@ -2360,7 +2366,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:source-text-safe",
     ]);
 
-    // Of those sixteen, the six that a later command in the same composite
+    // Of those seventeen, the seven that a later command in the same composite
     // compiles behind. ci.yml's comment states this number; this is where it
     // comes from.
     const lastCompile = commands.reduce(
@@ -2375,6 +2381,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:import-cycles",
       "node scripts/check-generated-assets.mjs",
       "bun run check:plugin-host-protocol-schema",
+      "bun run check:core-protocol-schema",
       "bun run check:app-api-docs",
       "bun run check:i18n-catalog",
       "bun run check:boot-splash",
@@ -2665,7 +2672,7 @@ describe("installer smoke and packaging discipline", () => {
     expect(buildInstallers).toContain("expected exactly one packaged app.asar");
     expect(buildInstallers).toContain("assertUvRuntimePayload(target, arch)");
     expect(buildInstallers).toContain("staged uv runtime must contain only");
-    expect(buildInstallers).toContain("compressed uv archive missing from staged runtime");
+    expect(buildInstallers).toContain("staged uv binary layout is invalid");
     expect(buildInstallers).toContain("staged uv binary SHA mismatch");
     expect(afterPack).toContain("assertPackagedUv(electronResourcesDir(context), packagedUvTarget(context))");
     expect(afterPack).toContain("packaged uv: unsupported arch enum");
@@ -2833,7 +2840,20 @@ it("builds the native path classifier before the Windows permission boundaries",
     "ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe",
     "ave/resources/windows-path-kind/x64/ave-owner-claim.exe",
     "ave/resources/windows-path-kind/x64/ave-owner-claim-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-uninstall-dialog-observer-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-owner-flow-probe-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-uninstall-dialog-probe-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-native-test-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-argv-echo-fixture.exe",
+    "ave/resources/windows-path-kind/x64/ave-mxc-kernel-objects-probe.exe",
+    "ave/resources/windows-path-kind/x64/ave-job-root-probe.exe",
+    "ave/resources/windows-path-kind/x64/ave-job-root-probe-fixture.exe",
   ]));
+  const probeArtifact = preparation?.find(step => step.name === "Upload the checked Windows job-root diagnostic probe");
+  expect(probeArtifact?.with?.path?.trimEnd().split("\n")).toEqual([
+    "ave/build-evidence/job-root-probe/x64/ave-job-root-probe.exe",
+    "ave/build-evidence/job-root-probe/x64/job-root-probe.build.json",
+  ]);
   const classifier = steps.findIndex(step => step.name === "Verify and configure the shared test inputs");
   const regressions = steps.findIndex(step => step.name === "Run Windows regressions");
   expect(classifier).toBeGreaterThan(-1);

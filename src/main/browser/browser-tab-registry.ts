@@ -1,3 +1,4 @@
+import { browserHandbacks, BrowserHandbacks } from "../../engine/browser-handbacks.js";
 // Bind tabs only to guests observed in the sender’s window; opaque handles never bypass window scope.
 // Human input pauses mutation; active-surface hints are not authority and missing bound tabs must fail.
 // Layout restores creator and pane-conversation identity, never control leases or origin approvals.
@@ -183,12 +184,6 @@ export interface BrowserTabView extends BrowserTabControlView {
   readonly active: boolean;
 }
 
-export interface BrowserHandbackNotice {
-  /** Identifies one conversation, registry tab and control generation across process lifetimes. */
-  readonly id: string;
-  readonly tabId: string;
-}
-
 // How the registry reaches a window's renderer. Installed by the browser IPC domain.
 export interface BrowserTabRendererLink {
   sendTabOp(windowId: number, request: BrowserTabOpRequest): boolean;
@@ -204,7 +199,7 @@ export type DefaultBrowserTab =
   | { readonly ok: true; readonly handle: string }
   | { readonly ok: false; readonly error: string };
 
-const NO_SHOWN_BROWSER_TAB = "no browser tab is shown; pass a tabId from browser_tabs or open one with browser_tab_new";
+const NO_SHOWN_BROWSER_TAB = "no browser tab is shown; pass a tabId from browser.tabs() or open one with browser.tabNew()";
 
 export type BrowserTabOpOutcome =
   | { readonly ok: true; readonly tabId: string; readonly retained?: true }
@@ -281,7 +276,6 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   // Pane tabs an agent asked to close while a conversation was bound to them.
   private readonly closingByAgent = new Set<string>();
   private readonly pending = new Map<string, PendingTabOp>();
-  private readonly handbackNotices = new Map<string, Map<string, BrowserHandbackNotice>>();
   private nextAttachment = 0;
   private readonly injectedTouches = new Map<number, { pressed: boolean; down: boolean; shown: boolean }>();
   private readonly touchWatches = new Set<TouchWatchState>();
@@ -291,6 +285,8 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
   private nextHandle = 1;
   private nextRequest = 1;
   private nextLease = 1;
+
+  constructor(readonly handbacks = new BrowserHandbacks()) {}
 
   setRendererLink(link: BrowserTabRendererLink | null): void {
     this.link = link;
@@ -755,22 +751,14 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     });
   }
 
+  /** Calls currently waiting for Resume on a tab; read-only, for E2E evidence. */
+  pendingResumeWaiters(handle: string): number {
+    const tab = this.tabs.get(handle);
+    return tab ? this.resumeWaiters.get(tab)?.size ?? 0 : 0;
+  }
+
   private settleResumeWaiters(tab: BrowserTabRecord<G>, resumed: boolean): void {
     for (const finish of this.resumeWaiters.get(tab) ?? []) finish(resumed);
-  }
-
-  pendingHandbackNotices(sessionId: string): BrowserHandbackNotice[] {
-    return [...(this.handbackNotices.get(sessionId)?.values() ?? [])];
-  }
-
-  acknowledgeHandbackNotices(sessionId: string, notices: readonly BrowserHandbackNotice[]): void {
-    const pending = this.handbackNotices.get(sessionId);
-    if (!pending) return;
-    for (const { id, tabId } of notices) {
-      // A Resume while the request was in flight is still pending.
-      if (pending.get(tabId)?.id === id) pending.delete(tabId);
-    }
-    if (pending.size === 0) this.handbackNotices.delete(sessionId);
   }
 
   private resumeRecord(tab: BrowserTabRecord<G>): boolean {
@@ -782,9 +770,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     tab.actions.abort(new Error("browser control was resumed with new authority"));
     tab.actions = new AbortController();
     tab.controlGeneration++;
-    const pending = this.handbackNotices.get(controller.sessionId) ?? new Map<string, BrowserHandbackNotice>();
-    pending.set(tab.handle, { id: randomUUID(), tabId: tab.handle });
-    this.handbackNotices.set(controller.sessionId, pending);
+    this.handbacks.resume(controller.sessionId, tab.handle, randomUUID());
     tab.handback = { generation: tab.controlGeneration, snapshotsBySession: new Map() };
     tab.lease = null;
     tab.controlMode = "agent-active";
@@ -1431,7 +1417,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
       return lastOwned ? { ok: true, handle: lastOwned.handle } : { ok: false, error: NO_SHOWN_BROWSER_TAB };
     }
     if (bound.kind !== "browser") {
-      return { ok: false, error: "this chat is bound to a terminal, not a page; pass a tabId from browser_tabs to act on a page" };
+      return { ok: false, error: "this chat is bound to a terminal, not a page; pass a tabId from browser.tabs() to act on a page" };
     }
     const handle = this.handleByWindowTab.get(windowTabKey(windowId, bound.tabId));
     const tab = handle === undefined ? undefined : this.tabs.get(handle);
@@ -1726,7 +1712,7 @@ export class BrowserTabRegistry<G extends BrowserGuest> {
     this.handleByWindowTab.clear();
     this.userOwnedTabs.clear();
     this.pausedControllers.clear();
-    this.handbackNotices.clear();
+    this.handbacks.clear();
     this.nativeTabs.clear();
     this.activePopup.clear();
     this.revisions.clear();
@@ -1766,4 +1752,4 @@ function windowTabKey(windowId: number, tabId: string): string {
 }
 
 // The process-wide registry of the main windows' browser tabs.
-export const browserTabRegistry = new BrowserTabRegistry<WebContents>();
+export const browserTabRegistry = new BrowserTabRegistry<WebContents>(browserHandbacks);

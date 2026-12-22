@@ -1,3 +1,4 @@
+import type { ApprovalPort } from "./approval-gate.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
 import { isDirectRuleAsk, isNoApproverDenial } from "./decision-pipeline.js";
@@ -252,11 +253,15 @@ function descriptorKey(pluginId: string, methodPath: string, identity: unknown):
 
 type EffectPath = { lexical: string; canonical: string; effect: "read" | "write" };
 
+function isOwnStorageMethod(path: string): boolean {
+  return path.startsWith("storage.") || path === "publishWorkerOutput";
+}
+
 function effectPaths(methodPath: string, effect: Effect, args: readonly unknown[], resolveStoragePath?: (relativePath: string) => string,
   canonicalize = canonicalizePathForMatch): EffectPath[] {
   return withLocalityDecision(() => {
     const paths: EffectPath[] = [];
-    if (methodPath.startsWith("storage.")) {
+    if (isOwnStorageMethod(methodPath)) {
       const relativePath = methodPath === "storage.list" && args[0] === undefined ? "." : args[0];
       if (typeof relativePath !== "string" || !resolveStoragePath) throw new Error("Storage effects require a bound path resolver");
       const lexical = resolveStoragePath(relativePath);
@@ -300,7 +305,7 @@ function sealEffectTargets(methodPath: string, effect: Effect, args: readonly un
     const relativePath = methodPath === "storage.list" && args[0] === undefined ? "." : args[0];
     const firstPath = paths[0];
     const storageRoot = resolveStoragePath && firstPath
-      ? canonicalize(methodPath.startsWith("storage.") && relativePath === "." ? firstPath.lexical : resolveStoragePath("."))
+      ? canonicalize(isOwnStorageMethod(methodPath) && relativePath === "." ? firstPath.lexical : resolveStoragePath("."))
       : undefined;
     return { paths, storageRoot, observations };
   };
@@ -383,6 +388,7 @@ export interface EffectEnforcementDeps {
   readonly approvalGate: ApprovalGate;
   readonly permissionManager?: PermissionManager;
   readonly resolveStoragePath?: (relativePath: string) => string;
+  readonly resolveWorkerOutputPath?: (relativePath: string) => string;
   // Revalidate the exact HostApi incarnation after an async approval wait and immediately before the approved effect executes.
   readonly assertActive: () => void;
   /** Whether a standalone effect on this path and target is inside the background scope approved for the running plugin. */
@@ -444,6 +450,8 @@ export async function gateMutatingEffect(params: {
   standaloneScope?: StandaloneScope;
   /** Targets the caller sealed before this gate and holds again at its effect; the judgment holds them too. */
   targets?: SealedEffectTargets;
+  /** The fetch layer followed this hop from a Location header, with no body, no host credential and only allow-listed plugin headers. */
+  serverRedirect?: boolean;
 }): Promise<void> {
   if (params.effect !== "write" && params.methodPath !== "hostFetch" && !pathReadEffectPaths.has(params.methodPath)) return;
   const ctx = currentEffectGateContext();
@@ -480,6 +488,9 @@ export async function gateMutatingEffect(params: {
   if (network && snapshot.args[1] !== null && typeof snapshot.args[1] === "object") {
     assertSnapshotableRequestBody((snapshot.args[1] as Record<string, unknown>).body);
   }
+  // Owner decisions 2026-12-21: a server-issued redirect to an approved background destination skips the URL-tail credential, length and opaque-payload screens.
+  const serverRedirect = params.serverRedirect === true && params.methodPath === "hostFetch" && ctx.standalone === true
+    && await params.standaloneScope?.(params.methodPath, params.target) === true;
   // No enclosing-tool grant is reused: exact payloads have independent policy and cache identities.
   const effectToolName = `effect_${params.methodPath.replaceAll(".", "_")}`;
   const checkEffect = (): PermissionCheckResult => manager.checkDetailed(effectToolName, "plugin", category, undefined, {
@@ -491,7 +502,7 @@ export async function gateMutatingEffect(params: {
     sessionId: ctx.sessionId,
     paths,
     ...(params.methodPath === "config.set" ? { floor: ctx.permissionContext?.floor ?? { code: "protected-path" as const, reason: "Plugin configuration is a protected control surface." } } : {}),
-    ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
+    ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string, ...(serverRedirect ? { serverRedirect: true as const } : {}) }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
     ...(remembered === "deny-always" ? { admissionDenial: { code: "effect-denied", reason: "The user denied this exact effect." } } : {}),
   });
   // The paths, their policy and the own-storage root are one judgment; its seal holds them up to the effect.
@@ -513,7 +524,7 @@ export async function gateMutatingEffect(params: {
   if (ctx.standalone) {
     // Storage reads and own-storage writes need no card but keep admission, floors and rules; remembered grants never widen the approved scope.
     const storageRead = params.effect === "read" && pathReadEffectPaths.has(params.methodPath);
-    const ownStorageWrite = params.effect === "write" && params.methodPath.startsWith("storage.");
+    const ownStorageWrite = params.effect === "write" && isOwnStorageMethod(params.methodPath);
     const denial = permission.decision === "deny" ? permission.reason
       : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
         : ownStorageWrite ? insideOwnStorage(paths, ownStorageRoot()) ? undefined : "outside the plugin's own storage"
@@ -577,7 +588,8 @@ export async function gateMutatingEffect(params: {
   });
   const card = openPendingAnswerCard(manager, permission, recheckEffect, "stale-refused",
     { gate: params.approvalGate, requestId, action, uses: ["effect", "rule-save"] });
-  const decision = await params.approvalGate.requestAndWait(bindPendingAnswerRequest({
+  const approvalPort: Pick<ApprovalPort, "requestAndWait"> = params.approvalGate;
+  const decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
     id: requestId,
     category: "agent-action",
     kind: "agent-action",
@@ -690,8 +702,9 @@ export function enforceMutatingEffects<T extends object>(
           // Seal data once before awaiting policy; target, reviewer identity and execution share this snapshot.
           const snapshot = snapshotMethodArguments(path, callArgs);
           const targetSnapshot = spec?.targetFromArgs?.(snapshot.args);
-          const targets = process.platform === "win32" ? sealEffectTargets(path, effect, snapshot.args, deps.resolveStoragePath) : undefined;
-          const paths = targets?.paths ?? effectPaths(path, effect, snapshot.args, deps.resolveStoragePath);
+          const resolveStoragePath = path === "publishWorkerOutput" ? deps.resolveWorkerOutputPath : deps.resolveStoragePath;
+          const targets = process.platform === "win32" ? sealEffectTargets(path, effect, snapshot.args, resolveStoragePath) : undefined;
+          const paths = targets?.paths ?? effectPaths(path, effect, snapshot.args, resolveStoragePath);
           await gateMutatingEffect({
             pluginId: deps.pluginId,
             methodPath: path,
@@ -700,7 +713,7 @@ export function enforceMutatingEffects<T extends object>(
             approvalGate: deps.approvalGate,
             permissionManager: deps.permissionManager,
             input: snapshot.args,
-            resolveStoragePath: deps.resolveStoragePath,
+            resolveStoragePath,
             standaloneScope: deps.standaloneScope,
             ...(targets === undefined ? {} : { targets }),
           });
@@ -713,7 +726,7 @@ export function enforceMutatingEffects<T extends object>(
           }
           holdEffectTargets(targets.seal);
           const invoke = () => Reflect.apply(original, target, snapshot.args);
-          return path.startsWith("storage.") ? storageTargetSeal.run(targets.seal, invoke) : invoke();
+          return isOwnStorageMethod(path) ? storageTargetSeal.run(targets.seal, invoke) : invoke();
         })();
       };
     } else if (typeof value === "function") {

@@ -5,7 +5,7 @@ import { relativeLuminance } from "./helpers.js";
 import { render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { AssistantCard } from "../../src/ui/renderer/components/AssistantCard.js";
-import { WorkGroup } from "../../src/ui/renderer/components/WorkGroup.js";
+import { WorkGroupWithView as WorkGroup } from "../../src/__tests__/support/transcript-controls.js";
 import { SCHEMES } from "../../src/ui/renderer/theme/schemes/index.js";
 import { resolveTheme } from "../../src/ui/renderer/theme/resolve-theme.js";
 import { assistantEntry } from "../../src/__tests__/test-helpers.js";

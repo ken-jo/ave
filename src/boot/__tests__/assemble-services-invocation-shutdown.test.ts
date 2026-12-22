@@ -1,3 +1,5 @@
+import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { spawn } from "node:child_process";
 import { promises as dns } from "node:dns";
@@ -33,6 +35,7 @@ vi.mock("../../main/managed-child-processes.js", async (importOriginal) => ({
 function shutdownContext(approvalGate: ApprovalGate, abortCurrentTurn = () => {}): ReadyBootContext {
   const stop = () => {};
   return {
+    host: createBootHostFixture(),
     disposeRefreshActiveLlmWildcard: stop,
     memoryMaintenanceCoordinator: { stop },
     memoryCaptureService: { stop },
@@ -91,7 +94,8 @@ describe("shutdown invocation settlement", () => {
     wc.send.mockImplementation((channel: string) => {
       if (channel === IPC_APPROVAL_REQUEST) sent.resolve();
     });
-    gate = new Gate(wc as never);
+    const hostSurfaces = await import("../../main/approval-surfaces.js");
+    gate = new Gate(testSurface(wc, hostSurfaces));
     const observed: Record<string, unknown>[] = [];
     const { get: invocationCorrelationId } = await captureInvocationCorrelations();
     watchPermissionEvents((event) => {

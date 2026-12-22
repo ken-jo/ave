@@ -715,7 +715,7 @@ describe("invocation audit and sealed resume", () => {
       ["rate-limit", "services.rateLimiter.check(toolUse.name, trust)"],
       ["tool-start-emit-boundary", "    emitToolStart(callbacks, toolUse.name, finalInput, meta);\n\n    // ── Step 6: Execute"],
       ["during-execute-effect-gate-context", "runWithEffectGateContext("],
-      ["tool-execute", "return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id, commandRoute: observedRoute },\n                () => {\n                  const denial = services.skillAdmissionCheck?.(sessionId, toolUse.name, finalInput);\n                  if (denial) throw new Error(denial);\n                  if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error(\"The approved output changed\");\n                  handlerAdmissionBlocked = false;\n                  return tool.execute(finalInput, ctx);"],
+      ["tool-execute", "return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id, commandRoute: observedRoute },\n                () => {\n                  const denial = services.skillAdmissionCheck?.(sessionId, toolUse.name, finalInput);\n                  if (denial) throw new Error(denial);\n                  if (context.approvedInvocation && !context.approvedInvocation(tool, finalInput)) throw new Error(\"The approved output changed\");\n                  handlerAdmissionBlocked = false;\n                  // Every decision for this call, a late card at handler admission included, is final here; the next\n                  // member of a parallel segment may now take its decision while this handler runs.\n                  services.releaseOrderedDecision?.();\n                  // A browser_execute inner call stopped after its approval (a run refusal or a page dialog) never acts. It is\n                  // acting from its first page action, which the handler reports once any site card inside it resolved;\n                  // a run stop then lets it finish.\n                  if (isBrowserActionTool(tool)) {\n                    signal?.throwIfAborted();\n                    ctx.browserActionActing = () => {\n                      signal.throwIfAborted();\n                      context.onBrowserActionActing?.();\n                    };\n                  }\n                  return tool.execute(finalInput, ctx);"],
       ["effect-shadow-reconciliation", "const effectSummary = effectLedger.summary()"],
       ["post-tool-use-hooks", "postFeedback = await services.hookRunner.runPostHooks("],
       ["post-failure-lifecycle", "\"PostToolUseFailure\","],
@@ -733,6 +733,19 @@ describe("invocation audit and sealed resume", () => {
       sourceCursor = sourceIndex;
       contractCursor = contractIndex;
     }
+    // The browser action abort recheck and its acting hook sit in the tool-execute phase, after every approval phase
+    // and the effect-gate context: recheck, then the acting hook the handler calls at its first page action, then the
+    // handler, each exactly once.
+    const approvalPhasesEnd = source.indexOf("runWithEffectGateContext(", source.indexOf("await auditCurrentPermissionAsk("));
+    const abortRecheck = source.indexOf("if (isBrowserActionTool(tool)) {\n                    signal?.throwIfAborted();");
+    const actingMark = source.indexOf("context.onBrowserActionActing?.();");
+    const handlerCall = source.indexOf("return tool.execute(finalInput, ctx);");
+    expect(approvalPhasesEnd).toBeGreaterThan(-1);
+    expect(abortRecheck).toBeGreaterThan(approvalPhasesEnd);
+    expect(actingMark).toBeGreaterThan(abortRecheck);
+    expect(handlerCall).toBeGreaterThan(actingMark);
+    expect(source.indexOf("context.onBrowserActionActing?.();", actingMark + 1)).toBe(-1);
+    expect(source.indexOf("return tool.execute(finalInput, ctx);", handlerCall + 1)).toBe(-1);
     const phaseIndex = (phase: (typeof RATIONALE_SECURITY_SUFFIX)[number]) =>
       RATIONALE_SECURITY_SUFFIX.indexOf(phase);
     const virtualInsertionSlots = [

@@ -6,6 +6,9 @@ import {
   validateSafeRegex,
   type BrowserCodeDispatcher,
 } from "../browser-code-sandbox.js";
+import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../browser-code-sandbox-protocol.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
+import { browserCodeArgumentError } from "../../../shared/browser-code-signatures.js";
 
 function fakeDispatch(
   handler?: (method: string, args: Record<string, unknown>) => Promise<
@@ -23,6 +26,37 @@ function fakeDispatch(
 }
 
 describe("browser-code-sandbox AST interpreter", () => {
+  it("names null as null in the argument error, not as an object", () => {
+    // The interpreter reads a null argument as no options; the shared message must still name it if it is ever passed.
+    expect(browserCodeArgumentError("readText", null)).toContain("browser.readText takes one options object, got null.");
+  });
+
+  it("names the exact signature and a correct call when a browser method gets no options object", async () => {
+    const dispatched: string[] = [];
+    const dispatch = fakeDispatch(async (method) => {
+      dispatched.push(method);
+      return { ok: true, result: { ok: true, isError: false, header: null, body: "", raw: "", hasImage: false } };
+    });
+    for (const [code, received] of [
+      ['await browser.tabNew("https://secret.example/path?token=abc");', "string"],
+      ["await browser.tabNew([1]);", "array"],
+      ["await browser.readText(7);", "number"],
+    ] as const) {
+      const failure = await runBrowserCodeInSandbox(code, dispatch).then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(BrowserCodeSandboxError);
+      expect((failure as BrowserCodeSandboxError).code).toBe("sandbox-invalid-args");
+      const message = (failure as Error).message;
+      const method = code.includes("tabNew") ? "tabNew" : "readText";
+      expect(message).toContain(`browser.${method} takes one options object, got ${received}.`);
+      // The signature and a call that works, so the next script is right without a lookup.
+      expect(message).toContain(method === "tabNew" ? "Signature: browser.tabNew({ url: string })" : "Signature: browser.readText({ tabId?: string })");
+      expect(message).toContain(method === "tabNew" ? "Example: const opened = await browser.tabNew({ url: 'https://example.com' });" : "Example: const page = await browser.readText({ tabId });");
+      // The received value can be page or user data: the message never repeats it.
+      expect(message).not.toContain("secret.example");
+    }
+    expect(dispatched).toEqual([]);
+  });
+
   it("supports top-level await, async arrow entrypoints, destructuring, loops, regexes, and browser SDK dispatch", async () => {
     const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
     const dispatch = fakeDispatch(async (method, args) => {
@@ -67,6 +101,40 @@ describe("browser-code-sandbox AST interpreter", () => {
     const arrowEntry = await runBrowserCodeInSandbox(`async () => { const t = await browser.tabs({}); return t.header.tabId; }`, dispatch);
     expect(arrowEntry.value).toBe("tab-1");
     expect(calls).toHaveLength(1);
+  });
+
+  it("calls Number like JavaScript and keeps its helpers, so a script can add page values", async () => {
+    // A measured multi-page script failed with "non-callable" on Number(m[1]); Number was a namespace only.
+    const dispatch = fakeDispatch();
+    const run = async (code: string) => (await runBrowserCodeInSandbox(code, dispatch)).value;
+    expect(await run("return Number('12') + Number(' 3 ');")).toBe(15);
+    expect(await run("return Number();")).toBe(0);
+    expect(await run("return Number.isNaN(Number('abc'));")).toBe(true);
+    expect(await run("return Number(true) + Number(null);")).toBe(1);
+    expect(await run("return Number([7]);")).toBe(7);
+    expect(await run("return ['1', '2', '3'].map(Number).reduce((sum, v) => sum + v, 0);")).toBe(6);
+    expect(await run("return [Number.parseFloat('1.5'), Number.parseInt('42', 10), Number.isFinite(3), Number.isNaN(Number('x')), Number.isInteger(2)];"))
+      .toEqual([1.5, 42, true, true, true]);
+    expect(await run("const { parseInt, ...rest } = Number; return [parseInt('12', 10), rest.parseFloat('3.5')];"))
+      .toEqual([12, 3.5]);
+    await expect(runBrowserCodeInSandbox("return Number.constructor;", dispatch)).rejects.toBeInstanceOf(BrowserCodeSandboxError);
+    expect(await run("return Number.missing === undefined;")).toBe(true);
+  });
+
+  it("enumerates only the public Number helpers through every object operation", async () => {
+    const keys = ["isFinite", "isNaN", "isInteger", "parseInt", "parseFloat"];
+    const { value } = await runBrowserCodeInSandbox(`
+      const names = [];
+      for (const key in Number) names.push(key);
+      return [
+        Object.keys(Number), Object.entries(Number).map(pair => pair[0]), names,
+        Object.keys({ ...Number }), Object.keys(Object.assign({}, Number)),
+        Object.values(Number).map(fn => typeof fn),
+        Object.hasOwn(Number, 'isNaN'), 'parseInt' in Number,
+        Object.hasOwn(Number, '__ns'), '__sandboxFn' in Number, Object.keys(String)
+      ];
+    `, fakeDispatch());
+    expect(value).toEqual([keys, keys, keys, keys, keys, keys.map(() => "function"), true, true, false, false, []]);
   });
 
   it("blocks prototype-chain access statically and dynamically across dot, bracket, and JSON payloads", async () => {
@@ -115,6 +183,23 @@ describe("browser-code-sandbox AST interpreter", () => {
       return { index: m?.index, ref: m?.groups?.ref };
     `, fakeDispatch());
     expect(matched.value).toEqual({ index: 7, ref: "f1e2" });
+  });
+
+  it("allows 60 browser calls per run and refuses the 61st under the shipped limits", async () => {
+    expect(BROWSER_CODE_LIMITS.maxBrowserCalls).toBe(60);
+    expect(TOOL_TIMEOUT_POLICY.browserCodeMaxMs).toBe(120_000);
+    let dispatched = 0;
+    const dispatch = fakeDispatch(async () => {
+      dispatched += 1;
+      return { ok: true, result: { ok: true, isError: false, header: null, body: "", raw: "", hasImage: false } };
+    });
+    await expect(runBrowserCodeInSandbox(`for (let i = 0; i < 60; i++) await browser.tabs({}); return "ok";`, dispatch))
+      .resolves.toMatchObject({ value: "ok" });
+    expect(dispatched).toBe(60);
+    dispatched = 0;
+    await expect(runBrowserCodeInSandbox(`for (let i = 0; i < 61; i++) await browser.tabs({});`, dispatch))
+      .rejects.toMatchObject({ code: "sandbox-limit", message: expect.stringContaining("Exceeded 60 browser calls") });
+    expect(dispatched).toBe(60);
   });
 
   it("enforces deterministic step, call-depth, browser-call, print, and collection caps", async () => {

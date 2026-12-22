@@ -4,6 +4,7 @@
  * while a fetch to another origin still asks.
  */
 import { expect, test } from "@playwright/test";
+import { modelToolCall } from "./browser-execute-call.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
@@ -34,8 +35,9 @@ function plannedModel(plan: readonly Step[], results: string[]) {
     }
     const step = plan[index] ?? { text: "PLAN COMPLETE" };
     index += 1;
-    if ("name" in step) stream(response, { role: "assistant", tool_calls: [{ index: 0, id: `call-${index}`, type: "function", function: { name: step.name, arguments: JSON.stringify(step.args) } }] }, "tool_calls");
-    else stream(response, { role: "assistant", content: step.text }, "stop");
+    const call = "name" in step ? modelToolCall(step.name, step.args) : undefined;
+    if (call) stream(response, { role: "assistant", tool_calls: [{ index: 0, id: `call-${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, "tool_calls");
+    else if ("text" in step) stream(response, { role: "assistant", content: step.text }, "stop");
   };
 }
 

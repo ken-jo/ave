@@ -254,21 +254,39 @@ export async function settlePageContent(cdp: CdpSession, signal: AbortSignal, as
   if (!outcome.ok && outcome.reason !== "ceiling") throw outcome.error;
 }
 
+/**
+ * Bring a newly committed document to the point a read can use it: named content within `browserContentSettleMs`, then a bounded DOM
+ * settle. Both bounds proceed when reached; a cancelled wait, a closed tab or a refused site still stop the caller.
+ */
+async function settleNewDocument(cdp: CdpSession, signal: AbortSignal, assertAllowed: () => void): Promise<void> {
+  await settlePageContent(cdp, signal, assertAllowed);
+  await tryDomSettle(cdp, undefined, 500).catch((err: unknown) => {
+    throwIfAborted(signal);
+    assertAllowed();
+    if (err instanceof BrowserActionError && err.code === "debugger-unavailable") throw err;
+    return false;
+  });
+}
+
 async function readSelectOptionsForNodes(
   cdp: CdpSession,
   nodes: readonly AXNode[],
   signal: AbortSignal,
   frameId: string,
-): Promise<Map<number, { value: string; label: string; disabled: boolean }[]>> {
-  const nativeSelectOptions = new Map<number, { value: string; label: string; disabled: boolean }[]>();
+): Promise<Map<number, NativeOption[]>> {
+  const nativeSelectOptions = new Map<number, NativeOption[]>();
+  // Share only a valid world within this frame. Later controls may change
+  // while a read is pending, so resolve, read and release each one in order.
+  let executionContextId: number | undefined;
   let remaining = 12;
   for (const node of nodes) {
     if (node.role?.value !== "combobox" || node.backendDOMNodeId === undefined) continue;
     throwIfAborted(signal);
-    const selectId = node.backendDOMNodeId;
+    const id = node.backendDOMNodeId;
     try {
-      const { options } = await readNativeOptions(cdp, selectId, signal, frameId);
-      nativeSelectOptions.set(selectId, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
+      executionContextId ??= await resolveActionContextId(cdp, frameId);
+      const { options } = await readNativeOptionsInContext(cdp, id, signal, executionContextId);
+      nativeSelectOptions.set(id, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
     } catch (err) {
       if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select", "wrong-input-target"].includes(err.code)) throw err;
     }
@@ -461,7 +479,7 @@ async function captureScreenshot(
     } catch (error) {
       throwIfAborted(target.signal);
       if (error instanceof BrowserActionError) throw error;
-      throw new BrowserActionError("stale-ref", "the element has no capture bounds; take a new browser_snapshot");
+      throw new BrowserActionError("stale-ref", "the element has no capture bounds; take a new browser.snapshot()");
     }
     throwIfAborted(target.signal);
     if (border?.length !== 8 || !border.every(Number.isFinite)) throw new BrowserActionError("screenshot-unavailable", "the element has no visible capture bounds");
@@ -470,7 +488,7 @@ async function captureScreenshot(
     const xs = border.filter((_value, index) => index % 2 === 0), ys = border.filter((_value, index) => index % 2 === 1);
     clip = { x: Math.min(...xs) + expectedViewport.pageX, y: Math.min(...ys) + expectedViewport.pageY,
       width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
-    if (await resolveRef(target, parsed.ref, refs) !== backendNodeId) throw new BrowserActionError("stale-ref", "the element changed during capture; take a new browser_snapshot");
+    if (await resolveRef(target, parsed.ref, refs) !== backendNodeId) throw new BrowserActionError("stale-ref", "the element changed during capture; take a new browser.snapshot()");
   }
   let overlayContextId: number | undefined;
   let annotatedRefs: number | undefined;
@@ -595,13 +613,13 @@ async function tryWaitForTextMutation(target: ActionTarget, query: string, limit
 async function boundRef(target: ActionTarget, ref: string, refs: BrowserRefTable) {
   const entry = refs.get(ref);
   if (!entry || entry.tabId !== target.tabId) {
-    throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser_snapshot of it first`);
+    throw new BrowserActionError("unknown-ref", `ref ${ref} is not from this tab; take a browser.snapshot() of it first`);
   }
   if (entry.handbackGeneration !== target.handbackGeneration) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} is from before the user returned control; take a fresh browser_snapshot and use its refs`);
+    throw new BrowserActionError("stale-ref", `ref ${ref} is from before the user returned control; take a fresh browser.snapshot() and use its refs`);
   }
   if (entry.pageUrl !== pageKey(target.url())) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser_snapshot`);
+    throw new BrowserActionError("stale-ref", `ref ${ref} is stale: the tab has navigated since the snapshot; take a new browser.snapshot()`);
   }
   if (entry.loaderId !== undefined || entry.frameId !== undefined) {
     const tree = entry.frameId !== undefined || target.initialLoaderId === undefined
@@ -610,19 +628,19 @@ async function boundRef(target: ActionTarget, ref: string, refs: BrowserRefTable
     if (entry.loaderId !== undefined) {
       const currentLoaderId = target.initialLoaderId ?? tree?.frame.loaderId;
       if (entry.loaderId !== currentLoaderId) {
-        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser.snapshot()`);
       }
     }
     if (entry.frameId !== undefined) {
       const origin = browserOrigin(target.url());
       const currentChildLoader = origin && tree ? collectSameOriginChildFrames(tree, origin).get(entry.frameId) : undefined;
       if (!currentChildLoader || currentChildLoader !== entry.frameLoaderId) {
-        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous or cross-origin frame; take a new browser_snapshot`);
+        throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous or cross-origin frame; take a new browser.snapshot()`);
       }
     }
   }
   if (entry.documentId !== undefined && entry.documentId !== target.documentId?.()) {
-    throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser_snapshot`);
+    throw new BrowserActionError("stale-ref", `ref ${ref} belongs to a previous document; take a new browser.snapshot()`);
   }
   return entry;
 }
@@ -642,7 +660,7 @@ export async function resolveRef(target: ActionTarget, ref: string, refs: Browse
   const hint = otherMatchesInfo(full, entry.role, entry.name);
   throw new BrowserActionError(
     "stale-ref",
-    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser_snapshot${hint ? ` (${hint})` : ""}`,
+    `ref ${ref} is stale: the ${entry.role.slice(0, 200)}${entry.name ? ` "${entry.name.slice(0, 200)}"` : ""} it named is no longer on the page; take a new browser.snapshot()${hint ? ` (${hint})` : ""}`,
   );
 }
 
@@ -1449,7 +1467,7 @@ export async function pressKey(
         // Clicking into it already activates it; the key would activate it twice.
         throw new BrowserActionError(
           "use-click",
-          `${ref} is a ${role}: pressing ${key} in it would click it twice; use browser_click`,
+          `${ref} is a ${role}: pressing ${key} in it would click it twice; use browser.click()`,
         );
       }
       const backendNodeId = await resolveRef(target, ref, refs);
@@ -1658,6 +1676,11 @@ function selectTooLarge(): never {
 async function readNativeOptions(cdp: CdpSession, backendNodeId: number, signal: AbortSignal, frameId: string) {
   throwIfAborted(signal);
   const executionContextId = await resolveActionContextId(cdp, frameId);
+  return readNativeOptionsInContext(cdp, backendNodeId, signal, executionContextId);
+}
+
+async function readNativeOptionsInContext(cdp: CdpSession, backendNodeId: number, signal: AbortSignal, executionContextId: number) {
+  throwIfAborted(signal);
   const resolved = await cdp.send("DOM.resolveNode", { backendNodeId, executionContextId }) as { object?: { objectId?: string } };
   const objectId = resolved.object?.objectId;
   if (!objectId) throw new BrowserActionError("wrong-input-target", "the native select is no longer in the approved frame");
@@ -1862,7 +1885,7 @@ export async function navigate(
     const redirectOrigin = originOf(refusedRedirect) ?? "a non-web address";
     throw new BrowserActionError(
       "cross-origin-redirect",
-      `${approvedOrigin} redirected to ${redirectOrigin}; the redirect was not followed. Call browser_navigate with that URL to ask for it.`,
+      `${approvedOrigin} redirected to ${redirectOrigin}; the redirect was not followed. Call browser.navigate() with that URL to ask for it.`,
     );
   }
   if (load.error) throw new BrowserActionError("load-failed", `the page did not load: ${load.error.message}`);
@@ -1900,13 +1923,15 @@ export interface NavigationGuest extends LoadingGuest, BrowserLifecycleGuest {
 export interface ActionNavigation {
   // Whether the main frame was asked to navigate in this tab after the watch began.
   readonly requested: boolean;
+  // Whether that navigation committed a new document (not a same-document change), so its content may still be loading.
+  readonly newDocument: boolean;
   // Resolve once a requested navigation commits or ends without a new document; refuse a failed one, a closed tab, or one still pending at `maxMs`.
   // Resolves at once when nothing was requested.
   outcome(signal: AbortSignal, maxMs: number, gate?: BrowserSiteNavigationGate): Promise<void>;
   stop(): void;
 }
 
-type NavigationEnd = { kind: "committed" | "stopped" | "download" } | { kind: "failed"; error: BrowserActionError };
+type NavigationEnd = { kind: "committed"; newDocument: boolean } | { kind: "stopped" | "download" } | { kind: "failed"; error: BrowserActionError };
 
 // Types a tab shows as a page; a response of any other type, or one marked as an attachment, is saved instead. A response with no content
 // (204, 205) leaves the page as it is and saves nothing.
@@ -1989,9 +2014,9 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
   });
   const listeners: Array<[string, (...args: unknown[]) => void]> = [
     ["did-start-navigation", ((details: { isMainFrame?: boolean }) => { if (details.isMainFrame) requested = true; }) as never],
-    ["did-navigate", (() => { requested = true; end({ kind: "committed" }); }) as never],
+    ["did-navigate", (() => { requested = true; end({ kind: "committed", newDocument: true }); }) as never],
     ["did-navigate-in-page", ((_event: unknown, _url: string, isMainFrame: boolean) => {
-      if (isMainFrame) { requested = true; end({ kind: "committed" }); }
+      if (isMainFrame) { requested = true; end({ kind: "committed", newDocument: false }); }
     }) as never],
     ["did-fail-load", ((_event: unknown, _errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean) => {
       if (!isMainFrame) return;
@@ -2018,6 +2043,7 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
   };
   return {
     get requested() { return requested; },
+    get newDocument() { return ended?.kind === "committed" && ended.newDocument; },
     stop,
     outcome: async (signal, maxMs, gate) => {
       throwIfAborted(signal);
@@ -2034,7 +2060,7 @@ export async function watchActionNavigation(guest: NavigationGuest, cdp: CdpSess
       throwIfAborted(signal);
       if (!ended) {
         throw new BrowserActionError("navigation-incomplete",
-          `the action started a navigation from ${guest.getURL().slice(0, 200)} that did not finish within ${Math.round(maxMs / 1000)}s; take a new browser_snapshot to see the page`, true);
+          `the action started a navigation from ${guest.getURL().slice(0, 200)} that did not finish within ${Math.round(maxMs / 1000)}s; take a new browser.snapshot() to see the page`, true);
       }
       if (ended.kind === "failed") throw ended.error;
     },
@@ -2294,7 +2320,6 @@ type LiveTab = BrowserActionTab<WebContents> & { readonly waitForRead?: WaitForR
 
 function assertPageAuthority(live: LiveTab, guest: WebContents, input: boolean): void {
   const approval = live.approval;
-  live.assertGrantCurrent?.();
   if (input && (!live.leaseId || live.tab.lease?.id !== live.leaseId)) throw new BrowserActionError("control-revoked", "the browser control lease changed; nothing more was done");
   if (input && live.tab.controlMode === "human-paused") throw new BrowserActionError("control-paused", "browser control is paused; ask the user to resume this tab");
   if ((input || approval) && (!approval || approval.tabId !== live.tab.handle || approval.origin !== browserOrigin(guest.getURL())
@@ -2303,7 +2328,7 @@ function assertPageAuthority(live: LiveTab, guest: WebContents, input: boolean):
   }
 }
 
-async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget> {
+async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget & { releaseSnapshotObject(): void }> {
   const guest = live.tab.guest;
   if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
   const approval = live.approval;
@@ -2365,6 +2390,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     assertCurrent(false);
   };
   const captureDocumentId = live.tab.documentId, captureControlGeneration = live.tab.controlGeneration;
+  let snapshotObjectId: string | undefined;
   const cdp: CdpSession = {
     captureKey: guest,
     fullPageTiling: live.tab.targetKind === "embedded",
@@ -2438,10 +2464,17 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
         }
         if (method === "Input.dispatchDragEvent" && params?.type === "drop" && nativeDrag) nativeDrag.dropSent = true;
         const sent = session.send(method, params);
+        if (method === "Runtime.releaseObject" && params?.objectId === snapshotObjectId) snapshotObjectId = undefined;
         if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") mouseRelease = sent;
         const result = pressDeadline !== null
           ? await within(sent, Math.min(INPUT_DISPATCH_MAX_MS, pressDeadline - Date.now()), live.callerSignal)
           : pointer ? await within(sent, INPUT_DISPATCH_MAX_MS) : await (live.waitForRead?.(sent) ?? sent);
+        // Cancellation can discard a resolve reply at the post-send check or
+        // prevent the reader's finally from dispatching its normal release.
+        if (!input && method === "DOM.resolveNode") {
+          const id = (result as { object?: { objectId?: unknown } })?.object?.objectId;
+          if (typeof id === "string") snapshotObjectId = id;
+        }
         if (method === "Input.cancelDragging" && nativeDrag) { nativeDrag.cancelled = true; mouseOpen = false; }
         if (method === "Input.setInterceptDrags" && params?.enabled === false && nativeDrag) {
           nativeDrag.enabled = false; nativeDrag.disabled = true; nativeDrag.stop();
@@ -2470,6 +2503,13 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     url: () => guest.getURL(),
     title: () => guest.getTitle(),
     cdp,
+    releaseSnapshotObject: () => {
+      const objectId = snapshotObjectId;
+      snapshotObjectId = undefined;
+      if (!objectId || guest.isDestroyed() || live.tab.guest !== guest) return;
+      // Ask the original session to release its handle without delaying cancellation.
+      void session.send("Runtime.releaseObject", { objectId }).catch(() => {});
+    },
     injectInput: (inject) => attribution.withAgentInput(guest.id, inject),
     press: async (run) => {
       const host = hostContentOrigin(guest);
@@ -2688,8 +2728,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     iframeOrigins: () => guest.mainFrame.framesInSubtree
       .filter((frame) => frame !== guest.mainFrame)
       .map((frame) => browserOrigin(frame.url) ?? "opaque origin"),
-    // Revalidate host identity and site grant in the same turn that dispatches the command.
-    assertGrantCurrent: () => live.assertGrantCurrent?.(),
+    ...(live.confirmGrant && { confirmGrant: live.confirmGrant }),
     assertCurrent: (keyboard) => { session.assertCurrent(); assertCurrent(keyboard); },
     assertKeyboardFrame: (tree, id) => checkFocusedFrame(guest, tree, id),
   };
@@ -2770,6 +2809,7 @@ export function createBrowserPageActions(
     }
     actionNavigations.set(guest, {
       get requested() { return navigation.requested; },
+      get newDocument() { return navigation.newDocument; },
       outcome: (_signal, maxMs) => navigation.outcome(lifecycle.signal, maxMs, siteGates.get(guest)),
       stop: () => { navigation.stop(); lifecycle.cancel(); },
     });
@@ -2821,6 +2861,26 @@ export function createBrowserPageActions(
       release?.();
     }
   };
+  // After an action committed a new document, wait for its content as browser.navigate() does, so a read right after the action sees the new
+  // page rather than an empty one. Only the readiness of the page is probed: the action already succeeded, so a failed probe is not its
+  // failure, but a cancelled wait, a closed tab or a refused site still is, with the error browser.navigate() gives for each.
+  // Like browser.navigate(), this runs after the commit budget in settle: the worst case is SETTLE_MAX_MS for the commit (site-approval
+  // pauses excluded) plus browserContentSettleMs for content plus 500 ms of DOM settle. Every action that settles gets it (click, type,
+  // pressKey, select, hover, drag, scroll, eval), but only when it committed a new document.
+  async function settleActionDocument(guest: WebContents, callerSignal: AbortSignal, ready: BrowserPageReadiness): Promise<BrowserPageReadiness> {
+    const closed = new AbortController();
+    const unsubscribe = subscribeBrowserGuestDestroyed(guest, () => closed.abort(new Error("the browser tab was closed")));
+    const signal = AbortSignal.any([callerSignal, closed.signal]);
+    try {
+      const session = await cdpFor(guest, signal, () => attribution.documentChanged(guest.id));
+      await settleNewDocument(session, signal, () => siteGates.get(guest)?.assertAllowed());
+    } catch (err) {
+      throwIfAborted(signal);
+      siteGates.get(guest)?.assertAllowed();
+      if (err instanceof BrowserActionError && (err.code === "debugger-unavailable" || err.code === "tab-gone")) throw err;
+    } finally { unsubscribe(); }
+    return ready;
+  }
   return {
     prepare: async (live) => {
       const guest = live.tab.guest;
@@ -2837,7 +2897,7 @@ export function createBrowserPageActions(
         cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id)),
       ]);
       const [shot, challenge] = await Promise.all([
-        snapshot(target, options),
+        snapshot(target, options).finally(target.releaseSnapshotObject),
         observeChallenge(live, guest, session, live.signal),
       ]);
       target.assertCurrent?.(false);
@@ -2912,7 +2972,6 @@ export function createBrowserPageActions(
     fetchPage: async (live: LiveTab, options: BrowserPageFetchOptions) =>
       awake(live, async () => {
         throwIfAborted(live.signal);
-        live.assertGrantCurrent?.();
         options.assertAuthorized?.();
         const guest = live.tab.guest;
         if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
@@ -2931,13 +2990,7 @@ export function createBrowserPageActions(
         await installSiteGate(live, guest, session, lifecycle.signal);
         session.assertCurrent();
         const loaded = await navigate(guest as unknown as NavigableGuest, url, approvedOrigin, lifecycle.signal, originOf, live.authorizeSite !== undefined, siteGates.get(guest));
-        await settlePageContent(session, lifecycle.signal, () => siteGates.get(guest)?.assertAllowed());
-        await tryDomSettle(session, undefined, 500).catch((err: unknown) => {
-          throwIfAborted(lifecycle.signal);
-          siteGates.get(guest)?.assertAllowed();
-          if (err instanceof BrowserActionError && err.code === "debugger-unavailable") throw err;
-          return false;
-        });
+        await settleNewDocument(session, lifecycle.signal, () => siteGates.get(guest)?.assertAllowed());
         const documentId = live.tab.documentId;
         const challenge = await observeChallenge(live, guest, session, lifecycle.signal);
         const gate = siteGates.get(guest);
@@ -2964,8 +3017,12 @@ export function createBrowserPageActions(
       const started = Date.now();
       const gate = siteGates.get(guest);
       const pausedBefore = gate?.pausedMs() ?? 0;
-      try { await navigation?.outcome(live.signal, SETTLE_MAX_MS); } finally { navigation?.stop(); }
-      return settle(guest, live.signal, Math.max(0, SETTLE_MAX_MS - (Date.now() - started - ((gate?.pausedMs() ?? 0) - pausedBefore))));
+      // The action's navigation watch, and with it the control lifecycle its site gate answers to, lasts until the page is ready to read.
+      try {
+        await navigation?.outcome(live.signal, SETTLE_MAX_MS);
+        const ready = await settle(guest, live.signal, Math.max(0, SETTLE_MAX_MS - (Date.now() - started - ((gate?.pausedMs() ?? 0) - pausedBefore))));
+        return navigation?.newDocument ? await settleActionDocument(guest, live.signal, ready) : ready;
+      } finally { navigation?.stop(); }
     },
   };
 }

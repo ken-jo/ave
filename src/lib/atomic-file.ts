@@ -13,14 +13,14 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import * as fsp from "node:fs/promises";
+import fsp from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pid, platform } from "node:process";
 import { observeDirectoryMutation } from "./directory-mutation-observer.js";
 import {
   RENAME_FILE_LOCK_CODES,
   SYNC_UI_BLOCKING_ATTEMPTS,
-  retryOnTransientFsLock,
+  retryOnFileLock,
   transientFsLockDelayMs,
 } from "./transient-fs-lock-retry.js";
 
@@ -426,44 +426,72 @@ function writeUtf8FileAtomicSyncInternal(
   }
 }
 
-/** Async twin of {@link writeUtf8FileAtomicSync} for writers on a hot path of the main process (the turn journal's streaming snapshot): the same staging file, fsync, rename and
- * parent-directory sync, but every syscall runs on the libuv pool, so the event loop that is delivering stream frames never waits on the disk. Windows rename locks retry on the background budget. */
-export async function writeUtf8FileAtomic(
-  filePath: string,
-  content: string,
-  mode = PRIVATE_FILE_MODE,
-): Promise<void> {
-  return guardAtomicWrite(filePath, content, () => writeUtf8FileAtomicUnguarded(filePath, content, mode));
+async function syncPath(path: string, flags: "r" | "r+"): Promise<void> {
+  const handle = await fsp.open(path, flags);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
 }
 
-async function writeUtf8FileAtomicUnguarded(filePath: string, content: string, mode: number): Promise<void> {
-  const parentDir = dirname(filePath);
-  await guardAtomicWritePhase(filePath, () => fsp.mkdir(parentDir, { recursive: true, mode: PRIVATE_DIR_MODE }));
-  const tempPath = join(parentDir, `.${basename(filePath)}.${pid}.${randomUUID()}.tmp`);
-  let committed = false;
+async function syncParent(filePath: string): Promise<void> {
+  if (platform !== "win32") await syncPath(dirname(filePath), "r");
+}
+
+export async function syncExistingFile(filePath: string): Promise<void> {
+  await syncPath(filePath, platform === "win32" ? "r+" : "r");
+  await syncParent(filePath);
+}
+
+/** The caller owns the exclusive stage and any namespace-specific directory checks. */
+export async function commitStagedFile(
+  filePath: string,
+  content: string | Uint8Array,
+  staged: string,
+  handle: fsp.FileHandle,
+  select?: (staged: string) => void,
+  attempts?: number,
+): Promise<void> {
   try {
-    const handle = await guardAtomicWritePhase(filePath, () => fsp.open(tempPath, "wx", mode));
     try {
-      await guardAtomicWritePhase(filePath, () => handle.writeFile(content, { encoding: "utf8" }));
+      await guardAtomicWritePhase(filePath, () => handle.writeFile(content));
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await retryOnTransientFsLock(() => guardAtomicWritePhase(filePath, () => fsp.rename(tempPath, filePath)));
-    committed = true;
-    if (platform !== "win32") {
-      const directory = await fsp.open(parentDir, "r");
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
-    }
-  } finally {
-    if (!committed) {
-      await fsp.unlink(tempPath).catch((error: unknown) => {
-        if (!isMissingPathError(error)) throw error;
-      });
-    }
+    if (select) select(staged);
+    else await retryOnFileLock(() => guardAtomicWritePhase(filePath, () => fsp.rename(staged, filePath)), attempts);
+  } catch (error) {
+    await fsp.rm(staged, { force: true }).catch(() => undefined);
+    throw error;
   }
+  try {
+    await syncParent(filePath);
+  } catch (error) {
+    throw committedDirectorySyncError(error);
+  }
+}
+
+export async function writeFileAtomic(
+  filePath: string,
+  content: string | Uint8Array,
+  prepare: (path: string) => Promise<unknown>,
+  stageName: (name: string) => string,
+  select?: (staged: string) => void,
+  mode = PRIVATE_FILE_MODE,
+  attempts?: number,
+): Promise<void> {
+  return guardAtomicWrite(filePath, content, async () => {
+    await prepare(filePath);
+    const staged = join(dirname(filePath), stageName(basename(filePath)));
+    const handle = await guardAtomicWritePhase(filePath, () => fsp.open(staged, "wx", mode));
+    return commitStagedFile(filePath, content, staged, handle, select, attempts);
+  });
+}
+
+export function writeUtf8FileAtomic(filePath: string, content: string, mode = PRIVATE_FILE_MODE, attempts?: number): Promise<void> {
+  return writeFileAtomic(filePath, content, (path) => guardAtomicWritePhase(path, () =>
+    fsp.mkdir(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE })),
+    (name) => `.${name}.${pid}.${randomUUID()}.tmp`, undefined, mode, attempts);
 }

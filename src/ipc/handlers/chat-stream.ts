@@ -4,11 +4,11 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority, VerifiedUserKeyboardIntent } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
-import type { SuggestionModelRoute } from "../../engine/suggested-replies.js";
+import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engine/suggested-replies.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import {
@@ -93,8 +93,8 @@ export async function runStreamedTurn(
     attachments?: UserContentPart[];
     thinkingOverride?: RunTurnOptions["thinkingOverride"];
     inputOrigin: ChatInputOrigin;
-    /** Main's verified keyboard intent for this exact send; required for a user-keyboard turn and never defaulted. */
-    userKeyboardIntent?: VerifiedUserKeyboardIntent;
+    /** The core-local proof for this exact send; required for a user-keyboard turn and never defaulted. */
+    userKeyboardIntent?: RunTurnOptions["userKeyboardIntent"];
     /** DLP-before-send keyboard text used only to mint a host RequestAnchor. */
     requestAnchorRawIntent?: string;
     rolePrompt?: ActiveRolePrompt;
@@ -112,6 +112,7 @@ export async function runStreamedTurn(
     routineScope?: RunTurnOptions["routineScope"];
     displayText?: string;
     resumesInterruptedTurn?: true;
+    replay?: NonNullable<RunTurnOptions["replay"]> & { replacesMessageId: string };
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
     queueDelivery?: QueueDelivery;
@@ -142,24 +143,45 @@ export async function runStreamedTurn(
     throw new Error("too-many-resource-attachments");
   }
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
+  const userKeyboardIntent = inputOrigin === "user-keyboard" ? options.userKeyboardIntent : undefined;
   const originSource = envelope?.source ?? null;
   let suggestionRoute: SuggestionModelRoute | undefined;
   let suggestionInput = options.suggestionInput;
   let hasFinalAnswer = false;
   let answerMessageId: string | undefined;
   let turnFailed = false;
-  send({ kind: "turn.started" });
-  // Announce input once after turn.started with host-resolved origin for every surface.
-  send({
-    kind: "user.message",
-    origin: inputOrigin,
-    ownerDetail: {
-      text: options.displayText ?? input,
-      messageId: userMessageId,
-      ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
-      ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
-    },
-  });
+  // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
+  let endedOnToolError = false;
+  const { replay } = options;
+  let pending = replay !== undefined;
+  const sessionEpoch = conversationLoop.sessionEpoch;
+  const sessionReplaced = () => replay && conversationLoop.sessionEpoch !== sessionEpoch;
+  send({ kind: "turn.started", ...(replay ? { replayState: "pending" as const } : {}) });
+  const refusePendingReplay = () => {
+    if (!pending) return {};
+    pending = false;
+    return { replayState: "refused" as const };
+  };
+  const announce = () => {
+    if (replay) {
+      if (!pending) throw new Error("Replay already settled");
+      replay.accept();
+      pending = false;
+    }
+    send({
+      kind: "user.message",
+      ...(replay ? { replayState: "accepted" as const } : {}),
+      origin: inputOrigin,
+      ownerDetail: {
+        ...(replay ? { replacesMessageId: replay.replacesMessageId } : {}),
+        text: options.displayText ?? input,
+        messageId: userMessageId,
+        ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
+        ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
+      },
+    });
+  };
+  if (!replay) announce();
   const result = await conversationLoop.runTurn(
     input,
     {
@@ -168,6 +190,7 @@ export async function runStreamedTurn(
         ownerDetail: { text },
       }),
       onTextDelta: (text) => {
+        if (sessionReplaced()) return;
         hasFinalAnswer = false;
         send({ kind: "assistant.text.delta", text });
       },
@@ -178,6 +201,7 @@ export async function runStreamedTurn(
       onAssistantRound: ({ roundIndex, text, thought, stopReason, hasToolCalls, messageId, continuesForGuidance }) => {
         hasFinalAnswer = stopReason === "end_turn" && !hasToolCalls && !continuesForGuidance
           && detectFromStream(text).cleanedText.trim() !== "";
+        if (hasToolCalls) endedOnToolError = false;
         answerMessageId = hasFinalAnswer ? messageId : undefined;
         send({
           kind: "assistant.round.completed",
@@ -243,7 +267,8 @@ export async function runStreamedTurn(
             },
           },
         }),
-      onToolEnd: (name, toolResult, isError, meta, uiPayload, durationMs) =>
+      onToolEnd: (name, toolResult, isError, meta, uiPayload, durationMs) => {
+        if (isError) endedOnToolError = true;
         send({
           kind: "tool.completed",
           ...(meta.cancelled ? { cancelled: true } : {}),
@@ -269,7 +294,8 @@ export async function runStreamedTurn(
             ...(uiPayload === undefined ? {} : { uiPayload }),
             ...(meta.browserPreview === undefined ? {} : { browserPreview: meta.browserPreview }),
           },
-        }),
+        });
+      },
       onError: (error, systemNotice, classifierCategory, operation) => {
         if (operation === "compaction") {
           send({ kind: "compaction.failed" });
@@ -279,6 +305,7 @@ export async function runStreamedTurn(
         hasFinalAnswer = false;
         send({
           kind: "turn.error",
+          ...refusePendingReplay(),
           // Derive share-safe failures from a closed table, never raw errors.
           failure: deriveTurnFailureSummary({
             ...(systemNotice === undefined ? {} : { systemNotice }),
@@ -300,7 +327,7 @@ export async function runStreamedTurn(
         }),
       onRecoveryExhausted: () =>
         send({ kind: "compaction.recovery.exhausted" }),
-      onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, truncatedDir }) =>
+      onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, summaryCounts, truncatedDir }) =>
         send({
           kind: "compaction.completed",
           removedMessages,
@@ -308,6 +335,7 @@ export async function runStreamedTurn(
           estimatedAfter,
           ...(trigger !== undefined ? { trigger } : {}),
           ...(compactNum !== undefined ? { compactNum } : {}),
+          ...(summaryCounts !== undefined ? { summaryCounts } : {}),
           ...(compactStatus !== undefined ? { compactStatus } : {}),
           ownerDetail: {
             ...(summary === undefined ? {} : { summary }),
@@ -366,7 +394,7 @@ export async function runStreamedTurn(
         : {}),
       inputOrigin,
       // A staged envelope's origin replaces a claimed keyboard one; its intent is then not forwarded.
-      ...(inputOrigin === "user-keyboard" && options.userKeyboardIntent ? { userKeyboardIntent: options.userKeyboardIntent } : {}),
+      ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
       ...(options.requestAnchorRawIntent !== undefined
         ? { requestAnchorRawIntent: options.requestAnchorRawIntent }
         : {}),
@@ -387,14 +415,19 @@ export async function runStreamedTurn(
         ? { unattendedAuthority: options.unattendedAuthority }
         : {}),
       ...(options.displayText !== undefined ? { displayText: options.displayText } : {}),
+      ...(replay ? { replay: { from: replay.from, accept: announce } } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       userMessageId,
     },
-  );
+  ).catch((error: unknown) => {
+    // The invoke reports the exception. Close the replay stream if the loop did not report it.
+    if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });
+    throw error;
+  });
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
-  const userInitiated = (inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined)
+  const userInitiated = userKeyboardIntent !== undefined
     || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
   const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"
     && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked && !authorizationRequired
@@ -402,6 +435,7 @@ export async function runStreamedTurn(
     : undefined;
   send({
     kind: "turn.completed",
+    ...(sessionReplaced() ? { replayState: "accepted" as const } : refusePendingReplay()),
     ...(answerSucceeded === undefined ? {} : { ownerDetail: { answerMessageId: answerSucceeded } }),
     ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),
@@ -413,7 +447,8 @@ export async function runStreamedTurn(
   if (suggestionRoute && hasFinalAnswer && !turnFailed && !authorizationRequired && suggestionInput?.trim()
     && result.stopReason === "end_turn" && !result.projectWorkRevoked) {
     const answer = detectFromStream(result.text).cleanedText;
-    if (answer.trim() && result.route !== "command") {
+    if (answer.trim() && result.route !== "command"
+      && suggestedReplySkipReason({ answer, endedOnToolError }) === undefined) {
       conversationLoop.requestSuggestedReplies(
         suggestionRoute, suggestionInput, answer,
         (reply) => send({ kind: "suggestions.updated", reply }),

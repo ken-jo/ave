@@ -6,11 +6,13 @@ import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import { inspectBrowserTarget } from "./browser-native-target.js";
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
+import { matchesNativeSize } from "./native-size.js";
 import { REPO_ROOT } from "./seeded-electron.js";
+import { windowsOsInput } from "./windows-os-input.js";
 
 const run = promisify(execFile);
 
-if (process.platform === "linux") {
+if (process.platform === "linux" || process.platform === "win32") {
   for (const width of [1360, 900]) {
     test(`@os-focus native page keyboard takeover routes system keys at ${width}x800`, async ({ browserName: _browserName }, testInfo) => {
       assert.equal(process.env.AVE_E2E_OS_FOCUS, "1", "Native OS focus requires explicit opt-in");
@@ -18,8 +20,13 @@ if (process.platform === "linux") {
       const { app, page, composer, host, targetId } = fixture;
       const samples: unknown[] = [];
       const commands: string[][] = [];
+      let windowsInput: ((args: readonly string[]) => Promise<string>) | undefined;
       const osInput = async (...args: string[]) => {
         commands.push(args);
+        if (process.platform === "win32") {
+          windowsInput ??= await windowsOsInput(app, host.windowId);
+          return windowsInput(args);
+        }
         return (await run("xdotool", args)).stdout.trim();
       };
       const native = () => inspectBrowserTarget(app, host.windowId, fixture.url);
@@ -64,7 +71,7 @@ if (process.platform === "linux") {
           const contents = window.getContentBounds();
           return { xid: String(window.getNativeWindowHandle().readUInt32LE(0)), contents };
         }, host.windowId);
-        expect(owner.contents).toMatchObject({ width, height: 800 });
+        expect(matchesNativeSize(owner.contents, { width, height: 800 }), JSON.stringify(owner.contents)).toBe(true);
         await osInput("windowraise", owner.xid);
         await osInput("windowfocus", "--sync", owner.xid);
         await expect.poll(async () => (await native()).ownerFocused).toBe(true);
@@ -125,6 +132,7 @@ if (process.platform === "linux") {
         }, fixture.rendererTabId);
         expect(resumed.ok).toBe(true);
         await expect.poll(async () => (await fixture.control()).mode).toBe("agent-active");
+        await fixture.snapshotPage();
         const beforeResumeClick = await sample("before-resumed-agent-click");
         fixture.requestPageClick();
         await expect.poll(async () => (await fixture.readPage()).clicks).toBe(2);
@@ -144,7 +152,7 @@ if (process.platform === "linux") {
         const path = testInfo.outputPath(`native-keyboard-routing-${width}.json`);
         await writeFile(path, `${JSON.stringify({ sourceRevision, sourceClean: sourceDiff.length === 0,
           sourceDiffSha256: createHash("sha256").update(sourceDiff).digest("hex"),
-          width, height: 800, keyboardSource: "global-x11-key-events", commands, samples }, null, 2)}\n`);
+          width, height: 800, keyboardSource: process.platform === "win32" ? "windows-sendinput" : "global-x11-key-events", commands, samples }, null, 2)}\n`);
         await testInfo.attach("native-keyboard-routing", { path, contentType: "application/json" });
         await fixture.close();
       }

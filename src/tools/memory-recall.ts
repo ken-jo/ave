@@ -221,7 +221,9 @@ function createMemoryDeleteTool(deps: MemoryRecallToolDeps): Tool {
       // Fail closed like memory_write: only a turn the host marked untainted may change memory.
       if (ctx.metadata?.memoryWriteTainted !== false) {
         return {
-          output: "memory_delete: not deleted (external-context): this turn includes input that did not come from the user's keyboard.",
+          output: ctx.metadata?.memoryExternalToolResult === true
+            ? "memory_delete: not deleted (external-tool-result): this turn took in web, browser, MCP, plugin or other external tool output, so memory cannot be changed in it. If the user wants this deleted, they can ask for it in a fresh turn."
+            : "memory_delete: not deleted (external-context): this turn includes input that did not come from the user's keyboard.",
           isError: true,
         };
       }

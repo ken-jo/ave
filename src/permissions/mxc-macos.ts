@@ -231,6 +231,7 @@ async function closedPortOn(address: string): Promise<number> {
  */
 async function bindRawIpHostTargets(
   address: string, nonce: string, deadline: number, adopt: (close: () => Promise<void>) => void,
+  deniedTcpPort?: number,
 ) {
   let tlPort: number;
   try {
@@ -238,7 +239,17 @@ async function bindRawIpHostTargets(
   } catch {
     return undefined;
   }
-  const udp = await openMxcRawIpUdpListener(address, nonce, deadline, adopt);
+  let udp = await openMxcRawIpUdpListener(address, nonce, deadline, adopt);
+  // The edited profile opens an IP port for both protocols. Hold a colliding UDP
+  // binding until its replacement is bound so the denied TCP control stays closed.
+  if (udp !== undefined && udp.port === deniedTcpPort) {
+    const collision = udp;
+    try {
+      udp = await openMxcRawIpUdpListener(address, nonce, deadline, adopt);
+    } finally {
+      await collision.close();
+    }
+  }
   return udp === undefined ? undefined : { address, tlPort, udp };
 }
 
@@ -335,7 +346,8 @@ async function runSeatbeltCanary(
     // The UDP listener counts an arrival until the run ends and the datagram's own window after it has passed.
     const udpDeadline = Date.now() + timeoutMs + RAW_IP_TARGET_DEADLINE_S * 1_000;
     const host = hostAddress === undefined ? undefined
-      : await bindRawIpHostTargets(hostAddress, nonce, udpDeadline, (close) => { closeUdp = close; });
+      : await bindRawIpHostTargets(hostAddress, nonce, udpDeadline, (close) => { closeUdp = close; },
+        overrides.editProfile === undefined ? undefined : otherPort);
     const config = join(scratch, "canary.json");
     const availability = [
       `printf '%s' ${quoteSandboxWrappedWord(CANARY_CONTROL)} > ${quoteSandboxWrappedWord(control)} || exit 11`,
@@ -412,6 +424,7 @@ async function runSeatbeltCanary(
 }
 
 export {
+  bindRawIpHostTargets as _bindRawIpHostTargetsForTest,
   detectMxcMacShellSupport as _detectMxcMacShellSupportForTest,
   runSeatbeltCanary as _runSeatbeltCanaryForTest,
   seatbeltCanaryPassed as _seatbeltCanaryPassedForTest,

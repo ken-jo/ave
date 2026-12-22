@@ -226,7 +226,7 @@ exit 0;
       (deny file-write* file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][gG][eE][nN][tT][sS]|\\.[aA][vV][eE]/[cC][oO][mM][mM][aA][nN][dD][sS]|\\.[aA][vV][eE]/[hH][oO][oO][kK][sS])(/|$)"))
       (deny file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][vV][eE])$"))
       (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT]$"))
-      (deny file-write* (require-all (regex #"/\\.[gG][iI][tT]$") (vnode-type REGULAR-FILE)))
+      (deny file-write* (with errno EROFS) (require-all (regex #"/\\.[gG][iI][tT]$") (vnode-type REGULAR-FILE)))
       (deny file-write* file-write-create file-write-unlink (regex #"/srt-sock-[^/]*(/|$)"))
       (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (regex #"^/vault/open/(.*/)?[^/]*\\.key(/.*)?$"))
       (deny file-write-unlink file-write-create (literal "/workspace/.ave") (literal "/workspace") (literal "/vault/open") (literal "/vault"))
@@ -386,7 +386,7 @@ const PROFILE_SHAPES = [
   ["long UTF-8 workspace", false, 0, false, true],
 ] as const;
 
-it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell policy with room for future rows", (label, longHome, siblings, history, longWorkspace) => {
+it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell policy with room for future rows", async (label, longHome, siblings, history, longWorkspace) => {
   const scratch = realpathSync(mkdtempSync(join("/private/tmp", "profile-measure-")));
   try {
     const fixture = join(scratch, label.replaceAll(" ", "-"));
@@ -413,7 +413,7 @@ it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell 
     vi.stubEnv("HOME", home);
     vi.stubEnv("AVE_HOME", profile);
     const sensitive = getDefaultSensitiveWriteDenyEntries();
-    const mandatory = buildSeatbeltSandboxWritePolicy([cwd, tmp], undefined, sensitive.map(e => typeof e === "string" ? e : e.path));
+    const mandatory = await buildSeatbeltSandboxWritePolicy([cwd, tmp], undefined, sensitive.map(e => typeof e === "string" ? e : e.path));
     const read = getBuiltinShellReadPolicy([cwd, shellHome], home, shellHome, undefined, "mxc");
     const model = shellPolicyModel({ ...read, allowRead: ["/", ...read.allowRead], allowWrite: mandatory.allowWrite,
       denyWrite: [], protectedFloor: getProtectedReadDenyFloor(),
@@ -489,7 +489,7 @@ it.runIf(process.platform === "darwin")("encodes physical path filters, pins and
   }
 });
 
-it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes beside a linked-worktree pointer at depth %i", depth => {
+it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes beside a linked-worktree pointer at depth %i", async depth => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-linked-worktree-")));
   try {
     const source = join(scratch, "source");
@@ -514,7 +514,7 @@ it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes besi
     const original = readFileSync(marker);
     const ordinary = join(cwd, "ordinary.txt");
     expect(existsSync(ordinary)).toBe(false);
-    const mandatory = buildSeatbeltSandboxWritePolicy([grant]);
+    const mandatory = await buildSeatbeltSandboxWritePolicy([grant]);
     const model = shellPolicyModel({
       allowWrite: mandatory.allowWrite, allowRead: [cwd], denyWrite: [], denyRead: [], protectedFloor: [],
     }, [...mandatory.literalRows, ...mandatory.patternRows], true);

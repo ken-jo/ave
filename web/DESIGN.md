@@ -201,7 +201,7 @@ applies.
       1440×900 content area, so embedded pages size correctly.
 
     The main browser and terminal panes each have their own docked chat:
-    - Browser chat uses real `browser_snapshot` and `browser_navigate`
+    - Browser chat uses real `browser.snapshot()` and `browser.navigate()`
       results.
     - Terminal chat reads the failed run with `terminal_read`, using `limit`
       so the result includes output. It requests `terminal_run` approval,

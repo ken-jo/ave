@@ -14,7 +14,7 @@ import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../
 import { AsyncLocalStorage } from "node:async_hooks";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, isUncPath, normalizePathForSandbox, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
-import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
+import { checkedWindowsGrantPaths, existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
@@ -40,6 +40,7 @@ import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs,
 import { admitObligations, consumeObligations, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
 import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
+import type { WindowsDependencyWorker } from "./sealed-dependency-worker.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
@@ -412,15 +413,13 @@ function assertWindowsPolicyBudget(filesystem: WindowsDenyLists, configured = fa
 
 // Grant admission pins first, checks the pinned result, and hands off those same entries.
 // Denies retain their own conservative projection; uncertainty must keep a deny, never admit a grant.
-function admitFilesystemPolicy<T extends Pick<TrustedSandboxSettings, "allowRead" | "allowWrite" | "denyRead" | "denyWrite">>(filesystem: T): T {
+function admitFilesystemPolicy<T extends Pick<TrustedSandboxSettings, "allowRead" | "allowWrite" | "denyRead" | "denyWrite">>(filesystem: T, consumer: "runtime" | "mxc" = "runtime"): T {
   if (process.platform === "win32") {
     const requested = expandWindowsGrantRequests({
       allowRead: [...(filesystem.allowRead ?? [])], allowWrite: [...(filesystem.allowWrite ?? [])],
     });
     const pinned = pinWindowsGrantRequests(requested);
-    for (const entry of [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? [])]) {
-      if (typeof entry !== "string") void entry.path;
-    }
+    const checked = checkedWindowsGrantPaths([...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? [])]);
     // Preserve requested breadth as well as the resolved target after pinning.
     try {
       assertWindowsMachineRootWriteGrants(requested.allowWrite);
@@ -428,8 +427,11 @@ function admitFilesystemPolicy<T extends Pick<TrustedSandboxSettings, "allowRead
       throw new Error(`Windows filesystem grant reparse target refused: ${errorMessage(cause)}`, { cause });
     }
     const paths: Partial<Record<"allowRead" | "allowWrite", string[]>> = {};
+    const split = pinned.allowRead?.length ?? 0;
     for (const field of ["allowRead", "allowWrite"] as const) {
-      if (filesystem[field] !== undefined) paths[field] = windowsPinnedPaths(pinned[field] ?? []);
+      if (filesystem[field] === undefined) continue;
+      paths[field] = consumer === "runtime" ? windowsPinnedPaths(pinned[field] ?? [])
+        : field === "allowRead" ? checked.slice(0, split) : checked.slice(split);
     }
     const admitted = { ...filesystem, ...paths };
     try {
@@ -528,7 +530,7 @@ export function admitMxcExtensionFilesystem(
 }
 
 function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemRequest, ownership?: MxcExtensionFilesystemOwnership,
-  stagingRoot?: string): {
+  stagingRoot?: string, dependency?: WindowsDependencyWorker): {
   /** The holder's admitted policy as rows, every path literal. */
   readonly model: PolicyModel;
   readonly configuredWriteDenies: readonly string[];
@@ -540,16 +542,18 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   }
   const lexicalNamespaces = [...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, ...appOwnedSandboxPrivateRoots()];
   const namespacePins = pinWindowsFilesystemConfig<Partial<FilesystemConfig>>({ allowRead: lexicalNamespaces, allowWrite: [] });
-  const namespaceRoots = [...lexicalNamespaces, ...windowsPinnedPaths(namespacePins.allowRead ?? [])];
+  const namespaceRoots = [...lexicalNamespaces, ...checkedWindowsGrantPaths(namespacePins.allowRead ?? [])];
   assertMxcExtensionFilesystemOwnership({ ...filesystem, allowRead: filesystem.allowRead, allowWrite: filesystem.allowWrite,
     pluginNamespaceRoots: namespaceRoots, ownership });
   const ownershipPins = ownership === undefined ? undefined : pinWindowsFilesystemConfig<Partial<FilesystemConfig>>({
     allowRead: [...ownership.readRoots, ...ownership.hostStorageRoots], allowWrite: [...ownership.writeRoots],
   });
-  const pinnedOwnership = ownershipPins === undefined ? undefined : {
-    readRoots: windowsPinnedPaths((ownershipPins.allowRead ?? []).slice(0, ownership?.readRoots.length ?? 0)),
-    hostStorageRoots: windowsPinnedPaths((ownershipPins.allowRead ?? []).slice(ownership?.readRoots.length ?? 0)),
-    writeRoots: windowsPinnedPaths(ownershipPins.allowWrite ?? []),
+  const ownershipReads = ownershipPins?.allowRead ?? [];
+  const ownershipPaths = checkedWindowsGrantPaths([...ownershipReads, ...(ownershipPins?.allowWrite ?? [])]);
+  const pinnedOwnership = ownership === undefined ? undefined : {
+    readRoots: ownershipPaths.slice(0, ownership.readRoots.length),
+    hostStorageRoots: ownershipPaths.slice(ownership.readRoots.length, ownershipReads.length),
+    writeRoots: ownershipPaths.slice(ownershipReads.length),
   };
   const assertApprovedDirectoryReadBoundaries = () => {
     for (const path of filesystem.approvedDirectoryReads ?? []) {
@@ -563,7 +567,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
     allowRead: [...filesystem.allowRead], allowWrite: [...filesystem.allowWrite],
     denyRead: [...(filesystem.denyRead ?? [])],
     denyWrite: [...(filesystem.denyWrite ?? []), ...(_baseTrustedSettings?.denyWrite ?? [])],
-  });
+  }, "mxc");
   const pinned = admittedWindowsPolicies.get(admitted)?.pinned;
   if (pinned === undefined) throw new Error("Container filesystem admission has no pinned identity");
   if ([pinned.allowRead, pinned.allowWrite].some(entries => entries !== undefined && existingWindowsGrants(entries).length !== entries.length)) {
@@ -578,7 +582,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   const pierces = filesystem.floorPierces ?? [];
   const sensitiveWriteDenies = getDefaultSensitiveWriteDenyEntries();
   const mandatory = buildMandatorySandboxWritePolicy(
-    pinned.allowWrite ?? [], _baseTrustedSettings?.userDataDir,
+    admitted.allowWrite.map(path => ({ path, literal: true as const })), _baseTrustedSettings?.userDataDir,
     spelledPathEntries(sensitiveWriteDenies, "denyWrite"),
   );
   // Product rows name literal paths. User read patterns are expanded by the container rank.
@@ -604,7 +608,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   const explicitReadFloor = literalDenies(admitted.denyRead).filter(path => !reallowableMasks.some(mask => samePath(path, mask)));
   const protectedFloor = [...new Set([...literalDenies(floor), ...explicitReadFloor])];
   // The user's denies are stated as their own rows below; the container rank refuses a pierce they cover and withholds what they deny.
-  const allowRead = readGrantsOutsideReadDenies(admitted.allowRead, protectedFloor, pierces, []);
+  const allowRead = readGrantsOutsideReadDenies(admitted.allowRead, protectedFloor, pierces, [], dependency);
   const readDenies = literalDenies([
     ...getDefaultSensitiveReadDenyPaths(), ...admitted.denyRead,
     ...aveHomeReadBoundaryRoots(), ...namespaceRoots, ...(pinnedOwnership?.hostStorageRoots ?? []),
@@ -631,16 +635,15 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
     launchGrants: [],
   });
   assertSandboxWritePolicySize([...writeFloor, ...requiredWrites], undefined, admitted.denyWrite);
+  const grantEntries = [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
+    ...ownershipReads, ...(ownershipPins?.allowWrite ?? []), ...(namespacePins.allowRead ?? [])];
   const assertStillValid = (): void => withLocalityDecision(() => {
     assertApprovedDirectoryReadBoundaries();
-    for (const entry of [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
-      ...(ownershipPins?.allowRead ?? []), ...(ownershipPins?.allowWrite ?? []), ...(namespacePins.allowRead ?? [])]) {
-      if (typeof entry !== "string") void entry.path;
-    }
+    checkedWindowsGrantPaths(grantEntries);
     assertMxcExtensionFilesystemOwnership({ allowRead: admitted.allowRead, allowWrite: admitted.allowWrite,
       pluginNamespaceRoots: namespaceRoots, ownership: pinnedOwnership });
     // The callers checked their spellings; these are the identities the container is granted.
-    assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot);
+    assertWriteGrantsOutsideConfinementState(admitted.allowWrite, declaredConfinementStatePaths(), stagingRoot);
   });
   assertStillValid();
   return {
@@ -699,7 +702,7 @@ export function assertForcedPosixExtensionStartAllowed(): void {
 // Refuse an extension start that nothing would confine unless a person consented to this one start.
 // `backend: "mxc"` is the native entry. A legacy adapter may declare `holder: "worker"` so a selected container backend refuses it with the worker transport code (D1); every other legacy holder gets the holder-neutral native-entry refusal.
 // `start` carries the per-start consent. `hostOwned` is a host process (the inference child): outside this floor, so it has no consent route and keeps its own gate.
-export function assertExtensionStartAllowed(options?: { readonly backend: "mxc"; readonly userHook?: true; readonly hostOwned?: true } | {
+export function assertExtensionStartAllowed(options?: { readonly backend: "mxc"; readonly mcpServer?: true; readonly userHook?: true; readonly hostOwned?: true } | {
   readonly holder?: "worker";
   readonly start?: ExtensionStartPresentation;
   readonly commit?: true;
@@ -714,7 +717,7 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   if (legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)) {
     assertForcedPosixExtensionStartAllowed();
   }
-  if (nativeEntry && process.platform === "win32" && (options.userHook || options.hostOwned)) {
+  if (nativeEntry && process.platform === "win32" && (options.userHook || options.hostOwned || options.mcpServer)) {
     if (!active || getWindowsHolderBackendPlan() === undefined) {
       throw new MxcProcessContractError("Native extension backend is not ready for this start");
     }
@@ -722,7 +725,7 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     return;
   }
   // A macOS user hook follows the shell setting: its native entry needs this run's holder route, not the extension plan.
-  if (nativeEntry && options.userHook === true && process.platform === "darwin") {
+  if (nativeEntry && (options.userHook || options.mcpServer) && process.platform === "darwin") {
     if (!containerPlatform || getMacHolderCapability()?.state !== "ready") {
       throw new MxcProcessContractError("Native extension backend is not ready for this start");
     }
@@ -919,19 +922,24 @@ export function aveHomeReadBoundaryCovering(path: string): string | undefined {
   return withLocalityDecision(() => aveHomeReadBoundaryMatcher()(canonicalizePathForMatch(path), path));
 }
 
-function aveHomeReadBoundaryMatcher(): (canonicalPath: string, path: string) => string | undefined {
+function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (canonicalPath: string, path: string) => string | undefined {
   // The deepest root decides: an Ave home relocated beneath another spelling is judged by its own re-allowed children.
   const roots = aveHomeReadBoundaryRoots()
     .map((root) => ({ root, key: caseFoldForMatch(canonicalizePathForMatch(root)).replace(/\/+$/, "") }))
     .sort((left, right) => right.key.length - left.key.length);
-  const sessionId = currentAveHomeBoundarySnapshot()?.sessionId;
+  const { sessionId, mcpHome } = currentAveHomeBoundarySnapshot() ?? {};
+  const selectedRoot = dependency && foldPath(dependency.pin.root);
   return (canonicalPath, path) => {
     const folded = caseFoldForMatch(canonicalPath);
     const owner = roots.find(({ key }) => folded === key || folded.startsWith(`${key}/`));
     if (owner === undefined) return undefined;
     if (folded === owner.key) return owner.root;
     const segments = folded.slice(owner.key.length + 1).split("/");
-    if (!isAveHomeReadReallowed(segments)) return owner.root;
+    // Match both spellings against the pin before NFC folding can conflate distinct Windows paths.
+    const bound = selectedRoot && foldPath(path) === selectedRoot && foldPath(resolvePathForPolicy(path)) === selectedRoot ? dependency : undefined;
+    const approvedHome = mcpHome && segments[0] === "mcp-profiles"
+      && foldPath(path) === foldPath(mcpHome) && foldPath(resolvePathForPolicy(path)) === foldPath(mcpHome);
+    if (!isAveHomeReadReallowed(segments, process.platform, bound, approvedHome === true)) return owner.root;
     // Beneath `worktrees` the ceiling row is open only to the session this composition is for, and only for the stage workspace it is bound to.
     return segments[0] === "worktrees" && !isBoundStageWorkspacePath(sessionId, resolvePathForPolicy(path)) ? owner.root : undefined;
   };
@@ -1243,6 +1251,7 @@ function readGrantsOutsideReadDenies(
   floor: readonly string[],
   floorPierces: readonly string[],
   userDenies: readonly string[] = getUserReadDenies(),
+  dependency?: WindowsDependencyWorker,
 ): string[] {
   const ceiling = floorPierceCeiling();
   for (const pierce of floorPierces) {
@@ -1256,7 +1265,7 @@ function readGrantsOutsideReadDenies(
     const cover = userCovering(canonicalizePathForMatch(pierce));
     if (cover !== undefined) throw (cover.certain ? userDenyCoversPierce : userDenyMayCoverPierce)(cover.rule, pierce);
   }
-  return withholdUnder(grants, floor, floorPierces, "read grant", (path) => userCovering(path)?.rule);
+  return withholdUnder(grants, floor, floorPierces, "read grant", (path) => userCovering(path)?.rule, dependency);
 }
 
 // The user's read denies judged as the package reads them: home references expanded, and on Windows only the home variables, as
@@ -1296,11 +1305,12 @@ function withholdUnder(
   pierces: readonly string[],
   kind: string,
   userCovering: (canonicalPath: string) => string | undefined = () => undefined,
+  dependency?: WindowsDependencyWorker,
 ): string[] {
   const canonicalPierces = pierces.map((pierce) => canonicalizePathForMatch(pierce));
   const floorCovering = paths.length === 0 ? () => undefined : readDenyCovering(floor);
   // The Ave home boundary is a ceiling over every wrap: a grant there re-opens the root deny unless it is a re-allowed child.
-  const boundaryCovering = paths.length === 0 ? () => undefined : aveHomeReadBoundaryMatcher();
+  const boundaryCovering = paths.length === 0 ? () => undefined : aveHomeReadBoundaryMatcher(dependency);
   return paths.filter((path) => {
     const resolved = canonicalizePathForMatch(path);
     const user = userCovering(resolved);

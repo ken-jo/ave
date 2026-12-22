@@ -1,8 +1,10 @@
+import { requireServiceShutdown } from "./service-shutdown.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
+import { attachApprovalSurface, surfaceForContents } from "./approval-surfaces.js";
 import type { AppServices } from "../boot.js";
-import { trackApprovalRendererResponsiveness, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type GitMarketplaceDeepLink } from "../shared/git-marketplace.js";
 
 // Broadcast only to live main windows, never all windows, which includes remote-content viewers.
@@ -10,21 +12,29 @@ import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type GitMarketpla
 export type MainWindowRole = "primary" | "secondary";
 
 // Capture native identities while the window is live; closed handlers cannot read them.
-const mainWindows = new Map<MainWindow, { id: number; surface: WebContents; onDestroyed: () => void; stopTrackingResponsiveness: () => void }>();
+interface MainWindowRegistration {
+  id: number;
+  contents: WebContents;
+  onDestroyed: () => void;
+  attachment: ReturnType<typeof attachApprovalSurface>;
+}
+
+const mainWindows = new Map<MainWindow, MainWindowRegistration>();
 let focusedMainWindowId: number | null = null;
 let primaryMainWindowId: number | null = null;
 // Main window ids, least to most recently focused (opening counts as focus).
 const focusHistory: number[] = [];
 
-function recordFocus(id: number): void {
+function recordFocus({ id, attachment }: MainWindowRegistration): void {
   const index = focusHistory.indexOf(id);
   if (index >= 0) focusHistory.splice(index, 1);
   focusHistory.push(id);
   focusedMainWindowId = id;
   updateApprovalSurface({
-    kind: "attach-unattributed",
-    surface: [...mainWindows.values()].find((entry) => entry.id === id)?.surface ?? null,
+    kind: "surface/focused",
+    surface: attachment.surface,
   });
+  getServices()?.askUserQuestionGate?.refreshRecipients();
 }
 
 function liveMainWindows(): MainWindow[] {
@@ -52,24 +62,24 @@ export function nextMainWindowRole(): MainWindowRole {
 export function registerMainWindow(win: MainWindow, role: MainWindowRole): void {
   if (mainWindows.has(win)) throw new Error("main-window-already-registered");
   const id = win.id;
-  const surface = win.webContents;
+  const contents = win.webContents;
   if (role === "primary") {
     if (getPrimaryMainWindow() !== null) throw new Error("main-window-primary-already-claimed");
     primaryMainWindowId = id;
   }
   const onDestroyed = (): void => unregisterMainWindow(win);
-  mainWindows.set(win, { id, surface, onDestroyed, stopTrackingResponsiveness: trackApprovalRendererResponsiveness(surface) });
+  const entry = { id, contents, onDestroyed, attachment: attachApprovalSurface(contents, id) };
+  mainWindows.set(win, entry);
   // Publish the successor before any per-request destruction listener hands off cards.
-  surface.once?.("destroyed", onDestroyed);
-  recordFocus(id);
+  contents.once?.("destroyed", onDestroyed);
+  recordFocus(entry);
 }
 
 export function unregisterMainWindow(win: MainWindow): void {
   const entry = mainWindows.get(win);
   if (!entry) return;
-  const { id, surface, onDestroyed, stopTrackingResponsiveness } = entry;
-  stopTrackingResponsiveness();
-  surface.off?.("destroyed", onDestroyed);
+  const { id, contents, onDestroyed, attachment } = entry;
+  contents.off?.("destroyed", onDestroyed);
   mainWindows.delete(win);
   const historyIndex = focusHistory.indexOf(id);
   if (historyIndex >= 0) focusHistory.splice(historyIndex, 1);
@@ -80,13 +90,14 @@ export function unregisterMainWindow(win: MainWindow): void {
   }
   if (primaryMainWindowId === id) primaryMainWindowId = null;
   // Publish the successor before releasing the old owner so parked cards can hand off atomically.
-  updateApprovalSurface({ kind: "attach-unattributed", surface: getMainWindow()?.webContents ?? null });
-  updateApprovalSurface({ kind: "release-owner", surface });
+  updateApprovalSurface({ kind: "surface/focused", surface: surfaceForContents(getMainWindow()?.webContents) });
+  getServices()?.askUserQuestionGate?.refreshRecipients();
+  attachment.detach();
 }
 
 export function markMainWindowFocused(win: MainWindow): void {
   const entry = mainWindows.get(win);
-  if (entry && !win.isDestroyed()) recordFocus(entry.id);
+  if (entry && !win.isDestroyed()) recordFocus(entry);
 }
 
 // The live main window whose renderer is `contents`, or null.
@@ -106,6 +117,7 @@ type SessionContentsLookup = (sessionId: string) => WebContents | null;
 let sessionContentsLookup: SessionContentsLookup | null = null;
 export function setSessionContentsLookup(value: SessionContentsLookup | null): void {
   sessionContentsLookup = value;
+  getServices()?.askUserQuestionGate?.refreshRecipients();
 }
 
 // How a connected schedule's turn entered its chat. Installed by the chat IPC domain, which owns the chat groups: "not-open" when no chat
@@ -129,6 +141,11 @@ export function findSessionMainWindowContents(sessionId: string | undefined): We
   return holder && !holder.isDestroyed() && mainWindowForContents(holder) ? holder : null;
 }
 
+/** The question gate receives only the registered address of the current recipient. */
+export function resolveQuestionSurface(sessionId: string | undefined) {
+  return surfaceForContents(findSessionMainWindowContents(sessionId) ?? getMainWindow()?.webContents);
+}
+
 // The renderer that last sent the side chat a turn. The side chat is one conversation drawn in whichever window's panel the user typed it in; its
 // workspace tools (terminal_read, the browser tools) reach that window.
 let sideChatOwnerContents: WebContents | null = null;
@@ -144,12 +161,11 @@ export function sideChatOwnerWindow(): MainWindow | null {
 
 // @internal test-only reset for isolated module-state tests.
 export function resetMainWindowsForTests(): void {
-  for (const { surface, onDestroyed, stopTrackingResponsiveness } of mainWindows.values()) {
-    stopTrackingResponsiveness();
-    surface.off?.("destroyed", onDestroyed);
-    updateApprovalSurface({ kind: "release-owner", surface });
+  for (const { contents, onDestroyed, attachment } of mainWindows.values()) {
+    contents.off?.("destroyed", onDestroyed);
+    attachment.detach();
   }
-  updateApprovalSurface({ kind: "attach-unattributed", surface: null });
+  updateApprovalSurface({ kind: "surface/focused", surface: null });
   mainWindows.clear();
   focusHistory.length = 0;
   focusedMainWindowId = null;
@@ -171,6 +187,7 @@ export function getServices(): AppServices | null {
   return services;
 }
 export function setServices(value: AppServices | null): void {
+  if (value !== null) requireServiceShutdown();
   services = value;
 }
 

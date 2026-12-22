@@ -34,11 +34,16 @@ function stampPathChain(path: string): string[] {
   return chain;
 }
 
-function guardedStampLiterals(paths: string[], pins: readonly WindowsPathFacts[]): FilesystemPathEntry[] {
-  const identities = new Map<string, string | undefined>();
-  const inspect = (path: string, pin: WindowsPathFacts, record: boolean): void => {
+interface StampCheck {
+  readonly path: string;
+  inspect(pin: WindowsPathFacts): void;
+}
+const stampChecks = new WeakMap<object, StampCheck>();
+
+function stampCheck(path: string, initial: WindowsPathFacts, identities = new Map<string, string | undefined>()): StampCheck {
+  const chain = stampPathChain(path);
+  const inspect = (pin: WindowsPathFacts, record = false): void => {
     if (admitWindowsReparse(pin, "grant") !== true) throw new Error(`Sandbox stamp target identity changed (reparse point): ${path}`);
-    const chain = stampPathChain(path);
     for (const [index, component] of [...pin.ancestors, pin].entries()) {
       if (admitWindowsReparse({ ...component, ancestors: [] }, "grant") !== true) {
         throw new Error(`Sandbox stamp target identity changed (reparse point): ${path}`);
@@ -54,20 +59,46 @@ function guardedStampLiterals(paths: string[], pins: readonly WindowsPathFacts[]
       identities.set(key, identity);
     }
   };
-  paths.forEach((path, index) => inspect(path, pins[index]!, true));
-  const verify = (): void => withLocalityDecision(() => {
-    if (paths.length === 0) return;
+  inspect(initial, true);
+  return { path, inspect };
+}
+
+function verifyStampChecks(checks: readonly StampCheck[]): void {
+  if (!checks.length) return;
+  withLocalityDecision(() => {
+    const paths = checks.map(check => check.path);
     const refused = paths.find(path => routeLocality(path) !== "local");
     if (refused !== undefined) throw new Error(`Sandbox stamp target names no proven local path: ${refused}`);
-    const current = pinWindowsPaths(paths);
-    paths.forEach((path, index) => inspect(path, current[index]!, false));
+    const current = pinWindowsPaths(paths, { batch: true });
+    checks.forEach((check, index) => check.inspect(current[index]!));
   });
-  verify();
-  // The runtime reads marked paths after its async lookups; keep this check on that consumption boundary.
-  return paths.map((path, index) => {
-    const entry = Object.freeze({ get path() { verify(); return path; }, literal: true as const });
-    const pin = pins[index];
-    if (pin?.exists === true) {
+}
+
+// Use the result only in this synchronous phase. Retain the guarded entries for every later check.
+export function checkedWindowsGrantPaths(entries: readonly FilesystemPathEntry[]): string[] {
+  const checks: StampCheck[] = [];
+  const paths = entries.map(entry => {
+    if (typeof entry === "string") return entry;
+    const check = stampChecks.get(entry);
+    if (!check) return entry.path;
+    checks.push(check);
+    return check.path;
+  });
+  verifyStampChecks(checks);
+  return paths;
+}
+
+function guardedStampLiterals(checks: readonly StampCheck[], pins: readonly WindowsPathFacts[]): FilesystemPathEntry[] {
+  verifyStampChecks(checks);
+  // Runtime reads after async lookups must still check the particular entry being consumed.
+  return checks.map((check, index) => {
+    const { path } = check;
+    const entry = Object.freeze({ get path() { verifyStampChecks([check]); return path; }, literal: true as const });
+    stampChecks.set(entry, check);
+    const pin = pins[index]!;
+    // Missing grants still need policy checks and control denies until native handoff.
+    if (!pin.exists) missingWindowsGrants.add(entry);
+    else {
       if (pin.volumeSerial === null || pin.fileId === null) throw new Error("Windows runtime grant identity is missing");
       const { admitted } = admittedWindowsEntry(path, {
         kind: pin.directory ? "dir" : "file",
@@ -131,27 +162,21 @@ export function pinWindowsGrantRequests(requests: WindowsGrantRequests): Pick<Fi
     const prefixPins = pinWindowsGrantTargets(prefixes, { allowMissing: true, validatePath: assertPlainWindowsStampPath });
     const prefixPaths = prefixPins.map(pin => stripExtendedPathPrefix(pin.canonical!));
     if (AVE_HOME_ISOLATION_GUARD_ACTIVE) checkSandboxStampTargets(prefixPaths);
-    const prefixLiterals = guardedStampLiterals(prefixPaths, prefixPins);
+    const identities = new Map<string, string | undefined>();
+    const prefixesToCheck = prefixPaths.map((path, index) => stampCheck(path, prefixPins[index]!, identities));
+    verifyStampChecks(prefixesToCheck);
     // Retain match spellings during expansion so every possible grant identity is checked.
     const lists = grants.map(entries => entries.flatMap(({ entry }) => expandWindowsFsPaths([entry], { mode: "deny" }))
         .map(path => path.replace(/\//g, "\\")));
-    for (const entry of prefixLiterals) if (typeof entry !== "string") void entry.path;
+    verifyStampChecks(prefixesToCheck);
     const snapshots = pinWindowsGrantTargets(lists.flat(), { allowMissing: true, validatePath: assertPlainWindowsStampPath });
-    let snapshotIndex = 0;
-    const pin = (paths: readonly string[]): FilesystemPathEntry[] =>
-      paths.flatMap(() => {
-        const snapshot = snapshots[snapshotIndex++]!;
-        const canonical = stripExtendedPathPrefix(snapshot.canonical!).replace(/^(.*[^:])\\$/, "$1");
-        assertPlainWindowsStampPath(canonical);
-        const literals = [canonical];
-        const entries = guardedStampLiterals(literals, [snapshot]);
-        // Missing grants still need policy checks and control denies; omit them only at native handoff.
-        if (!snapshot.exists) for (const entry of entries) if (typeof entry !== "string") missingWindowsGrants.add(entry);
-        return entries;
-      });
-    return {
-      allowRead: pin(lists[0]!),
-      allowWrite: pin(lists[1]!),
-    };
+    const checks = snapshots.map(snapshot => {
+      const canonical = stripExtendedPathPrefix(snapshot.canonical!).replace(/^(.*[^:])\\$/, "$1");
+      assertPlainWindowsStampPath(canonical);
+      return stampCheck(canonical, snapshot);
+    });
+    const entries = guardedStampLiterals(checks, snapshots);
+    const split = lists[0]!.length;
+    return { allowRead: entries.slice(0, split), allowWrite: entries.slice(split) };
   });
 }

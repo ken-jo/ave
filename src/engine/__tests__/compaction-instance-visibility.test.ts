@@ -28,6 +28,7 @@ import { projectScheduleRunHistory } from "../turn/schedule-run-context.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
+import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
 withSourceHostResources();
 
@@ -76,6 +77,8 @@ describe("hidden compaction instance persistence", () => {
 
       // The whole transcript is inside the turn floor, so only the runs can shrink.
       const summarized = await compactWithBoundary({
+        prefixCheckedThinking: true,
+        wireRoute: { imageRoute: { kind: "openai" } },
         messages, buildProviderMessages, memoryReviewer: { review },
         preserveRecentTurns: 5, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "many-runs",
       });
@@ -102,10 +105,11 @@ describe("hidden compaction instance persistence", () => {
     const records = runs(10, 30);
     const messages: GenericMessage[] = [{ role: "user", content: "Set up the digest", meta: { createdAt: 1 } }];
     const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
-    const base = { messages, buildProviderMessages, preserveRecentTurns: 5, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1 };
-    const kept = await compactWithBoundary({ ...base, memoryReviewer: { review: summaryReview() }, sessionId: "keep" });
+    const base = { prefixCheckedThinking: true, messages, buildProviderMessages, preserveRecentTurns: 5, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1 };
+    const kept = await compactWithBoundary({ wireRoute: { imageRoute: { kind: "openai" } }, ...base, memoryReviewer: { review: summaryReview() }, sessionId: "keep" });
     expect(runIds(buildProviderMessages(kept.newHistory))).toHaveLength(SCHEDULE_RUNS_KEPT_VERBATIM);
     const recovered = await compactWithBoundary({
+      wireRoute: { imageRoute: { kind: "openai" } },
       ...base, memoryReviewer: { review: summaryReview() }, sessionId: "recover", keepRecentScheduleRuns: 0,
     });
     expect(recovered.status).toBe(CompressionStatus.SUMMARIZED);
@@ -122,6 +126,8 @@ describe("hidden compaction instance persistence", () => {
     const messages = [1, 2, 3].flatMap(turn);
     const review = summaryReview();
     const result = await compactWithBoundary({
+      prefixCheckedThinking: true,
+      wireRoute: { imageRoute: { kind: "openai" } },
       messages, buildProviderMessages: (rows) => loop.buildProviderMessages(rows, loop.getSessionId(), { hostParts: false }),
       memoryReviewer: { review }, preserveRecentTurns: 1, preserveRecentTokens: 0, preflightTokens: 8192,
       compactNum: 1, sessionId: "host-free-summary",
@@ -158,6 +164,8 @@ describe("hidden compaction instance persistence", () => {
     }
 
     const summarized = await compactWithBoundary({
+      prefixCheckedThinking: true,
+      wireRoute: { imageRoute: { kind: "openai" } },
       messages, buildProviderMessages, memoryReviewer: { review },
       preserveRecentTurns: 1, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "long-failures",
     });
@@ -196,6 +204,8 @@ describe("hidden compaction instance persistence", () => {
     const review = vi.fn<CompactRecapReviewer["review"]>(async () =>
       SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nSummary`).join("\n\n"));
     const { newHistory } = await compactWithBoundary({
+      prefixCheckedThinking: true,
+      wireRoute: { imageRoute: { kind: "openai" } },
       messages, buildProviderMessages, memoryReviewer: { review },
       preserveRecentTurns: 0, preserveRecentTokens: 0, preflightTokens: 0,
       compactNum: 1, sessionId: "backward-clock",
@@ -237,6 +247,7 @@ describe("hidden compaction instance persistence", () => {
       ...baseDeps.settingsService,
       get: (key: string) => key === "llm" ? llm : get(key as never),
       getSecret: async (key: string) => secrets.get(key) ?? null,
+      getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
     } as ConversationLoopDeps["settingsService"];
     if (selected) {
       const choices = await systemSubagentModelOptions(settingsService);

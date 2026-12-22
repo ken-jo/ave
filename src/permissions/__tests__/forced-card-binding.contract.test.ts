@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -40,7 +41,7 @@ describe("process working directory at card issue", () => {
 
   it.each([true, false])("rejects a shell card with no cwd binding (forced=%s)", async (forceExplicit) => {
     const send = vi.fn();
-    const gate = new ApprovalGate({ isDestroyed: () => false, send } as never);
+    const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send }));
     const controller = new AbortController();
     try {
       const pending = gate.requestAndWait({

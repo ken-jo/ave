@@ -24,7 +24,7 @@ export interface ToolSchemaEntry {
 export interface ToolCatalogEntry {
   name: string;
   description: string;
-  source: Extract<Tool["source"], "plugin" | "mcp">;
+  source: Tool["source"];
   pluginId?: string;
   workerId?: string;
   mcpServerId?: string;
@@ -68,8 +68,7 @@ function schemaEntryForTool(tool: Tool, inputSchema: unknown, forSystemPrompt: b
   };
 }
 
-function catalogEntryForTool(tool: Tool): ToolCatalogEntry | null {
-  if (tool.source !== "plugin" && tool.source !== "mcp") return null;
+function catalogEntryForTool(tool: Tool): ToolCatalogEntry {
   return {
     name: tool.name,
     description: trimCatalogDescription(tool.description),
@@ -111,6 +110,10 @@ function assertToolGovernanceShape(tool: Tool): void {
   if (external && hasDynamicCategory) {
     throw new Error(`External tool '${tool.name}' cannot declare categoryForInput`);
   }
+  // Plugin and external tools defer through the catalogue ceiling; a surface gate is a builtin contract.
+  if (external && tool.deferredInSession !== undefined) {
+    throw new Error(`External tool '${tool.name}' cannot declare deferredInSession`);
+  }
   if (tool.category === "meta") {
     if (hasDynamicCategory) {
       throw new Error(`Meta tool '${tool.name}' cannot declare categoryForInput`);
@@ -140,8 +143,21 @@ export class ToolRegistry {
   private readonly reservedMcpToolNames = new Map<string, symbol>();
   private readonly reservedPluginOwners = new Map<string, symbol>();
   private readonly reservedMcpOwners = new Map<string, symbol>();
+  // A sub-agent scope that names browser actions limits browser_execute's inner calls to them; unset reaches every action.
+  private browserActionScope: ReadonlySet<string> | undefined;
 
   constructor(private readonly parentGeneration?: () => string) {}
+
+  /** Limit the browser actions browser_execute may call through this registry to the named ones; a limit only narrows. */
+  limitBrowserActions(names: Iterable<string>): void {
+    const inherited = this.browserActionScope;
+    this.browserActionScope = new Set([...names].filter((name) => inherited === undefined || inherited.has(name)));
+  }
+
+  /** Whether browser_execute may call this browser action through this registry. */
+  allowsBrowserAction(name: string): boolean {
+    return this.browserActionScope === undefined || this.browserActionScope.has(name);
+  }
 
   // Reject duplicate name/version pairs; alternate versions must share an owner and cannot override another source.
   register(tool: Tool): void {
@@ -447,6 +463,8 @@ export class ToolRegistry {
     includeMcp: boolean;
     includeEgress: boolean;
     deferral?: boolean;
+    /** Builtins whose surface was absent at turn start (see {@link Tool.deferredInSession}); loaded once in activeToolNames. */
+    deferredBuiltinNames?: ReadonlySet<string>;
   }, forSystemPrompt = false): ToolSchemaEntry[] {
     const active = scope.activePluginIds instanceof Set
       ? scope.activePluginIds
@@ -457,6 +475,9 @@ export class ToolRegistry {
 
     // Below the exposure ceiling, load all in-scope schemas; otherwise defer unpromoted tools to the catalogue.
     const deferral = scope.deferral !== false;
+    // Surface tools follow the ordinary tools in first-load order, even across successive searches.
+    const loaded = [...activeNames];
+    const surfaceOrder = (tool: Tool) => tool.deferredInSession ? loaded.indexOf(tool.name) + 1 : -1;
 
     return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
@@ -464,6 +485,7 @@ export class ToolRegistry {
         if (tool.source === "builtin") {
           // Builtins are eager and do not count toward the exposure ceiling.
           if (!scope.includeBuiltins) return false;
+          if (scope.deferredBuiltinNames?.has(tool.name) && !activeNames.has(tool.name)) return false;
           // Server-data builtins must honor includeMcp so builtin identity cannot bypass headless restrictions.
           if (tool.requiresMcpScope && !scope.includeMcp) return false;
           // Withhold egress schemas at registry scope to resist tool requests from injected content.
@@ -486,6 +508,7 @@ export class ToolRegistry {
         // Unknown source kinds fail closed out of scope.
         return false;
       })
+      .sort((a, b) => surfaceOrder(a) - surfaceOrder(b))
       .map((tool) => {
         // Warn and drop malformed schemas without failing the whole turn's tool scope.
         try {
@@ -498,18 +521,16 @@ export class ToolRegistry {
       .filter((entry): entry is ToolSchemaEntry => entry !== null);
   }
 
-  // Catalogue only in-scope, unloaded plugin/external tools after deny and model-visibility filtering.
-  // Loaded tools and builtins must never appear as deferred promotion candidates.
+  // Catalogue only in-scope, unloaded plugin/external tools after deny and model-visibility filtering, plus the builtins
+  // the turn deferred for an absent surface. Loaded tools must never appear as deferred promotion candidates.
   getToolCatalogForScope(scope: {
     workspace?: string;
     activePluginIds: Set<string> | string[];
     activeToolNames?: Set<string> | string[];
     includeMcp: boolean;
     deferral?: boolean;
+    deferredBuiltinNames?: ReadonlySet<string>;
   }): ToolCatalogEntry[] {
-    // Eager exposure leaves no deferred catalogue entries.
-    if (scope.deferral === false) return [];
-
     const active = scope.activePluginIds instanceof Set
       ? scope.activePluginIds
       : new Set(scope.activePluginIds);
@@ -520,6 +541,9 @@ export class ToolRegistry {
     return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
         if (activeNames.has(tool.name)) return false;
+        if (tool.source === "builtin") return scope.deferredBuiltinNames?.has(tool.name) === true;
+        // Eager plugin/external exposure leaves none of them in the catalogue.
+        if (scope.deferral === false) return false;
         if (tool.source === "mcp") return scope.includeMcp;
         if (tool.source === "plugin") {
           if (!tool.pluginId) return false;
@@ -527,8 +551,7 @@ export class ToolRegistry {
         }
         return false;
       })
-      .map((tool) => catalogEntryForTool(tool))
-      .filter((entry): entry is ToolCatalogEntry => entry !== null);
+      .map((tool) => catalogEntryForTool(tool));
   }
 
   setDenyRules(rules: DenyRule[]): void {
@@ -553,6 +576,8 @@ export class ToolRegistry {
     for (const [name, tool] of this.tools) {
       if (allowed.has(name)) scoped.register(tool);
     }
+    // A view of a view never regains browser actions its parent was limited from.
+    if (this.browserActionScope !== undefined) scoped.limitBrowserActions(this.browserActionScope);
     return scoped;
   }
 

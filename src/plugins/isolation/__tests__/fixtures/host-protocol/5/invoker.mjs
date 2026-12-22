@@ -24,6 +24,7 @@ const CALLS = {
       headers: { "content-type": "text/plain" },
       body: "ping",
     }),
+  publishWorkerOutput: (api) => api.publishWorkerOutput("notes/result.bin", "golden", "result.bin"),
   spawnWorker: async (api) => {
     const worker = await api.spawnWorker({ workerId: "golden", command: "true", args: ["--version"], control: "stdio-control-v1" });
     // Control traffic crosses as a subscription send, not as a new host method.

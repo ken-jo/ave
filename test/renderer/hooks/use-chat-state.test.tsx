@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { makeMockAveApi } from "../mock-ave-api.js";
 import { deferred } from "../helpers.js";
+import { messageTarget, TranscriptView } from "../../../src/ui/renderer/state/transcript-view.js";
 import { useChatState } from "../../../src/ui/renderer/hooks/use-chat-state.js";
 import { useContextBudget } from "../../../src/ui/renderer/hooks/use-context-budget.js";
 import { resolveModelContextWindow } from "../../../src/shared/context-budget.js";
@@ -16,6 +17,215 @@ import type { ChatEntry } from "../../../src/lib/chat-stream-state.js";
 
 
 describe("useChatState", () => {
+  it("joins an already accepted replay without losing the fresh row or reopening a closed stream", () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const loaded: ChatEntry[] = [{ kind: "user", text: "new question", messageId: "fresh" }];
+    act(() => result.current.applyInitialSession(loaded, { state: "accepted", streamId: 5 }));
+    expect(result.current.streaming).toBe(true);
+    act(() => {
+      emitChatStream({ type: "text_delta", streamId: 5, text: "answer" });
+      emitChatStream({ type: "done", streamId: 5 });
+      result.current.applyInitialSession(loaded, { state: "pending", streamId: 5 });
+    });
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.entries).toMatchObject([loaded[0], { kind: "assistant", text: "answer" }]);
+  });
+
+  it.each(["replace", "refuse", "switch"])("joins a pending replay from live history and handles %s", async action => {
+    const { api, emitChatStream } = makeMockAveApi();
+    api.chatGetHistory.mockResolvedValueOnce({
+      sessionId: "old", replay: { streamId: 7, state: "pending" },
+      messages: [{ role: "user", content: "old", messageId: "original" }, { role: "assistant", content: "tail" }],
+    }).mockResolvedValue({ sessionId: "new", messages: [{ role: "user", content: "incoming" }] });
+    const bound = api as unknown as AveApi;
+    const { result } = renderHook(() => {
+      const chat = useChatState(bound, () => {});
+      const session = useCurrentSession(bound, { applyInitialSession: chat.applyInitialSession, applyLoadedSession: chat.applyLoadedSession });
+      return { chat, session };
+    });
+    await waitFor(() => expect(result.current.session.currentSessionId).toBe("old"));
+    expect.soft(result.current.chat.streaming).toBe(true);
+    act(() => {
+      if (action === "replace") {
+        emitChatStream({ type: "user_message", replayState: "accepted", streamId: 7, replacesMessageId: "original",
+          origin: "user-keyboard", text: "edited", messageId: "fresh" });
+        emitChatStream({ type: "text_delta", streamId: 7, text: "answer" });
+        emitChatStream({ type: "done", streamId: 7 });
+      } else if (action === "switch") {
+        emitChatStream({ type: "done", streamId: 7, route: "command", replayState: "accepted" });
+      } else emitChatStream({ type: "done", streamId: 7, replayState: "refused" });
+    });
+    if (action === "switch") await waitFor(() => expect(result.current.session.currentSessionId).toBe("new"));
+    expect(result.current.chat.streaming).toBe(false);
+    expect(result.current.chat.entries.map(entry => "text" in entry ? entry.text : entry.kind)).toEqual(
+      action === "switch" ? ["incoming"] : action === "replace" ? ["edited", "answer"] : ["old", "tail"],
+    );
+    if (action === "replace") expect(result.current.chat.entries[0]).toMatchObject({ messageId: "fresh" });
+  });
+
+  it("saves a second edit by the resent prompt's acknowledged id after reloading the same session", async () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "one" });
+    const first = { kind: "user", text: "Original", messageId: "first" } as const;
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    act(() => result.current.applyLoadedSession([first]));
+    view.edit({ target: messageTarget([first], first), key: "first", text: "Edit", focus: false });
+    api.chatEditResend.mockImplementationOnce(async () => {
+      emitChatStream({ type: "turn_started", streamId: 1, replayState: "pending" });
+      emitChatStream({ type: "user_message", streamId: 1, replayState: "accepted", replacesMessageId: first.messageId,
+        origin: "user-keyboard", text: "Edit", messageId: "saved" });
+      emitChatStream({ type: "done", streamId: 1 });
+      return { ok: true };
+    });
+    await act(() => result.current.handleEditSave(0, "Edit", view));
+    expect(api.chatEditResend).toHaveBeenCalledOnce();
+    api.chatEditResend.mockClear();
+
+    const [resent] = result.current.entries;
+    if (resent.kind !== "user") throw new Error("Expected the resent prompt");
+    view.edit({ target: messageTarget(result.current.entries, resent), key: "resent", text: "Again", focus: false });
+    act(() => result.current.applyLoadedSession(historyToEntries([
+      { index: 0, role: "user", content: "Edit", messageId: "saved" },
+    ])));
+    await act(() => result.current.handleEditSave(0, "Again", view));
+    expect(api.chatEditResend).toHaveBeenCalledExactlyOnceWith("saved", "Again", expect.anything());
+  });
+
+  it("binds the next send's id only to its own row after a resend throws before acknowledgement", async () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "one" });
+    const first = { kind: "user", text: "Original", messageId: "first" } as const;
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    act(() => result.current.applyLoadedSession([first]));
+    view.edit({ target: messageTarget([first], first), key: "first", text: "Edit", focus: false });
+    api.chatEditResend.mockRejectedValueOnce(new Error("session-changed"));
+    await act(() => result.current.handleEditSave(0, "Edit", view));
+    act(() => result.current.appendUserEntry("Next"));
+    act(() => emitChatStream({ type: "user_message", origin: "user-keyboard", text: "Next", messageId: "next" }));
+    expect(result.current.entries.filter(row => row.kind === "user").map(row => [row.text, row.messageId]))
+      .toEqual([["Original", "first"], ["Next", "next"]]);
+  });
+
+  it.each(["success", "refusal", "rejection"])("ignores an edit %s after loading another conversation", async outcome => {
+    const { api } = makeMockAveApi();
+    const pending = deferred<{ ok: boolean }>();
+    api.chatEditResend.mockImplementationOnce(async () => {
+      const response = await pending.promise;
+      if (outcome === "rejection") throw new Error("late");
+      return response;
+    });
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "one" });
+    const first = { kind: "user", text: "Old", messageId: "one" } as const;
+    const next = [{ kind: "user", text: "New", messageId: "two" }] satisfies ChatEntry[];
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    act(() => result.current.applyLoadedSession([first]));
+    view.edit({ target: messageTarget([first], first), key: "first", text: "Edit", focus: false });
+    let save: Promise<void>;
+    act(() => { save = result.current.handleEditSave(0, "Edit", view); });
+    expect(api.chatEditResend).toHaveBeenCalledOnce();
+    act(() => {
+      result.current.applyLoadedSession(next);
+      view.release();
+      result.current.beginStreamingRequest();
+    });
+    await act(async () => {
+      pending.resolve({ ok: outcome === "success" });
+      await save;
+    });
+    expect(result.current.entries).toEqual(next);
+    expect(result.current.editBusy).toBe(false);
+    expect(result.current.streaming).toBe(true);
+  });
+
+  it("verifies the original edit and clears only the submitted draft", async () => {
+    const { api } = makeMockAveApi();
+    const pending = deferred<{ ok: boolean }>();
+    api.chatEditResend.mockImplementationOnce(() => pending.promise);
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "one" });
+    const first = { kind: "user", text: "First", messageId: "first" } as const;
+    const second = { kind: "user", text: "02z777m", messageId: "second" } as const;
+    const rows = [first, second];
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    view.edit({ target: messageTarget(rows, second), key: "second", text: "Edit", focus: false });
+    act(() => result.current.applyLoadedSession([first, { ...second, messageId: "other" }]));
+    await act(() => result.current.handleEditSave(1, "Edit", view));
+    expect(api.chatEditResend).not.toHaveBeenCalled();
+    act(() => result.current.applyLoadedSession(rows));
+    let save: Promise<void>;
+    act(() => { save = result.current.handleEditSave(1, "Edit", view); });
+    expect(api.chatEditResend).toHaveBeenCalledOnce();
+    const newer = { target: messageTarget(rows, first), key: "first", text: "Keep", focus: true };
+    view.edit(newer);
+    await act(async () => {
+      pending.resolve({ ok: true });
+      await save;
+    });
+    expect(view.editing).toBe(newer);
+  });
+
+  it.each(["reasoning_delta", "text_delta"] as const)("publishes 100 %s chunks once at the same deadline", (type) => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      const initial = result.current.entries;
+      for (let i = 0; i < 100; i++) act(() => emitChatStream({ type, streamId: 1, text: " x " }));
+      act(() => vi.advanceTimersByTime(31));
+      expect(result.current.entries).toBe(initial);
+      act(() => vi.advanceTimersByTime(1));
+      expect(result.current.entries).toEqual([expect.objectContaining({
+        kind: type === "reasoning_delta" ? "reasoning" : "assistant", text: " x ".repeat(100),
+      })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the first and last reasoning arrival times inside a batch", () => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      const start = Date.now();
+      act(() => emitChatStream({ type: "reasoning_delta", text: "first" }));
+      act(() => vi.advanceTimersByTime(17));
+      act(() => emitChatStream({ type: "reasoning_delta", text: " last" }));
+      act(() => vi.advanceTimersByTime(15));
+      act(() => emitChatStream({ type: "done" }));
+      expect(result.current.entries[0]).toMatchObject({
+        text: "first last", createdAt: start, lastDeltaAt: start + 17, durationMs: 17,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes on delta kind changes and before completion, dropping pending reasoning on session replacement", () => {
+    vi.useFakeTimers();
+    try {
+      const { api, emitChatStream } = makeMockAveApi();
+      const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+      act(() => {
+        emitChatStream({ type: "reasoning_delta", streamId: 1, text: "idea" });
+        emitChatStream({ type: "text_delta", streamId: 1, text: "answer" });
+      });
+      expect(result.current.entries.map(e => e.kind)).toEqual(["reasoning"]);
+      act(() => emitChatStream({ type: "reasoning_delta", streamId: 1, text: " two" }));
+      expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant", text: "answer" });
+      act(() => emitChatStream({ type: "done", streamId: 1 }));
+      expect(result.current.entries[0]).toMatchObject({ kind: "reasoning", text: "idea two", streaming: false });
+      act(() => {
+        emitChatStream({ type: "reasoning_delta", streamId: 2, text: "discard" });
+        result.current.applyLoadedSession([{ kind: "user", text: "new session" }]);
+        vi.advanceTimersByTime(32);
+      });
+      expect(result.current.entries).toEqual([{ kind: "user", text: "new session" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["addImportedTriggerEntry", "insertImportedTriggerEntry"] as const)("flushes text before %s", (insert) => {
     vi.useFakeTimers();
     try {
@@ -55,6 +265,104 @@ describe("useChatState", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(["edit", "retry", "continue"].flatMap(action =>
+    ["Stop", "startup failure", "project revocation", "admitted Stop", "reply first", "unrelated input"].map(exit => ({ action, exit })),
+  ))("keeps the right transcript for $action through $exit", async ({ action, exit }) => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const first = { kind: "user", text: "question", messageId: "original" } as const;
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "one" });
+    view.edit({ target: messageTarget([first], first), key: "original", text: "replacement", focus: false });
+    const previous: ChatEntry[] = [first];
+    if (action !== "continue") previous.push({ kind: "assistant", text: "old answer", streaming: false });
+    act(() => result.current.applyLoadedSession(previous));
+    const replacement = action === "edit" ? "replacement" : "question";
+    const accept = () => {
+      emitChatStream({ type: "user_message", replayState: "accepted", replacesMessageId: "original",
+        streamId: 2, messageId: "new", origin: "user-keyboard", text: replacement });
+      emitChatStream({ type: "text_delta", streamId: 2, text: "partial" });
+      emitChatStream({ type: "done", streamId: 2, interrupted: true });
+    };
+    const replay = async () => {
+      if (exit === "startup failure") throw new Error("provider unavailable");
+      if (exit === "Stop" && action === "retry") throw new Error("turn-cancelled-before-start");
+      if (exit === "Stop" && action === "continue") {
+        throw new Error("Error invoking remote method 'ave:chat:continue-last-user': Error: turn-cancelled-before-start");
+      }
+      if (exit === "unrelated input") {
+        emitChatStream({ type: "user_message", streamId: 1, messageId: "other", hostSubmitted: true, text: "host input" });
+      }
+      const projectWorkRevoked = exit === "project revocation" ? true : undefined;
+      emitChatStream({ type: "turn_started", streamId: 2, replayState: "pending" });
+      if (exit === "unrelated input") emitChatStream({ type: "done", streamId: 1 });
+      if (exit === "admitted Stop" || exit === "unrelated input") accept();
+      else if (exit !== "reply first") {
+        emitChatStream({ type: "done", streamId: 2, replayState: "refused", interrupted: true, projectWorkRevoked });
+      }
+      return { ok: true, result: { stopReason: "interrupted", projectWorkRevoked } };
+    };
+    api.chatEditResend.mockImplementationOnce(replay);
+    api.chatRetryEffort.mockImplementationOnce(replay);
+    api.chatContinueLastUser.mockImplementationOnce(replay);
+    await act(async () => {
+      if (action === "edit") await result.current.handleEditSave(0, "replacement", view);
+      else if (action === "retry") await result.current.handleRetryEffort();
+      else await result.current.handleContinueFromLastUser("session");
+    });
+    if (exit === "reply first") {
+      expect(result.current.streaming).toBe(true);
+      expect(result.current.entries[0]).toEqual(previous[0]);
+      act(accept);
+    }
+    expect(result.current.streaming).toBe(false);
+    if (exit === "admitted Stop" || exit === "reply first" || exit === "unrelated input") {
+      expect(result.current.entries.at(-1)).toMatchObject({ text: "partial", interrupted: true });
+      expect(result.current.entries[0]).toMatchObject({ text: replacement, messageId: "new" });
+      expect(result.current.entries).toHaveLength(2);
+    } else if (exit === "startup failure") {
+      expect(result.current.entries.slice(0, -1)).toEqual(previous);
+      expect(result.current.entries.at(-1)).toMatchObject({ terminalError: true });
+    } else {
+      expect(result.current.entries).toEqual(previous);
+    }
+  });
+
+  it("shows undelivered guidance when Stop ends a pending retry", async () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const previous: ChatEntry[] = [{ kind: "user", text: "question", messageId: "original" },
+      { kind: "assistant", text: "answer", streaming: false, messageId: "answer" }];
+    act(() => result.current.applyLoadedSession(previous));
+    api.chatRetryEffort.mockImplementationOnce(async () => {
+      emitChatStream({ type: "turn_started", streamId: 1, replayState: "pending" });
+      emitChatStream({ type: "guidance_dropped", streamId: 1, text: "go north", guidanceDropReason: "turn-ended" });
+      emitChatStream({ type: "done", streamId: 1, interrupted: true, replayState: "refused" });
+      return { ok: true };
+    });
+    await act(async () => { await result.current.handleRetryEffort(); });
+    expect(result.current.entries).toEqual([...previous, { kind: "system", text: expect.stringContaining("go north") }]);
+  });
+
+  it("keeps the previous answer separate from a refused edit and ignores unmarked input", async () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const first = { kind: "user", text: "question", messageId: "original" } as const;
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "one" });
+    view.edit({ target: messageTarget([first], first), key: "original", text: "replacement", focus: false });
+    const previous: ChatEntry[] = [first,
+      { kind: "assistant", text: "answer", streaming: false, messageId: "answer" }];
+    act(() => result.current.applyLoadedSession(previous));
+    api.chatEditResend.mockImplementationOnce(async () => {
+      emitChatStream({ type: "turn_started", streamId: 2, replayState: "pending" });
+      emitChatStream({ type: "user_message", streamId: 2, messageId: "other", origin: "user-keyboard", text: "other" });
+      emitChatStream({ type: "text_delta", streamId: 2, text: "refused" });
+      emitChatStream({ type: "done", streamId: 2, replayState: "refused" });
+      return { ok: true };
+    });
+    await act(async () => { await result.current.handleEditSave(0, "replacement", view); });
+    expect(result.current.entries).toEqual([...previous, expect.objectContaining({ kind: "assistant", text: "refused", streaming: false })]);
   });
 
   it("shows the Continue bubble while resuming an interrupted turn", async () => {
@@ -777,7 +1085,7 @@ describe("useContextBudget (deterministic math)", () => {
 describe("useCostEstimate (memo invariants)", () => {
   it("returns a cost object with a badge class", () => {
     const { result } = renderHook(() =>
-      useCostEstimate({
+      useCostEstimate({ imageRoute: { kind: "openai" },
         entries: [],
         draft: { text: "hello", attachments: [] },
         llmVendor: "openai",

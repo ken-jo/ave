@@ -30,6 +30,22 @@ afterEach(() => {
 });
 
 describe("EnterScope", () => {
+  it("skips rescanning unchanged ids when only the mounted content updates", () => {
+    let reads = 0;
+    const ids = ["0", "1"];
+    const observed = new Proxy(ids, {
+      get(target, property, receiver) {
+        if (property === "0") reads++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const view = render(<Surface scope="s1" ids={observed} mounted={["0"]} />);
+    reads = 0;
+    view.rerender(<Surface scope="s1" ids={observed} mounted={ids} />);
+    expect(reads).toBe(0);
+    expect(entering(view.container)).toEqual([]);
+  });
+
   it("keeps the first population still, even when it lands after an empty commit", () => {
     const view = render(<Surface scope="s1" ids={[]} />);
     view.rerender(<Surface scope="s1" ids={["0", "1", "2"]} />);

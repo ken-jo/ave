@@ -122,7 +122,7 @@ describe("useSettings", () => {
       const { api } = makeMockAveApi({ settings, hasApiKey: false });
       const { result } = renderHook(() => {
         const selected = useSettings(api as unknown as AveApi);
-        const { costEstimate } = useCostEstimate({
+        const { costEstimate } = useCostEstimate({ imageRoute: { kind: "openai" },
           entries: [], draft: { text: "Report the result." },
           llmVendor: selected.llmVendor, llmModel: selected.llmModel,
           maxOutputTokens: selected.llmOutputTokenLimit.effective,
@@ -161,7 +161,7 @@ describe("useSettings", () => {
     const { api } = makeMockAveApi({ settings, hasApiKey: false });
     const { result } = renderHook(() => {
       const selected = useSettings(api as unknown as AveApi);
-      const { costEstimate } = useCostEstimate({
+      const { costEstimate } = useCostEstimate({ imageRoute: { kind: "openai" },
         entries: [], draft: { text: "Report the result." },
         llmVendor: selected.llmVendor, llmModel: selected.llmModel, pricingRoute: selected.llmRoutePricing,
         maxOutputTokens: 1_000,

@@ -53,6 +53,27 @@ created by a gesture that means "put a conversation here" (a split, an edge
 drop, the sidebar's new-pane gesture), and `conversationIds` is the set that
 records it.
 
+Each mounted transcript view owns its scroll position, expansion choices,
+inline edit and caret, and pending routine results. A view is bound to its
+document, tile or tab, storage scope and session. Hiding the tile or replacing
+a row keeps that state. Closing or rebinding the view releases it. A new view
+opens at the latest message, even when another tile shows the same session.
+
+The view keeps up to 4 MiB of display state in memory. Retiring rows frees
+their expansion flags and errors. Under pressure the oldest flags and errors
+expire first. The single active edit is kept in full outside that limit.
+A saved message is followed by its ID, even if a reload returns redacted
+text. If the message disappears, the draft stays at the end of the
+transcript for copying or discarding. It cannot be resent or replaced while
+detached. A pending edit adopts a saved ID only if its text and creation
+time identify one prompt in both timelines. After a gap or ambiguity,
+only the original row object can resume the edit.
+Live work collapses once when it settles. A forced display leaves the user's
+expansion choice intact. Run now stays pending by routine ID across all
+views until dispatch settles, even after relinking or reopening a view.
+Only the initiating row shows its error.
+Live approvals and questions take focus priority.
+
 On top is its **location** — a `ViewLocation`, the same union the window's
 location has always used, held per pane in `contentById`. `{view:"home"}` means
 "draw this pane's own conversation"; every other value is a feature panel,
@@ -621,12 +642,6 @@ card that could only be dismissed. It waits in the queue instead, and the
 conversation's sidebar row (and, for a hidden pane, the maximize control)
 carries the pending-answer dot; opening the row draws the card with its
 action, in the pane that then holds the conversation.
-
-**The dock's activity line.** The floating dock holds ONE activity line while
-the window can hold four conversations, so `DockActivity` names the conversation
-and the dock draws that name above the summary. Required rather than optional:
-an unlabelled line cannot be attributed, and the next line to arrive replaces it
-without the user knowing what it replaced.
 
 ### The controls: split and drop
 

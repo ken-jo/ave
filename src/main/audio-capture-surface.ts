@@ -78,34 +78,43 @@ export class ElectronAudioCaptureSurface implements AudioCaptureSurface {
 
   async open(options: {
     readonly request: ValidatedRequest;
+    readonly signal?: AbortSignal;
     readonly onFrame: (frame: AudioCaptureFrame) => void;
     readonly onEnd: (end: AudioCaptureEnd) => void;
   }): Promise<{ readonly microphone: boolean; readonly systemAudio: boolean }> {
+    const { signal } = options;
+    signal?.throwIfAborted();
     if (this.#window) throw new AudioCaptureError("a capture surface is already open");
     this.#request = options.request;
     this.#onFrame = options.onFrame;
     this.#onEnd = options.onEnd;
 
+    let cancel: (() => void) | undefined;
     const report = await new Promise<ReadyReport>((settle, fail) => {
-      const timer = setTimeout(() => {
-        this.#ready = null;
-        fail(new AudioCaptureError(`capture did not start within ${READY_TIMEOUT_MS}ms`));
-      }, READY_TIMEOUT_MS);
-      this.#ready = (value) => {
+      const ready = (value: ReadyReport) => {
         clearTimeout(timer);
         this.#ready = null;
         settle(value);
       };
-      this.#spawnWindow().catch((err: unknown) => {
+      const failStart = (err: unknown) => {
         clearTimeout(timer);
-        this.#ready = null;
+        if (this.#ready === ready) this.#ready = null;
         fail(err);
-      });
+      };
+      const timer = setTimeout(() => {
+        failStart(new AudioCaptureError(`capture did not start within ${READY_TIMEOUT_MS}ms`));
+      }, READY_TIMEOUT_MS);
+      this.#ready = ready;
+      cancel = () => failStart(signal?.reason);
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.#spawnWindow(signal).catch(failStart);
     }).catch(async (err: unknown) => {
       // Whatever went wrong, the window does not outlive the failure — a hidden window with a half-open microphone is precisely the leak the teardown-on-close
       // rule exists to prevent.
       await this.close();
       throw err;
+    }).finally(() => {
+      if (cancel) signal?.removeEventListener("abort", cancel);
     });
 
     if (report.error !== undefined) {
@@ -193,9 +202,10 @@ export class ElectronAudioCaptureSurface implements AudioCaptureSurface {
       && event.sender.id === this.#window.webContents.id;
   }
 
-  async #spawnWindow(): Promise<void> {
+  async #spawnWindow(signal?: AbortSignal): Promise<void> {
     this.#wire();
     await ensureLoopbackWired();
+    signal?.throwIfAborted();
     const window = new BrowserWindow({
       show: false,
       webPreferences: {

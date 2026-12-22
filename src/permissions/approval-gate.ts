@@ -1,6 +1,6 @@
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
-import { approvalPresentationDenial, presentApproval, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "./approval-presentation.js";
+import { approvalCardDelivery, approvalPresentationDenial, presentApproval, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "./approval-presentation.js";
 import { ConversationShellRouteChangedError, isIssuedConversationShellRouteCurrent, issuedConversationShellRouteSignal } from "./host-shell-execution-plan-issuance.js";
 import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.js";
 import { browserOrigin } from "../shared/browser-tools.js";
@@ -8,8 +8,7 @@ import { extensionStartApprovalRows, isBrowserSiteChoice, isExtensionStartChoice
 import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { WebContents } from "electron";
-import { isApprovalRendererUnresponsive, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
+import { isApprovalRendererUnresponsive, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
 import { t } from "../i18n/index.js";
 import { approvalActionSummary } from "../shared/approval-action-summary.js";
@@ -914,15 +913,16 @@ interface PendingEntry {
   explicitAskRule?: true;
   stagedAllowSave?: StagedAllowSave;
   turnSignal?: AbortSignal;
+  presentationSignal: AbortSignal;
   /** Unattributed cards stay with their recipient until that window leaves. */
-  unattributedOwner?: WebContents;
-  projectDelivery?: { project: WorkBoardApprovalProject; recipient: WebContents | null };
+  unattributedOwner?: SurfaceRef;
+  projectDelivery?: { project: WorkBoardApprovalProject; recipient: SurfaceRef | null };
   exactSaveTransition?: ApprovalPolicyTransition & { scope: string };
   browserSite?: string;
   userOwnedSurface?: UserOwnedSurface;
   userOwnedSurfaceReviewFallback?: true;
   ruleSaveTransition?: ApprovalPolicyTransition;
-  resolve: (decision: ApprovalDecision, refusedRecipient?: WebContents) => void;
+  resolve: (decision: ApprovalDecision, refusedRecipient?: SurfaceRef) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
   // Permission origin captured with the approval prompt.
@@ -1123,11 +1123,11 @@ function verifyApprovalIntegrity(
 // Resolve the registered conversation owner or the initial unattributed recipient. Release observation lets a parked unattributed card hand off only when its recipient leaves.
 export type ApprovalSurfaceResolver = ((
   sessionId: string | undefined,
-) => WebContents | null) & {
-  observeOwnerReleased?: (listener: (owner: WebContents) => void) => () => void;
+) => SurfaceRef | null) & {
+  observeOwnerReleased?: (listener: (owner: SurfaceRef) => void) => () => void;
   projectOf?: (sessionId: string | undefined) => WorkBoardApprovalProject | undefined;
-  findProjectRecipient?: (root: string | undefined) => WebContents | null;
-  projectAllows?: (recipient: WebContents, root: string | undefined) => boolean;
+  findProjectRecipient?: (root: string | undefined) => SurfaceRef | null;
+  projectAllows?: (recipient: SurfaceRef, root: string | undefined) => boolean;
 };
 
 /** Thrown when a Tailnet-controller approval reaches a synchronous answer path; such answers must use the fresh-identity methods. */
@@ -1143,7 +1143,25 @@ const MAX_REQUESTED_OUTPUT_PAGES = 256;
 const MAX_REQUESTED_OUTPUT_RESOLUTIONS = 256;
 const REQUESTED_OUTPUT_OFFER_TTL_MS = 30_000;
 
-export class ApprovalGate {
+type DesktopAnswerer = { surface: SurfaceRef; frame: "main" };
+
+type OutputAnswerResult = "accepted" | "approval-already-resolved" | "requested-output-card-unavailable";
+type OutputAnswer = [handle: string, choice: RequestedOutputCardChoice, page: RequestedOutputPage];
+type SignedAnswer = [requestId: string, decision: ApprovalDecision, answerer: ApprovalAnswerer | DesktopAnswerer, signal?: AbortSignal];
+
+// Page handles carry their own deadline and authority. Keep their verification separate from signed card answers.
+function isOutputAnswer(args: OutputAnswer | SignedAnswer): args is OutputAnswer {
+  return typeof args[1] === "string";
+}
+
+export interface ApprovalPort {
+  requestAndWait(request: ApprovalRequestInput): Promise<ApprovalDecision>;
+  resolveWithFreshIdentity(...args: OutputAnswer): Promise<OutputAnswerResult>;
+  resolveWithFreshIdentity(...args: SignedAnswer): Promise<ApprovalDecision | null>;
+  observePending(observer: PendingApprovalObserver): () => void;
+}
+
+export class ApprovalGate implements ApprovalPort {
   private readonly pending = new Map<string, PendingEntry>();
   private readonly requestedOutputInvocations = new Map<string, RequestedOutputApproval>();
   private readonly requestedOutputPages = new Map<string, { page: RequestedOutputPage; expiresAt: number; offers: Map<string, number> }>();
@@ -1225,7 +1243,7 @@ export class ApprovalGate {
     });
   }
 
-  async answerRequestedOutputCard(handle: string, choice: RequestedOutputCardChoice, page: RequestedOutputPage): Promise<"accepted" | "approval-already-resolved" | "requested-output-card-unavailable"> {
+  private async answerRequestedOutputCard(handle: string, choice: RequestedOutputCardChoice, page: RequestedOutputPage): Promise<OutputAnswerResult> {
     const [requestId, deadlineText] = handle.split(".");
     const entry = this.pending.get(requestId);
     if (!entry) return "approval-already-resolved";
@@ -1421,8 +1439,8 @@ export class ApprovalGate {
   }
   private readonly lifetime = new AbortController();
   // Renderers that displayed a pending card, including a former owner after a conversation move. Settlement removes stale cards from each of them.
-  private readonly refetchedBy = new Map<string, Set<WebContents>>();
-  private readonly settlementsOnRecovery = new WeakMap<WebContents, Map<string, RequestedOutputCardResolution | undefined>>();
+  private readonly refetchedBy = new Map<string, Set<SurfaceRef>>();
+  private readonly settlementsOnRecovery = new WeakMap<SurfaceRef, Map<string, RequestedOutputCardResolution | undefined>>();
   // Null only for a gate built without any desktop surface (headless/tests).
   private readonly resolveSurface: ApprovalSurfaceResolver | null;
   // Timeout in milliseconds. Defaults to five minutes.
@@ -1435,7 +1453,7 @@ export class ApprovalGate {
   // Per-instance HMAC secret for confused-deputy defense. 32 random bytes generated at construction time. Never leaves the main process — used only to sign/verify the nonce that rides along with approval requests. A fresh key each boot naturally scopes replay protection to the current ApprovalGate lifetime.
   private readonly sessionKey: Buffer = randomBytes(32);
 
-  // Host-internal observers of the pending set; see observePendingApprovals.
+  // Host-internal observers of the pending set; see observePending.
   private readonly pendingObservers = new Set<PendingApprovalObserver>();
   private readonly conversationHoldListeners = new Set<() => void>();
   private conversationHoldNotificationScheduled = false;
@@ -1445,22 +1463,15 @@ export class ApprovalGate {
   private readonly headlessDenied?: (requestId: string, toolName: string) => void;
 
   constructor(
-    webContents: WebContents | ApprovalSurfaceResolver | null,
+    surface: SurfaceRef | ApprovalSurfaceResolver | null,
     initialPolicy?: PolicyFile,
     timeoutMs = TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs,
     notificationService?: NotificationService,
     headlessExec?: { onDenied: (requestId: string, toolName: string) => void },
   ) {
-    if (headlessExec && webContents !== null) throw new Error("Headless approval mode requires no desktop surface");
+    if (headlessExec && surface !== null) throw new Error("Headless approval mode requires no desktop surface");
     this.headlessDenied = headlessExec?.onDenied;
-    if (typeof webContents === "function") {
-      this.resolveSurface = webContents;
-    } else if (webContents === null) {
-      this.resolveSurface = null;
-    } else {
-      const fixed = webContents;
-      this.resolveSurface = () => fixed;
-    }
+    this.resolveSurface = typeof surface === "function" || surface === null ? surface : () => surface;
     this.timeoutMs = timeoutMs;
     this.notificationService = notificationService;
     this.currentPolicy = initialPolicy ?? {
@@ -1514,7 +1525,7 @@ export class ApprovalGate {
   }
 
   // Register a host-internal observer of parked approvals. Returns the unsubscribe. See PendingApprovalView for what an observer receives and why registration is the only way to receive it.
-  observePendingApprovals(observer: PendingApprovalObserver): () => void {
+  observePending(observer: PendingApprovalObserver): () => void {
     this.pendingObservers.add(observer);
     return () => {
       this.pendingObservers.delete(observer);
@@ -1522,11 +1533,11 @@ export class ApprovalGate {
   }
 
   /** Read the answerable cards for an authorized holder without registering another recipient. */
-  hasConversationInputHold(contents: WebContents, ownsSession: (sessionId: string) => boolean): boolean {
+  hasConversationInputHold(contents: SurfaceRef | null, ownsSession: (sessionId: string) => boolean): boolean {
     for (const entry of this.pending.values()) {
       if (entry.sessionId === undefined || !ownsSession(entry.sessionId) || !entry.rendererRequest) continue;
       if (entry.kind === "extension-start" && entry.trustedWindowsStartIds === undefined) continue;
-      if (this.isRendererOwner(entry, contents)) return true;
+      if (contents && this.isRendererOwner(entry, contents)) return true;
     }
     return false;
   }
@@ -1563,11 +1574,10 @@ export class ApprovalGate {
   }
 
   // Tell the renderer one request is no longer answerable — see IPC_APPROVAL_SETTLED. Announced for EVERY settlement, including the renderer's own answer: an announcement the renderer has already acted on costs it a set lookup, and a closed list of "which settlements get announced" would be one more thing to keep in step with every caller of `settle`. The renderer reconciles rather than obeys — a request whose answer is in flight there is left to the answer.
-  private announceSettledToRenderer(requestId: string, targets: ReadonlyArray<WebContents | null>, resolvedBy?: RequestedOutputCardResolution): void {
+  private announceSettledToRenderer(requestId: string, targets: ReadonlyArray<SurfaceRef | null>, resolvedBy?: RequestedOutputCardResolution): void {
     for (const target of new Set(targets)) {
       try {
-        if (!target || target.isDestroyed()) continue;
-        target.send(IPC_APPROVAL_SETTLED, { requestId, ...(resolvedBy === undefined ? {} : { resolvedBy }) });
+        if (target) approvalCardDelivery().retireApproval(target, requestId, resolvedBy);
       } catch {
         // A renderer that went away between the check above and the send has no card left to take down. Nothing else depends on this reaching it.
       }
@@ -1575,7 +1585,7 @@ export class ApprovalGate {
   }
 
   private announceSettlementOnRecovery(
-    target: WebContents,
+    target: SurfaceRef,
     requestId: string,
     resolvedBy?: RequestedOutputCardResolution,
   ): void {
@@ -1589,40 +1599,18 @@ export class ApprovalGate {
       return;
     }
     const settlements = new Map([[requestId, resolvedBy]]);
-    const detach = (): void => {
-      this.settlementsOnRecovery.delete(target);
-      target.off("responsive", recover);
-      target.off("destroyed", detach);
-      target.off("render-process-gone", detach);
-      target.off("did-navigate", detach);
-      target.off("did-fail-provisional-load", handleCommittedErrorPage);
-    };
-    const handleCommittedErrorPage = (_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean): void => {
-      // This event is emitted after an error page commits.
-      if (isMainFrame) detach();
-    };
-    const recover = (): void => {
-      detach();
-      if (this.lifetime.signal.aborted) return;
-      for (const [id, resolution] of settlements) this.announceSettledToRenderer(id, [target], resolution);
-    };
     this.settlementsOnRecovery.set(target, settlements);
-    target.once("responsive", recover);
-    target.once("destroyed", detach);
-    target.once("render-process-gone", detach);
-    target.once("did-navigate", detach);
-    target.on("did-fail-provisional-load", handleCommittedErrorPage);
-  }
-
-  private hasLiveRenderer(surface: WebContents | null | undefined): surface is WebContents {
-    // The window can retain its registration across renderer exit and recovery.
-    return surface != null && !surface.isDestroyed() && !surface.isCrashed?.() && surface.getOSProcessId?.() !== 0;
+    void approvalCardDelivery().waitForRecovery(target, this.lifetime.signal).catch(() => false).then(recovered => {
+      this.settlementsOnRecovery.delete(target);
+      if (!recovered || this.lifetime.signal.aborted) return;
+      for (const [id, resolution] of settlements) this.announceSettledToRenderer(id, [target], resolution);
+    });
   }
 
   // The currently registered renderer, or null. Run kinds and visible chat holders do not imply ownership.
-  private liveSurfaceFor(sessionId: string | undefined): WebContents | null {
+  private liveSurfaceFor(sessionId: string | undefined): SurfaceRef | null {
     const surface = this.resolveSurface?.(sessionId) ?? null;
-    return this.hasLiveRenderer(surface) ? surface : null;
+    return registeredSurface(surface, true);
   }
 
   hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
@@ -1644,16 +1632,16 @@ export class ApprovalGate {
     return recipient !== null && isApprovalRendererUnresponsive(recipient);
   }
 
-  private projectRecipient(project: WorkBoardApprovalProject): WebContents | null {
-    const candidate = this.resolveSurface?.findProjectRecipient?.(project.projectRoot);
-    return this.hasLiveRenderer(candidate) && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
+  private projectRecipient(project: WorkBoardApprovalProject): SurfaceRef | null {
+    const candidate = registeredSurface(this.resolveSurface?.findProjectRecipient?.(project.projectRoot), true);
+    return candidate && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
   }
 
-  private ownsProjectDelivery(delivery: NonNullable<PendingEntry["projectDelivery"]>, recipient: WebContents): boolean {
-    return delivery.recipient === recipient && this.resolveSurface?.projectAllows?.(recipient, delivery.project.projectRoot) === true;
+  private ownsProjectDelivery(delivery: NonNullable<PendingEntry["projectDelivery"]>, recipient: SurfaceRef): boolean {
+    return sameSurface(delivery.recipient, recipient) && this.resolveSurface?.projectAllows?.(recipient, delivery.project.projectRoot) === true;
   }
 
-  private refuseUnresponsiveDelivery(requestId: string, entry: PendingEntry, recipient: WebContents): boolean {
+  private refuseUnresponsiveDelivery(requestId: string, entry: PendingEntry, recipient: SurfaceRef): boolean {
     if (!isApprovalRendererUnresponsive(recipient)) return false;
     if (this.pending.get(requestId) === entry) {
       this.pending.delete(requestId);
@@ -1663,20 +1651,21 @@ export class ApprovalGate {
     return true;
   }
 
-  private sendProjectRequest(entry: PendingEntry, recipient: WebContents, parked: boolean): void {
+  private sendProjectRequest(entry: PendingEntry, recipient: SurfaceRef, parked: boolean): void {
     const delivery = entry.projectDelivery;
     if (!delivery || !entry.rendererRequest) return;
     if (this.refuseUnresponsiveDelivery(entry.rendererRequest.id, entry, recipient)) return;
     const card = { ...entry.rendererRequest, workBoardProjectApproval: { ...delivery.project, parked } };
     delivery.recipient = recipient;
     entry.rendererRequest = card;
-    try {
-      requireApprovalCardPresenters().presentApprovalCard(recipient, card);
-    } catch (error) {
+    const failed = (error: unknown) => {
       // Keep the signed request parked if its renderer disappears during delivery.
-      delivery.recipient = null;
+      if (delivery.recipient === recipient) delivery.recipient = null;
       this.settleUnattendedPresentationFailure(card.id, entry, error);
-    }
+    };
+    try {
+      void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(recipient, card, entry.presentationSignal)).catch(failed);
+    } catch (error) { failed(error); }
   }
 
   /** Reconcile after a main window changes its selected project. */
@@ -2209,7 +2198,7 @@ export class ApprovalGate {
 
     // surface a system notification when an approval is about to block the user. Approval is the most user-visible gate, so the OS toast is critical; its sound is the renderer's approval-needed accessibility signal.
     // The window showing this request's toast, which need not be one the request is sent to; every exit from here on, a throw included, tells it the request settled.
-    let toastSurface: WebContents | null = null;
+    let toastSurface: SurfaceRef | null = null;
     try {
       if (deliveryProject === undefined) toastSurface = presentApproval(() => this.notificationService?.fire({
         kind: "approval",
@@ -2249,20 +2238,19 @@ export class ApprovalGate {
       // One teardown authority for every way this request can end. `settle` is what the pending entry stores, so the renderer answer, the timeout, host cancellation and the shutdown sweep each detach the abort listener without any of them having to know it exists. Otherwise a turn that asks a hundred times leaves a hundred live listeners on one signal, and `AbortSignal` is an `EventTarget`, which starts warning about exactly that at eleven.
       let detachAbortListener: (() => void) | undefined;
       let detachOwnerRelease: (() => void) | undefined;
-      let detachOwnerDestroyed: (() => void) | undefined;
       let checkRecipients: ReturnType<typeof setInterval> | undefined;
       let outputEntry: PendingEntry["requestedOutput"];
       // The renderer the card was sent to; the settle announcement reaches it and whichever renderer shows the session by then.
-      let sentTo: WebContents | null = null;
+      let sentTo: SurfaceRef | null = null;
+      const presentation = new AbortController();
       const projectDelivery: PendingEntry["projectDelivery"] = deliveryProject === undefined ? undefined : { project: deliveryProject, recipient: null };
-      const settle = (decision: ApprovalDecision, refusedRecipient?: WebContents): void => {
+      const settle = (decision: ApprovalDecision, refusedRecipient?: SurfaceRef): void => {
+        presentation.abort();
         clearInterval(checkRecipients);
         detachAbortListener?.();
         detachAbortListener = undefined;
         detachOwnerRelease?.();
         detachOwnerRelease = undefined;
-        detachOwnerDestroyed?.();
-        detachOwnerDestroyed = undefined;
         try { onSettled?.(decision); } catch { /* An observer cannot change the settled answer. */ }
         // Every way a PARKED request ends passes through here — desk answer, remote answer, timeout, turn abort, cancel, shutdown sweep — so this is the one place an observer's card — and the renderer's — can be told the request is no longer answerable.
         if (outputEntry) {
@@ -2367,6 +2355,7 @@ export class ApprovalGate {
         remoteControllerOrigin,
         remoteControllerAuthority,
         turnSignal: req.abortSignal,
+        presentationSignal: presentation.signal,
         toolName: fullReq.toolName,
         args: fullReq.args,
         category: fullReq.category,
@@ -2523,9 +2512,10 @@ export class ApprovalGate {
         checkRecipients.unref();
         if (!requestedOutput.canExecute()) { this.cancelPendingRequest(fullReq.id, fullReq.sessionId); return; }
       }
+      const observeRelease = this.resolveSurface?.observeOwnerReleased ?? observeApprovalOwnerRelease;
       if (projectDelivery) {
-        detachOwnerRelease = this.resolveSurface?.observeOwnerReleased?.(owner => {
-          if (projectDelivery.recipient === owner) this.reconcileWorkBoardProjectApprovals();
+        detachOwnerRelease = observeRelease(owner => {
+          if (sameSurface(projectDelivery.recipient, owner)) this.reconcileWorkBoardProjectApprovals();
         });
         const recipient = this.projectRecipient(projectDelivery.project);
         if (recipient) this.sendProjectRequest(parked, recipient, false);
@@ -2543,31 +2533,25 @@ export class ApprovalGate {
         if (this.lifetime.signal.aborted || !this.pending.has(fullReq.id)) return;
         if (this.refuseUnresponsiveDelivery(fullReq.id, parked, surface)) return;
         if (fullReq.sessionId === undefined) {
-          const handoff = (previous: WebContents): void => {
-            if (this.pending.get(fullReq.id) !== parked || parked.unattributedOwner !== previous) return;
+          const handoff = (previous: SurfaceRef): void => {
+            if (this.pending.get(fullReq.id) !== parked || !sameSurface(parked.unattributedOwner, previous)) return;
             try {
               const next = this.liveSurfaceFor(undefined);
-              if (!next || next === previous) throw new Error("no successor approval surface");
+              if (!next || sameSurface(next, previous)) throw new Error("no successor approval surface");
               if (this.refuseUnresponsiveDelivery(fullReq.id, parked, next)) return;
-              bindOwner(next);
+              parked.unattributedOwner = next;
               this.announceSettledToRenderer(fullReq.id, [previous]);
               sentTo = next;
-              requireApprovalCardPresenters().presentApprovalCard(next, maskedSignedReq);
+              void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(next, maskedSignedReq, presentation.signal))
+                .catch(error => denySendFailure(error, true));
             } catch (error) { denySendFailure(error, true); }
           };
-          const bindOwner = (owner: WebContents): void => {
-            detachOwnerDestroyed?.();
-            parked.unattributedOwner = owner;
-            // Closed-window registration updates finish before destruction resolves its successor.
-            const onDestroyed = (): void => { queueMicrotask(() => handoff(owner)); };
-            owner.once?.("destroyed", onDestroyed);
-            detachOwnerDestroyed = () => { owner.off?.("destroyed", onDestroyed); };
-          };
-          bindOwner(surface);
-          detachOwnerRelease = this.resolveSurface?.observeOwnerReleased?.(handoff);
+          parked.unattributedOwner = surface;
+          detachOwnerRelease = observeRelease(handoff);
         }
         sentTo = surface;
-        requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq);
+        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq, presentation.signal))
+          .catch(error => { if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(error, true); });
       } catch (sendErr) {
         if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
       }
@@ -2608,22 +2592,20 @@ export class ApprovalGate {
     };
   }
 
-  async resolveWithFreshIdentity(requestId: string, decision: ApprovalDecision, answeredBy: ApprovalAnswerer = "desk"): Promise<ApprovalDecision | null> {
+  resolveWithFreshIdentity(...args: OutputAnswer): Promise<OutputAnswerResult>;
+  resolveWithFreshIdentity(...args: SignedAnswer): Promise<ApprovalDecision | null>;
+  async resolveWithFreshIdentity(...args: OutputAnswer | SignedAnswer): Promise<OutputAnswerResult | ApprovalDecision | null> {
+    if (isOutputAnswer(args)) return this.answerRequestedOutputCard(...args);
+    const [requestId, decision, answerer, signal] = args;
     const entry = this.pending.get(requestId);
     if (!entry) return null;
+    if (typeof answerer !== "string" && (answerer.frame !== "main" || !this.canAccessRendererRequest(requestId, answerer.surface, "desk"))) return null;
     const identityCurrent = await refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId);
-    if (this.pending.get(requestId) !== entry) return null;
+    if (signal?.aborted || this.pending.get(requestId) !== entry) return null;
     if (!identityCurrent) return this.refuseRevokedController(requestId, entry);
-    return this.resolveDecision(requestId, decision, answeredBy, false, undefined, true);
-  }
-
-  async resolveFromDesktopRendererWithFreshIdentity(requestId: string, decision: ApprovalDecision, responder: WebContents): Promise<ApprovalDecision | null> {
-    const entry = this.pending.get(requestId);
-    if (!entry || !this.canAccessRendererRequest(requestId, responder, "desk")) return null;
-    const identityCurrent = await refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId);
-    if (this.pending.get(requestId) !== entry) return null;
-    if (!identityCurrent) return this.refuseRevokedController(requestId, entry);
-    return this.resolveDecision(requestId, decision, "desk", true, responder, true);
+    return typeof answerer === "string"
+      ? this.resolveDecision(requestId, decision, answerer, false, undefined, true)
+      : this.resolveDecision(requestId, decision, "desk", true, answerer.surface, true);
   }
 
   private refuseRevokedController(requestId: string, entry: PendingEntry): ApprovalDecision {
@@ -2647,23 +2629,23 @@ export class ApprovalGate {
   resolveFromDesktopRenderer(
     requestId: string,
     decision: ApprovalDecision,
-    responder: WebContents,
+    responder: SurfaceRef,
   ): ApprovalDecision | null {
     return this.resolveDecision(requestId, decision, "desk", true, responder);
   }
 
   // Remembered rule writes for project-delivered cards require the current project recipient.
-  mayRecordFrom(requestId: string, contents: WebContents | undefined): boolean {
+  mayRecordFrom(requestId: string, contents: SurfaceRef | undefined): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
     return entry.projectDelivery === undefined || this.isRendererOwner(entry, contents);
   }
 
   // Conversation cards follow their live registration. Project cards follow project delivery, and unattributed cards retain their bound recipient.
-  private isRendererOwner(entry: PendingEntry, contents: WebContents | undefined): boolean {
-    if (contents === undefined || contents.isDestroyed()) return false;
+  private isRendererOwner(entry: PendingEntry, contents: SurfaceRef | undefined): boolean {
+    if (!isSurfaceAttached(contents)) return false;
     if (entry.projectDelivery) return this.ownsProjectDelivery(entry.projectDelivery, contents);
-    return (entry.unattributedOwner ?? this.liveSurfaceFor(entry.sessionId)) === contents;
+    return sameSurface(entry.unattributedOwner ?? this.liveSurfaceFor(entry.sessionId), contents);
   }
 
   // Request-bound renderer operations (answers, remembered choices and scope
@@ -2671,7 +2653,7 @@ export class ApprovalGate {
   // nonce or a renderer-supplied conversation id.
   canAccessRendererRequest(
     requestId: string,
-    contents: WebContents | undefined,
+    contents: SurfaceRef | undefined,
     _answeredBy: ApprovalAnswerer,
   ): boolean {
     const entry = this.pending.get(requestId);
@@ -2695,7 +2677,10 @@ export class ApprovalGate {
       const delivery = entry.projectDelivery;
       const surface = delivery ? delivery.recipient : this.liveSurfaceFor(entry.sessionId);
       if (delivery && (!surface || !this.ownsProjectDelivery(delivery, surface))) return;
-      if (surface && !surface.isDestroyed()) requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest);
+      if (isSurfaceAttached(surface)) {
+        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest, entry.presentationSignal))
+          .catch(error => { this.settleUnattendedPresentationFailure(requestId, entry, error); });
+      }
     } catch (error) {
       // If the window went away, the next owner receives the card with the answers.
       return this.settleUnattendedPresentationFailure(requestId, entry, error);
@@ -2707,7 +2692,7 @@ export class ApprovalGate {
     decision: ApprovalDecision,
     answeredBy: ApprovalAnswerer,
     nativeRenderer: boolean,
-    responder?: WebContents,
+    responder?: SurfaceRef,
     identityRefreshed = false,
     outputAnswer?: WorkDecisionAuthority,
   ): ApprovalDecision | null {
@@ -3089,14 +3074,16 @@ export class ApprovalGate {
   }
 
   // Pending cards for this renderer's current recipients. Reloaded or moved conversations recover their signed cards without disclosing other windows' requests.
-  listPendingRendererRequests(recipient: WebContents): ApprovalRequest[] {
+  listPendingRendererRequests(surface: SurfaceRef): ApprovalRequest[] {
+    const recipient = registeredSurface(surface);
+    if (!recipient) return [];
     const out: ApprovalRequest[] = [];
     for (const [id, entry] of this.pending) {
       if (entry.rendererRequest === undefined) continue;
       if (!this.isRendererOwner(entry, recipient)) continue;
       out.push(entry.rendererRequest);
       // The reader now draws this card too; tell it when the request settles.
-      const readers = this.refetchedBy.get(id) ?? new Set<WebContents>();
+      const readers = this.refetchedBy.get(id) ?? new Set<SurfaceRef>();
       readers.add(recipient);
       this.refetchedBy.set(id, readers);
     }

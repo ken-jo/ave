@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
 import { EventEmitter } from "node:events";
@@ -9,6 +10,7 @@ import { ko } from "../../i18n/messages/ko.js";
 import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -45,6 +47,9 @@ const electronMock = vi.hoisted(() => {
       setVisualZoomLevelLimits: vi.fn(async () => undefined),
       on: (name: string, fn: Listener) => this.pushContents(name, fn),
       once: (name: string, fn: Listener) => this.pushContents(name, fn),
+      removeListener: (name: string, fn: Listener) => {
+        this.contentsListeners.set(name, this.contentsListeners.get(name)?.filter(listener => listener !== fn) ?? []);
+      },
       send: vi.fn(),
     };
     get webContents() {
@@ -144,11 +149,11 @@ vi.mock("../../shared/windows-boot-path-facts.js", async importOriginal => ({
   retireWindowsDesktopPathFacts: retireDesktopFacts,
 }));
 
+await import("../app-shutdown.js");
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
 const { createWindow, getAppWindows, loadInitialMainInterface, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
-const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
 const browserWorkspace = await import("../browser/browser-workspace-desktop.js");
 const browserGuestTracking = await import("../browser/browser-guest-tracking.js");
@@ -222,6 +227,44 @@ describe("main windows", () => {
     electronMock.savedAppearance = undefined;
     electronMock.themeListeners.clear();
     electronMock.app.quit.mockClear();
+  });
+
+  it("releases boot imports when the splash commits before its load finishes", async () => {
+    const win = open();
+    const listeners = [...win.contentsListeners.get("did-navigate") ?? []];
+    const navigation = deferred<undefined>();
+    win.loadURL.mockImplementationOnce(() => navigation.promise);
+    const startBoot = vi.fn();
+    const splash = showStartupSplash(win as never).then(startBoot);
+    try {
+      await afterQueuedCallbacks();
+      const url = win.loadURL.mock.calls[0]?.[0];
+      assert(url);
+      const ready = () => {
+        for (const listener of win.contentsListeners.get("did-navigate") ?? []) listener();
+      };
+      win.webContents.getURL.mockReturnValue("about:blank");
+      ready();
+      await afterQueuedCallbacks();
+      expect(startBoot).not.toHaveBeenCalled();
+      win.webContents.getURL.mockReturnValue(url);
+      ready();
+      await afterQueuedCallbacks();
+      expect(startBoot).toHaveBeenCalledOnce();
+      expect(win.contentsListeners.get("did-navigate")).toEqual(listeners);
+      expect(win.loadFile).not.toHaveBeenCalled();
+    } finally {
+      navigation.resolve(undefined);
+      await splash;
+    }
+  });
+
+  it("releases the splash listener if navigation fails before commit", async () => {
+    const win = open();
+    const listeners = [...win.contentsListeners.get("did-navigate") ?? []];
+    win.loadURL.mockRejectedValueOnce(new Error("Splash navigation failed"));
+    await showStartupSplash(win as never);
+    expect(win.contentsListeners.get("did-navigate")).toEqual(listeners);
   });
 
   it.each(["bootstrap-complete", "bootstrap-recovery"])("keeps a hidden launch out of the foreground through %s", async (reason) => {
@@ -682,17 +725,18 @@ describe("main windows", () => {
     const secondId = second.id;
     const firstSurface = first.webContents;
     const secondSurface = second.webContents;
+    const closingSurface = testSurface(secondSurface);
     const update = vi.spyOn(approvalSurfaces, "updateApprovalSurface");
     try {
-      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "closing-owner", surface: secondSurface as never });
-      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "remaining-owner", surface: firstSurface as never });
+      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "closing-owner", surface: testSurface(secondSurface) });
+      approvalSurfaces.updateApprovalSurface({ kind: "attach", sessionId: "remaining-owner", surface: testSurface(firstSurface) });
       first.emit("focus");
       second.emit("focus");
       second.destroyed = true;
       expect(() => second.webContents).toThrow(TypeError);
       expect(() => second.id).toThrow(TypeError);
       expect(() => second.emit("closed")).not.toThrow();
-      expect(update).toHaveBeenCalledWith({ kind: "release-owner", surface: secondSurface });
+      expect(update).toHaveBeenCalledWith({ kind: "surface/detached", surface: closingSurface });
       expect(killTerminalsOwnedBy).toHaveBeenCalledWith(secondId);
       expect(getAppWindows()).toEqual([first, third]);
       expect(appState.getMainWindow()).toBe(first);
@@ -700,7 +744,7 @@ describe("main windows", () => {
       // Prove revocation independently of the surface's destroyed check.
       second.destroyed = false;
       expect(approvalSurfaces.approvalSurfaceRegistry.resolve("closing-owner")).toBeNull();
-      expect(approvalSurfaces.approvalSurfaceRegistry.resolve("remaining-owner")).toBe(firstSurface);
+      expect(approvalSurfaces.approvalSurfaceRegistry.resolve("remaining-owner")).toBe(testSurface(firstSurface));
       second.destroyed = true;
       second.emit("focus");
       expect(appState.getMainWindow()).toBe(first);
@@ -749,23 +793,13 @@ describe("main windows", () => {
     expect(appState.getPrimaryMainWindow()).toBe(next);
   });
 
-  function promptSurface() {
-    return promptSurfaceResolver(
-      {
-        desktop: {
-          findSessionSurface: appState.findSessionMainWindowContents,
-        } as never,
-      },
-      appState.getMainWindow,
-    );
-  }
 
   it("still delivers approvals after the first window closes while a second stays open", async () => {
     const { ApprovalGate } = await import("../../permissions/approval-gate.js");
     const first = open();
     const second = open();
     // Bound to nothing at construction: the first window closing must not strand it.
-    const gate = new ApprovalGate(promptSurface());
+    const gate = new ApprovalGate(appState.resolveQuestionSurface);
     const firstSurface = first.webContents;
 
     expect(first.close()).toBe(true);
@@ -789,6 +823,38 @@ describe("main windows", () => {
     await decision.catch(() => undefined);
   });
 
+  it.each(["focus", "close"])("hands a background question to an already open window on %s", async (change) => {
+    const { AskUserQuestionGate } = await import("../ask-user-question-gate.js");
+    const next = open();
+    const current = open();
+    const gate = new AskUserQuestionGate(appState.resolveQuestionSurface, 60_000);
+    appState.setServices({ askUserQuestionGate: gate, settingsService: { getAll: () => ({}) } } as never);
+    const a = testSurface(current.webContents);
+    const b = testSurface(next.webContents);
+    const pending = gate.ask({ questions: [{ question: "which?", choices: ["a", "b"] }], sessionId: "routine" });
+    try {
+      const [card] = gate.listPending(a);
+      expect(gate.listPending(b)).toEqual([]);
+      current.webContents.send.mockClear();
+      next.webContents.send.mockClear();
+      if (change === "close") expect(current.close()).toBe(true);
+      else next.emit("focus");
+      next.emit("focus");
+      const answer = { requestId: card.id, answers: [{ choice: "b" }] };
+      expect(gate.resolve(answer, a)).toBe(false);
+      expect(next.webContents.send).toHaveBeenCalledWith("ave:ask-user-question:request", card);
+      expect(next.webContents.send.mock.calls.filter(([channel]) => channel === "ave:ask-user-question:request")).toHaveLength(1);
+      if (change === "focus") {
+        expect(current.webContents.send).toHaveBeenCalledWith("ave:ask-user-question:timeout", { requestId: card.id });
+        expect(current.webContents.send).toHaveBeenCalledBefore(next.webContents.send);
+      }
+      expect(gate.resolve(answer, b)).toBe(true);
+      await expect(pending).resolves.toEqual(answer);
+    } finally {
+      gate.disposeAll();
+    }
+  });
+
   it("sends an ask-user question to the window showing the session, not the focused one", async () => {
     const { AskUserQuestionGate } = await import("../ask-user-question-gate.js");
     const first = open();
@@ -796,7 +862,7 @@ describe("main windows", () => {
     first.emit("focus");
     appState.setSessionContentsLookup((sessionId) =>
       sessionId === "session-b" ? (second.webContents as never) : null);
-    const gate = new AskUserQuestionGate(promptSurface(), 60_000);
+    const gate = new AskUserQuestionGate(appState.resolveQuestionSurface, 60_000);
 
     void gate.ask({ questions: [{ question: "which?", choices: ["a", "b"] }] as never, sessionId: "session-b" });
     expect(second.webContents.send).toHaveBeenCalledWith(
@@ -814,10 +880,12 @@ describe("main windows", () => {
     );
     expect(second.webContents.send).not.toHaveBeenCalled();
 
-    // Both stay listed for a renderer that loads later (a window opened after the one that drew them closed).
-    expect(gate.listPending().map((req) => req.sessionId)).toEqual(["session-b", "session-z"]);
+    const a = testSurface(first.webContents);
+    const b = testSurface(second.webContents);
+    expect(gate.listPending(a).map((req) => req.sessionId)).toEqual(["session-z"]);
+    expect(gate.listPending(b).map((req) => req.sessionId)).toEqual(["session-b"]);
     gate.disposeAll();
-    expect(gate.listPending()).toEqual([]);
+    expect(gate.listPending(b)).toEqual([]);
   });
 
   it("quits from the last window only when the close preference says quit", () => {

@@ -20,7 +20,7 @@ import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequest
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { assertMxcSdkInventory, MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
+import { DependencySealMismatchError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-holder-boundary.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
@@ -43,7 +43,7 @@ import * as releaseGate from "../mxc-start-authorization.js";
 
 vi.mock("../../main/host-resources.js", () => {
   const getHostResources = vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
-  return { getHostResources, getConfiguredHostResources: getHostResources };
+  return { getHostResources, getConfiguredHostResources: getHostResources, hostExecutable: () => process.execPath };
 });
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 
@@ -92,7 +92,9 @@ function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));
   const spawn = vi.fn(async () => fixture.native as unknown as MxcProcess);
-  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
+  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828",
+    inspectDependency: () => { throw new Error("Unexpected dependency"); },
+    holdExecutable: vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
   const bootstrap = vi.fn(async () => runtime);
   let child!: ChildProcess;
   let liveness!: PassThrough;
@@ -644,6 +646,73 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     f.fixture.stdout.end();
     expect(await collect(child.stderr)).toEqual(payload);
     await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
+  });
+
+  it.each(["mcp", "profile"] as const)("applies the image hold selected by the %s bootstrap mode", async mode => {
+    const request = createMxcHolderRequest();
+    request.command = request.command.replace(" --mxc-holder ", ` --mxc-${mode}-holder `);
+    const f = transportFixture(request);
+    const release = vi.fn();
+    f.runtime.holdExecutable = vi.fn(command => ({ command, chain: IMAGE_CHAIN, release }));
+    const starting = f.launch(undefined, event => {
+      if (event.type === "creating") expect(event.originalImageChain).toEqual(mode === "mcp" ? undefined : IMAGE_CHAIN);
+    });
+    const receipt = Buffer.alloc(12);
+    receipt.write("AVEMXC01");
+    f.fixture.stderr.end(receipt);
+    f.fixture.stdout.end();
+    const child = await starting;
+    expect(f.runtime.holdExecutable).toHaveBeenCalledTimes(mode === "mcp" ? 1 : 2);
+    f.fixture.resolve({ exitCode: 0, timedOut: false });
+    await expect(child.completion).resolves.toEqual({ exitCode: 0, timedOut: false });
+  });
+
+  it.each(["valid", "mismatch", "unreadable", "wrong identity", "weak initial ACL", "weak final ACL"])("checks dependency launch with %s evidence", async scenario => {
+    const root = `C:\\home\\runtime\\plugin-deps\\sample\\tool\\${"a".repeat(64)}`;
+    const image = win32.join(root, "tool.exe");
+    const sealedDependency = { root, image, treeDigest: "b".repeat(64), executables: ["tool.exe"] };
+    const base = createMxcHolderRequest(image);
+    const request = { ...base, filesystem: { ...base.filesystem, readonlyPaths: [...base.filesystem?.readonlyPaths ?? [], root] } };
+    const f = transportFixture(request);
+    const authorize = vi.fn(() => {});
+    const verifyBeforeLaunch = vi.fn(() => {
+      if (scenario === "mismatch") throw new DependencySealMismatchError();
+      if (scenario === "weak final ACL") throw new MxcInstallAclWeakError();
+      if (scenario === "unreadable") throw new Error("Cannot enumerate dependency");
+    });
+    const chain = [{ ...IMAGE_CHAIN[0], path: root }, { ...IMAGE_CHAIN[1], path: image }];
+    if (scenario === "wrong identity") chain[1].identity = "f".repeat(48);
+    f.runtime.inspectDependency = vi.fn(() => {
+      if (scenario === "weak initial ACL") throw new MxcInstallAclWeakError();
+      return { chain, verifyBeforeLaunch };
+    });
+    const starting = f.launch(undefined, event => {
+      if (event.type === "creating") expect(event.originalImageChain).toEqual(chain);
+    }, authorize, undefined, { sealedDependency });
+    if (scenario !== "valid") {
+      const refusal = scenario === "mismatch" ? DependencySealMismatchError
+        : scenario === "weak initial ACL" || scenario === "weak final ACL" ? MxcInstallAclWeakError : MxcImagePathUnverifiedError;
+      await expect(starting).rejects.toBeInstanceOf(refusal);
+      await expect(f.service).rejects.toBeInstanceOf(refusal);
+      expect(f.spawn).not.toHaveBeenCalled();
+      if (scenario === "wrong identity" || scenario === "weak initial ACL") {
+        expect(authorize).not.toHaveBeenCalled();
+        expect(verifyBeforeLaunch).not.toHaveBeenCalled();
+        return;
+      }
+    } else {
+      f.fixture.stderr.end(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
+      f.fixture.stdout.end();
+      f.fixture.resolve({ exitCode: 0, timedOut: false });
+      const child = await starting;
+      await child.completion;
+      await f.service;
+      expect(f.spawn).toHaveBeenCalledExactlyOnceWith(request);
+      expect(verifyBeforeLaunch).toHaveBeenCalledBefore(f.spawn);
+    }
+    expect(f.runtime.inspectDependency).toHaveBeenCalledExactlyOnceWith(sealedDependency);
+    expect(verifyBeforeLaunch).toHaveBeenCalledOnce();
+    expect(authorize).toHaveBeenCalledBefore(verifyBeforeLaunch);
   });
 
   it("forwards interactive input and output while the bootstrap stderr pipe stays open", async () => {

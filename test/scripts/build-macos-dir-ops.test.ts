@@ -15,7 +15,7 @@ import { checkReceiptVerifier, runParity } from "./probes/macos-dir-ops-parity.m
 const require = createRequire(import.meta.url);
 const { buildMacosDirOps, MACOS_DIR_OPS_TEST_BUILDS, macosDirOpsOutput } =
   require("../../scripts/build-macos-dir-ops.mjs") as typeof import("../../scripts/build-macos-dir-ops.mjs");
-const { assertPackagedMacosDirOps, assertSignedMacosDirOps, macosDirOpsBundlePinDeclaration, recordMacosDirOpsPackageBuild } =
+const { assertPackagedMacosDirOps, assertSignedMacosDirOps, macosDirOpsBundlePinDeclaration, recordMacosDirOpsPackageBuild, verifyReleasedMacosDirOps } =
   require("../../scripts/lib/macos-dir-ops-package.mjs") as typeof import("../../scripts/lib/macos-dir-ops-package.mjs");
 
 const roots: string[] = [];
@@ -146,6 +146,7 @@ describe("buildMacosDirOps", () => {
       expect(() => assertPackagedMacosDirOps(appOutDir, resources)).toThrow("not the before-pack build");
       writeFileSync(helper, bytes);
       expect(() => assertPackagedMacosDirOps(appOutDir, resources)).not.toThrow();
+      expect(() => verifyReleasedMacosDirOps(resources, "0.16.0")).toThrow("differs from the published");
       const signed = machoFixture({ signature: Buffer.alloc(200, 0x42) });
       writeFileSync(helper, signed);
       const app = join(appOutDir, "Ave.app");

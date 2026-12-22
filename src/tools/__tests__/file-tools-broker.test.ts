@@ -132,10 +132,23 @@ describe("canonical file tool broker transport", () => {
     {
       tool: new ListFilesTool(), input: { path: ".", depth: 3, limit: 17 }, operation: "file.list",
       payload: { path: "/broker/workspace", depth: 3, limit: 17 },
+      brokerOutput: JSON.stringify({
+        path: "/broker/workspace",
+        entries: [
+          { path: "/broker/workspace/src", relativePath: "src", type: "directory" },
+          { path: "/broker/workspace/README.md", relativePath: "README.md", type: "file", size: 12, mtimeMs: 1_700_000_000_000 },
+        ],
+        truncated: false,
+      }),
+      renderedOutput: "/broker/workspace\nsrc/\nREADME.md\t12",
     },
     {
       tool: new GlobFilesTool(), input: { pattern: "src/**/*.ts", limit: 9 }, operation: "file.glob",
       payload: { path: "/broker/workspace", pattern: "src/**/*.ts", limit: 9 },
+      brokerOutput: JSON.stringify({
+        path: "/broker/workspace", pattern: "src/**/*.ts", matches: ["/broker/workspace/src/a.ts"], truncated: true,
+      }),
+      renderedOutput: "/broker/workspace\tsrc/**/*.ts\ttruncated\nsrc/a.ts",
     },
     {
       tool: new GrepFilesTool(),
@@ -190,8 +203,12 @@ describe("canonical file tool broker transport", () => {
       tool: new DeleteFileTool(), input: { path: "old.txt" }, operation: "file.delete",
       payload: { path: "/broker/workspace/old.txt" },
     },
-  ] as const)("maps $operation without touching node:fs", async ({ tool, input, operation, payload }) => {
-    const brokerResult: ToolExecutionResult = { output: `broker:${operation}`, isError: false };
+  ] as const)("maps $operation without touching node:fs", async (fixture) => {
+    const { tool, input, operation, payload } = fixture;
+    const brokerResult: ToolExecutionResult = {
+      output: ("brokerOutput" in fixture ? fixture.brokerOutput : undefined) ?? `broker:${operation}`,
+      isError: false,
+    };
     broker.execute.mockResolvedValueOnce(brokerResult);
     for (const guestPath of ["/broker/workspace/edit.txt", "/broker/workspace/patch.txt"]) {
       recordFileRead(BROKER_SESSION, workloadFileReadKey(guestPath), { mtimeMs: 0, size: 0, sha256: null });
@@ -199,7 +216,9 @@ describe("canonical file tool broker transport", () => {
 
     const result = await tool.execute(input, context(tool, input));
 
-    expect(result).toBe(brokerResult);
+    // Listings come back in the broker's JSON and reach the model in the local route's text form.
+    if ("renderedOutput" in fixture) expect(result).toMatchObject({ output: fixture.renderedOutput, isError: false });
+    else expect(result).toBe(brokerResult);
     expect(broker.execute).toHaveBeenCalledOnce();
     expect(broker.execute).toHaveBeenCalledWith(
       capability,
@@ -208,6 +227,58 @@ describe("canonical file tool broker transport", () => {
       expect.objectContaining({ operation, toolName: tool.name }),
       undefined,
     );
+  });
+
+  it("renders a brokered listing's mtime only when asked", async () => {
+    const tool = new ListFilesTool();
+    const output = JSON.stringify({
+      path: "/broker/workspace",
+      entries: [
+        { path: "/broker/workspace/src", relativePath: "src", type: "directory" },
+        { path: "/broker/workspace/a.ts", relativePath: "a.ts", type: "file", size: 3, mtimeMs: 1_700_000_000_500 },
+      ],
+      truncated: false,
+    });
+    broker.execute.mockResolvedValueOnce({ output, isError: false });
+    const input = { path: ".", includeMtime: true };
+    const result = await tool.execute(input, context(tool, input));
+    expect(result.output).toBe("/broker/workspace\nsrc/\t-\t-\na.ts\t3\t2023-11-14T22:13:20Z");
+    // The broker payload has no mtime switch: the broker always reports it and the host drops it.
+    expect(broker.execute.mock.calls[0]?.[2]).not.toHaveProperty("includeMtime");
+  });
+
+  it("lists a brokered file dated before 1970", async () => {
+    const tool = new ListFilesTool();
+    const output = JSON.stringify({
+      path: "/broker/workspace",
+      entries: [{ path: "/broker/workspace/old.txt", relativePath: "old.txt", type: "file", size: 1, mtimeMs: -86_400_000 }],
+      truncated: false,
+    });
+    broker.execute.mockResolvedValueOnce({ output, isError: false });
+    const input = { path: ".", includeMtime: true };
+    const result = await tool.execute(input, context(tool, input));
+    expect(result).toMatchObject({ isError: false, output: "/broker/workspace\nold.txt\t1\t1969-12-31T00:00:00Z" });
+  });
+
+  it.each([
+    ["file.list", () => new ListFilesTool(), { path: "." }, "not json"],
+    ["file.list", () => new ListFilesTool(), { path: "." }, JSON.stringify({ path: "/broker/workspace", entries: [{ relativePath: "a" }], truncated: false })],
+    ["file.glob", () => new GlobFilesTool(), { pattern: "*" }, JSON.stringify({ path: "/broker/workspace", pattern: "*", matches: ["/elsewhere/a"], truncated: false })],
+    ["file.glob", () => new GlobFilesTool(), { pattern: "*" }, JSON.stringify({ path: "/broker/workspace", pattern: "*", matches: [], truncated: false, extra: 1 })],
+  ] as const)("fails clearly on a malformed %s result", async (operation, makeTool, input, output) => {
+    const tool = makeTool();
+    broker.execute.mockResolvedValueOnce({ output, isError: false });
+    const result = await tool.execute(input, context(tool, input));
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain(`Workload broker returned a malformed ${operation} result`);
+  });
+
+  it("passes a brokered listing error through unchanged", async () => {
+    const tool = new ListFilesTool();
+    const failure: ToolExecutionResult = { output: "list_files requires a directory: /broker/workspace/a", isError: true };
+    broker.execute.mockResolvedValueOnce(failure);
+    const input = { path: "a" };
+    expect(await tool.execute(input, context(tool, input))).toBe(failure);
   });
 
   it("refuses grep_files options the legacy file.grep payload cannot carry", async () => {

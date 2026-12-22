@@ -4,8 +4,34 @@ import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { WINDOWS_DRIVE_FIXED } from "../shared/windows-drive-type.js";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
-import { hasUntrustedInstallWriters } from "./mxc-install-acl.js";
+import { FILE_WRITE_RIGHTS, FOLDER_WRITE_RIGHTS, hasUntrustedInstallWriters, hasUntrustedWriters } from "./mxc-install-acl.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
+
+const WINDOWS_SYSTEM_SID = "S-1-5-18";
+const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";
+
+/** The user this supervisor runs as, from its own process token. */
+function tokenUserSid(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle): string {
+  const current = kernel.func("void * __stdcall GetCurrentProcess()");
+  const openToken = advapi.func("bool __stdcall OpenProcessToken(void *, uint32_t, _Out_ void **)");
+  const information = advapi.func("bool __stdcall GetTokenInformation(void *, int, void *, uint32_t, _Out_ uint32_t *)");
+  const stringify = advapi.func("bool __stdcall ConvertSidToStringSidW(const void *, _Out_ void **)");
+  const free = kernel.func("void * __stdcall LocalFree(void *)");
+  const close = kernel.func("bool __stdcall CloseHandle(void *)");
+  const token = [null];
+  if (!openToken(current(), 0x8, token) || !token[0]) throw new MxcImagePathUnverifiedError();
+  const buffer = Buffer.alloc(512);
+  try {
+    if (!information(token[0], 1, buffer, buffer.length, [0])) throw new MxcImagePathUnverifiedError();
+  } finally { close(token[0]); }
+  const text = [null];
+  if (!stringify(ffi.decode(buffer, "void *"), text) || !text[0]) throw new MxcImagePathUnverifiedError();
+  try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
+}
+
+export function mxcRuntimeWriters(ffi: typeof Ffi, kernel: Ffi.LibraryHandle, advapi: Ffi.LibraryHandle): ReadonlySet<string> {
+  return new Set([tokenUserSid(ffi, kernel, advapi), WINDOWS_SYSTEM_SID, WINDOWS_ADMINISTRATORS_SID]);
+}
 
 export interface MxcHeldSupervisorImage {
   command: string;
@@ -104,7 +130,7 @@ export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
   return directory.slice(0, 3);
 }
 
-function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: number | bigint, expected: string): void {
+export function readMxcImageSha256(kernel: Ffi.LibraryHandle, handle: NativeHandle): string {
   const read = kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)");
   const hash = createHash("sha256");
   const bytes = Buffer.alloc(64 * 1024);
@@ -116,7 +142,33 @@ function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: number | bigin
     if (count > bytes.length) throw new MxcImagePathUnverifiedError();
     hash.update(bytes.subarray(0, count));
   }
-  if (hash.digest("hex") !== expected) throw new MxcImagePathUnverifiedError();
+  return hash.digest("hex");
+}
+
+function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: NativeHandle, expected: string): void {
+  if (readMxcImageSha256(kernel, handle) !== expected) throw new MxcImagePathUnverifiedError();
+}
+
+/** File facts used both for transient verification and for retained images. */
+export function mxcImageFileQueries(kernel: Ffi.LibraryHandle) {
+  const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+  const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
+  const fileIdentity = (handle: number | bigint): Buffer => {
+    const info = Buffer.alloc(24); // FILE_ID_INFO: volume serial followed by the 128-bit file ID
+    if (!attributes(handle, 18, info, info.length)) throw new MxcImagePathUnverifiedError();
+    return info;
+  };
+  const info = Buffer.alloc(8);
+  const name = Buffer.alloc(32768 * 2);
+  const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = VOLUME_NAME_GUID): string => {
+    if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
+    const flags = info.readUInt32LE();
+    if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
+    const units = finalPath(handle, name, name.length / 2, volumeName);
+    if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
+    return name.toString("utf16le", 0, units * 2);
+  };
+  return { fileIdentity, ordinaryPath };
 }
 
 /** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
@@ -129,7 +181,11 @@ export function holdMxcSupervisorImage(
   managedPythonImage?: string,
   managedPythonImageSha256?: string,
   expectedImageIdentity?: string,
+  /** A development build's staged copy: the anchor is the staged root, its chain may also be written by the user who
+   * staged it, and the held image must have the pinned digest. Its only caller is `mxc-dev-staged-image.ts`. */
+  devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> },
 ): MxcHeldSupervisorImage {
+  if (devStaged !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
   if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
@@ -152,8 +208,7 @@ export function holdMxcSupervisorImage(
   }
 
   const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
-  const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
-  const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
+  const { fileIdentity, ordinaryPath } = mxcImageFileQueries(kernel);
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
   const handles: { handle: number | bigint; entry: string; directory: boolean; identity: Buffer }[] = [];
   const opened: (number | bigint)[] = [];
@@ -167,23 +222,8 @@ export function holdMxcSupervisorImage(
     opened.push(handle);
     return handle;
   };
-  const fileIdentity = (handle: number | bigint): Buffer => {
-    const info = Buffer.alloc(24); // FILE_ID_INFO: volume serial followed by the 128-bit file ID
-    if (!attributes(handle, 18, info, info.length)) throw new MxcImagePathUnverifiedError();
-    return info;
-  };
   try {
     let entry = root;
-    const info = Buffer.alloc(8);
-    const name = Buffer.alloc(32768 * 2);
-    const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = VOLUME_NAME_GUID): string => {
-      if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
-      const flags = info.readUInt32LE();
-      if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
-      const units = finalPath(handle, name, name.length / 2, volumeName);
-      if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
-      return name.toString("utf16le", 0, units * 2);
-    };
     // Anchor the install directory or managed image drive through the system's
     // DOS device map independently of the caller's map.
     const anchor = managedPythonImage === undefined ? installRoot : root;
@@ -224,9 +264,12 @@ export function holdMxcSupervisorImage(
     // Protect the install root's reachability through its own parents as well as the image below it.
     // An attribute-only writer can change reparse metadata even while another handle withholds write sharing.
     for (const held of [...handles].reverse()) {
-      if (hasUntrustedInstallWriters(readDacl(held.handle), held.directory)) throw new MxcInstallAclWeakError();
+      const weak = devStaged === undefined ? hasUntrustedInstallWriters(readDacl(held.handle), held.directory)
+        : hasUntrustedWriters(readDacl(held.handle), held.directory ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS, devStaged.trustedWriters);
+      if (weak) throw new MxcInstallAclWeakError();
     }
     const heldImage = handles[handles.length - 1];
+    if (devStaged !== undefined) assertHeldImageDigest(kernel, heldImage.handle, devStaged.imageSha256);
     for (const held of handles.slice(0, -1)) verifyOrdinary(held);
     // For both SDK calls, Ave retains ordinary ancestors and the leaf with read-only sharing,
     // checks the install chain and ACLs, derives the native path and volume from the held leaf,

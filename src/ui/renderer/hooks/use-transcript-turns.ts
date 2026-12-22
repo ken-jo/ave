@@ -1,0 +1,137 @@
+import { useMemo, useRef } from "react";
+import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { rowIdentity } from "../state/transcript-view.js";
+import { classifyTurnEntries, isTurnStartEntry, type EntryClass } from "../utils/classify-turn-entries.js";
+
+export interface TranscriptTurn {
+  start: number;
+  identity: string;
+  messageKey: string;
+  occurrence: number;
+  entries: ChatEntry[];
+  classes: Map<number, EntryClass>;
+  active: boolean;
+  followsAnswer: boolean;
+}
+
+function triggerKey(entry: ChatEntry | undefined) {
+  return entry && "messageId" in entry && entry.messageId
+    ? JSON.stringify([entry.kind, entry.messageId]) : rowIdentity(entry, 0);
+}
+
+function sameEntries(turn: TranscriptTurn, entries: readonly ChatEntry[]) {
+  for (let i = turn.entries.length - 1; i >= 0; i--) {
+    if (turn.entries[i] !== entries[turn.start + i]) return false;
+  }
+  return true;
+}
+
+// The unchanged prefix already owns its keys. Match the rest once per
+// boundary change, reserving surviving objects before considering replays.
+function previousMessageKeys(previous: TranscriptTurn[], prefix: number, entries: ChatEntry[], start: number) {
+  const candidates = previous.slice(prefix);
+  const starts: number[] = [];
+  for (let i = start; i < entries.length; i++) {
+    if (i === start || isTurnStartEntry(entries[i])) starts.push(i);
+  }
+  // A surviving prefix anchors appends on the left. For a rebuilt history
+  // match ties from the right so prepended copies get fresh keys.
+  const remaining = new Set(prefix ? candidates.reverse() : candidates);
+  const incoming = new Set(prefix ? starts : starts.reverse());
+  const keys = new Map<number, string>();
+  function match(address: (row: ChatEntry, current: boolean) => ChatEntry | string | undefined) {
+    if (!remaining.size || !incoming.size) return;
+    const buckets = new Map<ChatEntry | string, TranscriptTurn[]>();
+    for (const turn of remaining) {
+      const row = turn.entries[0];
+      const key = row && address(row, false);
+      if (key === undefined) continue;
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(turn);
+      else buckets.set(key, [turn]);
+    }
+    for (const index of incoming) {
+      const key = address(entries[index], true);
+      const prior = key !== undefined && buckets.get(key)?.pop();
+      if (!prior) continue;
+      keys.set(index, prior.messageKey);
+      remaining.delete(prior);
+      incoming.delete(index);
+    }
+  }
+  // Exact text is part of the bucket key. Reserve saved rows before
+  // acknowledgements, and acknowledgements before cloned pending rows.
+  match(row => row);
+  match(row => {
+    if (row.kind === "user") return row.messageId === undefined ? undefined : JSON.stringify([row.kind, row.messageId, row.text]);
+    if (row.kind === "imported_trigger") return JSON.stringify([row.kind, row.messageId ?? row.sessionId, row.prompt]);
+    return rowIdentity(row, 0);
+  });
+  match((row, current) => row.kind === "user" && (current ? row.messageId !== undefined : row.awaitingHostId)
+    ? `${row.createdAt}:${row.text}` : undefined);
+  match(row => row.kind === "user" && row.messageId === undefined ? `${row.createdAt}:${row.text}` : undefined);
+  return keys;
+}
+
+/** Keep only slices of the current timeline. A streamed replacement shares every earlier row by identity.
+ * Check the whole prefix for edits, rewinds and late tool results before reusing a turn. */
+export function useTranscriptTurns(entries: ChatEntry[], streaming: boolean): TranscriptTurn[] {
+  const previous = useRef<TranscriptTurn[]>([]);
+  const nextMessageKey = useRef(0);
+  return useMemo(() => {
+    const turns: TranscriptTurn[] = [];
+    let seen: Map<string, number> | undefined;
+    let moved: Map<number, string> | undefined;
+    let samePrefix = true;
+    let start = 0;
+    do {
+      const prior = previous.current[turns.length];
+      const trigger = entries[start];
+      // The streaming suffix usually keeps its trigger. Count duplicate ids
+      // only after a changed boundary, never rebuild a history map per delta.
+      samePrefix = samePrefix && prior?.entries[0] === trigger;
+      let occurrence: number;
+      let identity: string;
+      if (samePrefix && prior) {
+        occurrence = prior.occurrence;
+        identity = prior.identity;
+      } else {
+        if (!seen) {
+          seen = new Map();
+          for (const earlier of turns) seen.set(triggerKey(earlier.entries[0]), earlier.occurrence + 1);
+          if (turns.length < previous.current.length) {
+            moved = previousMessageKeys(previous.current, turns.length, entries, start);
+          }
+        }
+        const key = triggerKey(trigger);
+        occurrence = seen.get(key) ?? 0;
+        seen.set(key, occurrence + 1);
+        identity = rowIdentity(trigger, occurrence);
+      }
+      const retained = samePrefix ? prior?.messageKey : moved?.get(start);
+      const messageKey = retained ?? (trigger ? `message-${nextMessageKey.current++}` : "empty");
+      const before = entries[start - 1];
+      const followsAnswer = before?.kind === "assistant" && before.streaming !== true;
+      if (prior?.start === start && prior.identity === identity && prior.messageKey === messageKey && prior.followsAnswer === followsAnswer) {
+        const end = start + prior.entries.length;
+        if ((end === entries.length || (end > start && isTurnStartEntry(entries[end])))
+          && prior.active === (streaming && end === entries.length && isTurnStartEntry(entries[start]))
+          && sameEntries(prior, entries)) {
+          turns.push(prior);
+          start = end;
+          continue;
+        }
+      }
+      let end = Math.min(start + 1, entries.length);
+      while (end < entries.length && !isTurnStartEntry(entries[end])) end++;
+      const active = streaming && end === entries.length && isTurnStartEntry(entries[start]);
+      const slice = entries.slice(start, end);
+      const { entryClassMap } = classifyTurnEntries(slice, active);
+      turns.push({ start, identity, occurrence, messageKey,
+        entries: slice, classes: entryClassMap, active, followsAnswer });
+      start = end;
+    } while (start < entries.length);
+    previous.current = turns;
+    return turns;
+  }, [entries, streaming]);
+}

@@ -1,10 +1,11 @@
+import { TurnSignalTracker } from "../../src/ui/renderer/accessibility-signal-engine.js";
 import "./setup.js";
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
 import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
-import { userKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
+import { keyboardSurface, streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
@@ -22,7 +23,7 @@ import type { ConversationInputCommand, ConversationInputReply, ConversationInpu
 import { formatQueueInject } from "../../src/shared/conversation-input-grouping.js";
 import type { ComposerHandle } from "../../src/ui/renderer/components/Composer.js";
 import { MessageQueuePanel } from "../../src/ui/renderer/components/MessageQueuePanel.js";
-import { TranscriptRenderer } from "../../src/ui/renderer/components/TranscriptRenderer.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../src/__tests__/support/transcript-renderer.js";
 import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
 import { useConversationInput } from "../../src/ui/renderer/hooks/use-conversation-input.js";
 import { useSendMessage, type HandleAskRefFn } from "../../src/ui/renderer/hooks/use-send-message.js";
@@ -162,6 +163,10 @@ function mountSurface(surface: typeof SURFACES[number]) {
     },
   }) as unknown as AveApi;
   const isMain = surface === "main";
+  let draft = "";
+  const setQuestion = (next: string | ((current: string) => string)) => {
+    draft = typeof next === "string" ? next : next(draft);
+  };
   const main = renderHook(() => {
     const state = useChatState(api, () => {});
     const handleAskRef = useRef<HandleAskRefFn>(async () => {});
@@ -176,7 +181,7 @@ function mountSurface(surface: typeof SURFACES[number]) {
       subscriptionRuntimePolicy: selectSubscriptionRuntimeUiPolicy({
         activeSubscriptionRuntime: null, settingsLoaded: true, capabilities: null,
       }),
-      onOpenSettings: vi.fn(), setQuestion: vi.fn(),
+      onOpenSettings: vi.fn(), setQuestion,
     });
     return { ...state, handleAsk };
   }).result;
@@ -191,7 +196,7 @@ function mountSurface(surface: typeof SURFACES[number]) {
     (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, sessionId: SESSION_ID, sendRequestId },
   );
   return {
-    wire, emit, sink, abort,
+    wire, emit, sink, abort, setQuestion, draft: () => draft,
     sendRequestId: () => send.mock.calls.at(-1)?.[3],
     armInterrupt: () => { if (isMain) main.current.markLastAssistantInterrupted(); },
     entries: () => isMain ? main.current.entries : side.current.entries,
@@ -530,7 +535,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       await act(async () => {
         running = view.send("Start", async () => ({
           ok: true,
-          result: await runStreamedTurn(loop, "Start", view.sink(10), userKeyboardTurn()),
+          result: await runStreamedTurn(loop, "Start", view.sink(10), streamedKeyboardTurn(loop, "Start")),
         }));
         await entered.promise;
       });
@@ -717,13 +722,16 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
           const activity = createConversationActivityCoordinator();
           const runTurn = vi.fn();
           const deps = { conversationLoop: { getSessionId: () => SESSION_ID, runTurn } } as unknown as IpcDeps;
-          const result = await handleChatSend(deps, { input: "Start", inputOrigin: "user-keyboard", userActivation: true }, {
+          const preparing = handleChatSend(deps, { input: "Start", inputOrigin: "user-keyboard", userActivation: true }, {
             allocateStreamId: () => firstStream, createStreamEventSink: () => dispatch,
             trackStreamTurn: activity.trackTurn, onTurnSettled: activity.onTurnSettled,
-            abortSignal: AbortSignal.abort(),
+            abortSignal: abortController.signal,
           });
+          view.setQuestion("Next draft");
+          abortController.abort();
+          const result = await preparing;
           expect(runTurn).not.toHaveBeenCalled();
-          return { ok: true, result };
+          return "error" in result ? { ok: false, error: result.error } : { ok: true, result };
         }
         entered.resolve();
         const completion = deferTurnCompletion(dispatch);
@@ -765,8 +773,15 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     });
     if (path === TerminalPath.PreEntryCancel) {
       await act(async () => pending);
-      expect(view.entries().some(row => row.kind === "assistant")).toBe(false);
-      expect(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
+      expect(view.draft()).toBe("Next draft");
+      expect.soft(view.entries()).toMatchObject([{ kind: "user", text: "Start" }]);
+      expect.soft(view.streaming()).toBe(false);
+      expect.soft(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
+      const signals = new TurnSignalTracker("main");
+      signals.noteUserStop();
+      for (const frame of view.wire) expect(signals.observe(frame)).toBeNull();
+      signals.observe({ type: "text", streamId: firstStream + 1 });
+      expect(signals.observe({ type: "done", streamId: firstStream + 1 })).toMatchObject({ id: "turnFinished" });
       return;
     }
     await entered.promise;
@@ -821,7 +836,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       case TerminalPath.HostExecutionThrow:
         break;
       case TerminalPath.QueueInterrupt:
-        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, true)).toMatchObject({ ok: true });
+        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, keyboardSurface)).toMatchObject({ ok: true });
         expect(abortController.signal.aborted).toBe(true);
         break;
       case TerminalPath.PlainStop:

@@ -1,11 +1,13 @@
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { expect, test } from "@playwright/test";
+import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { createServer, type ServerResponse } from "node:http";
 import { writeFileSync } from "node:fs";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import type { AgentObservationEvent } from "../../../src/shared/agent-observation.js";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { readWindowGeometry } from "./window-geometry.js";
+import { matchesNativeSize } from "./native-size.js";
 
 interface BrowserGuestGeometry {
   at: number;
@@ -38,7 +40,7 @@ test("shows admitted browser commands and excludes a later user navigation from 
   };
   const tool = (response: ServerResponse, name: string, args: Record<string, unknown>) => {
     send(response, { role: "assistant", tool_calls: [{ index: 0, id: `browser-observation-${stage}`, type: "function",
-      function: { name, arguments: JSON.stringify(args) } }] }, null);
+      function: { name: modelToolCall(name, args).name, arguments: JSON.stringify(modelToolCall(name, args).args) } }] }, null);
     send(response, {}, "tool_calls");
     response.end("data: [DONE]\n\n");
   };
@@ -82,8 +84,8 @@ for (const type of ['touchstart', 'touchend', 'touchcancel', 'click', 'mousedown
     }
     if (stage === 3) { tool(response, "browser_snapshot", { tabId, interactive: true }); return; }
     if (stage === 4) {
-      clickRef = /button "Continue"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
-      typeRef = /textbox "Search"[^\n]*\[ref=(e\d+)\]/.exec(text)?.[1] ?? "";
+      clickRef = /button "Continue"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
+      typeRef = /textbox "Search"[^\n]*\[ref=(e\d+)\]/.exec(browserCallText(text))?.[1] ?? "";
       tool(response, "browser_click", { tabId, ref: clickRef }); return;
     }
     if (stage === 5) {
@@ -153,7 +155,7 @@ for (const type of ['touchstart', 'touchend', 'touchcancel', 'click', 'mousedown
       if (!window) throw new Error("Browser fixture window unavailable");
       const { width, height } = window.getContentBounds();
       return { width, height };
-    })).toEqual({ width: 1280, height: 860 });
+    }).then((size) => ({ size, matches: matchesNativeSize(size, { width: 1280, height: 860 }) }))).toMatchObject({ matches: true });
     await page.evaluate(async () => {
       await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback-browser");
       const mode = await window.ave.permission.setMode("strict");

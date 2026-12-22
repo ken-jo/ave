@@ -8,7 +8,7 @@ import {
 } from "../mcp-app-model-context.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import { makePromptMemorySource, viewContextText } from "../../prompts/__tests__/test-helpers.js";
 
 const SESSION = "session-1";
 
@@ -181,16 +181,17 @@ describe("the model sees it on the NEXT turn — and only then", () => {
     });
   }
 
-  it("emits the card's context into the NEXT prompt build for the ACTIVE session", () => {
+  it("emits the card's context into the NEXT turn context for the ACTIVE session, never the system prompt", () => {
     const s = store();
     const builder = builderWith(s);
-    builder.setActiveSessionId(SESSION);
 
-    expect(builder.build()).not.toContain("mcp-app-context");
+    expect(viewContextText(builder, { sessionId: SESSION })).not.toContain("mcp-app-context");
 
     s.update({ sessionId: SESSION, serverId: "github", cardId: "card-1", ...text("cart: 3 items") });
 
-    const prompt = builder.build();
+    builder.setActiveSessionId(SESSION);
+    expect(builder.build()).not.toContain("cart: 3 items");
+    const prompt = viewContextText(builder, { sessionId: SESSION });
     expect(prompt).toContain('<mcp-app-context trust="untrusted-app-data">');
     expect(prompt).toContain("### app:github");
     expect(prompt).toContain("cart: 3 items");
@@ -205,11 +206,8 @@ describe("the model sees it on the NEXT turn — and only then", () => {
     const builder = builderWith(s);
     s.update({ sessionId: "other", serverId: "github", cardId: "card-1", ...text("other conversation") });
 
-    builder.setActiveSessionId(SESSION);
-    expect(builder.build()).not.toContain("other conversation");
-
-    builder.setActiveSessionId("other");
-    expect(builder.build()).toContain("other conversation");
+    expect(viewContextText(builder, { sessionId: SESSION })).not.toContain("other conversation");
+    expect(viewContextText(builder, { sessionId: "other" })).toContain("other conversation");
   });
 
   it("drops out entirely when no card has pushed context (zero cost on ordinary turns)", () => {

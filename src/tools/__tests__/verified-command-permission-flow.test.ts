@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
@@ -81,7 +82,7 @@ afterEach(async () => {
 
 function fixture(command = COMMAND) {
   const wc = { send: vi.fn(), isDestroyed: () => false };
-  gate = new ApprovalGate(wc as never, undefined, 3000);
+  gate = new ApprovalGate(testSurface(wc), undefined, 3000);
   const registry = new ToolRegistry();
   const tool = new BashTool();
   const execute = vi.spyOn(tool, "execute").mockImplementation(async (_input, context) => {

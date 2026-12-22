@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { createHostGit } from "../../../work-board/workflow/host-git.js";
 import { acceptRequestedOutput, requestedOutputHash } from "../../../work-board/workflow/requested-outputs.js";
@@ -152,11 +153,10 @@ it("refuses without a keyboard gesture or from a non-owner frame", async () => {
   expect(log).not.toHaveBeenCalled();
 });
 
-it("forwards a gesture-carrying decision with the host's approval surface and audits the decision, never the note", async () => {
+it("forwards a stage change request and audits the decision, never the note", async () => {
   const { event, engine, log } = setup();
   await expect(decide(WORK_BOARD.decideStage, event, 7, { ...gateInput, decision: "request_changes", note: "tighten the summary" })).resolves.toEqual({ ok: true, status: "approved" });
-  expect(engine.decideStageGate).toHaveBeenCalledWith(7, { ...gateInput, decision: "request_changes", note: "tighten the summary" },
-    { kind: "local-desktop", receipt: expect.objectContaining({ surface: event.sender }) });
+  expect(engine.decideStageGate).toHaveBeenCalledWith(7, { ...gateInput, decision: "request_changes", note: "tighten the summary" }, undefined);
   await expect(decide(WORK_BOARD.decideJoin, event, 7, joinInput)).resolves.toEqual({ ok: true });
   expect(engine.decideStageJoin).toHaveBeenCalledWith(7, joinInput);
   await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
@@ -213,7 +213,7 @@ it("starts a template run only from a gesture and the tuple the card showed, and
   const options = { template: TUPLE, templateSource: { kind: "schedule-attachment", attachmentId: "att-1", pin: TUPLE } };
   await expect(decide(WORK_BOARD.run, event, 7, options)).resolves.toEqual({ status: "awaiting_approval" });
   expect(engine.runItem).toHaveBeenCalledTimes(1);
-  expect(engine.runItem).toHaveBeenCalledWith(7, { templateSource: { kind: "local-create-and-run", pin: TUPLE }, approvalSurface: event.sender });
+  expect(engine.runItem).toHaveBeenCalledWith(7, { templateSource: { kind: "local-create-and-run", pin: TUPLE }, approvalSurface: testSurface(event.sender) });
 });
 
 it("creates and runs in the managed workspace named through a directory alias", async () => {
@@ -233,7 +233,7 @@ it("creates and runs in the managed workspace named through a directory alias", 
     expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot }));
     expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
       templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot },
-      approvalSurface: event.sender,
+      approvalSurface: testSurface(event.sender),
     });
   } finally {
     process.chdir(originalCwd);
@@ -256,7 +256,7 @@ it("creates and runs only the new item described by the native launch receipt", 
   await expect(decide(WORK_BOARD.add, event, input, launch)).resolves.toMatchObject({ status: "created", itemId: 7 });
   expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
     templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot },
-    approvalSurface: event.sender,
+    approvalSurface: testSurface(event.sender),
   });
 });
 
@@ -288,7 +288,7 @@ it("creates and runs a card whose project the renderer spells other than the reg
     expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot: registered }));
     expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
       templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
-      approvalSurface: event.sender,
+      approvalSurface: testSurface(event.sender),
     });
   } finally {
     projectSettings.mockRestore();
@@ -366,7 +366,7 @@ it.runIf(process.platform === "win32")("creates and runs only in the verified di
     expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectRoot: registered }));
     expect(engine.runItem).toHaveBeenCalledExactlyOnceWith(7, {
       templateSource: { kind: "local-create-and-run", pin: TUPLE, projectRoot: registered },
-      approvalSurface: event.sender,
+      approvalSurface: testSurface(event.sender),
     });
   } finally {
     lookup.resolve(false);
@@ -516,7 +516,7 @@ it("records typed detail using the validated create-and-run decision receipt", a
 it("leaves an ordinary run as it was: no gesture, no source", async () => {
   const { event, engine } = setup();
   await expect(handler(WORK_BOARD.run)(event, 9, { agentName: "helper", templateSource: { kind: "local-create-and-run", pin: TUPLE } })).resolves.toEqual({ status: "awaiting_approval" });
-  expect(engine.runItem).toHaveBeenCalledWith(9, { agentName: "helper", approvalSurface: event.sender });
+  expect(engine.runItem).toHaveBeenCalledWith(9, { agentName: "helper", approvalSurface: testSurface(event.sender) });
 });
 
 it("steers a template run by the exact stage shape and never lets any other argument reach the engine", async () => {
@@ -715,6 +715,29 @@ it("shows stored delegation edges only for the parent session of this legacy ite
   const other = await handler(WORK_BOARD.get)(event, 8);
   expect(other).not.toHaveProperty("item.delegatedSessions");
   expect(listPersistedSpawnsForOrigin).toHaveBeenCalledExactlyOnceWith("parent-run");
+});
+
+it("redeems ordinary decisions locally and forwards an attestation for requested output approval", async () => {
+  const { event, engine } = setup();
+  await bindDefaultProject(event);
+  const attest = vi.spyOn(securitySettingsGestures, "attest");
+  const redeem = vi.spyOn(securitySettingsGestures, "redeem");
+  try {
+    const plan = { runId: RUN, planHash: HASH, decision: "approve" };
+    await expect(decide(WORK_BOARD.decidePlan, event, 7, plan)).resolves.toMatchObject({ ok: true });
+    expect(engine.decidePlan).toHaveBeenCalledOnce();
+    await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
+    await expect(decide(WORK_BOARD.decideStage, event, 7, gateInput)).resolves.toMatchObject({ ok: true });
+    expect(redeem).toHaveBeenLastCalledWith(expect.objectContaining({ surface: event.sender }),
+      { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, 7, gateInput) });
+    const approval = { ...gateInput, outputHash: HASH };
+    await expect(decide(WORK_BOARD.decideStage, event, 7, { ...approval, decision: "reject" })).resolves.toMatchObject({ ok: true });
+    expect(attest).not.toHaveBeenCalled();
+    await expect(decide(WORK_BOARD.decideStage, event, 7, approval)).resolves.toMatchObject({ ok: true });
+    expect(attest).toHaveBeenCalledOnce();
+    expect(engine.decideStageGate).toHaveBeenLastCalledWith(7, approval,
+      { kind: "local-desktop", receipt: { epoch: expect.any(String), surface: testSurface(event.sender), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
+  } finally { redeem.mockRestore(); attest.mockRestore(); }
 });
 
 it("spends the app-wide receipt on the actual decision channel and binding", async () => {
@@ -1006,7 +1029,7 @@ it("keeps a B stage and its descendant approval details out of the launching A w
     };
     const ask = async (sessionId: string, id: string) => {
       const pending = deferred<void>();
-      const unsubscribe = gate.observePendingApprovals({
+      const unsubscribe = gate.observePending({
         onPending: ({ requestId }) => { if (requestId === id) pending.resolve(); },
         onSettled: () => undefined,
       });
@@ -1047,15 +1070,15 @@ it("keeps a B stage and its descendant approval details out of the launching A w
     expect(await handler(PERMISSIONS.approvalPending)(eventB)).toEqual([]);
     expect(gate.resolveFromDesktopRenderer(cards[0].id, {
       requestId: cards[0].id, choice: "allow-once", nonce: cards[0].nonce, hmac: cards[0].hmac,
-    }, eventB.sender as never)).toBeNull();
+    }, testSurface(eventB.sender))).toBeNull();
     await handler(WORK_BOARD.setProjectScope)(eventB, rootB);
     ownerB.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
     expect(await handler(PERMISSIONS.approvalPending)(eventB)).toEqual([]);
     await handler(WORK_BOARD.setProjectScope)(eventB, rootB);
     for (const card of cards) {
       const decision = { requestId: card.id, choice: "allow-once" as const, nonce: card.nonce, hmac: card.hmac };
-      expect(gate.resolveFromDesktopRenderer(card.id, decision, eventA.sender as never)).toBeNull();
-      expect(gate.resolveFromDesktopRenderer(card.id, decision, eventB.sender as never)).toMatchObject({ choice: "allow-once" });
+      expect(gate.resolveFromDesktopRenderer(card.id, decision, testSurface(eventA.sender))).toBeNull();
+      expect(gate.resolveFromDesktopRenderer(card.id, decision, testSurface(eventB.sender))).toMatchObject({ choice: "allow-once" });
     }
     await Promise.all(asks);
     stage.finish();
@@ -1129,6 +1152,27 @@ it("a click approves a stage with requested outputs and shows the full request",
     const retry = { runId: binding.runId, stageId: binding.stageId, attempt: binding.attempt,
       outputHash: binding.outputHash, outputId: stage.requestedOutputs?.[0].id };
     await expect(handler(WORK_BOARD.retryOutput)(event, id, retry)).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+    const stale = await captureWorkBoardTestGesture(handler, event, WORK_BOARD.retryOutput, id, retry);
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const recover = h.board.recoverRuns.bind(h.board);
+    const recovery = vi.spyOn(h.board, "recoverRuns").mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return recover(...args);
+    });
+    try {
+      const pending = handler(WORK_BOARD.retryOutput)(event, id, retry, stale);
+      await started.promise;
+      expect(execute).toHaveBeenCalledTimes(1);
+      event.sender.emit("blur");
+      resume.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      resume.resolve();
+      recovery.mockRestore();
+    }
     const retryToken = "c".repeat(36);
     event.sender.emit("before-mouse-event", {}, { type: "mouseUp" });
     await expect(handler(WORK_BOARD.captureDecisionIntent)(event, retryToken, workBoardDecisionKey(WORK_BOARD.retryOutput, id, retry))).resolves.toBe(true);

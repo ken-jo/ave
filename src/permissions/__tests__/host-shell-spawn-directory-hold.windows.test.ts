@@ -239,7 +239,7 @@ describe.runIf(process.platform === "win32")("host shell spawn directory hold", 
     });
 
     it("is unconfirmed when the launcher cannot prove its job empty, and the tree is still gone", async () => {
-      if (!existsSync(UNQUERYABLE_LAUNCHER)) throw new Error("Build the launcher fixture: bun run build:windows-job -- -QueryFailureFixture");
+      if (!existsSync(UNQUERYABLE_LAUNCHER)) throw new Error("Build the launcher fixture: bun run build:windows-job -- --query-failure-fixture");
       const held = await holdLeaf();
       const { child, run, output } = launch(held, descendantThenExit(0), UNQUERYABLE_LAUNCHER);
       expect(await run.verdict).toEqual(UNCONFIRMED);

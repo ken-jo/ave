@@ -288,6 +288,7 @@ export class AgentPluginMcpRuntime {
       dataDir: await this.dataDir(item.name),
       activationId,
       generationId: item.generationId,
+      publisher: item.publisher,
       files: item.content.files,
       diagnosticSubjects: item.content.mcpSubjects === undefined
         ? readPortableMcpSubjects(item.content.files.find(({ path }) => path === "mcp.json")?.data)
@@ -414,12 +415,15 @@ export class AgentPluginMcpRuntime {
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
     const previous = this.active.get(name);
+    const trust = await this.trustStore();
+    const forgetAccess = () => { if (!this.options.local) trust.clearAccess(this.ownerPrefix + name); };
     if (!previous) {
       await commit();
+      forgetAccess();
       return { retired: Promise.resolve() };
     }
     const prepared = await this.manager.prepareBundledGeneration(
-      { pluginId: this.ownerPrefix + name, generationId: randomUUID() }, [], await this.trustStore(),
+      { pluginId: this.ownerPrefix + name, generationId: randomUUID() }, [], trust,
     );
     try {
       await commit({
@@ -435,6 +439,7 @@ export class AgentPluginMcpRuntime {
       await this.manager.discardBundledGeneration(prepared);
       throw error;
     }
+    forgetAccess();
     return { retired: this.retire(name, previous.activationId) };
   }
 

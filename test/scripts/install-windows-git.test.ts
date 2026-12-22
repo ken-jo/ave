@@ -66,7 +66,7 @@ describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows
     const asset = ASSETS.find((candidate) => candidate.arch === arch);
     if (!asset) throw new Error("Missing native MinGit pin");
     native = asset;
-    helperDigest = verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true });
+    helperDigest = verifyWindowsPathKindReceipt(process.cwd(), process.arch, { gitArch: true }).gitArchSha256;
   });
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), "ave-install-git-"));

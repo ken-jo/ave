@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
+import { TranscriptView } from "../../state/transcript-view.js";
 import { useChatScroll } from "../use-chat-scroll.js";
 
 /** A tile that leaves the view is kept mounted but hidden (`display:none`), which zeroes its viewport's geometry and
@@ -30,9 +31,10 @@ function installViewportGeometry(element: HTMLElement, geometry: Geometry): { sc
   return { scrollTop: () => top };
 }
 
-function Transcript({ hidden }: { hidden: boolean }) {
+function Transcript({ hidden, view }: { hidden: boolean; view: TranscriptView }) {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const { scrollViewportRef } = useChatScroll({
+    view,
     entries: ENTRIES,
     currentSessionId: "session-hidden-restore",
     chatEndRef,
@@ -54,7 +56,9 @@ afterEach(() => {
 });
 
 describe("useChatScroll — a hidden tile shown again", () => {
-  it("restores the position the user scrolled to before the tile was hidden", () => {
+  it("restores a hidden view and opens a new view at the latest message", () => {
+    const identity = { tile: "one", scope: "main", lineage: "session-hidden-restore" };
+    const view = new TranscriptView(document, identity);
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
       cb(0);
       return 1;
@@ -71,7 +75,7 @@ describe("useChatScroll — a hidden tile shown again", () => {
     Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => geometry.scrollHeight });
     Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => geometry.clientHeight });
     try {
-      const { getByTestId, rerender } = render(<Transcript hidden={false} />);
+      const { getByTestId, rerender } = render(<Transcript view={view} hidden={false} />);
       const viewport = getByTestId("viewport");
       const metrics = installViewportGeometry(viewport, geometry);
 
@@ -86,7 +90,7 @@ describe("useChatScroll — a hidden tile shown again", () => {
         geometry.scrollHeight = 0;
         geometry.clientHeight = 0;
         viewport.scrollTop = 0;
-        rerender(<Transcript hidden={true} />);
+        rerender(<Transcript view={view} hidden={true} />);
       });
       // The browser can report the zeroing as a scroll; it must not be saved.
       act(() => {
@@ -98,8 +102,13 @@ describe("useChatScroll — a hidden tile shown again", () => {
       act(() => {
         geometry.scrollHeight = 2400;
         geometry.clientHeight = 600;
-        rerender(<Transcript hidden={false} />);
+        rerender(<Transcript view={view} hidden={false} />);
       });
+      expect(metrics.scrollTop()).toBe(720);
+      const other = new TranscriptView(document, { ...identity, tile: "two" });
+      rerender(<Transcript view={other} hidden={false} />);
+      expect(metrics.scrollTop()).toBe(1800);
+      rerender(<Transcript view={view} hidden={false} />);
       expect(metrics.scrollTop()).toBe(720);
     } finally {
       for (const [index, name] of (["scrollHeight", "clientHeight"] as const).entries()) {

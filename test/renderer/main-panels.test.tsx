@@ -163,7 +163,7 @@ describe("main-area terminal and web panels", () => {
     await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "other-show", op: "show", tabId: page, sessionId: "another-conversation" }));
     await act(async () => { await Promise.resolve(); });
     expect(panel()?.getAttribute("aria-hidden")).not.toBe("false");
-    // browser_tabs({ select }) by this chat's own conversation is the agent showing the page because the user asked to see it.
+    // browser.tabs({ select }) by this chat's own conversation is the agent showing the page because the user asked to see it.
     await act(async () => browser.browserTabs.emitBrowserTabOp({ requestId: "show-page", op: "show", tabId: page, sessionId: MOCK_DEFAULT_SESSION_ID }));
     await waitFor(() => expect(panel()?.getAttribute("aria-hidden")).toBe("false"));
     expect(getActiveSurface()?.tabId).toBe(page);

@@ -4,6 +4,7 @@ package-lock.json
 dist/
 release/
 release-fast/
+build-evidence/
 .cache/
 *.log
 .omx/
@@ -79,6 +80,7 @@ smoke-live-model.status.txt
 smoke-live-app.status.txt
 
 /resources/windows-job/
+/native/target/
 /resources/windows-path-kind/
 /resources/macos-dir-ops/
 /resources/macos-holder-sweep/

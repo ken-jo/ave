@@ -54,6 +54,7 @@ function usage() {
     "",
     "Options:",
     "  --release-dir <path>   electron-builder output directory (default: release)",
+    "  --installed-linux <dir>  verified installed DEB layout directory",
     "  --appimage <path>     Linux AppImage to launch after checking its extracted layout",
     "  --timeout-ms <number>  launch window before treating a still-running app as healthy",
   ].join("\n");
@@ -62,6 +63,7 @@ function usage() {
 function parseArgs(argv) {
   let target = null;
   let appImage;
+  let installedLinux;
   let releaseDir = resolve(root, "release");
   let timeoutMs = DEFAULT_TIMEOUT_MS;
 
@@ -70,6 +72,12 @@ function parseArgs(argv) {
     if (arg === "--help" || arg === "-h") {
       process.stdout.write(`${usage()}\n`);
       process.exit(0);
+    }
+    if (arg === "--installed-linux") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) throw new Error("--installed-linux requires a directory");
+      installedLinux = resolve(value);
+      continue;
     }
     if (arg === "--appimage") {
       const value = argv[++i];
@@ -123,7 +131,8 @@ function parseArgs(argv) {
   }
 
   if (appImage && target !== "linux") throw new Error("--appimage requires the Linux target");
-  return { target, releaseDir, timeoutMs, appImage };
+  if (installedLinux && (target !== "linux" || appImage)) throw new Error("--installed-linux requires Linux without --appimage");
+  return { target, releaseDir, timeoutMs, appImage, installedLinux };
 }
 
 function resourcesDirForExecutable(target, executable) {
@@ -172,7 +181,7 @@ function smokeArgs(platform, env, macSignatureInfo) {
       platform,
     });
   }
-  return [...new Set(args)];
+  return [...new Set(prepareElectronLaunchArgs(args, env, { platform }))];
 }
 
 function appendOutput(current, chunk) {
@@ -537,8 +546,9 @@ async function launchSmoke(executable, timeoutMs, ownsProcessGroup) {
   try {
     seedRehearsalSettings(userDataDir);
     await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup);
-    assertPackagedFirstLaunchSeed(aveHomeDir);
     assertProductionLogFile(aveHomeDir);
+    if (process.env.AVE_PUBLISHED_BOOT_ONLY === "1") return;
+    assertPackagedFirstLaunchSeed(aveHomeDir);
     const probe = prepareUpgradeProbe(aveHomeDir);
     await runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup);
     assertUpgradeProbe(probe);
@@ -587,18 +597,20 @@ async function runWindowsInstallerSmoke(releaseDir, timeoutMs) {
 }
 
 async function main() {
-  const { target, releaseDir, timeoutMs, appImage } = parseArgs(process.argv.slice(2));
+  const { target, releaseDir, timeoutMs, appImage, installedLinux } = parseArgs(process.argv.slice(2));
   const expectedPlatform = TARGET_PLATFORM[target];
   if (process.platform !== expectedPlatform) {
     throw new Error(`target ${target} must be smoke-tested on ${expectedPlatform}; current platform is ${process.platform}`);
   }
 
-  const executable = findPackagedExecutable(target, releaseDir);
+  const executable = installedLinux
+    ? ["Ave", "ave"].map((name) => join(installedLinux, name)).find(existsSync)
+    : findPackagedExecutable(target, releaseDir);
   if (!executable) {
     throw new Error(`could not find packaged executable for target=${target} under ${releaseDir}`);
   }
 
-  assertPackagedFootprint(target, executable);
+  if (process.env.AVE_PUBLISHED_BOOT_ONLY !== "1") assertPackagedFootprint(target, executable);
   const installerSmokeEnabled = process.env.GITHUB_ACTIONS !== "true"
     || process.env.AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE === "1";
   if (target === "win" && installerSmokeEnabled) {

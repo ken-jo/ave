@@ -30,11 +30,11 @@ const HEADER_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 function normalizeFetchMethod(method: unknown): "GET" | "HEAD" {
   if (method === undefined) return "GET";
   if (typeof method !== "string") {
-    throw new BrowserActionError("method-not-allowed", "browser_fetch only supports read-only GET and HEAD requests");
+    throw new BrowserActionError("method-not-allowed", "browser.fetch() only supports read-only GET and HEAD requests");
   }
   const normalized = method.trim().toUpperCase();
   if (normalized !== "GET" && normalized !== "HEAD") {
-    throw new BrowserActionError("method-not-allowed", "browser_fetch only supports read-only GET and HEAD requests");
+    throw new BrowserActionError("method-not-allowed", "browser.fetch() only supports read-only GET and HEAD requests");
   }
   return normalized;
 }
@@ -50,7 +50,7 @@ function sanitizeRequestHeaders(rawHeaders: Readonly<Record<string, string>> | u
       throw new BrowserActionError("invalid-fetch-headers", `invalid HTTP header ${JSON.stringify(name)}`);
     }
     if (!isAllowedBrowserFetchRequestHeader(name)) {
-      throw new BrowserActionError("forbidden-fetch-header", `header ${name} is not allowed on read-only browser_fetch`);
+      throw new BrowserActionError("forbidden-fetch-header", `header ${name} is not allowed on read-only browser.fetch()`);
     }
     sanitized[name] = value;
   }
@@ -163,21 +163,21 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
   signal?: AbortSignal,
 ): Promise<BrowserPageFetchResult> {
   if (tab.targetKind === "popup" || tab.openerTabId !== null) {
-    throw new BrowserActionError("popup-disallowed", "browser_fetch is not allowed in popup tabs with an opener");
+    throw new BrowserActionError("popup-disallowed", "browser.fetch() is not allowed in popup tabs with an opener");
   }
   const method = normalizeFetchMethod(options.method);
   const headers = sanitizeRequestHeaders(options.headers);
   const approvedOrigin = browserOrigin(options.approvedOrigin);
   if (!approvedOrigin) {
-    throw new BrowserActionError("cross-origin-fetch", "browser_fetch requires an approved HTTP(S) origin");
+    throw new BrowserActionError("cross-origin-fetch", "browser.fetch() requires an approved HTTP(S) origin");
   }
   const checked = validateExternalUrl(options.url);
   const initialOrigin = checked.ok ? browserOrigin(checked.url) : null;
   if (!checked.ok || initialOrigin === null) {
-    throw new BrowserActionError("invalid-fetch-url", "browser_fetch only allows http:// and https:// URLs without embedded credentials");
+    throw new BrowserActionError("invalid-fetch-url", "browser.fetch() only allows http:// and https:// URLs without embedded credentials");
   }
   if (initialOrigin !== approvedOrigin) {
-    throw new BrowserActionError("cross-origin-fetch", `browser_fetch URL must stay on the approved origin (${approvedOrigin})`);
+    throw new BrowserActionError("cross-origin-fetch", `browser.fetch() URL must stay on the approved origin (${approvedOrigin})`);
   }
   const guest = tab.guest;
   const session = guest?.session;
@@ -189,7 +189,11 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
 
   let finalHref = checked.url;
   const seenSecrets: string[] = [];
-  const pinnedFetch = createPinnedFetch({ resolveProxy: async () => "DIRECT", beforeRequest: () => options.assertAuthorized?.() });
+  const pinnedFetch = createPinnedFetch({
+    resolveProxy: async () => "DIRECT",
+    ...(options.checkBeforeExchange && { checkBeforeRequest: options.checkBeforeExchange }),
+    beforeRequest: () => options.assertAuthorized?.(),
+  });
   const addressPolicy: AddressPolicy = (address, hop) =>
     classifyAddress(address) === "public"
       ? "allow"
@@ -213,13 +217,13 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
         if (!hopValidated.ok || hopOrigin !== approvedOrigin) {
           throw new BrowserActionError(
             "cross-origin-redirect",
-            `browser_fetch refused cross-origin redirect to ${hopOrigin ?? hopHref}`,
+            `browser.fetch() refused cross-origin redirect to ${hopOrigin ?? hopHref}`,
           );
         }
         const hopUrl = new URL(hopValidated.url);
         const egress = screenEgressRequest({ url: hopValidated.url, allowPrivateNetwork: false });
         if (egress.outcome === "screened") {
-          throw new BrowserActionError("egress-screened", `browser_fetch blocked by egress screen (${egress.signal})`);
+          throw new BrowserActionError("egress-screened", `browser.fetch() blocked by egress screen (${egress.signal})`);
         }
         await options.authorizeHop?.(hopUrl, requestInit.signal ?? undefined);
         options.assertAuthorized?.();
@@ -228,19 +232,19 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
         try {
           pac = await session.resolveProxy(hopValidated.url);
         } catch {
-          throw new BrowserActionError("proxy-disallowed", "browser_fetch refused request because proxy resolution failed");
+          throw new BrowserActionError("proxy-disallowed", "browser.fetch() refused request because proxy resolution failed");
         }
         if (typeof pac !== "string" || pac.trim().length === 0) {
-          throw new BrowserActionError("proxy-disallowed", "browser_fetch refused request with empty proxy configuration");
+          throw new BrowserActionError("proxy-disallowed", "browser.fetch() refused request with empty proxy configuration");
         }
         let route: ReturnType<typeof routeFromPac>;
         try {
           route = routeFromPac(pac, hopUrl.hostname);
         } catch {
-          throw new BrowserActionError("proxy-disallowed", "browser_fetch refused request routed through an unsupported proxy");
+          throw new BrowserActionError("proxy-disallowed", "browser.fetch() refused request routed through an unsupported proxy");
         }
         if (route.kind !== "DIRECT") {
-          throw new BrowserActionError("proxy-disallowed", `browser_fetch refuses proxied routes (${route.kind}); only DIRECT connections are allowed`);
+          throw new BrowserActionError("proxy-disallowed", `browser.fetch() refuses proxied routes (${route.kind}); only DIRECT connections are allowed`);
         }
 
         const url = hopValidated.url;

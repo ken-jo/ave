@@ -259,6 +259,12 @@ read-attributes/read-control access and read sharing only. Handles remain open
 through descriptor and optional content capture. No mode changes descriptors
 or manages accounts.
 
+One `--pin` request opens each plain parent directory once and keeps it open until
+the request ends. Links, placeholders, missing components and the paths themselves are
+opened for every path. All shared parents are read again after the last path, and any
+change fails the whole request. While they are open, a directory with an open one
+below it cannot be renamed.
+
 `ave-path-kind.exe --pin <absolute-path>...` prints one JSON array row per
 input, in input order. Each row has `exists`, `canonical`, `volumeSerial`,
 `fileId`, `volumeSerialNumber`, `fileIndex`, `changeTime`, `attributes`,
@@ -286,7 +292,7 @@ missing components have null identity/canonical fields and zero attributes
 and tag. Only `exists:true` carries observed metadata. Policy belongs to
 `admitWindowsReparse` in `src/shared/windows-path-facts.ts`.
 
-`ave-path-kind.exe --dacl [--parent] [--content] [--access] <absolute-path>...` adds
+`ave-path-kind.exe --dacl [--parent] [--content] [--access|--access-no-account] <absolute-path>...` adds
 descriptor fields directly to each row (or `identity:null` for an
 unopened/missing target), token context
 `currentUserSid` and `elevated`. A descriptor contains
@@ -303,6 +309,7 @@ pin before returning them.
 objects are pinned. `--access` queries the mandatory label and dynamic access
 control entries on those same handles and adds `sacl` to each descriptor.
 It checks that change time stayed stable and refuses multiply linked files.
+`--access-no-account` reads the same facts and skips the optional account labels.
 `--content` adds `contentHex`, read from the same target
 handle with a one-MiB limit; this preserves the policy reader's protection
 against concurrent replacement and writes. It reads files only and leaves
@@ -470,3 +477,50 @@ information. When requested, the reply also includes rounded phase durations.
 The caller still reads the descriptors through the sealed helper to verify
 protection independently. The fixture command accepts separate interruption
 arguments for tests that exercise the on-disk recovery state after restart.
+
+# Test-only native fixtures and MXC kernel-objects probe
+
+Three `required-features = ["fixture"]` binaries live in this package and are
+never packaged into the application (`fixture: false` builds omit them):
+
+- `ave-native-test-fixture.exe` (`src/native-test-fixture.rs`): closed subcommand
+  dispatch for Windows test fixtures (`set-reparse`, `dos-device`,
+  `pending-delete`, `short-path`, `load-library` via `EXAMPLE_DLL`, and
+  `hold-temp-file` via `TEMP`).
+- `ave-argv-echo-fixture.exe` (`src/argv-echo-fixture.rs`): minimal PE32+ image
+  that echoes `argv[1]` for native invocation path-conversion tests.
+- `ave-mxc-kernel-objects-probe.exe` (`src/mxc-kernel-objects-probe.rs`):
+  ephemeral `ave-mxc-probe-*` named pipe, section, ALPC, and read-only HKLM
+  probe used by `tools/mxc-probes/sdk-supervisor.mjs`.
+
+All three binaries record full `{ invocation, sourceSha256, binarySha256 }`
+entries in `ave-path-kind.exe.build.json` when built with `--fixture`, import
+only approved `SYSTEM_DLLS` (no `user32.dll` or `oleaut32.dll`), and stay under
+`src/main/browser/__tests__/browser-download-mutations.test.ts` with only
+`fn mark_delete_pending(` scoped in `PRIMITIVES`.
+
+# CI job-root probe
+
+`ave-job-root-probe.exe` (`src/job-root-probe.rs`, `src/job_root_probe/`) is the
+CI-only, read-only diagnostic behind `.github/scripts/job-root-diagnostic.mjs`.
+It accepts exactly `--mode <preflight|full> --root <path>` and writes one JSON
+record per CRLF line within the report's byte budgets: in full mode the
+surviving entries under the root (opened relative to pinned parent handles,
+never following links), their owner and deny rules, and the processes holding
+their files; in both modes the processes whose image, command-line operand or
+current directory lies under the root. Any other argument exits 2 with no
+output. CI builds it with `--job-root-probe` before isolating the job, pins its
+receipt and binary digests through job outputs, and verifies both before it
+runs.
+
+`ave-job-root-probe-fixture.exe` (`src/job-root-probe-fixture.rs`) is the same
+probe plus a closed, repeatable `--fault <spec>` option for the fail-closed
+tests. Its faults (`src/job_root_probe_faults.rs`) wrap the live process
+provider and filesystem hooks and replace one decoded OS value after the live
+read, so every comparison and reason stays in the shared probe code. Hook
+faults write `HOOK:<stage>` to stderr and wait for one stdin line. The pure
+probe never compiles the fault module.
+
+Both import only `advapi32.dll`, `kernel32.dll`, `ntdll.dll` and Rust's
+`api-ms-win-core-synch-l1-2-0.dll`, and neither is packaged into the
+application.

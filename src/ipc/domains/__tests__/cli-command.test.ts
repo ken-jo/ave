@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
@@ -62,7 +63,8 @@ async function register() {
   const { registerCliCommandHandlers } = await import("../cli-command.js");
   const deps = fakeDeps();
   registerCliCommandHandlers(async () => deps);
-  const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame });
+  const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false });
+  testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   return { contents, event: { sender: contents, senderFrame: contents.mainFrame } };
 }

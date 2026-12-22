@@ -11,7 +11,7 @@ import { flattenAgentPluginsManifest } from "../../public-contract.js";
 import { resolveProcessLaunch } from "../../process-entry.js";
 import { StdioFrameDecoder } from "../../../mcp/stdio-framing.js";
 import { EffectBoundaryDeniedError } from "../../../permissions/effect-enforcement.js";
-import { ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
+import { DependencyLaunchUnsupportedError, DependencySealMismatchError, ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../../permissions/mxc-extension-errors.js";
 import { PluginDeviceAuthError } from "../../../auth/plugin-device-auth-error.js";
 import { WorkerControlFailedError } from "../../../permissions/worker-stdio-control.js";
 import { WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
@@ -317,7 +317,7 @@ const recordInvokerConversation = once(async (): Promise<RecordedFrame[]> => {
     expect(outcome.error, path).toBeUndefined();
   };
   for (const path of WIRE_PATHS) {
-    if (path !== DIRECTORY_READ_PATH) await invoke(path);
+    if (path !== DIRECTORY_READ_PATH && path !== "publishWorkerOutput") await invoke(path);
   }
   await instance.handlers.write_log!();
   host.fireAll();
@@ -326,6 +326,7 @@ const recordInvokerConversation = once(async (): Promise<RecordedFrame[]> => {
   await settle();
   // Append the new request after the existing sequence to preserve its recorded request ids.
   await invoke(DIRECTORY_READ_PATH);
+  await invoke("publishWorkerOutput");
   await instance.stop?.();
   await settle();
   return frames;
@@ -451,6 +452,16 @@ const ERROR_TRIGGERS: Readonly<Record<Exclude<HostApiWireErrorCode, "protocol-ve
       ),
     },
     provoke: throughStub("openExternalUrl"),
+  },
+  "dependency-launch-unsupported": {
+    trigger: "this platform does not support declared dependency commands",
+    overrides: { spawnWorker: throwing(() => new DependencyLaunchUnsupportedError()) },
+    provoke: throughStub("spawnWorker"),
+  },
+  "dependency-seal-mismatch": {
+    trigger: "the installed worker dependency differs from its committed seal",
+    overrides: { spawnWorker: throwing(() => new DependencySealMismatchError()) },
+    provoke: throughStub("spawnWorker"),
   },
   "managed-python-unverified": {
     trigger: "a confined worker whose managed Python verification failed",

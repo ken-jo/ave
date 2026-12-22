@@ -1,6 +1,7 @@
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
  * Only an opted-in workflow stage can expose agent_spawn inside a child loop. */
+import { BROWSER_CODE_METHODS } from "../shared/browser-tools.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { isStageReportFailureTool, STAGE_REPORT_FAILURE_TOOL, STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
 import type { ListSessionsOptions, RestoredSubAgentSession, SessionListEntry } from "../memory/session-repository.js";
@@ -34,12 +35,12 @@ import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { projectBasename, projectRootEquals } from "../shared/project-identity.js";
 import type {
-  ApprovalGate,
+  ApprovalPort,
   ApprovalDecision,
   ApprovalRequestInput,
   PendingApprovalSummary,
 } from "../permissions/approval-gate.js";
-import { forwardPendingAnswerRequest } from "../permissions/pending-answer-policy.js";
+import { forwardPendingAnswerRequest, type PendingAnswerBinding } from "../permissions/pending-answer-policy.js";
 import {
   isModelComplexityLevel,
   resolveModelForComplexity,
@@ -140,6 +141,8 @@ const log = createLogger("ave");
 function maskSubAgentText(text: string): string {
   return maskSensitiveData(text).masked;
 }
+
+const BROWSER_ACTION_NAMES: ReadonlySet<string> = new Set(Object.values(BROWSER_CODE_METHODS));
 
 /** Tool scopes are explicit: parent-all minus the blocklist, nonempty exactly minus the blocklist, or deny-all.
  * Recovery reads remain scoped to the child history. agent_send is granted separately; resume never expands source authority from the current parent registry. */
@@ -956,14 +959,14 @@ export const buildSubAgentApprovalProvenanceForTest =
 
 /** Label child approvals and attach host-only run identity and eligibility from tracked state.
  * Eligibility is necessary, never sufficient; the gate rechecks its own conditions and retains integrity and permission checks. */
-export function makeSubAgentApprovalAdapter(
-  base: ApprovalGate,
+export function makeSubAgentApprovalAdapter<T extends ApprovalPort & PendingAnswerBinding["gate"]>(
+  base: T,
   title: string,
   provenance: SubAgentApprovalProvenance | null,
-): ApprovalGate {
+): T {
   // We expose the same interface ConversationLoop / ToolExecutor uses via duck-typing; only `requestAndWait` is actually called from
   // the tool executor, plus `policy` / `setPolicy` from IPC bridge. The wrapper forwards everything else to the original instance.
-  const wrapper = Object.create(base) as ApprovalGate;
+  const wrapper = Object.create(base) as T;
   wrapper.requestAndWait = function wrappedRequestAndWait(
     req: ApprovalRequestInput,
   ): Promise<ApprovalDecision> {
@@ -1845,7 +1848,7 @@ export class SubAgentRunner {
   ): void {
     const itemId = parseWorkBoardOriginSessionId(input.originSessionId);
     logPermissionEvent("work_board_steer_delivery", {
-      sessionId: permissionLogId(itemId === null ? input.originSessionId : String(itemId), "session") ?? "unknown",
+      sessionId: permissionLogId(itemId === null ? input.originSessionId : String(itemId), "token") ?? "unknown",
       disposition: permissionLogReasonCode(disposition),
     }, level);
   }
@@ -2195,8 +2198,8 @@ export class SubAgentRunner {
     return session?.sessionKind === "subagent" ? session : null;
   }
 
-  listSubAgentSessionParents(): { originSessionId: string; projectRoot?: string }[] {
-    return this.deps.subAgentMemoryManager.sessions.listSubAgentSessionParents();
+  createSidebarListing() {
+    return this.deps.subAgentMemoryManager.sessions.createSidebarListing();
   }
 
   getSessionActivity(sessionId: string): SessionActivity | undefined {
@@ -2218,6 +2221,19 @@ export class SubAgentRunner {
     if (!isValidSessionId(originSessionId) || !isValidSessionId(childSessionId)) return false;
     const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
     return meta?.sessionKind === "subagent" && meta.originSessionId === originSessionId;
+  }
+
+  /** Bind the isolated display reader to the host's persisted spawn relationship. */
+  childTranscriptRepository(originSessionId: string, childSessionId: string) {
+    if (!isValidSessionId(originSessionId) || !isValidSessionId(childSessionId)) return;
+    const sessions = this.deps.subAgentMemoryManager.sessions;
+    try {
+      const source = sessions.transcriptSource(childSessionId);
+      if (source.family === "subagent" && source.origin === originSessionId) return sessions;
+    } catch {
+      // Invalid or unavailable dependencies cannot establish ownership.
+      return;
+    }
   }
 
   getPersistedTranscript(
@@ -2578,6 +2594,10 @@ export class SubAgentRunner {
       const agentSend = this.deps.toolRegistry.findByName("agent_send");
       if (agentSend) scopedRegistry.register({ ...agentSend, modelVisible: true });
     }
+    // Browser actions are not registry tools: an exactly-scope that names any of them (persisted legacy names included)
+    // limits browser_execute's inner calls to those actions instead of being dropped, so the scope never widens.
+    const scopedBrowserActions = allowlist?.filter((name) => BROWSER_ACTION_NAMES.has(name)) ?? [];
+    if (scopedBrowserActions.length > 0) scopedRegistry.limitBrowserActions(scopedBrowserActions);
     const scopedTools = scopedRegistry.listAll();
     const forcedActivePluginIds = new Set(
       allowlist || args.parentStage || envelope

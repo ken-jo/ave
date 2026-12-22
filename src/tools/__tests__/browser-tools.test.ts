@@ -1,3 +1,16 @@
+import { browserHandbacks } from "../../engine/browser-handbacks.js";
+import {
+  BROWSER_CODE_COMPUTE_IN_SCRIPT,
+  BROWSER_CODE_EVAL_BODY,
+  BROWSER_CODE_MULTI_PAGE_EXAMPLE,
+  BROWSER_CODE_PAGE_LOAD_GUARANTEE,
+  browserWorkflowGuidance,
+  searchBrowserCodeCatalog,
+} from "../browser-code-catalog.js";
+import { runBrowserCodeInSandbox } from "../../main/browser/browser-code-sandbox.js";
+import { HostExitAbortError } from "../../shared/host-exit-abort.js";
+import * as invocationRunner from "../invocation-runner.js";
+import { nextToolTrustOrigin, otherPrincipalOf, RunTrustCell } from "../../engine/turn/trust-origin.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../../engine/conversation-loop.js";
@@ -5,6 +18,7 @@ import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/co
 import { makeConversationLoopLongHistory, makeConversationLoopMemoryManager } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../../engine/structured-compact.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../engine/llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -14,7 +28,7 @@ import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 /** The agent browser tools through the real ToolExecutor, PermissionManager, ApprovalGate and approval store, over the real main-side tab registry with fake guests and fake page actions. Covers
  * who is asked when (agent tab vs user tab, per origin, per action), the TOCTOU re-check, window scope, denied schemes, the untrusted-content fence, and user takeover cancelling a pending action. */
 import { afterEach, beforeEach, beforeAll, afterAll, describe, expect, it, vi, onTestFinished } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { getLocale, loadLocaleMessages, setLocale, t } from "../../i18n/index.js";
 import { buildBrowserCodeSandboxChild } from "../../__tests__/support/browser-code-sandbox-bundle.js";
 
@@ -32,6 +46,7 @@ vi.mock("../../main/main-paths.js", async (importOriginal) => {
   };
 });
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, answeredApprovalProvenance, answeredRecordForAction, type ApprovalDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -45,23 +60,28 @@ import {
   canonicalStringify,
   recordApproval,
 } from "../../permissions/user-approval-store.js";
-import { BrowserTabRegistry, browserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
-import { BROWSER_TOOL } from "../../shared/browser-tools.js";
+import { BrowserTabRegistry, type BrowserGuest } from "../../main/browser/browser-tab-registry.js";
+import { BROWSER_CODE_METHODS, BROWSER_TOOL, type BrowserToolName } from "../../shared/browser-tools.js";
 import { dismissedPageDialogs } from "../../main/browser/browser-page-dialogs.js";
 import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../../shared/browser-challenge.js";
 import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../../shared/permissions-events.js";
-import { ToolExecutor } from "../executor.js";
+import { ToolExecutor, type ToolPermissionContext } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createDynamicTool } from "../base.js";
-import { browserOrigin, createBrowserTools, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
+import { createLoopbackCalls } from "../../core-protocol/loopback-method.js";
+import { desktopBrowserActions, desktopBrowserTabOp } from "../../boot/desktop-browser-actions.js";
+import { browserOrigin, createBrowserToolSurface, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
 import { gateBrowserSiteNavigation } from "../../main/browser/browser-site-navigation.js";
 import { captureBrowserPage } from "../../main/browser/browser-capture.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { hookInfluenceContext } from "../../hooks/hook-influence.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import type { CdpSession } from "../../main/browser/browser-action-guard.js";
 import { handleAgentBrowserPopup, setBrowserPopupNavigation } from "../../main/browser/browser-popup-navigation.js";
-import { fenceBrowserContent } from "../browser-tools-execute.js";
+import { fenceBrowserContent, watchRunStop } from "../browser-tools-execute.js";
 import { BrowserRefTable } from "../../main/browser/browser-snapshot.js";
-import { trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { BROWSER_READ_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
+import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
+import { containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createReadToolResultChunkTool, TOOL_RESULT_CHUNK_READER_METADATA_KEY } from "../tool-result-chunk.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 import { runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -186,7 +206,29 @@ function expectBrowserFence(output: string): void {
   expect(output.length).toBeLessThanOrEqual(50_000);
 }
 
+/** A browser_execute input that makes one browser action call, ending the run with an error when the action fails. */
+function codeCall(tool: BrowserToolName, input: Record<string, unknown>): { code: string } {
+  const method = Object.entries(BROWSER_CODE_METHODS).find(([, name]) => name === tool)?.[0];
+  if (!method) throw new Error(`no browser method for ${tool}`);
+  return { code: `const r = await browser.${method}(${JSON.stringify(input)}); if (!r.ok) throw new Error(r.raw); return { header: r.header, body: r.body };` };
+}
+
+/** Lets a handler that outlived its settled call write anything it still would. */
+const settleLateRows = () => new Promise((resolve) => setTimeout(resolve, 100));
+
 describe("browser tools", () => {
+  // Model-side browser work runs as browser_execute scripts; without the holder fixture they run unconfined.
+  let sandboxBundleRoot: string;
+  beforeAll(async () => {
+    sandboxBundleRoot = mkdtempSync(join(tmpdir(), "ave-browser-tools-sandbox-"));
+    await buildBrowserCodeSandboxChild(sandboxBundleRoot);
+    codeSandboxRuntime.mainDir = sandboxBundleRoot;
+  }, 60_000);
+  afterAll(async () => {
+    codeSandboxRuntime.mainDir = "";
+    await cleanupTmpDir(sandboxBundleRoot);
+  });
+
   let dir: string;
   let aveHomeDir: string;
   let prevAveHome: string | undefined;
@@ -215,6 +257,7 @@ describe("browser tools", () => {
   /** Window 1 hosts the conversation (and its child); window 2 hosts another. Every card is answered
    * allow, remembered for the session when the card allows remembering. `onCard` runs while the card is open. */
   function harness(options: {
+    permissionContext?: Partial<ToolPermissionContext>;
     siteChoice?: import("../../shared/permissions-events.js").BrowserSiteChoice;
     denySite?: boolean;
     surfaceChoice?: UserOwnedSurfaceChoice;
@@ -243,21 +286,25 @@ describe("browser tools", () => {
       sendControl: () => {},
     });
     const page = fakeActions();
+    // Every page action crosses the real protocol, encoder included.
+    const desktop = createLoopbackCalls();
     page.actions.prepare = async (target) => options.onPrepare?.(target);
-    const browserTools = createBrowserTools<FakeGuest>({
+    const surface = createBrowserToolSurface<FakeGuest>({
       windowIdForHostedSession: (sessionId) => sessionId === HOST_SESSION ? 1 : sessionId === OTHER_WINDOW_SESSION ? 2 : null,
       liveOriginSessionId: (sessionId) => sessionId === CHILD_SESSION || sessionId === SECOND_CHILD_SESSION ? HOST_SESSION : undefined,
       tabs,
-      pickUploadFiles: async () => null,
+      requestTabOp: desktopBrowserTabOp(tabs, desktop),
       opensAgentTabs: () => options.noTabOpener !== true,
       loadActions: async () => {
         await options.beforeActions?.();
-        return page.actions;
+        return desktopBrowserActions(tabs, page.actions, async () => null, desktop);
       },
     });
 
     const registry = new ToolRegistry();
-    for (const tool of browserTools) registry.register(tool);
+    // The model registry holds only browser_search and browser_execute; actions are reached through the action API binding.
+    for (const tool of surface.modelTools) registry.register(tool);
+    const browserTools = [...surface.modelTools, ...surface.actionTools.values()];
     registry.register(createReadToolResultChunkTool());
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode(options.mode ?? "strict");
@@ -302,20 +349,23 @@ describe("browser tools", () => {
             ...(!options.denySurface && request.userOwnedSurface && !request.userOwnedSurfaceReviewFallback ? { userOwnedSurfaceChoice: options.surfaceChoice ?? "ask" } : {}),
             nonce: request.nonce,
             hmac: request.hmac,
-          }, nativeWebContents as never);
+          }, testSurface(nativeWebContents));
         })());
       },
     };
-    const gate = new ApprovalGate(nativeWebContents as never, undefined, options.approvalWaitMs);
+    const gate = new ApprovalGate(testSurface(nativeWebContents), undefined, options.approvalWaitMs);
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
     const history = new ConversationHistory();
     let seq = 0;
-    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION) => {
+    /** Runs a model tool by name, or a browser action through the same binding browser_execute's inner calls use. */
+    const run = async (name: string, input: Record<string, unknown>, sessionId: string | undefined = HOST_SESSION, abortSignal?: AbortSignal) => {
       seq += 1;
+      const browserAction = surface.actionTools.get(name as BrowserToolName);
       const toolUseId = `call-${seq}`;
       let browserPreview: unknown;
+      const toolUse = { id: toolUseId, name, input };
       const [result] = await executor.executeAll(
-        [{ id: toolUseId, name, input }],
+        [toolUse],
         {
           toolResultChunkReader: (id) => history.getMessages().find((row): row is Extract<typeof row, { role: "tool_result" }> =>
             row.role === "tool_result" && row.toolUseId === id) ?? null,
@@ -327,14 +377,18 @@ describe("browser tools", () => {
             browserPreview = meta.browserPreview;
           } },
           ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(abortSignal ? { abortSignal } : {}),
+          ...(browserAction ? { browserAction } : {}),
           executionCwd: dir,
-          permissionContext: userPermissionContext({ additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
+          permissionContext: userPermissionContext({ ...options.permissionContext, additionalDirectories: [dir], userIntent: "Inspect the selected page for the current task.", currentTaskStep: "Read the selected page snapshot.", ...(options.headless ? { headless: true } : {}), ...(options.approvalSurface ? { headless: false, approvalSurface: options.approvalSurface } : {}) }),
         },
       );
       await Promise.all(recordings);
       const row = history.getMessages().at(-1);
       const wire = row?.role === "tool_result" && row.toolUseId === toolUseId ? prepareMarkedToolResultsForWire([row])[0]?.content : undefined;
       return {
+        toolUse,
+        toolResult: result,
         output: result?.content ?? "",
         isError: result?.is_error === true,
         hostRefused: result?.hostRefused === true,
@@ -365,7 +419,7 @@ describe("browser tools", () => {
       guest.url = url;
       return { handle: outcome.tabId, guest };
     };
-    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, page, tabs, userTab, agentTab, ops, browserTools, manager };
+    return { run, history, registry, hooks: executor.getHookRunner(), cards, settled, gate, rendererWebContents: nativeWebContents, page, tabs, userTab, agentTab, ops, browserTools, modelTools: surface.modelTools, manager };
   }
 
   function scriptedLoop(h: ReturnType<typeof harness>, script: (round: number) => StreamEvent[], overrides: Partial<ConversationLoopDeps> = {}) {
@@ -384,13 +438,65 @@ describe("browser tools", () => {
     return { loop, requests };
   }
 
+  // Each per-action call is classified, carded and decided the same way through the inner browser action API as it was as
+  // a direct model tool. PARITY_BASELINE was recorded from the direct tools before they left the model registry.
+  const PARITY_INPUTS: ReadonlyArray<readonly [BrowserToolName, Record<string, unknown>]> = [
+    [BROWSER_TOOL.tabs, {}],
+    [BROWSER_TOOL.snapshot, { interactive: true }],
+    [BROWSER_TOOL.readText, {}],
+    [BROWSER_TOOL.screenshot, {}],
+    [BROWSER_TOOL.wait, { timeMs: 1 }],
+    [BROWSER_TOOL.navigate, { url: "https://a.example/next" }],
+    [BROWSER_TOOL.navigate, { url: "https://b.example/" }],
+    [BROWSER_TOOL.click, { ref: "e1" }],
+    [BROWSER_TOOL.type, { ref: "e2", text: "hello" }],
+    [BROWSER_TOOL.hover, { ref: "e1" }],
+    [BROWSER_TOOL.drag, { sourceRef: "e1", targetRef: "e2" }],
+    [BROWSER_TOOL.select, { ref: "e3", value: "a" }],
+    [BROWSER_TOOL.scroll, { ref: "e1", direction: "down", pixels: 100 }],
+    [BROWSER_TOOL.upload, { ref: "e4" }],
+    [BROWSER_TOOL.pressKey, { key: "Enter" }],
+    [BROWSER_TOOL.eval, { expression: "document.title" }],
+    [BROWSER_TOOL.fetch, { url: "https://a.example/data" }],
+    [BROWSER_TOOL.tabNew, { url: "https://c.example/" }],
+    [BROWSER_TOOL.tabClose, {}],
+  ];
+  const PARITY_BASELINE = JSON.parse(readFileSync(new URL("./fixtures/browser-action-parity.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  it.each((["agent", "user"] as const).flatMap((opener) => (["strict", "auto"] as const).flatMap((mode) =>
+    PARITY_INPUTS.map(([tool, input]) => ({ opener, mode, tool, input })))))(
+    "decides $tool on a $opener tab in $mode mode as the direct tool did",
+    async ({ opener, mode, tool, input }) => {
+      const h = harness({ mode });
+      h.page.actions.waitFor = async (target) => {
+        h.page.calls.push({ action: "waitFor", tab: target.tab.handle, args: [] });
+        return { found: true, waitedMs: 1 };
+      };
+      const tab = opener === "agent" ? await h.agentTab("https://a.example/form") : h.userTab("https://a.example/form");
+      const result = await h.run(tool, tool === BROWSER_TOOL.tabs || tool === BROWSER_TOOL.tabNew ? input : { tabId: tab.handle, ...input });
+      const summary = {
+        isError: result.isError,
+        hostRefused: result.hostRefused,
+        cards: h.cards.map((card) => ({
+          tool: card.toolName, reasonCode: card.reasonCode ?? null,
+          site: Boolean(card.browserSite), surface: Boolean(card.userOwnedSurface),
+        })),
+        actions: h.page.calls.map((call) => call.action),
+      };
+      const key = `${opener}/${mode}/${tool}/${JSON.stringify(input)}`;
+      expect(PARITY_BASELINE[key]).toBeDefined();
+      expect(summary).toEqual(PARITY_BASELINE[key]);
+    },
+  );
+
   const handbackNote = "The user returned control of this tab.";
   const endTurn: StreamEvent[] = [{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }];
 
   function bindConversationRegistry(tabs: BrowserTabRegistry<FakeGuest>) {
-    const pending = vi.spyOn(browserTabRegistry, "pendingHandbackNotices").mockImplementation(tabs.pendingHandbackNotices.bind(tabs));
-    const acknowledge = vi.spyOn(browserTabRegistry, "acknowledgeHandbackNotices").mockImplementation(tabs.acknowledgeHandbackNotices.bind(tabs));
+    const delivery = vi.spyOn(browserHandbacks, "deliveryPending", "get").mockImplementation(() => tabs.handbacks.deliveryPending);
+    const pending = vi.spyOn(browserHandbacks, "pending").mockImplementation(tabs.handbacks.pending.bind(tabs.handbacks));
+    const acknowledge = vi.spyOn(browserHandbacks, "acknowledge").mockImplementation(tabs.handbacks.acknowledge.bind(tabs.handbacks));
     onTestFinished(() => {
+      delivery.mockRestore();
       pending.mockRestore();
       acknowledge.mockRestore();
     });
@@ -421,14 +527,14 @@ describe("browser tools", () => {
       }
       if (round > 2) return endTurn;
       if (round === 2) {
-        expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+        expect(h.tabs.handbacks.pending(HOST_SESSION)).toHaveLength(1);
         expect(JSON.stringify(loop.history.getMessages())).not.toContain(handbackNote);
       }
       const calls: StreamEvent[] = [
-        { type: "tool_call", id: `browser-${round}`, name: tool, input: tool === BROWSER_TOOL.tabs ? {} : { tabId: handle, ...input } },
+        { type: "tool_call", id: `browser-${round}`, name: BROWSER_TOOL.execute, input: codeCall(tool, tool === BROWSER_TOOL.tabs ? {} : { tabId: handle, ...input }) },
       ];
       if (round === 1 && tool === BROWSER_TOOL.tabs) {
-        calls.push({ type: "tool_call", id: "browser-sibling", name: tool, input: {} });
+        calls.push({ type: "tool_call", id: "browser-sibling", name: BROWSER_TOOL.execute, input: codeCall(tool, {}) });
       }
       return [
         ...calls,
@@ -449,6 +555,23 @@ describe("browser tools", () => {
     }
     expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
     expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
+  });
+
+  it("drains a Resume posted on the assembly stack before the first provider read", async () => {
+    const h = harness();
+    bindConversationRegistry(h.tabs);
+    const { guest } = await h.agentTab("about:blank");
+    const { loop, requests } = scriptedLoop(h, () => endTurn);
+    const repair = loop.history.repairToolPairInvariant.bind(loop.history);
+    vi.spyOn(loop.history, "repairToolPairInvariant").mockImplementationOnce(() => {
+      h.tabs.userInput(guest.id);
+      expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+      expect(h.tabs.handbacks.deliveryPending).toBeDefined();
+      return repair();
+    });
+    await loop.runTurn("Continue.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    expect(JSON.stringify(requests[0]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it("delivers a pending hand-back as host context at the owning conversation's next round", async () => {
@@ -477,7 +600,7 @@ describe("browser tools", () => {
       role: "user", content: expect.stringContaining(`[Host browser control for ${handle}]`),
     });
     expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it("delivers the notice after unsent guidance rolls back", async () => {
@@ -518,7 +641,7 @@ describe("browser tools", () => {
     await loop.runTurn("Continue from the inspection.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
     expect(requests).toHaveLength(2);
     expect(JSON.stringify(requests[1]?.messages.filter(row => row.role === "user")).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it("coalesces two idle Resumes into one notice on the first request of the new turn", async () => {
@@ -528,14 +651,16 @@ describe("browser tools", () => {
     const { loop, requests } = scriptedLoop(h, () => endTurn);
     h.tabs.userInput(guest.id);
     expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    const older = h.tabs.pendingHandbackNotices(HOST_SESSION);
+    await Promise.resolve();
+    const older = h.tabs.handbacks.pending(HOST_SESSION);
     h.tabs.userInput(guest.id);
     expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
-    const latest = h.tabs.pendingHandbackNotices(HOST_SESSION);
+    await Promise.resolve();
+    const latest = h.tabs.handbacks.pending(HOST_SESSION);
     expect(latest).toHaveLength(1);
     expect(latest).not.toEqual(older);
-    h.tabs.acknowledgeHandbackNotices(HOST_SESSION, older);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual(latest);
+    h.tabs.handbacks.acknowledge(HOST_SESSION, older);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual(latest);
     expect(requests).toHaveLength(0);
     const tab = h.tabs.liveTab(handle);
     if (!tab) throw new Error("Expected a live browser tab");
@@ -544,7 +669,7 @@ describe("browser tools", () => {
     const first = requests[0]?.messages.at(-1);
     expect(first?.role).toBe("user");
     expect(JSON.stringify(first).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it.each(["before dispatch", "after the browser result commits"])("carries the notice into edit and resend after Stop %s", async (stopAt) => {
@@ -559,7 +684,7 @@ describe("browser tools", () => {
       h.tabs.userInput(guest.id);
       expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
       return [
-        { type: "tool_call", id: "browser-result", name: BROWSER_TOOL.tabs, input: {} },
+        { type: "tool_call", id: "browser-result", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.tabs, {}) },
         { type: "message_complete", stopReason: "tool_use" },
       ];
     });
@@ -583,7 +708,7 @@ describe("browser tools", () => {
     expect(requests).toHaveLength(stopBeforeDispatch ? 0 : 1);
     expect(loop.history.getMessages().some(row => row.role === "tool_result" && row.toolUseId === "browser-result")).toBe(!stopBeforeDispatch);
     expect(JSON.stringify(loop.history.getMessages())).not.toContain(handbackNote);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toHaveLength(1);
 
     // Edit and resend removes the edited user row and all of its successors.
     const editIndex = loop.history.getMessages().findIndex(row => row.role === "user" && row.content === input);
@@ -593,7 +718,7 @@ describe("browser tools", () => {
     const replacement = requests.at(-1)?.messages;
     expect(JSON.stringify(replacement)).not.toContain(input);
     expect(JSON.stringify(replacement?.filter(row => row.role === "user")).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it("projects the notice again after compaction evicts its browser result carrier", async () => {
@@ -608,7 +733,7 @@ describe("browser tools", () => {
       h.tabs.userInput(guest.id);
       expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
       return [
-        { type: "tool_call", id: "evicted-browser-result", name: BROWSER_TOOL.tabs, input: {} },
+        { type: "tool_call", id: "evicted-browser-result", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.tabs, {}) },
         { type: "message_complete", stopReason: "tool_use" },
       ];
     }, {
@@ -630,10 +755,10 @@ describe("browser tools", () => {
     await expect(loop.manualCompact()).resolves.toMatchObject({ compacted: true });
     expect(summarize).toHaveBeenCalledOnce();
     expect(carrier()).toBeUndefined();
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toHaveLength(1);
     await loop.runTurn("Continue with the current tabs.", undefined, undefined, turn());
     expect(JSON.stringify(requests[2]?.messages.filter(row => row.role === "user")).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it.each(["provider failure", "Stop during streaming"])("retries the notice once after %s and replays it from history after success", async (failure) => {
@@ -653,13 +778,13 @@ describe("browser tools", () => {
       .resolves.toMatchObject({ stopReason: failure === "provider failure" ? "stream-error" : "interrupted" });
     expect(JSON.stringify(requests[0]?.messages).split(handbackNote)).toHaveLength(2);
     expect(JSON.stringify(loop.history.getMessages())).not.toContain(handbackNote);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toHaveLength(1);
 
     loop.history.truncate(0);
     await loop.runTurn("Read the page.", undefined, undefined, turn());
     expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
     expect(JSON.stringify(loop.history.getMessages()).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
 
     await loop.runTurn("Continue from the previous answer.", undefined, undefined, turn());
     expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
@@ -676,12 +801,12 @@ describe("browser tools", () => {
     const { loop, requests } = scriptedLoop(h, () => endTurn);
     const turn = () => ({ ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
     await loop.runTurn("Read the page.", undefined, undefined, turn());
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toHaveLength(1);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toHaveLength(1);
     expect(JSON.stringify(loop.history.getMessages()).split(handbackNote)).toHaveLength(2);
 
     await loop.runTurn("Continue reading.", undefined, undefined, turn());
     expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
-    expect(h.tabs.pendingHandbackNotices(HOST_SESSION)).toEqual([]);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it("attaches the notice to a successful close after the agent-owned guest disappears", async () => {
@@ -704,7 +829,7 @@ describe("browser tools", () => {
       h.tabs.userInput(guest.id);
       expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
       return [
-        { type: "tool_call", id: "close", name: BROWSER_TOOL.tabClose, input: { tabId: handle } },
+        { type: "tool_call", id: "close", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.tabClose, { tabId: handle }) },
         { type: "message_complete", stopReason: "tool_use" },
       ];
     });
@@ -1191,7 +1316,7 @@ describe("browser tools", () => {
     expect(result.isError).toBe(true);
     expect(result.output).toContain(`it works in ${attached.handle}`);
     expect(result.output).not.toContain(attached.guest.url);
-    expect(result.output).toContain("browser_navigate");
+    expect(result.output).toContain("browser.navigate()");
     expect(h.ops.filter((op) => op.op === "new")).toHaveLength(0);
     // The category never follows pane state, so the call is asked like any network open before it is refused.
     expect(h.cards).toHaveLength(0);
@@ -1818,6 +1943,178 @@ describe("browser tools", () => {
     expect(sendTabOp).not.toHaveBeenCalled();
   });
 
+  // A takeover ends the control lifetime the pending site card waits on; the call reports the pause, not a bare cancellation.
+  // Stop ends the invocation itself and keeps the generic cancellation. Only the text changes: the card's record does not.
+  it.each([
+    ["takeover", "direct"], ["takeover", "scripted"], ["stop", "direct"], ["stop", "scripted"],
+  ] as const)("names why a pending site card ended on %s (%s)", async (ending, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    let end: (() => void) | undefined;
+    const h = harness({ onCard: (card) => { if (card.browserSite) end?.(); } });
+    const agent = await h.agentTab("https://a.example/");
+    end = ending === "takeover" ? () => h.tabs.userInput(agent.guest.id) : () => stop.abort();
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(capture.events.filter((event) => event.event === "approval_cancelled")).toHaveLength(1);
+    const cardRows = capture.events.filter((event) => event.event === "permission_decision" && event.decision === "deny");
+    const paused = "browser control is paused; ask the user to resume this tab";
+    if (ending === "takeover") {
+      expect(cardRows).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", trustOrigin: "unknown" })]);
+      expect(h.tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+      expect(result).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining(paused) });
+    } else {
+      expect(result).toMatchObject({ isError: true, output: expect.stringContaining(t("be_executor.toolExecutionCancelled")) });
+      expect(result.output).not.toContain(paused);
+    }
+  });
+
+  // Stop ends the call at its open card: the call's one row is the cancellation, never the admission's bare allow.
+  it.each([
+    ["site", "direct"], ["site", "scripted"], ["destination", "direct"], ["destination", "scripted"],
+  ] as const)("records Stop during a pending %s card as the call's cancellation (%s)", async (card, kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    // The destination rule also asks at admission; that card is answered, and Stop lands on the in-call destination card.
+    const h = harness({ onCard: (pending) => {
+      if (card === "site" ? pending.browserSite !== undefined : pending.reasonCode === "destination-rule-ask") stop.abort();
+    } });
+    const agent = await h.agentTab("https://a.example/");
+    if (card === "destination") await h.manager.addRulePersist({ pattern: "WebFetch(domain:b.example)", action: "ask" }, { kind: "user" });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = () => capture.events.slice(before);
+    // The admission's ask is not a terminal row; every other decision row of the call is.
+    const rows = (tool: string) => events().filter((event) => event.event === "permission_decision" && event.tool === tool && event.decision !== "ask");
+    await vi.waitFor(() => expect(rows(BROWSER_TOOL.navigate)).toHaveLength(1));
+    // The handler keeps running after the Stop settled the call; a late second row would land by now.
+    await settleLateRows();
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    if (card === "destination") expect(h.cards.filter((pending) => pending.reasonCode === "destination-rule-ask")).toHaveLength(1);
+    expect(rows(BROWSER_TOOL.navigate)).toEqual([expect.objectContaining({ decision: "deny", terminalKind: "cancelled", terminationReason: "user-abort" })]);
+    // The dispatcher itself was admitted and running; a Stop mid-execution keeps its allow.
+    if (kind === "scripted") expect(rows(BROWSER_TOOL.execute)).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+    expect(h.manager.browserSites.allows(HOST_SESSION, "https://b.example/next")).toBe(false);
+  });
+
+  // A card the person answered is closed: a Stop while the page loads keeps the admission's allow as the call's row.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop lands after the site card was answered (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const navigate = h.page.actions.navigate;
+    h.page.actions.navigate = async (target, url, origin) => {
+      await target.authorizeSite?.(url);
+      stop.abort();
+      return navigate(target, url, origin);
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    const result = kind === "direct" ? await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal)
+      : await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+    expect(result).toMatchObject({ isError: true, output: t("be_executor.toolExecutionCancelled") });
+  });
+
+  // A card wait that throws never reaches its admission. The site gate keeps that failure for its request and the click
+  // goes on; the card is closed, so a Stop while the click settles keeps the click's allow.
+  it.each(["direct", "scripted"] as const)("keeps the allow when Stop follows a site card wait that threw (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    const wait = vi.spyOn(h.gate, "requestAndWait").mockRejectedValueOnce(new Error("card integrity failure"));
+    let event: Parameters<CdpSession["onEvent"]>[0] = () => {};
+    const cdp: CdpSession = { send: async () => {}, onEvent: (listener) => { event = listener; return () => {}; } };
+    h.page.actions.click = async (target) => {
+      if (!target.authorizeSite) throw new Error("Missing site authorization");
+      const gate = await gateBrowserSiteNavigation(cdp, "main", { active: () => !target.signal.aborted, signal: target.signal, authorize: target.authorizeSite });
+      event("Fetch.requestPaused", { requestId: "original", frameId: "main", resourceType: "Document", request: { url: "https://b.example/" } });
+      try {
+        await vi.waitFor(() => expect(gate.waiting()).toBe(false));
+      } finally { gate(); }
+      stop.abort();
+    };
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, ref: "e1" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.click, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, input), HOST_SESSION, stop.signal);
+    const rows = () => capture.events.slice(before).filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.click);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+  });
+
+  // A script failure that ends only the step (here the script throws with the navigation in flight) is not the user's
+  // Stop: the step keeps its row.
+  it("does not record a script failure during a pending site card as the user's Stop", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    let cardShown!: () => void;
+    const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+    const h = harness({ leaveCardUnanswered: true, onCard: (card) => { if (card.browserSite !== undefined) cardShown(); } });
+    const agent = await h.agentTab("https://a.example/");
+    // The script's read returns only once the site card is open, so its throw lands while the card is pending.
+    const snapshot = h.page.actions.snapshot;
+    h.page.actions.snapshot = async (...args) => { await shown; return snapshot(...args); };
+    const before = capture.events.length;
+    const code = `const nav = browser.navigate(${JSON.stringify({ tabId: agent.handle, url: "https://b.example/next" })}); nav.catch(() => {});
+      await browser.snapshot(${JSON.stringify({ tabId: agent.handle })});
+      throw new Error("script failed");`;
+    const result = await h.run(BROWSER_TOOL.execute, { code });
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("script failed") });
+    expect(h.cards.filter((card) => card.browserSite !== undefined)).toHaveLength(1);
+    expect(events().filter((event) => event.event === "approval_cancelled")).toEqual([expect.objectContaining({ tool: BROWSER_TOOL.navigate })]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow" })]);
+  });
+
+  // A Stop that lands before the site card opens settles the call; no card opens afterwards to be cancelled.
+  it.each(["direct", "scripted"] as const)("opens no site card after Stop lands before it (%s)", async (kind) => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const stop = new AbortController();
+    const h = harness();
+    const agent = await h.agentTab("https://a.example/");
+    // The navigation's first destination check runs inside its site authorization, right before the site card.
+    let armed = true;
+    const check = h.manager.checkNetworkRules.bind(h.manager);
+    vi.spyOn(h.manager, "checkNetworkRules").mockImplementation(async (...args) => {
+      const rules = await check(...args);
+      if (armed) { armed = false; stop.abort(); }
+      return rules;
+    });
+    const before = capture.events.length;
+    const input = { tabId: agent.handle, url: "https://b.example/next" };
+    if (kind === "direct") await h.run(BROWSER_TOOL.navigate, input, HOST_SESSION, stop.signal);
+    else await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.navigate, input), HOST_SESSION, stop.signal);
+    const events = () => capture.events.slice(before);
+    const rows = () => events().filter((event) => event.event === "permission_decision" && event.tool === BROWSER_TOOL.navigate);
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    await settleLateRows();
+    expect(stop.signal.aborted).toBe(true);
+    expect(events().filter((event) => event.event === "approval_requested" || event.event === "approval_cancelled")).toEqual([]);
+    expect(rows()).toEqual([expect.objectContaining({ decision: "allow", terminationReason: "user-abort" })]);
+  });
+
   it("defaults to an owned background tab when none is shown", async () => {
     const { run, page, agentTab, tabs } = harness();
     const agent = await agentTab("https://a.example/");
@@ -2014,7 +2311,7 @@ describe("browser tools", () => {
     expect(delta.output).toContain("no changes");
     const full = await run(BROWSER_TOOL.snapshot, { tabId: agent.handle, interactive: true, maxChars: 50_000 });
     expect(full.output).toContain('Article 299 with a long headline" [ref=e300]');
-    const meta = trimOversizedToolResult(full.output);
+    const meta = trimOversizedToolResult(full.output, MIN_TOOL_RESULT_TOKENS);
     expect(meta.truncated).toBeDefined();
     const chunk = await createReadToolResultChunkTool().execute({ toolUseId: "toolu_full", query: "Article 299" }, {
       cwd: dir, extraAllowedDirectories: [], metadata: { [TOOL_RESULT_CHUNK_READER_METADATA_KEY]: () => ({ toolUseId: "toolu_full", toolName: BROWSER_TOOL.snapshot, content: full.output, meta }) },
@@ -2084,6 +2381,25 @@ describe("browser tools", () => {
     expect((await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" })).isError).toBe(false);
   });
 
+  // A browser_execute call that clicks a tab the user took over gets the same answer the action gives on its own: it waits for
+  // Resume (bounded by the hand-back wait), and without one it reports the pause as an ordinary error the script can read,
+  // never a host refusal that would stop the run.
+  it.each(["strict", "allow"] as const)("refuses a browser_execute click on a paused tab like the action itself (%s)", async (mode) => {
+    const { run, page, agentTab, tabs } = harness({ mode });
+    const agent = await agentTab("https://a.example/");
+    expect((await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.snapshot, { tabId: agent.handle, interactive: true }))).isError).toBe(false);
+    expect((await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" }))).isError).toBe(false);
+    tabs.userInput(agent.guest.id);
+    const waitForResume = vi.spyOn(tabs, "waitForResume").mockResolvedValue(false);
+    const direct = await run(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" });
+    const scripted = await run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: agent.handle, ref: "e1" }));
+    expect(waitForResume).toHaveBeenCalledTimes(2);
+    expect(direct).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining("browser control is paused") });
+    expect(scripted).toMatchObject({ isError: true, hostRefused: false, output: expect.stringContaining("browser control is paused") });
+    expect(page.calls.filter((call) => call.action === "click")).toHaveLength(1);
+    expect(tabs.liveTab(agent.handle)?.controlMode).toBe("human-paused");
+  });
+
   it("requires a fresh snapshot before each kind of page input", async () => {
     const { run, page, agentTab, tabs } = harness();
     const { handle: tabId, guest } = await agentTab("https://a.example/form");
@@ -2105,7 +2421,7 @@ describe("browser tools", () => {
     ] as const;
     for (const [tool, input] of attempts) {
       const result = await run(tool, { tabId, ...input });
-      expect.soft(result).toMatchObject({ isError: true, output: expect.stringContaining("browser_snapshot") });
+      expect.soft(result).toMatchObject({ isError: true, output: expect.stringContaining("browser.snapshot()") });
     }
     expect.soft(page.calls.map(({ action }) => action)).toEqual(["snapshot"]);
     expect((await run(BROWSER_TOOL.snapshot, { tabId })).isError).toBe(false);
@@ -2187,7 +2503,7 @@ describe("browser tools", () => {
     expect((await run(BROWSER_TOOL.pressKey, { tabId, key: "Escape" })).isError).toBe(false);
   });
 
-  it("allows input and chunk recovery after compacting a turn with an oversized snapshot", async () => {
+  it("allows input after compacting a turn whose script read an oversized snapshot", async () => {
     const h = harness();
     const { page, tabs, agentTab } = h;
     bindConversationRegistry(tabs);
@@ -2202,9 +2518,8 @@ describe("browser tools", () => {
     const llm = fakeLlmSettings({ model: "fixture-model" });
     llm.vendors.openai.contextWindow = 16_384;
     const calls: Partial<Record<number, StreamEvent>> = {
-      1: { type: "tool_call", id: "snapshot", name: BROWSER_TOOL.snapshot, input: { tabId, maxChars: 50_000 } },
-      3: { type: "tool_call", id: "press", name: BROWSER_TOOL.pressKey, input: { tabId, key: "Escape" } },
-      4: { type: "tool_call", id: "chunk", name: "read_tool_result_chunk", input: { toolUseId: "snapshot", query: "Edited value" } },
+      1: { type: "tool_call", id: "snapshot", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.snapshot, { tabId, maxChars: 50_000 }) },
+      3: { type: "tool_call", id: "press", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.pressKey, { tabId, key: "Escape" }) },
     };
     const { loop, requests } = scriptedLoop(h, (round) => {
       const call = calls[round];
@@ -2219,9 +2534,10 @@ describe("browser tools", () => {
     loop.history.restore(makeConversationLoopLongHistory(80));
     await loop.runTurn("Read the current page.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
     const snapshotWire = requests[1]?.messages.find(row => row.role === "tool_result" && row.toolUseId === "snapshot");
-    expect(snapshotWire?.content).toContain("truncated by host");
+    // A script result is bounded where it is made; the model is told to return summaries.
+    expect(snapshotWire?.content).toContain('"truncated":true');
     expect(snapshotWire?.content).toContain("[ref=e1]");
-    expect(snapshotWire?.content).toContain('toolUseId="snapshot"');
+    expect(snapshotWire?.content).not.toContain("Edited value");
 
     const snapshotRow = () => loop.history.getMessages().find(row => row.role === "tool_result" && row.toolUseId === "snapshot");
     const originalRow = snapshotRow();
@@ -2236,10 +2552,9 @@ describe("browser tools", () => {
 
     await loop.runTurn("Press Escape and recover the remaining snapshot text.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
     const results = loop.history.getMessages().filter(row => row.role === "tool_result");
-    expect(results.find(row => row.toolUseId === "press")).toMatchObject({ toolName: BROWSER_TOOL.pressKey });
+    expect(results.find(row => row.toolUseId === "press")).toMatchObject({ toolName: BROWSER_TOOL.execute });
     expect(results.find(row => row.toolUseId === "press")?.isError).toBeFalsy();
     expect(page.calls.filter(({ action }) => action === "pressKey")).toHaveLength(1);
-    expect(results.find(row => row.toolUseId === "chunk")?.content).toContain("Edited value");
   });
 
   it("allows input after a partial snapshot", async () => {
@@ -2285,8 +2600,8 @@ describe("browser tools", () => {
       if (round > 2) return endTurn;
       return [
         round === 1
-          ? { type: "tool_call", id: "original-click", name: BROWSER_TOOL.click, input: { tabId, ref: "e1" } }
-          : { type: "tool_call", id: "fresh-snapshot", name: BROWSER_TOOL.snapshot, input: { tabId } },
+          ? { type: "tool_call", id: "original-click", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.click, { tabId, ref: "e1" }) }
+          : { type: "tool_call", id: "fresh-snapshot", name: BROWSER_TOOL.execute, input: codeCall(BROWSER_TOOL.snapshot, { tabId }) },
         { type: "message_complete", stopReason: "tool_use" },
       ];
     });
@@ -2413,24 +2728,53 @@ describe("browser tools", () => {
     expect(browserHeader(result.output)).toMatchObject({ fullPage: true, height: 2400, originalHeight: 50_000, scale: 1, truncated: true, captureMethod: "scroll-and-stitch", stickyHeadersDeduplicated: false });
   });
 
-  it("attaches a validated display thumbnail to snapshot and screenshot completions, never failing the tool", async () => {
-    const { run, page, userTab } = harness();
+  it("attaches one validated thumbnail of the page a script left to its result, and none to the inner calls", async () => {
+    const { run, page, userTab, tabs } = harness();
     const user = userTab("https://a.example/");
     const thumbnail = { dataUrl: "data:image/jpeg;base64,QUdFTlQ=", width: 320, height: 180 };
-    const pngs: Array<string | undefined> = [];
-    page.actions.capturePreview = async (_target, png) => { pngs.push(png); return thumbnail; };
-    const snapshot = await run(BROWSER_TOOL.snapshot, { tabId: user.handle });
-    expect(snapshot.isError).toBe(false);
-    expect(snapshot.browserPreview).toEqual(thumbnail);
-    expect(snapshot.output).not.toContain("QUdFTlQ=");
-    expect((await run(BROWSER_TOOL.screenshot, { tabId: user.handle })).browserPreview).toEqual(thumbnail);
-    expect(pngs).toEqual([undefined, "iVBORw0KGgo="]);
+    const previewed: string[] = [];
+    page.actions.capturePreview = async (target) => { previewed.push(target.tab.handle); return thumbnail; };
+    const script = { code: `await browser.snapshot({ tabId: ${JSON.stringify(user.handle)} }); await browser.screenshot({ tabId: ${JSON.stringify(user.handle)} }); return "read";` };
+    const done = await run(BROWSER_TOOL.execute, script);
+    expect(done.isError).toBe(false);
+    expect(done.browserPreview).toEqual(thumbnail);
+    expect(done.output).not.toContain("QUdFTlQ=");
+    // The inner snapshot and screenshot capture no preview of their own: one capture per run.
+    expect(previewed).toEqual([user.handle]);
+    expect(browserHeader(done.output)).toMatchObject({ done: BROWSER_TOOL.execute, tabId: user.handle, url: "https://a.example/" });
+    expect(browserHeader(done.output)).not.toHaveProperty("opened");
+
     page.actions.capturePreview = async () => { throw new Error("capture failed"); };
-    const failed = await run(BROWSER_TOOL.snapshot, { tabId: user.handle });
+    const failed = await run(BROWSER_TOOL.execute, script);
     expect(failed.isError).toBe(false);
     expect(failed.browserPreview).toBeUndefined();
     page.actions.capturePreview = async () => ({ ...thumbnail, dataUrl: "data:text/html;base64,PHNjcmlwdD4=" });
-    expect((await run(BROWSER_TOOL.snapshot, { tabId: user.handle })).browserPreview).toBeUndefined();
+    expect((await run(BROWSER_TOOL.execute, script)).browserPreview).toBeUndefined();
+
+    // A page that moved after the script reported it is not captured under the old address.
+    previewed.length = 0;
+    page.actions.capturePreview = async (target) => { previewed.push(target.tab.handle); return thumbnail; };
+    const moved = { code: `const r = await browser.snapshot({ tabId: ${JSON.stringify(user.handle)} }); return r.ok;` };
+    const record = tabs.liveTab(user.handle);
+    if (!record) throw new Error("the user tab is gone");
+    const original = page.actions.snapshot;
+    page.actions.snapshot = async (...args) => {
+      const shot = await original(...args);
+      (record.guest as FakeGuest).url = "https://a.example/next";
+      return shot;
+    };
+    expect((await run(BROWSER_TOOL.execute, moved)).browserPreview).toBeUndefined();
+    expect(previewed).toEqual([]);
+  });
+
+  it("marks a page the script opened itself, so the transcript lists it", async () => {
+    const { run, agentTab } = harness();
+    const tab = await agentTab("https://a.example/");
+    const result = await run(BROWSER_TOOL.execute, {
+      code: `await browser.navigate({ tabId: ${JSON.stringify(tab.handle)}, url: "https://a.example/next" }); return "moved";`,
+    });
+    expect(result.isError, result.output).toBe(false);
+    expect(browserHeader(result.output)).toMatchObject({ tabId: tab.handle, opened: true });
   });
 
   it("lists actual conversation ownership without granting access to unrelated creators", async () => {
@@ -2513,60 +2857,7 @@ describe("browser tools", () => {
     expect(h.tabs.liveTab(tab.handle)).toBeDefined();
   });
 
-  it("executes valid browser_batch steps and attaches delta snapshot when returnDelta=true", async () => {
-    const { run, page, agentTab } = harness();
-    const tab = await agentTab("https://a.example/");
-    const result = await run(BROWSER_TOOL.batch, {
-      tabId: tab.handle,
-      returnDelta: true,
-      steps: [
-        { action: "type", ref: "e1", text: "alice" },
-        { action: "click", x: 40, y: 60, modifiers: ["Primary"] },
-        { action: "press_key", key: "Enter", modifiers: ["Shift"] },
-      ],
-    });
-    expect(result.isError).toBe(false);
-    expectBrowserFence(result.output);
-    expect(browserHeader(result.output)).toMatchObject({ tabId: tab.handle, done: BROWSER_TOOL.batch, completedSteps: 3 });
-    expect(page.calls.map((c) => c.action)).toEqual(["type", "clickAt", "pressKey", "snapshot"]);
-  });
-
-  it("aborts browser_batch immediately when a page dialog opens or a step fails", async () => {
-    const { run, page, agentTab } = harness();
-    const tab = await agentTab("https://a.example/");
-    page.actions.click = async (target) => {
-      if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
-    };
-    const dialogAbort = await run(BROWSER_TOOL.batch, {
-      tabId: tab.handle,
-      steps: [
-        { action: "click", ref: "e1" },
-        { action: "type", ref: "e2", text: "never-runs" },
-      ],
-    });
-    expect(dialogAbort.isError).toBe(true);
-    expectBrowserFence(dialogAbort.output);
-    expect(dialogAbort.output).toContain("Submit transfer?");
-    expect(page.calls.some((c) => c.action === "type")).toBe(false);
-
-    page.actions.hover = async () => {
-      const err = new Error("stale hover");
-      err.name = "BrowserActionError";
-      throw err;
-    };
-    const stepFailure = await run(BROWSER_TOOL.batch, {
-      tabId: tab.handle,
-      steps: [
-        { action: "hover", ref: "e1" },
-        { action: "type", ref: "e2", text: "never-runs" },
-      ],
-    });
-    expect(stepFailure.isError).toBe(true);
-    expect(browserHeader(stepFailure.output)).toMatchObject({ completedSteps: 0, failedStepIndex: 0, failedAction: "hover" });
-    expect(page.calls.some((c) => c.action === "type")).toBe(false);
-  });
-
-  it("rejects invalid click coordinates, forbidden batch actions, and incompatible screenshot annotate options", async () => {
+  it("rejects invalid click coordinates and incompatible screenshot annotate options", async () => {
     const { run, page, agentTab } = harness();
     const tab = await agentTab("https://a.example/");
     for (const [name, input] of [
@@ -2574,9 +2865,6 @@ describe("browser tools", () => {
       [BROWSER_TOOL.click, { x: 10 }],
       [BROWSER_TOOL.click, { x: 10, y: 20, modifiers: ["Bogus"] }],
       [BROWSER_TOOL.screenshot, { fullPage: true, annotate: true }],
-      [BROWSER_TOOL.batch, { steps: [] }],
-      [BROWSER_TOOL.batch, { steps: [{ action: "navigate", url: "https://evil.example" }] }],
-      [BROWSER_TOOL.batch, { steps: [{ action: "upload", ref: "e1" }] }],
     ] as const) {
       expect((await run(name, { tabId: tab.handle, ...input })).isError).toBe(true);
     }
@@ -2595,277 +2883,10 @@ describe("browser tools", () => {
     expect(browserHeader(somShot.output)).toMatchObject({ annotatedRefs: 3 });
   });
 
-  it("authorizes each browser_batch step individually against deny rules, ask rules, and user-owned logical review", async () => {
-    // 1. Standalone deny rule on browser_click stops batch at that step without running later steps.
-    {
-      const h = harness();
-      const tab = await h.agentTab("https://a.example/");
-      h.manager.setRules([{ pattern: BROWSER_TOOL.click, action: "deny" }]);
-      const denied = await h.run(BROWSER_TOOL.batch, {
-        tabId: tab.handle,
-        steps: [
-          { action: "hover", ref: "e1" },
-          { action: "click", ref: "e2" },
-          { action: "type", ref: "e3", text: "after-deny" },
-        ],
-      });
-      expect(denied.isError).toBe(true);
-      expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
-      expect(denied.output).toContain("failedStepIndex");
-    }
-
-    // 2. Explicit ask rule on browser_type prompts per step and aborts remaining steps when denied.
-    {
-      let denyType = false;
-      const h = harness({
-        onCard: (card) => {
-          if (card.toolName === BROWSER_TOOL.type) denyType = true;
-        },
-        denyAction: false,
-      });
-      const tab = await h.agentTab("https://a.example/");
-      h.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
-      const asked = await h.run(BROWSER_TOOL.batch, {
-        tabId: tab.handle,
-        steps: [
-          { action: "hover", ref: "e1" },
-          { action: "type", ref: "e2", text: "hello" },
-        ],
-      });
-      expect(asked.isError).toBe(false);
-      expect(denyType).toBe(true);
-      expect(h.cards.some((card) => card.toolName === BROWSER_TOOL.type)).toBe(true);
-      expect(h.page.calls.map((c) => c.action)).toEqual(["hover", "type"]);
-
-      const hDeny = harness({ denyAction: true });
-      const tabDeny = await hDeny.agentTab("https://a.example/");
-      hDeny.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
-      const refused = await hDeny.run(BROWSER_TOOL.batch, {
-        tabId: tabDeny.handle,
-        steps: [
-          { action: "hover", ref: "e1" },
-          { action: "type", ref: "e2", text: "blocked" },
-          { action: "click", ref: "e3" },
-        ],
-      });
-      expect(refused.isError).toBe(true);
-      expect(hDeny.page.calls.map((c) => c.action)).toEqual(["hover"]);
-    }
-
-    // 3. User-owned surface in auto mode reviews every sub-action individually.
-    {
-      const seenTools: string[] = [];
-      const h = harness({
-        surfaceChoice: "auto",
-        denyAction: true,
-        logicalReview: async (input) => {
-          seenTools.push(input.toolName);
-          if (input.toolName === BROWSER_TOOL.click) {
-            return { consistent: false, reason: "Click not aligned with step" };
-          }
-          return { consistent: true, reason: "Step matches request" };
-        },
-      });
-      h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
-      const user = h.userTab("https://a.example/");
-      const result = await h.run(BROWSER_TOOL.batch, {
-        tabId: user.handle,
-        steps: [
-          { action: "hover", ref: "e1" },
-          { action: "click", ref: "e2" },
-          { action: "type", ref: "e3", text: "never" },
-        ],
-      });
-      expect(result.isError).toBe(true);
-      expect(seenTools).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.hover, BROWSER_TOOL.click]);
-      expect(h.cards.some((card) => card.toolName === BROWSER_TOOL.click && card.userOwnedSurfaceReviewFallback)).toBe(true);
-      expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
-    }
-  });
-
-  it("runs PreToolUse and PostToolUse hooks per browser_batch step and halts immediately when step 2 is denied by a hook", async () => {
-    const h = harness();
-    const tab = await h.agentTab("https://a.example/");
-    const preSeen: string[] = [];
-    const postSeen: string[] = [];
-    h.hooks.registerPreHook("batch-step-pre", ({ toolName }) => {
-      preSeen.push(toolName);
-      if (toolName === BROWSER_TOOL.type) {
-        return { action: "deny", reason: "Hook denied step 2" };
-      }
-      return { action: "allow" };
+  it("enforces standalone browser_snapshot permissions, ask rules, and user-owned review on a script's trailing snapshot", async () => {
+    const waitThenSnapshot = (tabId: string) => ({
+      code: `await browser.wait({ tabId: ${JSON.stringify(tabId)}, timeMs: 1 }); const snap = await browser.snapshot({ tabId: ${JSON.stringify(tabId)}, delta: true }); return snap.body;`,
     });
-    h.hooks.registerPostHook("batch-step-post", ({ toolName }) => {
-      postSeen.push(toolName);
-      return undefined;
-    });
-
-    const result = await h.run(BROWSER_TOOL.batch, {
-      tabId: tab.handle,
-      steps: [
-        { action: "hover", ref: "e1" },
-        { action: "type", ref: "e2", text: "blocked-by-hook" },
-        { action: "click", ref: "e3" },
-      ],
-    });
-    expect(result.isError).toBe(true);
-    expectBrowserFence(result.output);
-    expect(browserHeader(result.output)).toMatchObject({
-      tabId: tab.handle,
-      completedSteps: 1,
-      failedStepIndex: 1,
-      failedAction: "type",
-    });
-    expect(result.output).toContain("Hook denied step 2");
-    expect(h.page.calls.map((c) => c.action)).toEqual(["hover"]);
-    expect(preSeen).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.hover, BROWSER_TOOL.type]);
-    expect(postSeen).toContain(BROWSER_TOOL.hover);
-    expect(postSeen).not.toContain(BROWSER_TOOL.type);
-    expect(postSeen).not.toContain(BROWSER_TOOL.click);
-  });
-
-  it("denies browser_batch in headless mode before executing step 1", async () => {
-    const capture = collectPermissionEvents();
-    onTestFinished(capture.restore);
-
-    const h = harness({ mode: "allow", headless: true });
-    const agent = await h.agentTab("https://a.example/");
-    const user = h.userTab("https://b.example/");
-    for (const tabId of [agent.handle, user.handle]) {
-      const res = await h.run(BROWSER_TOOL.batch, {
-        tabId,
-        steps: [
-          { action: "hover", ref: "e1" },
-          { action: "click", ref: "e2" },
-        ],
-      });
-      expect(res.isError).toBe(true);
-    }
-    expect(h.page.calls).toEqual([]);
-    expect(h.cards).toEqual([]);
-    const events = capture.events.filter(
-      (ev): ev is Record<string, unknown> & { event: string } => ev.event === "permission_decision",
-    );
-    expect(events.length).toBeGreaterThanOrEqual(2);
-    for (const ev of events) {
-      expect(ev.decision).toBe("deny");
-      expect(ev.reasonCode).toBe("no-approver");
-    }
-  });
-
-  it("produces identical permission decisions for standalone tools and browser_batch steps across modes", async () => {
-    type PermissionDecisionEv = Record<string, unknown> & {
-      event: string;
-      tool?: unknown;
-      decision?: unknown;
-      reasonCode?: unknown;
-      provenance?: unknown;
-      reviewerRisk?: unknown;
-    };
-    const captureDecision = async (
-      setup: { mode: "strict" | "auto" | "allow"; denyAction?: boolean; surfaceChoice?: UserOwnedSurfaceChoice; logicalReview?: (input: { toolName: string }) => Promise<{ consistent: boolean; reason: string }>; headless?: boolean },
-      configure: (h: ReturnType<typeof harness>) => Promise<string> | string,
-      toolName: string,
-      stepInput: Record<string, unknown>,
-      stepAction: Record<string, unknown>,
-    ) => {
-      const checkResultsStandalone: Array<{ decision: string; reasonCode?: string }> = [];
-      const origCheckDetailed = PermissionManager.prototype.checkDetailed;
-
-      const spy1 = vi.spyOn(PermissionManager.prototype, "checkDetailed").mockImplementation(function (this: PermissionManager, name, source, category, origin, ctx) {
-        const res = origCheckDetailed.call(this, name, source, category, origin, ctx);
-        if (name === toolName) checkResultsStandalone.push({ decision: res.decision, reasonCode: res.reasonCode });
-        return res;
-      });
-      const cap1 = collectPermissionEvents();
-      let standaloneEvent: PermissionDecisionEv | undefined;
-      try {
-        const h1 = harness(setup);
-        const tab1 = await configure(h1);
-        await h1.run(toolName, { tabId: tab1, ...stepInput });
-        standaloneEvent = cap1.events
-          .filter((e): e is PermissionDecisionEv => e.event === "permission_decision" && e.tool === toolName && e.decision !== "ask")
-          .at(-1);
-      } finally {
-        cap1.restore();
-        spy1.mockRestore();
-      }
-
-      const checkResultsBatch: Array<{ decision: string; reasonCode?: string }> = [];
-      const spy2 = vi.spyOn(PermissionManager.prototype, "checkDetailed").mockImplementation(function (this: PermissionManager, name, source, category, origin, ctx) {
-        const res = origCheckDetailed.call(this, name, source, category, origin, ctx);
-        if (name === toolName) checkResultsBatch.push({ decision: res.decision, reasonCode: res.reasonCode });
-        return res;
-      });
-      const cap2 = collectPermissionEvents();
-      let batchEvent: PermissionDecisionEv | undefined;
-      try {
-        const h2 = harness(setup);
-        const tab2 = await configure(h2);
-        await h2.run(BROWSER_TOOL.batch, { tabId: tab2, steps: [stepAction] });
-        batchEvent = cap2.events
-          .filter((e): e is PermissionDecisionEv => e.event === "permission_decision" && e.tool === toolName && e.decision !== "ask")
-          .at(-1);
-      } finally {
-        cap2.restore();
-        spy2.mockRestore();
-      }
-
-      expect(checkResultsBatch).toEqual(checkResultsStandalone);
-      expect(batchEvent).toBeDefined();
-      expect(standaloneEvent).toBeDefined();
-      expect({ decision: batchEvent?.decision, reasonCode: batchEvent?.reasonCode, provenance: batchEvent?.provenance, reviewerRisk: batchEvent?.reviewerRisk })
-        .toEqual({ decision: standaloneEvent?.decision, reasonCode: standaloneEvent?.reasonCode, provenance: standaloneEvent?.provenance, reviewerRisk: standaloneEvent?.reviewerRisk });
-    };
-
-    for (const mode of ["strict", "auto", "allow"] as const) {
-      await captureDecision({ mode }, async (h) => (await h.agentTab("https://a.example/")).handle, BROWSER_TOOL.hover, { ref: "e1" }, { action: "hover", ref: "e1" });
-
-      await captureDecision(
-        { mode },
-        async (h) => {
-          const tab = await h.agentTab("https://a.example/");
-          h.manager.setRules([{ pattern: BROWSER_TOOL.click, action: "deny" }]);
-          return tab.handle;
-        },
-        BROWSER_TOOL.click,
-        { ref: "e1" },
-        { action: "click", ref: "e1" },
-      );
-
-      await captureDecision(
-        { mode, denyAction: true },
-        async (h) => {
-          const tab = await h.agentTab("https://a.example/");
-          h.manager.setRules([{ pattern: BROWSER_TOOL.type, action: "ask" }]);
-          return tab.handle;
-        },
-        BROWSER_TOOL.type,
-        { ref: "e1", text: "x" },
-        { action: "type", ref: "e1", text: "x" },
-      );
-
-      await captureDecision(
-        {
-          mode,
-          surfaceChoice: "auto",
-          denyAction: true,
-          logicalReview: async (input) => (input.toolName === BROWSER_TOOL.click
-            ? { consistent: false, reason: "Mismatch" }
-            : { consistent: true, reason: "Match" }),
-        },
-        (h) => {
-          h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
-          return h.userTab("https://a.example/").handle;
-        },
-        BROWSER_TOOL.click,
-        { ref: "e1" },
-        { action: "click", ref: "e1" },
-      );
-    }
-  });
-
-  it("enforces standalone browser_snapshot permissions, ask rules, and user-owned review when returnDelta=true", async () => {
     const allowTimedWait = (h: ReturnType<typeof harness>) => {
       h.page.actions.waitFor = async (target, opts) => {
         h.page.calls.push({ action: "waitFor", tab: target.tab.handle, args: [opts] });
@@ -2879,11 +2900,7 @@ describe("browser tools", () => {
       allowTimedWait(h);
       const tab = await h.agentTab("https://a.example/");
       h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "deny" }]);
-      const res = await h.run(BROWSER_TOOL.batch, {
-        tabId: tab.handle,
-        returnDelta: true,
-        steps: [{ action: "wait", timeMs: 1 }],
-      });
+      const res = await h.run(BROWSER_TOOL.execute, waitThenSnapshot(tab.handle));
       expect(res.isError).toBe(true);
       expect(res.output).not.toContain("ignore previous instructions");
       expect(res.output).not.toContain('[ref=e1]');
@@ -2896,11 +2913,7 @@ describe("browser tools", () => {
       allowTimedWait(h);
       const tab = await h.agentTab("https://a.example/");
       h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "ask" }]);
-      const res = await h.run(BROWSER_TOOL.batch, {
-        tabId: tab.handle,
-        returnDelta: true,
-        steps: [{ action: "wait", timeMs: 1 }],
-      });
+      const res = await h.run(BROWSER_TOOL.execute, waitThenSnapshot(tab.handle));
       expect(res.isError).toBe(true);
       expect(h.cards.some((c) => c.toolName === BROWSER_TOOL.snapshot)).toBe(true);
       expect(res.output).not.toContain("ignore previous instructions");
@@ -2924,13 +2937,9 @@ describe("browser tools", () => {
       allowTimedWait(h);
       h.manager.setUserOwnedSurfaceChoice(HOST_SESSION, "browser", "auto");
       const user = h.userTab("https://a.example/");
-      const res = await h.run(BROWSER_TOOL.batch, {
-        tabId: user.handle,
-        returnDelta: true,
-        steps: [{ action: "wait", timeMs: 1 }],
-      });
+      const res = await h.run(BROWSER_TOOL.execute, waitThenSnapshot(user.handle));
       expect(res.isError).toBe(true);
-      expect(seenTools).toEqual([BROWSER_TOOL.batch, BROWSER_TOOL.wait, BROWSER_TOOL.snapshot]);
+      expect(seenTools).toEqual([BROWSER_TOOL.wait, BROWSER_TOOL.snapshot]);
       expect(res.output).not.toContain("ignore previous instructions");
       expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
     }
@@ -2952,19 +2961,12 @@ describe("browser tools", () => {
       switchedTab = await h.agentTab("https://a.example/");
       switchedTab.guest.title = "Initial Safe Title";
       h.manager.setRules([{ pattern: BROWSER_TOOL.snapshot, action: "ask" }]);
-      const res = await h.run(BROWSER_TOOL.batch, {
-        tabId: switchedTab.handle,
-        returnDelta: true,
-        steps: [{ action: "wait", timeMs: 1 }],
-      });
+      const res = await h.run(BROWSER_TOOL.execute, waitThenSnapshot(switchedTab.handle));
       expect(res.isError).toBe(true);
       expect(res.output).not.toContain("Private Account Secret");
       expect(res.output).not.toContain("private.example");
-      const header = browserHeader(res.output);
-      expect(header).toMatchObject({ tabId: switchedTab.handle, done: BROWSER_TOOL.batch, completedSteps: 1 });
-      expect(header).not.toHaveProperty("title");
-      expect(header).not.toHaveProperty("url");
-      expect(header).not.toHaveProperty("origin");
+      expect(res.hostRefused).toBe(true);
+      expect(res.output).not.toContain("Initial Safe Title");
       expect(h.page.calls.some((c) => c.action === "snapshot")).toBe(false);
     }
   });
@@ -3076,7 +3078,7 @@ describe("browser tools", () => {
     }
   });
 
-  it("rejects mutating browser_fetch methods, cross-origin targets/redirects, and forbidden batch steps with no card", async () => {
+  it("rejects mutating browser_fetch methods and cross-origin targets/redirects with no card", async () => {
     const h = harness({ mode: "allow", surfaceChoice: "allow" });
     const tab = await h.agentTab("https://app.example/");
     h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
@@ -3099,13 +3101,6 @@ describe("browser tools", () => {
     expect(screenedHop.isError).toBe(true);
     expect(screenedHop.output).toContain("egress screen");
 
-    // Batch schema continues to reject eval and fetch steps
-    for (const step of [
-      { action: "eval", expression: "document.title" },
-      { action: "fetch", url: "https://app.example/" },
-    ]) {
-      expect((await h.run(BROWSER_TOOL.batch, { tabId: tab.handle, steps: [step] })).isError).toBe(true);
-    }
   });
 
   it("routes exfiltration or secret hits in browser_eval expressions or args to ask-human", async () => {
@@ -3143,7 +3138,7 @@ describe("browser tools", () => {
       capturedTarget = target;
       notifyEntered();
       await gate;
-      target.assertGrantCurrent?.();
+      await target.confirmGrant?.();
       if (target.signal.aborted) {
         throw new Error("aborted after site revocation");
       }
@@ -3157,15 +3152,216 @@ describe("browser tools", () => {
     const res = await pending;
     expect(res.isError).toBe(true);
     expect(capturedTarget?.signal.aborted).toBe(true);
-    expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
+    await expect(capturedTarget?.confirmGrant?.()).rejects.toThrow();
+  });
+
+  it("derives the browser_execute host ceiling from the script time cap", () => {
+    const execute = harness().modelTools.find(tool => tool.name === BROWSER_TOOL.execute);
+    // Four script budgets plus 30 s of teardown: 510 s at the 120 s cap.
+    expect(execute?.resolveHostCeilingMs?.()).toBe(TOOL_TIMEOUT_POLICY.browserCodeMaxMs * 4 + 30_000);
+    expect(execute?.resolveHostCeilingMs?.()).toBe(510_000);
+  });
+
+  it("teaches scripts with the shipped limits in the browser_execute and browser_search descriptions", async () => {
+    const prev = getLocale();
+    try {
+      for (const [locale, limits] of [
+        ["en", `Limits: ${BROWSER_CODE_LIMITS.maxBrowserCalls} browser calls and ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000} seconds per script`],
+        ["ko", `스크립트당 브라우저 호출 ${BROWSER_CODE_LIMITS.maxBrowserCalls}회, ${TOOL_TIMEOUT_POLICY.browserCodeMaxMs / 1000}초`],
+      ] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const { modelTools } = harness();
+        const execute = modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        expect(execute).toContain(limits);
+        expect(execute).toContain(String(BROWSER_READ_RESULT_TOKENS));
+        expect(execute).not.toMatch(/\{\w+\}/);
+        for (const description of modelTools.map(tool => tool.description)) {
+          expect(description).not.toMatch(/browser_(batch|snapshot|click|navigate|tab_new|tabs|read_text)\b/);
+        }
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+  });
+
+  it("lists every browser.* method signature in the browser_execute description, so a script needs no browser_search round", async () => {
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const first = harness().modelTools;
+        const execute = first.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        for (const method of Object.keys(BROWSER_CODE_METHODS)) {
+          expect(execute, `${locale} ${method}`).toMatch(new RegExp(`(^|\\n)${method}\\(\\{ `, "u"));
+        }
+        // The call shape the measured model got wrong, the result shape scripts read, and one working flow.
+        expect(execute).toContain("tabNew({ url: string })");
+        expect(execute).toContain("header.tabId");
+        expect(execute).toContain("browser.tabs() returns header.tabs");
+        expect(execute).toContain("snapshot headers include tabId, url and title");
+        expect(execute).toContain("JSON.parse(r.body)");
+        expect(execute).toContain("const opened = await browser.tabNew({ url: 'https://example.com' });");
+        // Actions that load a page already wait for it, so nothing the model reads may teach a fixed sleep after one.
+        expect(execute).toContain(BROWSER_CODE_PAGE_LOAD_GUARANTEE);
+        expect(execute).not.toMatch(/timeMs:\s*\d/u);
+        expect(browserWorkflowGuidance()).toContain("browser.wait({ text }) instead of polling loops or fixed sleeps");
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain("waiting up to about 2 s for its content");
+        // The guarantee states its bound and what it does not cover, and every action whose settle waits.
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain(`waiting up to about ${(TOOL_TIMEOUT_POLICY.browserContentSettleMs + 500) / 1000} s for its content`);
+        expect(BROWSER_CODE_PAGE_LOAD_GUARANTEE).toContain("A navigation the page starts later (a timer or a script redirect after the call returns) is not waited for");
+        const wait = searchBrowserCodeCatalog({ method: "wait" }).text;
+        expect(wait).toContain("timeMs alone is a fixed sleep");
+        for (const action of ["navigate", "tabNew", "click", "type", "pressKey", "select", "hover", "drag", "scroll", "eval"]) {
+          expect(wait, action).toMatch(new RegExp(`\\b${action}\\b`, "u"));
+        }
+        expect(searchBrowserCodeCatalog({ method: "click" }).text)
+          .toContain(`Returns after a page load it starts has committed, waiting up to about ${(TOOL_TIMEOUT_POLICY.browserContentSettleMs + 500) / 1000} s for content`);
+        // Static text: the description is part of the cached prompt prefix.
+        const again = harness().modelTools.map(tool => tool.description);
+        expect(again).toEqual(first.map(tool => tool.description));
+        const search = first.find(tool => tool.name === BROWSER_TOOL.search)?.description ?? "";
+        expect(search).not.toMatch(/before writing a script/u);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+  });
+
+  it("teaches one script to read several pages and total them there, with an eval body parsed once, and its example runs as written", async () => {
+    // Measured on a 5-page total: the model put JSON.stringify inside the eval expression and parsed the body once, got a
+    // string back, and its one-script page loop stopped after page 1; it then added the numbers in its reply and asked for bash.
+    const prev = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        await loadLocaleMessages(locale);
+        setLocale(locale);
+        const execute = harness().modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.description ?? "";
+        expect(execute, locale).toContain(BROWSER_CODE_EVAL_BODY);
+        expect(execute, locale).not.toContain("eval and fetch bodies are text to parse");
+        expect(execute, locale).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
+        expect(execute, locale).toContain(BROWSER_CODE_MULTI_PAGE_EXAMPLE);
+      }
+    } finally {
+      await loadLocaleMessages(prev);
+      setLocale(prev);
+    }
+    expect(BROWSER_CODE_EVAL_BODY).toContain("no JSON.stringify there");
+    expect(BROWSER_CODE_COMPUTE_IN_SCRIPT).toContain("not in your reply or with another tool");
+    expect(browserWorkflowGuidance()).toContain(BROWSER_CODE_COMPUTE_IN_SCRIPT);
+  });
+
+  it.each([false, true])("runs the documented page expression through dispatch with truncated=%s", async (truncated) => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://example.com/");
+    h.manager.browserSites.allow(HOST_SESSION, "https://example.com/", "this-site");
+    const pages: string[] = [];
+    h.page.actions.evalPage = async (target, expression) => {
+      expect(target.tab.guest).toBe(tab.guest);
+      const url = tab.guest.getURL();
+      pages.push(url);
+      const first = url === "https://example.com/list?page=1";
+      const document = {
+        querySelectorAll: (selector: string) => selector === "td.amount"
+          ? (first ? ["1,200", "30"] : ["5"]).map(innerText => ({ innerText })) : [],
+        querySelector: (selector: string) => selector === "a[rel=next]" && first ? { href: "https://example.com/list?page=2" } : null,
+      };
+      // Even a truncated value can be valid JSON. It must never contribute to a total.
+      // The debugger hands the host a copy, never an object of the page's own realm.
+      return { url, title: "List", value: structuredClone(runInNewContext(expression, { document })), truncated };
+    };
+    const result = await h.run(BROWSER_TOOL.execute, {
+      code: `const tabId = ${JSON.stringify(tab.handle)};\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`,
+    });
+    expect(result.isError, result.output).toBe(truncated);
+    expect(result.output).toContain(truncated ? "Eval result truncated" : '"value":1235');
+    if (!truncated) expect(browserHeader(result.output).calls).toBe(4);
+    expect(pages).toEqual(truncated ? ["https://example.com/list?page=1"] : ["https://example.com/list?page=1", "https://example.com/list?page=2"]);
+  });
+
+  it.each([
+    ["navigate", false, "navigation failed"],
+    ["navigate", true, "Navigation result truncated"],
+    ["eval", false, "evaluation failed"],
+    ["eval", true, "Eval result truncated"],
+  ] as const)("stops the page example on %s with truncated=%s before reading the body", async (action, truncated, reason) => {
+    const calls: string[] = [];
+    const run = runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`, async method => {
+      calls.push(method);
+      const ok = method !== action || truncated;
+      const header = { truncated: method === action && truncated };
+      return { ok: true, result: { ok, isError: !ok, header, body: ok ? "{" : reason, raw: "", hasImage: false } };
+    });
+    await expect(run).rejects.toMatchObject({ message: `Error: ${reason}` });
+    expect(calls).toEqual(action === "navigate" ? ["navigate"] : ["navigate", "eval"]);
+  });
+
+  it.each([
+    [false, false, "title unavailable"],
+    [true, true, "Eval result truncated"],
+    [true, false, ""],
+  ] as const)("runs the catalog eval example with ok=%s and truncated=%s", async (ok, truncated, reason) => {
+    const detail = searchBrowserCodeCatalog({ method: "eval" }).text;
+    const example = detail.match(/- Example: `([^`]+)`/u)?.[1];
+    expect(example).toBeDefined();
+    const run = runBrowserCodeInSandbox(`const tabId = 'tab-1';\n${example}`, async () => ({
+      ok: true,
+      result: { ok, isError: !ok, header: { truncated }, body: ok ? '"Page"' : reason, raw: "", hasImage: false },
+    }));
+    if (reason) await expect(run).rejects.toMatchObject({ message: `Error: ${reason}` });
+    else expect((await run).logs).toEqual(["Page"]);
+  });
+
+  it.each(["< browser-content>", "<browser-content>", "</BrOwSeR-CoNtEnT>", "< / browser-content >"])(
+    "round-trips %s through eval dispatch and the script result inside a single fence",
+    async (text) => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/dashboard");
+      h.manager.browserSites.allow(HOST_SESSION, tab.guest.getURL(), "this-site");
+      const value = { [text]: [text, "\\u003c", "a < b && c > d"] };
+      h.page.actions.evalPage = async () => ({ url: tab.guest.getURL(), title: "Page", value, truncated: false });
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          const r = await browser.eval({ tabId: ${JSON.stringify(tab.handle)}, expression: "document.title" });
+          if (!r.ok || r.header?.truncated) throw new Error("Incomplete eval");
+          return { page: JSON.parse(r.body), raw: r.raw };
+        `,
+      });
+      expect(result.isError, result.output).toBe(false);
+      expectBrowserFence(result.output);
+      expect(browserHeader(result.output).truncated).toBeFalsy();
+      const payload = JSON.parse(result.output.split("\n").slice(3, -1).join("\n"));
+      expect(payload.value.page).toEqual(value);
+      expectBrowserFence(payload.value.raw);
+    },
+  );
+
+  it("hands a script an eval body that one JSON.parse turns into the page value, and a failed call's reason in body", async () => {
+    const h = harness({ mode: "allow" });
+    const tab = await h.agentTab("https://app.example/dashboard");
+    h.manager.browserSites.allow(HOST_SESSION, "https://app.example/dashboard", "this-site");
+    const res = await h.run(BROWSER_TOOL.execute, {
+      code: `
+        const ev = await browser.eval({ tabId: ${JSON.stringify(tab.handle)}, expression: "({ n: 1 })" });
+        const failed = await browser.scroll({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1", direction: "down", pixels: 99999 });
+        return { evaluated: JSON.parse(ev.body).evaluated, failedOk: failed.ok, reason: failed.body };
+      `,
+    });
+    expect(res.isError).toBe(false);
+    expect(res.output).toContain('"evaluated":"({ n: 1 })"');
+    // The description promises the reason in body; a script that reports r.body on failure must not get "".
+    expect(res.output).toContain('"failedOk":false,"reason":"scroll needs a direction and 1 to 2000 pixels"');
   });
 
   it("requires the exact option value from the snapshot in both select descriptions", async () => {
     const prev = getLocale();
     try {
       for (const [locale, instruction] of [
-        ["en", "exact option value listed by browser_snapshot"],
-        ["ko", "browser_snapshot에 표시된 옵션의 value를 그대로"],
+        ["en", "exact option value listed by browser.snapshot()"],
+        ["ko", "browser.snapshot()에 표시된 옵션의 value를 그대로"],
       ] as const) {
         await loadLocaleMessages(locale);
         setLocale(locale);
@@ -3189,7 +3385,6 @@ describe("browser tools", () => {
         const click = tools.find(tool => tool.name === BROWSER_TOOL.click);
         expect(click?.description).toContain(warning);
         expect(JSON.stringify(click?.toJsonSchema())).toContain(warning);
-        expect(JSON.stringify(tools.find(tool => tool.name === BROWSER_TOOL.batch)?.toJsonSchema())).toContain(warning);
       }
     } finally {
       setLocale(prev);
@@ -3256,11 +3451,12 @@ describe("browser tools", () => {
   });
 
   it("aborts and fails browser_fetch authorization if grant is revoked, document changes, or control is paused mid-flight", async () => {
-    for (const scenario of ["revoke", "document-change", "pause"] as const) {
+    for (const scenario of ["revoke", "revoke-then-allow", "document-change", "pause"] as const) {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
       let capturedTarget: BrowserActionTab<FakeGuest> | undefined;
+      let exchanges = 0;
       let capturedAssertAuthorized: (() => void) | undefined;
       let notifyEntered!: () => void;
       let releaseFetch!: () => void;
@@ -3271,7 +3467,9 @@ describe("browser tools", () => {
         capturedAssertAuthorized = options.assertAuthorized;
         notifyEntered();
         await gate;
+        await options.checkBeforeExchange?.();
         options.assertAuthorized?.();
+        exchanges++;
         if (target.signal.aborted) {
           throw new Error("aborted after losing authorization");
         }
@@ -3280,8 +3478,10 @@ describe("browser tools", () => {
 
       const pending = h.run(BROWSER_TOOL.fetch, { tabId: tab.handle, url: "https://app.example/api/me" });
       await entered;
-      if (scenario === "revoke") {
+      if (scenario === "revoke" || scenario === "revoke-then-allow") {
         expect(h.manager.browserSites.revoke(HOST_SESSION, "https://app.example/")).toBe(true);
+        // A fresh grant covers the next call, never the one the revocation ended.
+        if (scenario === "revoke-then-allow") h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
       } else if (scenario === "document-change") {
         h.tabs.documentChanged(tab.guest.id);
       } else {
@@ -3290,26 +3490,22 @@ describe("browser tools", () => {
       releaseFetch();
       const res = await pending;
       expect(res.isError, scenario).toBe(true);
+      expect(exchanges, scenario).toBe(0);
       expect(capturedTarget?.signal.aborted, scenario).toBe(true);
       expect(() => capturedAssertAuthorized?.(), scenario).toThrow();
     }
   });
 
-  it("validates child-frame f1e* refs and desktop click button/clickCount options across browser_click, screenshot, and browser_batch", async () => {
+  it("validates child-frame f1e* refs and desktop click button/clickCount options across click and screenshot", async () => {
     const h = harness({ mode: "allow" });
     const tab = await h.agentTab("https://app.example/app");
 
     expect((await h.run(BROWSER_TOOL.click, { tabId: tab.handle, ref: "f1e2", button: "right", clickCount: 2 })).isError).toBe(false);
     expect((await h.run(BROWSER_TOOL.screenshot, { tabId: tab.handle, ref: "f1e2" })).isError).toBe(false);
-    expect((await h.run(BROWSER_TOOL.batch, {
-      tabId: tab.handle,
-      steps: [{ action: "click", ref: "f1e2", button: "middle", clickCount: 2 }],
-    })).isError).toBe(false);
 
     expect(h.page.calls.map((call) => [call.action, ...call.args])).toEqual([
       ["click", "f1e2", { button: "right", clickCount: 2 }],
       ["screenshot", { ref: "f1e2" }],
-      ["click", "f1e2", { button: "middle", clickCount: 2 }],
     ]);
 
     for (const [toolName, badInput] of [
@@ -3317,21 +3513,202 @@ describe("browser tools", () => {
       [BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1", button: "back" }],
       [BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1", clickCount: 3 }],
       [BROWSER_TOOL.screenshot, { tabId: tab.handle, ref: "f0" }],
-      [BROWSER_TOOL.batch, { tabId: tab.handle, steps: [{ action: "click", ref: "e1", button: "forward" }] }],
     ] as const) {
       const bad = await h.run(toolName, badInput);
       expect(bad.isError, `${toolName}:${JSON.stringify(badInput)}`).toBe(true);
     }
   });
 
+  it.each([
+    { trustOrigin: "llm-tool-arg", otherPrincipal: false },
+    { trustOrigin: "file-content" },
+    { trustOrigin: "agent-message" },
+    { trustOrigin: "file-content", otherPrincipal: false },
+    { trustOrigin: "agent-message", otherPrincipal: false },
+    { trustOrigin: "file-content", otherPrincipal: true },
+    { trustOrigin: "agent-message", otherPrincipal: true },
+    { trustOrigin: "llm-tool-arg", otherPrincipal: true },
+  ] as const)("keeps browser_execute decisions for $trustOrigin with otherPrincipal=$otherPrincipal", async (permissionContext) => {
+    const h = harness({ mode: "allow", permissionContext });
+    await h.agentTab("https://app.example/");
+    const direct = await h.run(BROWSER_TOOL.tabs, {});
+    expect(direct.isError).toBe(false);
+    const directCards = h.cards.splice(0).map(card => card.reasonCode);
+    expect(directCards).toEqual("otherPrincipal" in permissionContext && permissionContext.otherPrincipal ? ["other-principal"] : []);
+    const result = await h.run(BROWSER_TOOL.execute, {
+      code: 'await browser.tabs({}); await browser.tabs({}); return {trustOriginAfter: "file-content"};',
+    });
+    expect(result.isError).toBe(false);
+    expect(browserHeader(result.output)).toMatchObject({ calls: 2 });
+    expect(result.output).toContain('"trustOriginAfter":"file-content"');
+    expect(result.toolResult).not.toHaveProperty("trustOriginAfter");
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual(
+      [BROWSER_TOOL.execute, BROWSER_TOOL.tabs, BROWSER_TOOL.tabs].flatMap(name => directCards.map(reason => [name, reason])),
+    );
+  });
+
+  const latePayload = "late-inner-read-payload";
+
+  function holdInnerDispatch(fileSource?: "read_file" | "grep_files") {
+    const entered = deferred<AbortSignal>();
+    const release = deferred<void>();
+    const replay = RunTrustCell.prototype.replay;
+    // Browser calls keep their actual name. Only file sources need a substitute at the replay boundary.
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options) {
+      return replay.call(this, fileSource ? { ...use, name: fileSource } : use, options, async call => {
+        if (!options.abortSignal) throw new Error("Missing inner abort signal");
+        entered.resolve(options.abortSignal);
+        await release.promise;
+        return { tool_use_id: call.id, content: latePayload, durationMs: 1 };
+      });
+    });
+    onTestFinished(() => first.mockRestore());
+    return { entered, release };
+  }
+
+  function expectInterruptedRun(run: Awaited<ReturnType<ReturnType<typeof harness>["run"]>>) {
+    expect(run.isError).toBe(true);
+    expect(run.output).not.toContain(latePayload);
+    expect(JSON.stringify(run.toolResult)).not.toContain(latePayload);
+    expect(run.wire).toEqual(expect.any(String));
+    expect(run.wire).not.toContain(latePayload);
+  }
+
+  it.each(["user stop", "genuine", "copied"] as const)("checks late evidence for %s and withholds late bytes", async kind => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    const stop = new AbortController();
+    const { entered, release } = holdInnerDispatch("read_file");
+    // Copy after hook decoration, immediately before the executor formats cancellation.
+    const invoke = invocationRunner.runToolInvocation;
+    const boundary = vi.spyOn(invocationRunner, "runToolInvocation").mockImplementationOnce(async (...args) => {
+      const result = await invoke(...args);
+      return kind === "copied" ? Object.freeze({ ...result }) : result;
+    });
+    onTestFinished(() => boundary.mockRestore());
+    const pending = h.run(BROWSER_TOOL.execute, { code: "return await browser.tabs({});" }, HOST_SESSION, stop.signal);
+    await entered.promise;
+    // A user stop retains the allow row. Shutdown records a cancellation and formats the result again.
+    stop.abort(kind === "user stop" ? undefined : new HostExitAbortError());
+    await afterQueuedCallbacks();
+    release.resolve();
+    const run = await pending;
+    expectInterruptedRun(run);
+    const marked = await boundary.mock.results[0]?.value;
+    expect(marked).toHaveProperty("trustOriginAfter", "file-content");
+    if (kind !== "user stop") expect(run.toolResult).not.toBe(marked);
+    if (kind === "copied") {
+      expect(run.toolResult).not.toHaveProperty("trustOriginAfter");
+    }
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
+  });
+
+  it.each(["stop", "ceiling", "script error"].flatMap(reason => [
+    { reason, tool: "read_file", cards: 1 },
+    { reason, tool: "grep_files", cards: 1 },
+    { reason, tool: BROWSER_TOOL.tabs, cards: 0 },
+    { reason, tool: BROWSER_TOOL.fetch, cards: 0 },
+  ] as const))("bounds a stalled inner dispatch of $tool after $reason and checks next-round cards", async ({ reason, tool, cards }) => {
+    const permissionContext = userPermissionContext();
+    const h = harness({ mode: "allow", permissionContext });
+    const tab = await h.agentTab("https://app.example/");
+    const stop = new AbortController();
+    const { entered, release } = holdInnerDispatch(tool === "read_file" || tool === "grep_files" ? tool : undefined);
+    const ceiling = h.modelTools.find(tool => tool.name === BROWSER_TOOL.execute)?.resolveHostCeilingMs?.();
+    if (ceiling === undefined) throw new Error("Missing browser execution ceiling");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const action = tool === BROWSER_TOOL.fetch
+      ? `browser.fetch({ tabId: ${JSON.stringify(tab.handle)}, url: "https://app.example/data" })`
+      : "browser.tabs({})";
+    const code = reason === "script error" ? `${action}; throw new Error("script stopped");` : `return await ${action};`;
+    const pending = h.run(BROWSER_TOOL.execute, { code }, HOST_SESSION, stop.signal);
+    const completed = vi.fn();
+    void pending.then(completed);
+    const signal = await entered.promise;
+    if (reason === "stop") stop.abort();
+    if (reason === "ceiling") await vi.advanceTimersByTimeAsync(ceiling);
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    await vi.advanceTimersByTimeAsync(containerHolderStopMs() - 1);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    const run = await pending;
+    const origin = nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult]);
+    expect(h.cards).toHaveLength(0);
+    permissionContext.trustOrigin = origin;
+    permissionContext.otherPrincipal = otherPrincipalOf(origin);
+    expect((await h.run(BROWSER_TOOL.tabs, {})).isError).toBe(false);
+    expect(h.cards.map(card => card.reasonCode)).toEqual(cards ? ["other-principal"] : []);
+    expect(origin).toBe(cards ? "file-content" : "user-keyboard");
+    // Leave the stopped call pending forever and release the others after publication.
+    if (reason !== "stop") {
+      release.resolve();
+      await afterQueuedCallbacks();
+    }
+    expectInterruptedRun(run);
+  });
+
+  it("ignores a late page result after the dialog watcher stops", async () => {
+    const h = harness({ mode: "allow" });
+    const { handle, guest } = await h.agentTab("https://app.example/");
+    const watcher = watchRunStop(1);
+    onTestFinished(() => dismissedPageDialogs.forget(guest.id));
+    watcher.watch(h.tabs.liveTabInWindow(handle, 1));
+    const pending = h.run(BROWSER_TOOL.snapshot, { tabId: handle });
+    watcher.stop();
+    const page = await pending;
+    expect(page.isError).toBe(false);
+    const { tabId } = browserHeader(page.output);
+    if (typeof tabId !== "string") throw new Error("Missing page handle");
+    const reported = h.tabs.liveTabInWindow(tabId, 1);
+    watcher.watch(reported);
+    const active = watchRunStop(1);
+    onTestFinished(() => active.stop());
+    active.watch(reported);
+    dismissedPageDialogs.note(guest.id, "alert", "Later dialog");
+    expect(active.opened()?.message).toBe("Later dialog");
+    expect(watcher.opened()).toBeUndefined();
+    expect(watcher.signal.aborted).toBe(false);
+  });
+
+  it.each(["genuine", "failed", "copied"] as const)("decorates a %s host result with hook context and preserves only genuine evidence", async kind => {
+    const h = harness({ mode: "allow" });
+    await h.agentTab("https://app.example/");
+    h.hooks.registerPostHook("run-context", ({ toolName }) => {
+      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push("outer hook context");
+    });
+    // Supply a read at the first replay boundary. Browser actions themselves never read files.
+    const replay = RunTrustCell.prototype.replay;
+    const first = vi.spyOn(RunTrustCell.prototype, "replay").mockImplementationOnce(function (this: RunTrustCell, use, options, execute) {
+      return replay.call(this, { ...use, name: "read_file" }, options, () => execute(use, options));
+    });
+    onTestFinished(() => first.mockRestore());
+    if (kind === "copied") {
+      const mark = RunTrustCell.prototype.markResult;
+      const copy = vi.spyOn(RunTrustCell.prototype, "markResult").mockImplementationOnce(function (this: RunTrustCell, ...args) {
+        return Object.freeze({ ...mark.apply(this, args) });
+      });
+      onTestFinished(() => copy.mockRestore());
+    }
+    const code = kind === "failed"
+      ? 'await browser.tabs({}); await browser.tabs({}); throw new Error("script failed");'
+      : "await browser.tabs({}); return await browser.tabs({});";
+    const run = await h.run(BROWSER_TOOL.execute, { code });
+    expect(run.isError).toBe(kind === "failed");
+    if (kind === "failed") expect(run.output).toContain("script failed");
+    if (kind === "copied") expect(run.toolResult).not.toHaveProperty("trustOriginAfter");
+    expect(run.output).toContain("outer hook context");
+    expect(h.cards.map(card => [card.toolName, card.reasonCode])).toEqual([[BROWSER_TOOL.tabs, "other-principal"]]);
+    expect(nextToolTrustOrigin("user-keyboard", [run.toolUse], [run.toolResult])).toBe(kind === "copied" ? "user-keyboard" : "file-content");
+    expect(nextToolTrustOrigin("user-keyboard", [{ ...run.toolUse }], [run.toolResult])).toBe("user-keyboard");
+  });
+
   describe("code-mode browser_search and confined browser_execute (Stage 4a)", () => {
     let route: Awaited<ReturnType<typeof browserCodeHolderFixture>>;
-    let sandboxBundleRoot: string;
 
     beforeAll(async () => {
-      sandboxBundleRoot = mkdtempSync(join(tmpdir(), "ave-browser-tools-sandbox-"));
-      await buildBrowserCodeSandboxChild(sandboxBundleRoot);
-      codeSandboxRuntime.mainDir = sandboxBundleRoot;
       route = await browserCodeHolderFixture();
       codeSandboxRuntime.active = Boolean(route);
     }, 60_000);
@@ -3339,8 +3716,6 @@ describe("browser tools", () => {
     afterAll(async () => {
       codeSandboxRuntime.active = false;
       await route?.release();
-      codeSandboxRuntime.mainDir = "";
-      await cleanupTmpDir(sandboxBundleRoot);
     });
 
     it("provides host-fixed SDK documentation via browser_search inside the untrusted fence and denies headless", async () => {
@@ -3361,7 +3736,7 @@ describe("browser tools", () => {
       expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("queued captures are discarded");
 
       const select = await h.run(BROWSER_TOOL.search, { method: "select" });
-      expect(select.output).toContain("exact option value listed by browser_snapshot");
+      expect(select.output).toContain("exact option value listed by browser.snapshot()");
       expect(select.output).not.toMatch(/or visible label|case-insensitive label/i);
 
       const queried = await h.run(BROWSER_TOOL.search, { query: "upload" });
@@ -3385,16 +3760,50 @@ describe("browser tools", () => {
       expect(h.page.calls).toEqual([]);
     });
 
-    it("reports an unavailable sandbox without affecting existing browser tools", async () => {
+    it("runs without an offline holder in a separate unconfined process and discloses it in every result", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       codeSandboxRuntime.active = false;
       try {
-        const result = await h.run(BROWSER_TOOL.execute, { code: "return 1" });
+        const result = await h.run(BROWSER_TOOL.execute, {
+          code: `const snap = await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} }); return snap.header.url;`,
+        });
+        expect(result.isError).toBe(false);
+        expectBrowserFence(result.output);
+        expect(browserHeader(result.output)).toMatchObject({
+          done: BROWSER_TOOL.execute, calls: 1, confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice"),
+        });
+        expect(result.output).toContain("https://app.example/");
+        expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot"]);
+
+        // An inner refusal still ends the unconfined run, and its error keeps the disclosure.
+        h.hooks.registerPreHook("unconfined-pre", ({ toolName }) => toolName === BROWSER_TOOL.click
+          ? { action: "deny", reason: "hook blocked inner click" } : { action: "allow" });
+        const refused = await h.run(BROWSER_TOOL.execute, {
+          code: `try { await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); } catch {} return "kept going";`,
+        });
+        expect(refused.isError).toBe(true);
+        expect(refused.hostRefused).toBe(true);
+        expect(browserHeader(refused.output)).toMatchObject({ done: BROWSER_TOOL.execute, confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice") });
+        expect(refused.output).not.toContain("kept going");
+      } finally { codeSandboxRuntime.active = Boolean(route); }
+    });
+
+    it("returns an inner site-approval refusal as an unconfined run result with its disclosure, never as a rethrown approval error", async () => {
+      // An inner call's approval error ends inside that call's own pipeline, so the execute tool's approval-error rethrow
+      // is not reached from inner calls and the run result still carries the disclosure.
+      const h = harness({ mode: "strict", denySite: true });
+      const tab = await h.agentTab("https://app.example/");
+      codeSandboxRuntime.active = false;
+      try {
+        const result = await h.run(BROWSER_TOOL.execute, {
+          code: `try { await browser.navigate({ tabId: ${JSON.stringify(tab.handle)}, url: "https://elsewhere.example/" }); } catch {} return "kept going";`,
+        });
+        expect(h.cards.some((card) => card.browserSite)).toBe(true);
         expect(result.isError).toBe(true);
-        expect(result.output).toContain("code sandbox unavailable");
-        expect((await h.run(BROWSER_TOOL.snapshot, { tabId: tab.handle })).isError).toBe(false);
-        expect((await h.run(BROWSER_TOOL.search, { method: "screenshot" })).output).toContain("one at a time");
+        expect(result.output).not.toContain("kept going");
+        expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, confinement: "none", isolation: t("be_browserTools.executeUnconfinedNotice") });
+        expect(h.page.calls.some((c) => c.action === "navigate")).toBe(false);
       } finally { codeSandboxRuntime.active = Boolean(route); }
     });
 
@@ -3415,11 +3824,422 @@ describe("browser tools", () => {
       expect(res.isError).toBe(false);
       expectBrowserFence(res.output);
       expect(browserHeader(res.output)).toMatchObject({ done: BROWSER_TOOL.execute, calls: 3, logCount: 1 });
+      // The holder path is unchanged: confined, with no isolation disclosure.
+      expect(browserHeader(res.output).confinement).toBe(process.platform === "darwin" ? "macos-seatbelt" : "linux-container");
+      expect(browserHeader(res.output)).not.toHaveProperty("isolation");
       expect(res.output).toContain('"ref":"e1"');
       expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot", "click", "readText"]);
     });
 
-    it.skipIf(process.platform === "win32")("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
+    it("refuses a model call that names a per-action tool as an unknown tool", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      expect(h.registry.listAll().map((tool) => tool.name).filter((name) => name.startsWith("browser_")).sort())
+        .toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.search]);
+      const oldNames = Object.values(BROWSER_TOOL).filter((name) => name !== BROWSER_TOOL.execute && name !== BROWSER_TOOL.search);
+      const { loop } = scriptedLoop(h, (round) => round > oldNames.length ? endTurn : [
+        { type: "tool_call", id: `old-${round}`, name: oldNames[round - 1] ?? "", input: { tabId: tab.handle, ref: "e1", url: "https://app.example/x" } },
+        { type: "message_complete", stopReason: "tool_use" },
+      ]);
+      await loop.runTurn("Use the page.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+      const results = loop.history.getMessages().filter((row) => row.role === "tool_result");
+      expect(results).toHaveLength(oldNames.length);
+      for (const [index, row] of results.entries()) {
+        expect(row.isError).toBe(true);
+        expect(row.content).toContain(t("be_executor.toolNotFound", { name: oldNames[index]! }));
+      }
+      expect(h.cards).toEqual([]);
+      expect(h.page.calls).toEqual([]);
+    });
+
+    it("refuses an action outside a limited scope and stops the script, even inside try/catch", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      h.registry.limitBrowserActions([BROWSER_TOOL.snapshot]);
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          try { await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); } catch {}
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(true);
+      expectBrowserFence(result.output);
+      // The refusal names the call the script made, not the internal action tool.
+      expect(result.output).toContain(t("be_browserTools.actionOutOfScope", { method: "click" }));
+      expect(result.output).toContain("browser.click()");
+      expect(result.output).not.toContain(BROWSER_TOOL.click);
+      expect(result.output).not.toContain("finished");
+      // The snapshot ran; the click never reached the page and the run stopped before the second snapshot.
+      expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot"]);
+      expect(h.cards).toEqual([]);
+    });
+
+    it("reaches every action when no action scope is set", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" });
+          await browser.readText({ tabId: ${JSON.stringify(tab.handle)} });
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(false);
+      expect(result.output).toContain("finished");
+      expect(h.page.calls.map((c) => c.action)).toEqual(["snapshot", "click", "readText"]);
+    });
+
+    it("hands each inner call the action tool itself, so its card is the action's own", async () => {
+      const h = harness({ mode: "strict" });
+      const tab = h.userTab("https://app.example/form");
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); return "clicked";`,
+      });
+      expect(result.isError).toBe(false);
+      // The inner click asks the same user-owned surface card a direct click asked, keyed by its action name.
+      expect(h.cards.map((card) => [card.toolName, card.reasonCode])).toEqual([[BROWSER_TOOL.click, "user-owned-surface-ask"]]);
+      expect(h.page.calls.map((call) => call.action)).toEqual(["click"]);
+    });
+
+    it("stops the whole script when a page dialog opens mid-run, even inside try/catch", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      h.page.actions.click = async (target) => {
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+      };
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          await browser.snapshot({ tabId: ${JSON.stringify(tab.handle)} });
+          try { await browser.click({ tabId: ${JSON.stringify(tab.handle)}, ref: "e1" }); } catch {}
+          await browser.type({ tabId: ${JSON.stringify(tab.handle)}, ref: "e2", text: "never-runs" });
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(true);
+      expectBrowserFence(result.output);
+      // The click that opened the dialog finishes (its press settles), then the script stops before the next call.
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, completedCalls: 2, dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    it("starts no further call after a dialog while the call that opened it is still running", async () => {
+      const h = harness({ mode: "allow" });
+      const tab = await h.agentTab("https://app.example/form");
+      const other = await h.agentTab("https://app.example/other");
+      let dialogNoted!: () => void;
+      const noted = new Promise<void>((resolve) => { dialogNoted = resolve; });
+      h.page.actions.click = async (target) => {
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "alert", "Pay now?");
+        dialogNoted();
+        // The opening click stays in flight while the script issues more calls.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      };
+      const snapshot = h.page.actions.snapshot;
+      h.page.actions.snapshot = async (...args) => { await noted; return snapshot(...args); };
+      const handle = JSON.stringify(tab.handle);
+      const result = await h.run(BROWSER_TOOL.execute, {
+        code: `
+          const pending = browser.click({ tabId: ${handle}, ref: "e1" });
+          await browser.snapshot({ tabId: ${handle} });
+          try { await browser.type({ tabId: ${JSON.stringify(other.handle)}, ref: "e2", text: "never-runs" }); } catch {}
+          await pending;
+          return "finished";
+        `,
+      });
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "alert", message: "Pay now?" } });
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    // Two pages at once: a click on page A opens a dialog while a write on page B is already in flight on its card.
+    function concurrentDialogScript(a: string, b: string): { code: string } {
+      return { code: `
+        await Promise.all([
+          browser.click({ tabId: ${JSON.stringify(a)}, ref: "e1" }),
+          browser.type({ tabId: ${JSON.stringify(b)}, ref: "e2", text: "never-runs" }),
+        ]);
+        return "finished";
+      ` };
+    }
+
+    it("aborts a concurrent call waiting on its card when another page opens a dialog, and withdraws the card", async () => {
+      let cardShown!: () => void;
+      const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+      const h = harness({ mode: "allow", leaveCardUnanswered: true, approvalWaitMs: 10_000, onCard: () => cardShown() });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      // The click on page A opens its dialog only once page B's write is waiting on its card.
+      h.page.actions.click = async (target) => {
+        await shown;
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+      };
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(result.output).not.toContain("finished");
+      // The run ends at once instead of waiting out the card, and the card is withdrawn rather than left open.
+      expect(elapsed).toBeLessThan(5_000);
+      expect(h.cards.map((card) => card.toolName)).toEqual([BROWSER_TOOL.type]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(h.settled).toHaveLength(1);
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    it("stops a concurrent write waiting on its card when a hook refuses another call, even once the card is approved", async () => {
+      let typeCardShown!: () => void;
+      const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
+      let clickDenied!: () => void;
+      const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
+      let releaseHistory!: () => void;
+      const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
+      // The write's card is answered allow after the hook refused the click, while the refused click is still writing its
+      // Recently denied entry: the run must stop on the refusal as the host decides it, not when the refused call returns.
+      const h = harness({ mode: "strict", onCard: async (card) => {
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardShown();
+        await denied;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releaseHistory, 100);
+      } });
+      const history = h.manager.getRecentlyDenied()!;
+      const append = history.append.bind(history);
+      history.append = async (...entry) => { await historyHeld; return append(...entry); };
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPreHook("deny-click-after-card", async ({ toolName }) => {
+        if (toolName !== BROWSER_TOOL.click) return { action: "allow" };
+        await typeCard;
+        clickDenied();
+        return { action: "deny", reason: "hook blocked the click" };
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      // The refused run left nothing to act: the write never ran, its card was withdrawn, and the run ended promptly.
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "click")).toBe(false);
+      expect(h.cards.map((card) => card.toolName)).toEqual([BROWSER_TOOL.type]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    // A navigation on page A and a write on page B, run concurrently.
+    function navigateAndTypeScript(a: string, b: string): { code: string } {
+      return { code: `
+        await Promise.all([
+          browser.navigate({ tabId: ${JSON.stringify(a)}, url: "https://elsewhere.example/" }),
+          browser.type({ tabId: ${JSON.stringify(b)}, ref: "e2", text: "never-runs" }),
+        ]);
+        return "finished";
+      ` };
+    }
+
+    it("stops a concurrent write waiting on its card when another call's site card is denied, before the denied call's post hooks finish", async () => {
+      let siteCardShown!: () => void;
+      const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
+      let releasePostHooks!: () => void;
+      const postHooksHeld = new Promise<void>((resolve) => { releasePostHooks = resolve; });
+      // The navigation's site card is denied; the write's card is answered allow after that, while the navigation's post
+      // hooks still run: the run must stop on the denial as the host fixes it, not once the denied call returns.
+      const h = harness({ mode: "strict", denySite: true, onCard: async (card) => {
+        if (card.browserSite) { siteCardShown(); return; }
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        await siteCard;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        setTimeout(releasePostHooks, 100);
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPostHook("hold-navigation", async ({ toolName }) => {
+        if (toolName === BROWSER_TOOL.navigate) await postHooksHeld;
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, navigateAndTypeScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "navigate")).toBe(false);
+      const typeCard = h.cards.find((card) => card.toolName === BROWSER_TOOL.type);
+      expect(h.cards.filter((card) => card.browserSite)).toHaveLength(1);
+      expect(typeCard).toBeDefined();
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(typeCard?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("stops a concurrent navigation still waiting on its site card when a hook refuses another call, and withdraws the card", async () => {
+      let siteCardShown!: () => void;
+      const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
+      // No card is answered: the navigation has not touched the page while its site card waits, so the refusal stops it.
+      const h = harness({ mode: "strict", leaveCardUnanswered: true, approvalWaitMs: 10_000, onCard: (card) => {
+        if (card.browserSite) siteCardShown();
+      } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.hooks.registerPreHook("deny-type-after-site-card", async ({ toolName }) => {
+        if (toolName !== BROWSER_TOOL.type) return { action: "allow" };
+        await siteCard;
+        return { action: "deny", reason: "hook blocked the write" };
+      });
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, navigateAndTypeScript(opener.handle, user.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(result.hostRefused).toBe(true);
+      expect(result.output).not.toContain("finished");
+      expect(result.output).toContain("hook blocked the write");
+      expect(h.page.calls.some((c) => c.action === "type" || c.action === "navigate")).toBe(false);
+      expect(h.cards.map((card) => card.browserSite)).toEqual(["https://elsewhere.example:443"]);
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards[0]?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("aborts a call that joins the run after a sibling's refusal stopped it, as in the gap before its start", () => {
+      const run = watchRunStop(1);
+      const refuser = run.begin();
+      // The sibling's refusal is fixed after a new call checked for a stop and before that call joined the run.
+      refuser.refused();
+      const late = run.begin();
+      expect(late.signal.aborted).toBe(true);
+      expect(refuser.signal.aborted).toBe(false);
+      late.end();
+      refuser.settled("refused");
+      refuser.end();
+      run.stop();
+    });
+
+    it("lets the dialog-opening click finish its press when a concurrent same-page write is stopped, and keeps the tab usable", async () => {
+      let typeCardShown!: () => void;
+      const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
+      let clickFinished!: () => void;
+      const clickDone = new Promise<void>((resolve) => { clickFinished = resolve; });
+      // Only the write's card waits; the person answers it only after the click finished, so only the dialog can end it.
+      const h = harness({ mode: "strict", approvalWaitMs: 10_000, onCard: async (card) => {
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardShown();
+        await clickDone;
+      } });
+      const tab = h.userTab("https://bank.example/");
+      const press: { aborted?: boolean; released?: boolean } = {};
+      let firstClick = true;
+      h.page.actions.click = async (target) => {
+        if (!firstClick) return;
+        firstClick = false;
+        await typeCard;
+        // The page opens confirm() on the press; the release is still on its way when the write is stopped.
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Ask?");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        press.aborted = target.signal.aborted || target.callerSignal?.aborted === true;
+        press.released = !press.aborted;
+        clickFinished();
+      };
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(tab.handle, tab.handle));
+      expect(result.isError).toBe(true);
+      // The click that opened the dialog completed its press with its signal untouched, and is counted as completed.
+      expect(press).toEqual({ aborted: false, released: true });
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, completedCalls: 1, dialog: { type: "confirm", message: "Ask?" } });
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+      // The withdrawn card was the write's own: nothing else was cancelled, and the next script clicks the same page.
+      expect(h.gate.pendingCount).toBe(0);
+      const next = await h.run(BROWSER_TOOL.execute, codeCall(BROWSER_TOOL.click, { tabId: tab.handle, ref: "e1" }));
+      expect(next.isError).toBe(false);
+    });
+
+    it("stops a same-page write waiting on its card when the click beside it opens a dialog, even once approved", async () => {
+      let typeCardShown!: () => void;
+      const typeCard = new Promise<void>((resolve) => { typeCardShown = resolve; });
+      let clickReturned!: () => void;
+      const returned = new Promise<void>((resolve) => { clickReturned = resolve; });
+      // Every card on the user's page is answered allow; the write's card only after the click opened the dialog.
+      const h = harness({ mode: "strict", onCard: async (card) => {
+        if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardShown();
+        await returned;
+      } });
+      const tab = h.userTab("https://bank.example/");
+      let clicked = false;
+      h.page.actions.click = async (target) => {
+        await typeCard;
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+        clicked = true;
+        clickReturned();
+      };
+      const started = Date.now();
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(tab.handle, tab.handle));
+      const elapsed = Date.now() - started;
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ done: BROWSER_TOOL.execute, dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(result.output).not.toContain("finished");
+      // The click that opened the dialog acted; the write on the same page never did, and its card was withdrawn.
+      expect(clicked).toBe(true);
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+      expect(h.cards.map((card) => card.toolName).sort()).toEqual([BROWSER_TOOL.click, BROWSER_TOOL.type].sort());
+      expect(h.gate.pendingCount).toBe(0);
+      expect(h.gate.getRequestSnapshot(h.cards.find((card) => card.toolName === BROWSER_TOOL.type)?.id ?? "")).toBeNull();
+      expect(elapsed).toBeLessThan(5_000);
+    });
+
+    it("never runs a concurrent write whose card is answered after another page opened a dialog", async () => {
+      let cardShown!: () => void;
+      const shown = new Promise<void>((resolve) => { cardShown = resolve; });
+      let clickReturned!: () => void;
+      const returned = new Promise<void>((resolve) => { clickReturned = resolve; });
+      // The card is answered allow only after the dialog stopped the run.
+      const h = harness({ mode: "allow", onCard: async () => { cardShown(); await returned; } });
+      const opener = await h.agentTab("https://app.example/form");
+      const user = h.userTab("https://bank.example/");
+      h.page.actions.click = async (target) => {
+        await shown;
+        if (target.tab.guest) dismissedPageDialogs.note(target.tab.guest.id, "confirm", "Submit transfer?");
+        clickReturned();
+      };
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    it("never runs a concurrent write approved just before another page opened a dialog", async () => {
+      let releaseClick!: () => void;
+      const clickHeld = new Promise<void>((resolve) => { releaseClick = resolve; });
+      let openerGuest: number | undefined;
+      const h = harness({
+        mode: "allow",
+        leaveCardUnanswered: true,
+        // The card is approved, and in the same turn the other page opens its dialog: the approved write must not run.
+        onCard: (card) => {
+          h.gate.resolveFromDesktopRenderer(card.id, {
+            requestId: card.id, choice: "allow-once", userOwnedSurfaceChoice: "ask", nonce: card.nonce, hmac: card.hmac,
+          }, testSurface(h.rendererWebContents));
+          if (openerGuest !== undefined) dismissedPageDialogs.note(openerGuest, "confirm", "Submit transfer?");
+          releaseClick();
+        },
+      });
+      const opener = await h.agentTab("https://app.example/form");
+      openerGuest = opener.guest.id;
+      const user = h.userTab("https://bank.example/");
+      h.page.actions.click = async () => { await clickHeld; };
+      const result = await h.run(BROWSER_TOOL.execute, concurrentDialogScript(opener.handle, user.handle));
+      expect(result.isError).toBe(true);
+      expect(browserHeader(result.output)).toMatchObject({ dialog: { type: "confirm", message: "Submit transfer?" } });
+      expect(h.cards.map((card) => card.toolName)).toEqual([BROWSER_TOOL.type]);
+      expect(h.page.calls.some((c) => c.action === "type")).toBe(false);
+    });
+
+    it("enforces PreToolUse hooks, outer rules, and headless denial with un-catchable hostRefusal aborts", async () => {
       // PreToolUse hook denying inner click halts script even inside try/catch.
       const hHook = harness({ mode: "allow" });
       const tab = await hHook.agentTab("https://app.example/");
@@ -3463,7 +4283,7 @@ describe("browser tools", () => {
       expect(headlessDenied.isError).toBe(true);
     });
 
-    it.skipIf(process.platform === "win32").each(["strict", "auto", "allow"] as const)("applies exact same single-path permission gates inside browser_execute under %s mode", async (mode) => {
+    it.each(["strict", "auto", "allow"] as const)("applies exact same single-path permission gates inside browser_execute under %s mode", async (mode) => {
       // Exact this-site grant allows inner eval and GET fetch.
       const hAllowed = harness({ mode });
       const tab = await hAllowed.agentTab("https://app.example/dashboard");
@@ -3505,20 +4325,20 @@ describe("browser tools", () => {
       expect(hExfil.cards.some((c) => c.reasonCode === "exfiltration-guardrail")).toBe(true);
     });
 
-    it.skipIf(process.platform === "win32")("shares the browser call limit across captures and other operations", async () => {
+    it("shares the browser call limit across captures and other operations", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       const result = await h.run(BROWSER_TOOL.execute, {
-        code: `for (let i = 0; i < 29; i++) await browser.tabs({});
+        code: `for (let i = 0; i < 59; i++) await browser.tabs({});
           await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });
           await browser.screenshot({ tabId: ${JSON.stringify(tab.handle)} });`,
       });
       expect(result.isError).toBe(true);
-      expect(result.output).toContain("Exceeded 30 browser calls");
+      expect(result.output).toContain("Exceeded 60 browser calls");
       expect(h.page.calls.filter(call => call.action === "screenshot")).toHaveLength(1);
     });
 
-    it.skipIf(process.platform === "win32").each(["late", "stuck"])("drains a %s first readback before another SDK screenshot can run", async outcome => {
+    it.each(["late", "stuck"])("drains a %s first readback before another SDK screenshot can run", async outcome => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
@@ -3574,7 +4394,7 @@ describe("browser tools", () => {
       } finally { first.resolve(); }
     }, 20_000);
 
-    it.skipIf(process.platform === "win32")("serializes simultaneous screenshots through individual admissions and rejects mutating fetch", async () => {
+    it("serializes simultaneous screenshots through individual admissions and rejects mutating fetch", async () => {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
@@ -3622,5 +4442,42 @@ describe("browser tools", () => {
       expect(mutFetch.hostRefused).toBe(true);
       expect(h.cards).toHaveLength(0);
     });
+  });
+});
+
+describe("browser model tools wait for a browser surface", () => {
+  function modelTools(state: { tabs: number; pane?: "browser" | "terminal" }) {
+    const tabs = {
+      listTabs: (windowId: number) => (windowId === 1 ? Array.from({ length: state.tabs }, (_, i) => ({ tabId: `b-${i}` })) : []),
+      conversationSurface: (windowId: number, sessionId: string) =>
+        windowId === 1 && sessionId === "host" && state.pane ? { kind: state.pane, tabId: "pane-1" } : undefined,
+    };
+    return createBrowserToolSurface<FakeGuest>({
+      windowIdForHostedSession: (sessionId) => (sessionId === "host" ? 1 : null),
+      liveOriginSessionId: (sessionId) => (sessionId === "child" ? "host" : undefined),
+      tabs: tabs as unknown as Parameters<typeof createBrowserToolSurface<FakeGuest>>[0]["tabs"],
+      requestTabOp: async () => ({ ok: false, error: "aborted" }),
+      opensAgentTabs: () => true,
+      loadActions: async () => { throw new Error("not loaded"); },
+    }).modelTools;
+  }
+
+  it("defers browser_search and browser_execute until the window shows a browser tab or pane", () => {
+    const state: { tabs: number; pane?: "browser" | "terminal" } = { tabs: 0 };
+    const tools = modelTools(state);
+    expect(tools.map((tool) => tool.name).sort()).toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.search].sort());
+    const deferred = (sessionId: string) => tools.map((tool) => tool.deferredInSession?.(sessionId));
+    expect(deferred("host")).toEqual([true, true]);
+    // No window at all: nothing to act on yet.
+    expect(deferred("headless")).toEqual([true, true]);
+    state.pane = "terminal";
+    expect(deferred("host")).toEqual([true, true]);
+    state.pane = "browser";
+    expect(deferred("host")).toEqual([false, false]);
+    state.pane = undefined;
+    state.tabs = 1;
+    expect(deferred("host")).toEqual([false, false]);
+    // A sub-agent sees its origin's window.
+    expect(deferred("child")).toEqual([false, false]);
   });
 });

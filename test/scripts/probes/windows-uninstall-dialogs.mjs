@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPowerShellEnv } from "../../../scripts/lib/windows-powershell-env.mjs";
-import { assertDisposableSmokeGate, assertUninstallDialogReport, observeUninstallDialogs } from "../../../scripts/smoke-windows-nsis-installer.mjs";
+import { stageFilteredUninstallDialogProbe } from "../../../scripts/lib/windows-uninstall-dialog-tools.mjs";
+import { assertDisposableSmokeGate, assertUninstallDialogReport, observeUninstallDialogs } from "../../../scripts/lib/windows-disposable-smoke-gate.mjs";
 
 if (process.platform !== "win32") throw new Error("Uninstall dialog preflight requires Windows");
 assertDisposableSmokeGate();
@@ -34,27 +35,21 @@ if (!process.argv.includes("--owner")) {
   try {
     const sentinel = join(directory, "sentinel");
     writeFileSync(sentinel, "preserve throughout uninstall\n");
-    const probe = `$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
-public static class UninstallConsentProbe {
-  [DllImport("user32.dll", EntryPoint="MessageBoxW", CharSet=CharSet.Unicode)] static extern int MessageBox(IntPtr owner, string text, string title, uint flags);
-  public static int Show() {
-    if (MessageBox(IntPtr.Zero,"Remove Ave?","Ave uninstall probe",0x00050001)!=1) return 99;
-    ${scenario === "unexpected-data" ? 'return MessageBox(IntPtr.Zero,"Ave 사용자 데이터를 함께 삭제하시겠습니까?","Ave uninstall probe",0x00050123);' : "return 0;"}
-  }
-}
-'@
-exit ([UninstallConsentProbe]::Show())`;
+    const probe = stageFilteredUninstallDialogProbe("uninstallDialogProbe", directory, {
+      root,
+      arch: process.arch,
+      expectedReceiptSha256: process.env.AVE_WINDOWS_UNINSTALL_DIALOG_TOOLS_RECEIPT_SHA256,
+    });
     const resultPath = join(directory, "result.json");
     const observed = await observeUninstallDialogs({
-      executable: powershell, ownerSid: process.env.AVE_WINDOWS_SMOKE_OWNER_SID, timeoutMs: 30_000,
+      executable: probe.path, ownerSid: process.env.AVE_WINDOWS_SMOKE_OWNER_SID, timeoutMs: 30_000,
       launch(deadlineUnixMs) {
         return new Promise((resolveLaunch, reject) => {
           const child = spawn(powershell, [...prefix,
             "-File", join(root, "scripts", "lib", "run-limited-windows-process.ps1"),
-            "-FilePath", powershell,
-            "-ArgumentsBase64", Buffer.from(JSON.stringify([...prefix, "-EncodedCommand", Buffer.from(probe, "utf16le").toString("base64")])).toString("base64"),
+            "-FilePath", probe.path,
+            "-ExpectedSha256", probe.binarySha256,
+            "-ArgumentsBase64", Buffer.from(JSON.stringify([scenario])).toString("base64"),
             "-WorkingDirectory", directory, "-ReportPath", resultPath,
             "-DeadlineUnixMs", String(deadlineUnixMs),
           ], { env: windowsPowerShellEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });

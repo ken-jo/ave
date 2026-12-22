@@ -24,7 +24,7 @@ import {
   A2A_INPUT_REQUIRED_CONTROL_VERSION,
 } from "../../tools/agent-send.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
-import { makeConversationPermissionDeps, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
+import { makeConversationPermissionDeps, makeTurnJournalStore, ScriptedTurnProvider as FakeProvider } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { noRetirementEvidence } from "../llm/model-wire-gate.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
@@ -110,6 +110,7 @@ function createLoopWithRegistry(
     toolRegistry,
     memoryManager: {
       sessions: {
+        ...makeTurnJournalStore(),
         saveSession: () => {},
         listSessions: () => [],
       },
@@ -541,6 +542,7 @@ describe("ConversationLoop onTurnSummary", () => {
     expect(textOnlySchemas.map((schema) => schema.name)).not.toContain("view_image");
     const textOnlyProjection = textOnly.projectProviderRequestInput({ systemPrompt: "s", messages: history, toolSchemas: [] });
     expect(textOnlyProjection.messageTokens).toBe(estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "s", messages: withholdToolResultImages(history), toolSchemas: [],
     }).messageTokens);
 
@@ -1188,7 +1190,7 @@ describe("ConversationLoop onTurnSummary", () => {
     ]);
     const saveSession = vi.fn(async () => {});
     const loop = createLoopWithRegistry(provider, toolRegistry, {
-      memoryManager: { sessions: { saveSession, listSessions: () => [] } } as never,
+      memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } } as never,
     });
 
     await loop.runTurn("질문", {}, undefined, { ...userKeyboardTurn() });
@@ -1242,7 +1244,7 @@ describe("ConversationLoop onTurnSummary", () => {
         get: () => fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-6" }),
         getSecret: async () => "test-key",
       },
-      memoryManager: { sessions: { saveSession, listSessions: () => [] } } as never,
+      memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } } as never,
     });
 
     let summary: { vendorProvider?: string; vendorModel?: string }
@@ -1424,7 +1426,7 @@ describe("ConversationLoop onTurnSummary", () => {
         get: () => fakeLlmSettings({ provider: "claude", model: "claude-sonnet-4-6" }),
         getSecret: async () => "test-key",
       },
-      memoryManager: { sessions: { saveSession, listSessions: () => [] } } as never,
+      memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } } as never,
     });
 
     let summary: { vendorProvider?: string; vendorModel?: string }
@@ -1453,6 +1455,7 @@ describe("ConversationLoop onTurnSummary", () => {
     const saveSession = vi.fn(async (..._args: unknown[]) => {});
     const memoryManager = {
       sessions: {
+        ...makeTurnJournalStore(),
         saveSession,
         listSessions: () => [],
         loadSessionMetadata: () => ({}),
@@ -1690,6 +1693,7 @@ describe("ConversationLoop onTurnSummary", () => {
     const saveSession = vi.fn(async () => {});
     const memoryManager = {
       sessions: {
+        ...makeTurnJournalStore(),
         saveSession,
         listSessions: () => [],
         loadSessionMetadata: () => ({}),
@@ -1740,7 +1744,7 @@ describe("ConversationLoop onTurnSummary", () => {
     const saveSession = vi.fn(async () => {
       throw new Error("disk unavailable");
     });
-    const memoryManager = { sessions: { saveSession, listSessions: () => [] } };
+    const memoryManager = { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } };
     const settingsService = {
       get: () => fakeLlmSettings({ model: "gpt-5.4-mini" }),
       getSecret: () => "test-key",
@@ -1778,7 +1782,7 @@ describe("ConversationLoop onTurnSummary", () => {
     ]);
     const saveSession = vi.fn(async () => {});
     const loop = createLoopWithRegistry(provider, toolRegistry, {
-      memoryManager: { sessions: { saveSession, listSessions: () => [] } } as never,
+      memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } } as never,
     });
     const input = '<imported-from-proactive source="overlay:daily-briefing">\n오늘 브리핑\n</imported-from-proactive>';
 
@@ -1807,7 +1811,7 @@ describe("ConversationLoop onTurnSummary", () => {
     ]);
     const saveSession = vi.fn(async () => {});
     const loop = createLoopWithRegistry(provider, toolRegistry, {
-      memoryManager: { sessions: { saveSession, listSessions: () => [] } } as never,
+      memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } } as never,
     });
 
     await loop.runTurn("지금 메일 읽어줘", {}, undefined, { ...userKeyboardTurn(),
@@ -1938,7 +1942,7 @@ describe("ConversationLoop onTurnSummary", () => {
     ]);
     const saveSession = vi.fn(async () => {});
     const loop = createLoopWithRegistry(provider, toolRegistry, {
-      memoryManager: { sessions: { saveSession, listSessions: () => [] } } as never,
+      memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession, listSessions: () => [] } } as never,
     });
 
     let summary: { tokensIn: number; tokensOut: number; freshInputTokens: number;
@@ -1959,6 +1963,7 @@ describe("ConversationLoop onTurnSummary", () => {
     expect(toolResult?.content).toBe(largeToolResult);
     expect(toolResult?.meta?.truncated).toBeUndefined();
     const expectedProjection = estimateRequestInputProjection({
+      imageTokenRoute: { kind: "openai" },
       systemPrompt: "system",
       messages: savedMessages ?? [],
       toolSchemas: visibleToolSchemas(toolRegistry),

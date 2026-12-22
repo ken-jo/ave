@@ -1,6 +1,5 @@
+import type { ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
-import type { BaseWindow } from "electron";
 import type { MainWindow } from "../../main/main-window-host.js";
 import type { BootHost } from "../host-runtime.js";
 import type { HostFetchTransport } from "../../main/host-fetch-guard.js";
@@ -9,7 +8,8 @@ import { noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { aveHome } from "../../shared/ave-home.js";
+import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../../shared/ave-home.js";
+import { sweepDependencyStaging } from "../../plugins/dependencies/staging.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { registerBootPluginShutdown } from "../../main/app-shutdown.js";
 import { emitEvent, onEvent as onHostEvent } from "../types.js";
@@ -28,9 +28,6 @@ import { resolvePluginPaths } from "../../plugins/plugin-paths.js";
 import { backgroundEffectApprovalsPath, PluginBackgroundEffectApprovals, registryInstallStamp } from "../../plugins/plugin-background-effects.js";
 import { vouchedInstalledPluginEntries } from "../../plugins/registry.js";
 import type {
-  AuthWindowCookie,
-  OpenAuthWindowBaseOptions,
-  OpenAuthWindowFinalUrlResult,
 } from "../../plugins/types.js";
 import type { ToolRegistry } from "../../tools/registry.js";
 import type { SettingsService } from "../../data/settings-store.js";
@@ -78,6 +75,8 @@ export interface LateBindingRefs {
   llmCallerRef: {
     fn:
       | ((prompt: string, opts?: { maxTokens?: number; systemPrompt?: string; signal?: AbortSignal;
+            /** Host-side call class, bound by each consumer's wiring. */
+            functionId?: ModelCallFunctionId;
           },
         ) => Promise<string>)
       | null;
@@ -116,23 +115,6 @@ export interface InitPluginRuntimeInput {
   /** Use OS proxy and trust-store routing for gated hostFetch; transport exists at boot. */
   networkFetch: HostFetchTransport;
   getMainWindow?: () => MainWindow | null;
-  openAuthWindowService: (
-    parent: BaseWindow,
-    opts: OpenAuthWindowBaseOptions & { returnFinalUrl?: boolean },
-  ) => Promise<AuthWindowCookie[] | OpenAuthWindowFinalUrlResult>;
-  /** In-app link viewing has no auth cookie or completion-pattern behavior. */
-  openLinkWindowService: (
-    parent: BaseWindow,
-    opts: { url: string; windowTitle?: string; persistPartition?: string },
-  ) => Promise<void>;
-  /** Open inside the caller’s auth partition to reuse its sign-in cookies. */
-  openAuthPartitionViewerService: (
-    parent: BaseWindow,
-    opts: import("../../main/auth-partition-viewer-service.js").OpenAuthPartitionViewerOptions,
-  ) => Promise<void>;
-  /** Clear only the caller’s auth partitions after user sign-out. */
-  clearAuthPartitionService: (partition: string) => Promise<void>;
-  shellOpenExternal: (url: string) => Promise<void>;
   /** Production supplies the live permission manager so rule changes abort outstanding bearer requests. */
   permissionManager?: import("../../permissions/permission-manager.js").PermissionManager;
   /** The approval gate must exist before runtime creation so plugin handlers can settle approvals. */
@@ -182,11 +164,6 @@ export async function initPluginRuntime(
     mainWindow,
     networkFetch,
     getMainWindow,
-    openAuthWindowService,
-    openLinkWindowService,
-    openAuthPartitionViewerService,
-    clearAuthPartitionService,
-    shellOpenExternal,
     approvalGate,
     permissionManager,
     routinesStore,
@@ -222,6 +199,10 @@ export async function initPluginRuntime(
       log,
     });
   await refreshRegistryEntryCache();
+  // Interrupted runtime-dependency staging never survives a restart; this runs before any install or plugin start.
+  await sweepDependencyStaging(join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY)).catch((error: unknown) => {
+    log.warn("boot: interrupted plugin dependency staging was not removed: %s", errorMessage(error));
+  });
 
   const lateBinding: LateBindingRefs = {
     llmCallerRef: { fn: null },
@@ -282,14 +263,7 @@ export async function initPluginRuntime(
     leaseDenialAudit,
     pluginRuntimeAuditLog,
     networkFetch,
-    mainWindow,
-    getMainWindow,
-    openAuthWindowService,
-    openLinkWindowService,
-    openAuthPartitionViewerService,
-    clearAuthPartitionService,
     authRedirectCatchers,
-    shellOpenExternal,
     approvalGate,
     permissionManager,
     routinesStore,
@@ -335,9 +309,7 @@ export async function initPluginRuntime(
   });
 
   // Bind loopback management before startAll fires activation callbacks.
-  loopbackManager = new PluginLoopbackManager(pluginRuntime, toolRegistry, createMcpServerDisconnectedSink({
-    getAllWindows: () => input.host.desktop?.getAppWindows() ?? [],
-  }));
+  loopbackManager = new PluginLoopbackManager(pluginRuntime, toolRegistry, input.host.desktop?.serverDisconnected);
 
   // A removal whose write failed must not leave an approval that a reinstall would inherit, so each approval is kept only for
   // the install stamp its plugin has now. A registry that cannot vouch for its plugins prunes nothing, and neither does one

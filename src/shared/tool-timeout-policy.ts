@@ -32,11 +32,12 @@ export const TOOL_TIMEOUT_POLICY = {
   browserWaitMaxMs: 30_000,
   browserFocusMaxMs: 3_000,
   browserFocusReleaseMs: 1_000,
-  browserBatchMaxMs: 60_000,
-  browserCodeMaxMs: 60_000,
+  browserCodeMaxMs: 120_000,
   browserCodeStartupMs: 10_000,
   // Allow MXC admission and bootstrap before the worker-ready clock starts.
   browserCodeMxcLaunchMs: 30_000,
+  // A conversation's standby browser code child, started ahead of its next script, ends after this long unused.
+  browserCodeStandbyIdleMs: 30_000,
   browserEvalMs: 10_000,
   browserFetchMs: 15_000,
   // A browser download file helper that says nothing for this long (holding its folders, between copy progress lines, or ending
@@ -48,6 +49,9 @@ export const TOOL_TIMEOUT_POLICY = {
   tailnetPortHintMs: 2_000,
   // The path-kind helper answers drive and Documents queries from the OS in milliseconds; this bound only ends a stalled start.
   windowsPathKindQueryMs: 15_000,
+  // Confirming a missing admin policy file is a few lstat calls; a healthy boot spends about 50 ms on the whole approval-gate step, helper
+  // round trip included. Past this bound the file counts as unreadable (fail closed), never as absent.
+  adminPolicyAbsenceProbeMs: 5_000,
   windowsCorpCaLookupMs: 20_000,
   windowsDriveLocalityMs: 5_000,
   // A held shell run reports within this long of its stop request; past it the hold is released, which stops its whole job.
@@ -63,6 +67,8 @@ export const TOOL_TIMEOUT_POLICY = {
   verifiedReadInspectionMs: 5_000,
   // Bound policy delivery even when the container launcher never connects.
   mxcRequestTransportMs: 15_000,
+  // Process start identity for shell ownership markers.
+  mxcProcessStartMs: 5_000,
   // The canary uses a short native request deadline before the shell watchdog.
   mxcMacShellProbeMs: 5_000,
   // The canary's raw-IP measurement: three seconds per target inside this whole-probe budget, added to the canary's deadline.
@@ -165,6 +171,8 @@ export const TOOL_TIMEOUT_POLICY = {
   // hostFetch bounds each hop to response headers; the caller owns body consumption so large downloads are not mistaken for hangs.
   pluginFetchResponseCeilingMs: 60_000,
   mcpRequestDefaultMs: 60_000,
+  // Allow escalation and a final exit report without consuming the shutdown budget.
+  mcpStdioStopMs: 5_000,
   // Promote a still-running plugin call after this foreground wait.
   mcpTaskPromotionMs: 1_000,
   mcpRequestMaxMs: 120_000,
@@ -184,9 +192,8 @@ export const TOOL_TIMEOUT_POLICY = {
   // On shutdown-cleanup expiry, kill tracked children and exit; AVE_SHUTDOWN_CLEANUP_TIMEOUT_MS may override.
   // Shutdown must outlast background broker cleanup; an exhausted reserve leaves cleanup unproven and external workload release authoritative.
   shutdownCleanupMs: 60_000,
-  // Bounded POSIX child-list lookup during process tree termination.
+  // Bounded wait for POSIX process group exit.
   processTreeKillMs: 1_000,
-  orphanProcessCleanupMs: 10_000,
   processGroupExitPollMs: 25,
   // Allow loaded Windows hosts enough time to enumerate and terminate process trees.
   windowsProcessTreeKillMs: 10_000,

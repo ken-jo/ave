@@ -31,10 +31,10 @@ export interface CdpSession {
   onEvent(listener: (method: string, params: Record<string, unknown>) => void): () => void;
 }
 
-/** Thrown when a page modal dialog interrupts a running browser_batch sequence. */
+/** Thrown when a page modal dialog interrupts a running browser_execute script. */
 export class DialogOpenError extends BrowserActionError {
   constructor(readonly dialogType: string, readonly dialogMessage: string) {
-    super("dialog-open", `batch aborted: a ${dialogType} dialog opened (${dialogMessage.slice(0, 120)})`, true);
+    super("dialog-open", `script stopped: a ${dialogType} dialog opened (${dialogMessage.slice(0, 120)})`, true);
     this.name = "DialogOpenError";
   }
 }
@@ -64,8 +64,8 @@ export interface ActionTarget {
   readonly initialFrameId?: string;
   readonly initialLoaderId?: string;
   captureViewport?(): Promise<BrowserViewportImage>;
-  // Revalidate host identity and site grant in the same turn that dispatches the command.
-  assertGrantCurrent?(): void;
+  // Core's answer that a page script's site grant still stands. The host identity check follows it without another wait.
+  confirmGrant?(): Promise<void>;
   assertCurrent?(keyboard: boolean): void;
   assertKeyboardFrame?(tree: FrameTree, expectedId: string): void;
 }
@@ -247,7 +247,6 @@ export async function withGuardedAction(
   const assertCurrent = (keyboard = false) => {
     throwIfAborted(target.signal);
     if (invalidated || browserOrigin(target.url()) !== origin) changed();
-    target.assertGrantCurrent?.();
     target.assertCurrent?.(keyboard);
   };
   const read = async (method: string, params?: Record<string, unknown>) => {

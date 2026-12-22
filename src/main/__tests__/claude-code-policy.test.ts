@@ -67,12 +67,28 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-executable.ts": {
     "node:fs": ["promises"],
-    "node:path": ["join"],
-    "./codex-executable-artifact.js": ["copyNativeExecutableFile", "discardCodexExecutableArtifact", "hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
-    "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory", "CodexLocationTrustInputs"],
+    "./codex-executable-artifact.js": ["hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
+    "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "CodexLocationTrustInputs"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
+    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./user-cli-discovery.js": ["CliDiscoveryEnvironment"],
+  },
+  "subscription-runtime-copies.ts": {
+    "node:crypto": ["createHash"],
+    "node:fs": ["promises"],
+    "node:path": ["basename", "join"],
+    "../lib/logger.js": ["createLogger"],
+    "../lib/transient-fs-lock-retry.js": ["renameDirectoryOnce"],
+    "./codex-executable-artifact.js": [
+      "CodexExecutableArtifactError", "codexCompanionSource", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
+      "verifyCodexExecutableArtifact", "CodexExecutableArtifact",
+    ],
+    "./codex-executable-location.js": [
+      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory", "CodexLocationTrustInputs",
+    ],
+    "./native-executable-format.js": ["isNativeExecutableFile"],
+    "./process-liveness.js": ["currentProcessId", "processAlive"],
   },
 };
 
@@ -88,7 +104,15 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "streamTurn": "158d7cfb5f45f10c9b3c3c9c8593b6150c650a962e5b89982f895f0c62025cc5"
   },
   "claude-code-executable.ts": {
-    "pinClaudeCodeExecutable": "16a71e85746f5a6e33d086638a947327418304903228c7f48aafb7fd3176fdd1"
+    "pinClaudeCodeExecutable": "b296d37401ffd2ca1223f1af8f54632803f205e801715c412d758a3d8ed9e63b"
+  },
+  "subscription-runtime-copies.ts": {
+    "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
+    "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
+    "copyContents": "533d50f5e5df2144faf6e4d9c3a7b57f9531bc1b24ac61332361e5d2bc7d2d06",
+    "removeCopy": "7930593b0b6009a895a82585c3fe964412b29539678403834c1c1119f7371a26",
+    "sweepStaleCopies": "dfeceeaea0618ffb497c7ad6c824ddae77838c300638de8873258c039ed9e8de",
+    "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
   }
 };
 
@@ -96,7 +120,12 @@ const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, rea
   "claude-code-subscription-client.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"], rm: ["probeHome"] },
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
-  "claude-code-executable.ts": { realpath: ["candidate"], rm: ["directory"] },
+  "claude-code-executable.ts": { realpath: ["candidate"] },
+  // Copies are found, leased and removed one regular file at a time: no recursive removal and no link is followed.
+  "subscription-runtime-copies.ts": {
+    lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging"], writeFile: ["lease"], unlink: ["lease", "path"],
+    rmdir: ["claimed", "staging"],
+  },
 };
 
 function wholeParentEnvironmentUse(node: ts.PropertyAccessExpression, file: string): boolean {
@@ -395,6 +424,14 @@ describe("subscription launch policy", () => {
       const file = path.split(/[\\/]/u).at(-1)!;
       expect(transportPolicyViolations(source, file)).toEqual([]);
     }
+  });
+
+  it("locks the runtime-copy liveness probe the sweep trusts to keep leased copies", () => {
+    // Only ESRCH may mark a lease holder gone; any change reopens the sweep's lease review.
+    const source = readFileSync(new URL("../process-liveness.ts", import.meta.url));
+    expect(createHash("sha256").update(source).digest("hex"),
+      "Runtime-copy liveness probe changed; review which probe results free a lease before updating this source freeze")
+      .toBe("da39457ecadf2677c2551d792bf1832f563435ddb243f2e12fad7078bbbbad38");
   });
 
   it("locks publisher verification to reviewed public metadata and system-verifier capabilities", () => {

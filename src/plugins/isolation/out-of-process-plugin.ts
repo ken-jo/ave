@@ -1,8 +1,9 @@
 import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
-import { getConfiguredHostResources } from "../../main/host-resources.js";
+import { hostExecutable, getConfiguredHostResources } from "../../main/host-resources.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 import { startWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionManagedStart } from "../../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
+import { mxcHolderAppEntry } from "../../permissions/mxc-holder-host.js";
 import type { PluginDirectoryReadGrantSnapshot } from "../../permissions/plugin-directory-read-grants.js";
 import { PluginDirectoryReadGrantError } from "../../permissions/plugin-directory-read-grant-types.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
@@ -28,9 +29,8 @@ import {
   type SpawnConfinement,
 } from "../../permissions/confined-child.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
-import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
-import { selectManagedPythonWorker, type ManagedPythonBinding } from "../../permissions/managed-python-worker.js";
-import { ManagedPythonUnverifiedError } from "../../permissions/mxc-extension-errors.js";
+import { delegateWindowsWorker } from "../../permissions/worker-spawn.js";
+import type { ManagedPythonBinding } from "../../permissions/managed-python-worker.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
   assertExtensionStartAllowed,
@@ -481,7 +481,7 @@ export async function spawnConfinedPluginChild(
     for (const directory of [...spec.envelope.read, ...spec.envelope.write]) {
       bindAveHomeFilesSync(directory).mkdir(directory, { recursive: true, mode: 0o700 });
     }
-    const command = processLaunch ? launch.command : process.execPath;
+    const command = processLaunch ? launch.command : hostExecutable();
     const args = processLaunch ? launch.args : [launch.childEntryPath];
     const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
     const extraEnv = { ...(processLaunch ? launch.env : undefined), ...sandboxHome.env };
@@ -567,7 +567,12 @@ export async function spawnConfinedPluginChild(
     }
     let input: Readable = child.stdout;
     let output: Writable = pipe;
-    if (spec.launch.kind === "entry") ({ input, output } = pacePluginChildInput(input, output));
+    if (spec.launch.kind === "entry") {
+      // The private pipe is duplex on Windows but only carries input. Close both halves
+      // once all writes are acknowledged so the child sees EOF without waiting for a read.
+      if (process.platform === "win32") pipe.once("finish", () => pipe.destroy());
+      ({ input, output } = pacePluginChildInput(input, output));
+    }
     return {
       pid: hasProcess() ? child.pid : undefined,
       confinement,
@@ -821,8 +826,9 @@ export function createOutOfProcessPluginFactory(
         // Derived before the planner creates anything, so nothing between its staging and the adapter can strand it.
         const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
         const posix = processLaunch && process.platform !== "win32" ? resolvePosixHolderLaunch(processLaunch.command, baseEnv) : undefined;
-        const intent = { pluginId, command: posix?.command ?? processLaunch?.command ?? process.execPath,
-          args: processLaunch ? [...(posix?.prefix ?? []), ...processLaunch.args] : [childEntryPath],
+        const managedEntry = mxcHolderAppEntry(childEntryPath);
+        const intent = { pluginId, command: posix?.command ?? processLaunch?.command ?? hostExecutable(),
+          args: processLaunch ? [...(posix?.prefix ?? []), ...processLaunch.args] : [managedEntry],
           cwd: context.pluginRoot, baseEnv,
           ...(posix ? { interpretedFiles: posix.files.filter((file) => file !== posix.command) } : {}),
           ...(processLaunch ? { processEnv: processLaunch.env } : {}) };
@@ -864,7 +870,7 @@ export function createOutOfProcessPluginFactory(
               source: context.pluginRoot,
               generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity }),
               ...(local ? { packageHash: local.capture.receipt.artifactSha256, assertPackageCurrent: assertLocalCurrent } : {}),
-              command: intent.command, args: intent.args, scripts: [childEntryPath, spec.launch.entryPath],
+              command: intent.command, args: intent.args, scripts: [managedEntry, spec.launch.entryPath],
               ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
               cwd: intent.cwd, environment: intent.baseEnv,
             };
@@ -952,12 +958,8 @@ export function createOutOfProcessPluginFactory(
     const delegateWorker = hostApi.spawnWorker;
     const boundHostApi = (workerParent || spec.managedPython) && delegateWorker ? {
       ...hostApi,
-      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => {
-        if (spec.managedPython && !workerParent?.holder) throw new ManagedPythonUnverifiedError();
-        const effective = selectManagedPythonWorker(worker, spec.managedPython);
-        return runWithWindowsMxcWorkerParent(workerParent?.holder, () => delegateWorker.call(hostApi, effective), spec.managedPython,
-          directoryReadGrants);
-      },
+      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => delegateWindowsWorker(workerParent?.holder, worker,
+        effective => delegateWorker.call(hostApi, effective), spec.managedPython, directoryReadGrants),
     } : hostApi;
     const table = createBoundHostApiDispatchTable(
       boundHostApi,

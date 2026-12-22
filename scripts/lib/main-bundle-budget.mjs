@@ -19,6 +19,7 @@ export const MAIN_BUNDLE_ROOT_FILES = Object.freeze([
   "plugin-child-main.js",
   "preview-document-child-main.js",
   "memory-map-child.js",
+  "transcript-index-worker.js",
   "memory-map-worker.js",
   "windows-boot-path-facts-worker.js",
   // Per-capture tile composition child (browser-capture-stitch-process.ts).
@@ -200,6 +201,7 @@ const SAMPLE_PIN_SHA256 = "0".repeat(64);
  * not null). `pins` is the build's single list of `{ platform, sha256, declaration }`.
  */
 export function mainBundlePlatformPinBanner(pins) {
+  // A pin compiled directly into its consumer is already counted in the output bytes.
   return pins.filter((pin) => pin.sha256 !== null).map((pin) => {
     if (typeof pin.sha256 !== "string" || !PIN_SHA256.test(pin.sha256)) {
       throw new Error(`platform pin for ${pin.platform} is not a SHA-256`);

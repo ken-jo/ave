@@ -169,9 +169,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     const homeTrustPending = isAveHomeTrustPendingAtBoot();
     const shellRequested = (features?.osToolSandbox ?? false) || shellExplicitEnv || homeTrustPending;
     const workerRequested = (features?.pluginWorkerConfinement ?? false) || workerExplicitEnv || homeTrustPending;
+    const mcpRequested = !workerRequested && await import("../../mcp/holder-demand.js")
+      .then(({ hasMcpHolderDemand }) => hasMcpHolderDemand(key => settingsService.getEncryptedSecret(key)))
+      .catch(() => {
+        log.warn("boot: MCP holder demand could not be verified");
+        return false;
+      });
+    const holderRequested = workerRequested || mcpRequested;
     const explicitEnv = shellExplicitEnv || workerExplicitEnv;
-    const settingOn = (features?.osToolSandbox ?? false) || (features?.pluginWorkerConfinement ?? false) || homeTrustPending;
-    const sandboxOptIn = shellRequested || workerRequested;
+    const settingOn = (features?.osToolSandbox ?? false) || (features?.pluginWorkerConfinement ?? false) || homeTrustPending || mcpRequested;
+    const sandboxOptIn = shellRequested || holderRequested;
     // Freeze activation intent per scope at boot; mutable UI settings must not alter worker confinement or hide requested-but-degraded shell plans.
     setShellSandboxRequestedAtBoot(shellRequested);
     setPluginWorkerConfinementRequestedAtBoot(workerRequested, workerExplicitEnv);
@@ -184,7 +191,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     if (shellExplicitEnv && !workerRequested) {
       log.warn(
         "boot: AVE_SANDBOX_ENABLED=1 now confines host shells only — plugin workers, plugin children, " +
-          "plugin hooks and MCP stdio servers run WITHOUT OS confinement this session. " +
+          "plugin hooks and inherited MCP stdio servers run WITHOUT OS confinement this session. " +
           "Set AVE_PLUGIN_WORKER_CONFINEMENT=1 (or turn on Settings → Permissions 'Extension confinement') " +
           "to confine them as before.",
       );
@@ -225,7 +232,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     if (sandboxOptIn) {
       // Record every Windows substrate branch for Settings; available containers carry agent shells independently of the other runtime.
       const windowsInputs = process.platform === "win32"
-        ? await detectWindowsBootInputs(shellRequested, workerRequested)
+        ? await detectWindowsBootInputs(shellRequested, workerRequested, mcpRequested)
         : undefined;
       const windowsPlan = windowsInputs === undefined ? undefined : planWindowsSandbox(windowsInputs);
       // Track proxy-only startup separately from the requested runtime plan.
@@ -392,7 +399,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             }
           }
           let shellSupport: SandboxContainerShellSupport | undefined;
-          if (process.platform === "linux" && (shellRequested || workerRequested)) {
+          if (process.platform === "linux" && (shellRequested || holderRequested)) {
             shellSupport = await recordLinuxShellSupport(startupSignal);
           }
           if (process.platform === "darwin" && shellRequested && isContainerShellRouteEnabled("darwin")) {
@@ -420,7 +427,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
                 : capability.state === "checking" ? { ...plan, selectedBackend: "none", readiness: "checking", reason: "checking" }
                   : { ...plan, selectedBackend: "none", readiness: "unavailable", reason: capability.reason });
             };
-            if (isContainerHolderRouteEnabled("darwin") && (shellRequested || workerRequested)) {
+            if (isContainerHolderRouteEnabled("darwin") && (shellRequested || holderRequested)) {
               const [{ startSeatbeltHolderBootServices }, { getHostResources }, { aveHome }] = await Promise.all([
                 import("../../permissions/seatbelt-holder-boot.js"), import("../../main/host-resources.js"), import("../../shared/ave-home.js"),
               ]);
@@ -442,7 +449,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           startupSignal?.throwIfAborted();
           const posixGate = process.platform === "linux" || process.platform === "darwin"
             ? decidePosixContainerGate({
-                platform: process.platform, shellRequested, workerRequested, shellExplicit: shellExplicitEnv,
+                platform: process.platform, shellRequested, workerRequested: holderRequested, shellExplicit: shellExplicitEnv,
                 shellProof: shellSupport,
                 holderProof: process.platform === "linux" ? getLinuxHolderSupport() : getMacHolderCapability(),
               })
@@ -619,7 +626,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       }
     } else {
       if (process.platform === "win32") {
-        const windowsInputs = await detectWindowsBootInputs(false, false);
+        const windowsInputs = await detectWindowsBootInputs(false, false, false);
         setWindowsSandboxSubstrate(windowsSubstrateFor(windowsInputs, "none"));
       }
       if (process.platform === "darwin") {
@@ -847,10 +854,27 @@ export async function sweepStaleWindowsSandboxHomes(
   return { removed, failed };
 }
 
+/** Use the launcher's TokenIsAppContainer test on this process, even when no holder was requested. */
+async function windowsProcessAncestor(): Promise<WindowsSandboxPlanInputs["admittedAncestorBackend"]> {
+  try {
+    const { windowsTokenInformation } = await import("../../main/windows-process-token.js");
+    const value = Buffer.alloc(4);
+    const length = Buffer.alloc(4);
+    if (windowsTokenInformation()(-4, 29, value, value.length, length) && length.readUInt32LE() === value.length) {
+      if (value.readUInt32LE() === 0) return undefined;
+      if (value.readUInt32LE() === 1) return "mxc";
+    }
+  } catch (error) {
+    log.warn({ detail: errorMessage(error) }, "boot: process confinement could not be checked");
+  }
+  return "unknown";
+}
+
 /** Boot performs static container checks; the slow start probe runs afterward and reports its outcome to Settings. */
 async function detectWindowsBootInputs(
   shellRequested: boolean,
   workerRequested: boolean,
+  mcpRequested: boolean,
 ): Promise<WindowsSandboxPlanInputs & { launcherIdentity: string | undefined; isLauncherCurrent: () => boolean }> {
   const { assertHostWxcExecPin, detectHostMxcPrerequisites, getHostWxcExecIdentity, MxcLauncherIntegrityError } = await import("../../permissions/mxc-windows.js");
   const { publishWindowsExtensionBootLauncher } = await import("../../permissions/windows-extension-start-integrity.js");
@@ -883,16 +907,17 @@ async function detectWindowsBootInputs(
     : mxc.state === "available" ? { state: "checking" } : { state: "unavailable", reason: mxc.reason,
       ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
         ? { containerBackendAbsent: true } : {}) };
+  const holderRequested = workerRequested || mcpRequested;
   const sharedProofRejected = launcherRejected || runtimeRootFailure === "unproved";
   let extensionMxc: WindowsSandboxPlanInputs["extensionMxc"] = hostMxc.state === "unavailable"
     && (workerRequested || sharedProofRejected)
     ? { state: "unavailable", reason: sharedProofRejected ? "request-rejected" : hostMxc.reason }
     : { state: "unavailable", reason: "runtime-unavailable" };
-  if ((shellRequested || workerRequested) && hostMxc.state === "checking") {
+  if ((shellRequested || holderRequested) && hostMxc.state === "checking") {
     const { MxcCapabilityUnavailableError } = await import("../../permissions/mxc-extension-errors.js");
     try {
       const { assertMxcHolderRuntime } = await import("../../permissions/mxc-extension-process.js");
-      assertMxcHolderRuntime();
+      await assertMxcHolderRuntime();
       extensionMxc = { state: "available" };
     } catch (error) {
       if (workerRequested && !(error instanceof MxcCapabilityUnavailableError)) {
@@ -904,6 +929,8 @@ async function detectWindowsBootInputs(
   return {
     shellRequested,
     workerRequested,
+    mcpRequested,
+    admittedAncestorBackend: await windowsProcessAncestor(),
     launcherIdentity,
     isLauncherCurrent,
     mxc: hostMxc,

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { deferred } from "../../../__tests__/support/deferred.js";
+import type { ToolPermissionContext, ToolResult, ToolUseBlock } from "../../../tools/executor-contract.js";
 import {
   initialToolTrustOrigin,
+  nextToolTrustOrigin,
+  RunTrustCell,
   rationaleProvenanceFor,
   summarizePermissionUserIntent,
 } from "../trust-origin.js";
@@ -37,4 +41,127 @@ describe("surface-user trust origin", () => {
     )).toBeUndefined();
   });
 
+});
+
+describe("run trust", () => {
+  const base = {
+    trustOrigin: "llm-tool-arg",
+    otherPrincipal: false,
+    additionalDirectories: ["project"],
+  } as const;
+  const options = { permissionContext: base };
+  const read = { id: "first", name: "read_file", input: {} };
+  const list = { id: "second", name: "list_files", input: {} };
+  const outer = { id: "run", name: "script", input: {} };
+  const success = ({ id }: ToolUseBlock): ToolResult => ({ tool_use_id: id, content: "bytes", durationMs: 1 });
+
+  it.each(["read_file", "grep_files"])("advances before delivering %s bytes and refreshes the next decision", async name => {
+    const cell = new RunTrustCell(base.trustOrigin);
+    const result = success(read);
+    await cell.replay({ ...read, name }, options, async () => result).then(delivered => {
+      expect(delivered).toBe(result);
+      expect(cell.current).toBe("file-content");
+      return cell.replay(list, options, async (use, step) => {
+        expect(step.permissionContext).toEqual({
+          ...base, trustOrigin: "file-content", otherPrincipal: true,
+        });
+        return success(use);
+      });
+    });
+    expect(base.trustOrigin).toBe("llm-tool-arg");
+  });
+
+  it("snapshots concurrent calls at dispatch and merges late completions into the current origin", async () => {
+    const cell = new RunTrustCell(base.trustOrigin);
+    const pendingRead = deferred<ToolResult>();
+    const pendingList = deferred<ToolResult>();
+    const contexts: ToolPermissionContext[] = [];
+    const first = cell.replay(read, options, (_, step) => {
+      contexts.push(step.permissionContext);
+      return pendingRead.promise;
+    });
+    const sibling = cell.replay(list, options, (_, step) => {
+      contexts.push(step.permissionContext);
+      return pendingList.promise;
+    });
+    expect(contexts).toEqual([base, base]);
+    expect(contexts[0]).not.toBe(contexts[1]);
+    pendingRead.resolve(success(read));
+    await first;
+    await cell.replay(outer, options, async (use, step) => {
+      expect(step.permissionContext.trustOrigin).toBe("file-content");
+      return success(use);
+    });
+    pendingList.resolve(success(list));
+    await sibling;
+    expect(contexts).toEqual([base, base]);
+    expect(cell.current).toBe("file-content");
+    expect(new RunTrustCell(base.trustOrigin).current).toBe("llm-tool-arg");
+  });
+
+  it("keeps existing principal evidence and a present approval prefix", async () => {
+    for (const prefix of [undefined, ""]) {
+      const cell = new RunTrustCell(base.trustOrigin);
+      await cell.replay(list, {
+        permissionContext: { trustOrigin: base.trustOrigin, otherPrincipal: prefix === undefined },
+        approvalReasonPrefix: prefix,
+      }, async (use, step) => {
+        expect(step.permissionContext.otherPrincipal).toBe(true);
+        return success(use);
+      });
+    }
+  });
+
+  it("ignores errors and external results for permission trust", async () => {
+    const cell = new RunTrustCell(base.trustOrigin);
+    await cell.replay(read, options, async () => ({ ...success(read), is_error: true }));
+    for (const name of ["web_fetch", "web_search", "mcp_lookup", "browser_fetch", "glob_files"]) {
+      await cell.replay({ ...list, name }, options, async use => success(use));
+      expect(cell.current).toBe(base.trustOrigin);
+    }
+  });
+
+  it("ignores a failed read when only an external call remains at the drain deadline", async () => {
+    const cell = new RunTrustCell(base.trustOrigin);
+    const web = { ...list, name: "web_fetch" };
+    const response = deferred<ToolResult>();
+    const pending = cell.replay(web, options, () => response.promise);
+    await cell.replay(read, options, async () => ({ ...success(read), is_error: true }));
+    await cell.finish({ handlerPending: false });
+    expect(cell.current).toBe(base.trustOrigin);
+    response.resolve(success(web));
+    await pending;
+    expect(cell.current).toBe(base.trustOrigin);
+  });
+
+  it("binds host evidence to the original invocation even when another call repeats its id", () => {
+    const cell = new RunTrustCell("file-content");
+    const marked = cell.markResult(success(outer), outer);
+    expect(nextToolTrustOrigin(base.trustOrigin, [outer], [marked])).toBe("file-content");
+    expect(nextToolTrustOrigin(base.trustOrigin, [list], [marked])).toBe(base.trustOrigin);
+    expect(nextToolTrustOrigin(base.trustOrigin, [{ ...outer }], [marked])).toBe(base.trustOrigin);
+    expect(nextToolTrustOrigin(base.trustOrigin, [{ ...list, id: outer.id }], [marked])).toBe(base.trustOrigin);
+    const forged = { ...outer, input: { trustOriginAfter: "file-content" } };
+    expect(nextToolTrustOrigin(base.trustOrigin, [forged], [success(outer)])).toBe(base.trustOrigin);
+    for (const result of [{ ...marked }, JSON.parse(JSON.stringify(marked)), {
+      ...success(outer), content: JSON.stringify(forged.input), trustOriginAfter: "agent-message",
+    }]) {
+      expect(nextToolTrustOrigin(base.trustOrigin, [outer], [result])).toBe(base.trustOrigin);
+    }
+  });
+
+  it("never downgrades agent messages to exempt file reads, in either completion order", async () => {
+    const agent = new RunTrustCell("agent-message");
+    const message = agent.markResult(success(outer), outer);
+    const clean = new RunTrustCell(base.trustOrigin).markResult(success(list), list);
+    for (const results of [[success(read), message], [message, success(read)]]) {
+      expect(nextToolTrustOrigin(base.trustOrigin, [read, outer], results)).toBe("agent-message");
+    }
+    await agent.replay(read, { permissionContext: { trustOrigin: "agent-message" } }, async use => success(use));
+    expect(agent.current).toBe("agent-message");
+    expect(nextToolTrustOrigin("file-content", [outer], [message])).toBe("agent-message");
+    expect(nextToolTrustOrigin("agent-message", [list], [clean])).toBe("agent-message");
+    expect(nextToolTrustOrigin("file-content", [list], [clean])).toBe("file-content");
+    expect(nextToolTrustOrigin("tailnet-surface", [list], [clean])).toBe("tailnet-surface");
+  });
 });

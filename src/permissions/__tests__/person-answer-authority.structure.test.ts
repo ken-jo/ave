@@ -173,7 +173,8 @@ function assertRequestSource(ask: ts.CallExpression, admission: ts.CallExpressio
     expect(sent.getSourceFile().text.slice(0, sent.pos), label).toMatch(/const fallback: ApprovalRequestInput = \{\s*\.\.\.request,\s*id: fallbackId,/);
   } else {
     const argument = sent?.getText();
-    const resolvesDesktop = ts.isPropertyAccessExpression(ask.expression) && ask.expression.name.getText() === "resolveFromDesktopRendererWithFreshIdentity";
+    const resolvesDesktop = ts.isPropertyAccessExpression(ask.expression) && ask.expression.name.getText() === "resolveWithFreshIdentity";
+    if (resolvesDesktop) expect(ask.arguments[2]?.getText(), label).toBe('{ surface, frame: "main" }');
     expect(requestId, label).toBe(resolvesDesktop ? argument : `${argument}.id`);
   }
 }
@@ -429,8 +430,9 @@ describe("authority from a person's answer", () => {
     const sends = calls("send").filter(({ node }) => channels.includes(node.arguments[0]?.getText().replace(/["']/g, "") ?? ""));
     expect(sends.map(({ where }) => where)).toEqual(["main/desktop-approval-presentation.ts#presentApprovalCard"]);
     const presenters = calls("presentApprovalCard");
-    expect(presenters).toHaveLength(4);
-    expect(presenters.every(({ where }) => where.startsWith(`${gate}#`))).toBe(true);
+    expect(presenters.filter(({ where }) => where.startsWith(gate))).toHaveLength(4);
+    expect(presenters.filter(({ where }) => !where.startsWith(gate)).map(({ where }) => where))
+      .toEqual(["boot/desktop-loopback.ts#desktopCardPresenters"]);
 
     for (const field of ["humanOnlyFloor", "manualRerunApproval"]) {
       const projection = nodesMentioning(field).filter(({ node }) =>
@@ -475,7 +477,7 @@ describe("authority from a person's answer", () => {
       ["requestAndWait", "tools/pipeline/user-owned-surface.ts#resolveSurface", "decision", "requestId: fallbackId, toolName: fallback.toolName, toolUseId: fallback.invocationToolUseId", "admitted"],
       ["requestAndWait", "tools/skill-load.ts#execute", "decision", 'requestId, toolName: "skill_load", toolUseId: undefined', "admitted"],
       ["requestHumanApproval", "tools/pipeline/rationale-host-coordinator.ts#promptForApproval", "decision", sealed],
-      ["resolveFromDesktopRendererWithFreshIdentity", "ipc/domains/permissions.ts#registerPermissionsHandlers", "honoredDecision", "requestId: decision.requestId, toolName: snapshot.toolName, toolUseId: snapshot.toolUseId", "answer"],
+      ["resolveWithFreshIdentity", "ipc/domains/permissions.ts#registerPermissionsHandlers", "honoredDecision", "requestId: decision.requestId, toolName: snapshot.toolName, toolUseId: snapshot.toolUseId", "answer"],
       ["resolveWithFreshIdentity", "main/telegram-remote-approval.ts#handleCallbackQuery", "decision", "...binding.card, ...(partialRow ? { extensionStartRow: binding.card.row } : {})", "answer"],
     ] as const;
     const observers = [
@@ -532,10 +534,16 @@ describe("authority from a person's answer", () => {
     for (const entry of new Set(sites.map(([entry]) => entry))) {
       const asks = calls(entry);
       const matching = sites.filter(([name]) => name === entry);
-      const expected = matching.map(([, where]) => where);
-      expect(asks.map(({ where }) => where).sort()).toEqual(
-        (entry === "requestAndWait" ? [...expected, forwarding] : expected).sort(),
-      );
+      const expected: string[] = matching.map(([, where]) => where);
+      if (entry === "requestAndWait") expected.push(forwarding);
+      if (entry === "resolveWithFreshIdentity") {
+        // An output page gets a settlement status, never an executable decision.
+        const page = "main/tailnet-work-decisions.ts#applyDecision";
+        expected.push(page);
+        const call = requireNode(asks.find(({ where }) => where === page), page).node;
+        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page"]);
+      }
+      expect(asks.map(({ where }) => where).sort()).toEqual(expected.sort());
       for (const site of matching) {
         const [, where, result, binding] = site;
         const assigned = site.length === 5 ? site[4] : undefined;

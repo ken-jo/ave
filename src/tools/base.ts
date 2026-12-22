@@ -72,10 +72,21 @@ export interface ToolPolicyContext {
   readonly approvalMemoryScope?: ApprovalMemoryScope;
 }
 
+/** What a tool's `parallelSafe` judgment may know: the execution metadata its handler will see for this batch
+ * (`spawnDepth`, `stageSubAgents`, `supportsA2AParentDelivery`, `approvalSurface`), host-derived, never tool input. */
+export interface ParallelSafetyContext {
+  readonly metadata: Readonly<Record<string, unknown>>;
+}
+
 export interface Tool {
   readonly availableInWorkspace?: (workspace?: string) => boolean;
   /** Offered to the model only in a conversation for which this returns true, checked on every request; absent means every conversation. */
   readonly offeredInSession?: (sessionId: string) => boolean;
+  /**
+   * Builtins only. True when the conversation's window lacks the surface this tool works on: the turn starts with its
+   * schema withheld and its name in the deferred catalogue, and tool_search loads it. Read once per turn, at turn start.
+   */
+  readonly deferredInSession?: (sessionId: string) => boolean;
   readonly name: string;
   readonly description: string;
   /** Stable description for the per-turn system prompt when the live schema adds request-specific guidance. */
@@ -90,8 +101,11 @@ export interface Tool {
   /** Permission policy; declared only on `category === "meta"` tools. Tells the executor to take the explicit
    * short-circuit path rather than the standard Layer 3 decision matrix. See {@link ToolDecisionOverride} for semantics. */
   readonly decisionOverride?: ToolDecisionOverride;
-  /** Executor opt-in for tools whose adjacent invocations can safely run concurrently. The default is strict ordered execution. */
-  readonly parallelSafe?: boolean;
+  /** Builtin-only executor opt-in for tools whose adjacent invocations can safely run concurrently. Declare it only when the handler
+   * neither writes, changes shared session state, nor opens a card of its own, and when its decision reads no state written as a
+   * sibling's result is delivered; decisions still run one at a time in order (see
+   * parallel-segment.ts). The default is strict ordered execution. */
+  readonly parallelSafe?: boolean | ((context: ParallelSafetyContext) => boolean);
   /** Host-only builtin opt-in: wait for interrupted work and its cleanup to settle before publishing the interruption result. Settlement does not change the original timeout
    * or cancellation into success. The builtin must stop new work on abort and settle after cleanup; a stuck in-process operation can therefore delay the result indefinitely. */
   readonly awaitCancellationSettlement?: true;
@@ -103,6 +117,13 @@ export interface Tool {
   /** BUILTIN-only: this tool can reach an arbitrary, model-chosen external URL. Such a tool is an EGRESS primitive, not a read: paired with any tool that can reach private data it completes the exfiltration path, and the model picks the
    * destination. Unattended lanes (routines) have no human to notice an unexpected destination, so they withhold it the same way they withhold MCP; at the registry, before the schema is ever shown, so an injected instruction cannot even name the tool. */
   readonly arbitraryEgress?: boolean;
+  /** BUILTIN-only: this tool's result carries content Ave does not author and frames as untrusted data (another program's terminal output, a skill's bundled
+   * resource, a child agent's report). Such a result, like any MCP, plugin or arbitrary-egress result, blocks memory writes and automatic memory capture for
+   * the rest of the turn (owner decision 2026-12-21). */
+  readonly externalContentResult?: true;
+  /** BUILTIN-only: this tool's result is a window of an earlier tool result, named by its `toolUseId` input. For memory it is as external as the
+   * tool that produced that result; a result whose producer is unknown counts as external (owner decision 2026-12-21). */
+  readonly rereadsToolResult?: true;
   /** BUILTIN-only: this tool runs a bounded loop of its OWN whose length the user configures, so a fixed executor ceiling would silently re-impose the cap that setting exists to remove. Returns the wall-clock ceiling in ms for the next invocation; `resolveEffectiveCeilingMs` consults it in place of `globalCeilingMs`. `source: "builtin"` is checked at the
    * read site, so a plugin or MCP tool cannot grant itself more wall clock; neither adapter copies anything from the wire into this field, and neither can produce a builtin `Tool`. Implementations must return a finite host-derived bound, never a value taken from tool input: model input choosing its own deadline is exactly what the ceiling exists to bound. */
   readonly resolveHostCeilingMs?: () => number;
@@ -191,7 +212,7 @@ export abstract class ZodTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny>
   readonly source: ToolSource = "builtin";
   abstract readonly category: ToolCategory;
   readonly decisionOverride?: ToolDecisionOverride;
-  readonly parallelSafe?: boolean;
+  readonly parallelSafe?: Tool["parallelSafe"];
   readonly awaitCancellationSettlement?: true;
   readonly requiresImageInput?: true;
   readonly pluginId?: string;
@@ -234,7 +255,7 @@ export interface DynamicToolSpec {
   category: ToolCategory;
   categoryForInput?: (input: unknown, ctx?: ToolPolicyContext) => ToolCategory;
   decisionOverride?: ToolDecisionOverride;
-  parallelSafe?: boolean;
+  parallelSafe?: Tool["parallelSafe"];
   pluginId?: string;
   pluginGeneration?: PluginToolGenerationOwner;
   workerId?: string;
@@ -251,6 +272,10 @@ export interface DynamicToolSpec {
   requiresMcpScope?: boolean;
   /** Arbitrary-egress builtin bit; see {@link Tool.arbitraryEgress}. */
   arbitraryEgress?: boolean;
+  /** External-content result bit; see {@link Tool.externalContentResult}. */
+  externalContentResult?: true;
+  /** Earlier-tool-result window bit; see {@link Tool.rereadsToolResult}. */
+  rereadsToolResult?: true;
   /** Builtin self-declared wall clock; see {@link Tool.resolveHostCeilingMs}. */
   resolveHostCeilingMs?: () => number;
   /** MCP Apps model-exposure bit; see {@link Tool.modelVisible}. */
@@ -264,6 +289,8 @@ export interface DynamicToolSpec {
   approvalMemoryScope?: Tool["approvalMemoryScope"];
   /** See {@link Tool.offeredInSession}. */
   offeredInSession?: Tool["offeredInSession"];
+  /** See {@link Tool.deferredInSession}. */
+  deferredInSession?: Tool["deferredInSession"];
   /** Raw JSON Schema; used when no Zod schema is available (plugin/MCP). */
   jsonSchema: object;
   execute: (
@@ -297,6 +324,8 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
     appInvokable: spec.appInvokable,
     ...(spec.requiresMcpScope ? { requiresMcpScope: true } : {}),
     ...(spec.arbitraryEgress ? { arbitraryEgress: true } : {}),
+    ...(spec.externalContentResult ? { externalContentResult: true } : {}),
+    ...(spec.rereadsToolResult ? { rereadsToolResult: true } : {}),
     ...(spec.resolveHostCeilingMs
       ? { resolveHostCeilingMs: spec.resolveHostCeilingMs }
       : {}),
@@ -308,6 +337,7 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
       ? {}
       : { approvalMemoryScope: spec.approvalMemoryScope }),
     ...(spec.offeredInSession === undefined ? {} : { offeredInSession: spec.offeredInSession }),
+    ...(spec.deferredInSession === undefined ? {} : { deferredInSession: spec.deferredInSession }),
     toJsonSchema: () => spec.jsonSchema,
     isReadOnly: spec.isReadOnly ?? ((): boolean => false),
     execute: spec.execute,

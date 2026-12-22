@@ -323,7 +323,7 @@ describe("PluginRuntime.setPluginEnabled(id, false)", () => {
         deletePluginSecrets: vi.fn(async () => 0),
       },
       pluginPaths: { cacheRoot: join(testDir, ".cache") },
-      clearAuthPartitionService: vi.fn(async () => undefined),
+      pluginWindows: { clear: vi.fn(async () => undefined) },
       listPluginAuthPartitionsService: vi.fn(() => [
         `persist:plugin-auth:${encodeURIComponent(pluginId)}`,
       ]),

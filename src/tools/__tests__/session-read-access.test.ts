@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep, resolve } from "node:path";
@@ -186,7 +187,7 @@ describe("configured saved-session access", () => {
     manager.setMode("allow");
     expect(manager.checkDetailed("write_file", "builtin", "write", undefined, { paths: [{ lexical: transcript, canonical: transcript, effect: "write" }] })).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
     const send = vi.fn();
-    const gate = new ApprovalGate({ send, isDestroyed: () => false } as never, undefined, 200);
+    const gate = new ApprovalGate(testSurface({ send, isDestroyed: () => false }), undefined, 200);
     const request = { id: "session-read", category: "tool" as const, toolName: "read_file", source: "builtin" as const, args: { path: transcript }, reason: "Read saved conversation", createdAt: Date.now(), target: { filePath: transcript } };
     expect((await gate.requestAndWait(request)).choice).toBe("deny-once");
     expect((await gate.requestAndWait({ ...request, id: "session-write" })).choice).toBe("deny-once");

@@ -1,6 +1,8 @@
 import type { AskUserQuestionRequest } from "../main/ask-user-question-gate.js";
 import type { TelegramBotApiClient } from "../main/telegram-bot-api-client.js";
 import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
+import type { SurfaceRef } from "./approval-surface-registry.js";
+import type { RequestedOutputCardResolution } from "../shared/requested-output-card.js";
 import type { ApprovalRequest } from "./approval-gate.js";
 
 export { unattendedApprovalDenial as approvalPresentationDenial };
@@ -23,11 +25,12 @@ export function presentRequiredApproval<T>(present: () => T): T {
   return present();
 }
 
-type ApprovalCardTarget = { send(channel: string, card: unknown): void };
-
 export interface ApprovalCardPresenters {
-  presentApprovalCard(target: ApprovalCardTarget, card: ApprovalRequest): void;
-  presentQuestionCard(target: ApprovalCardTarget, card: AskUserQuestionRequest): void;
+  retireApproval(target: SurfaceRef, requestId: string, resolvedBy?: RequestedOutputCardResolution): void;
+  retireQuestion(target: SurfaceRef, requestId: string): void;
+  waitForRecovery(target: SurfaceRef, signal?: AbortSignal): Promise<boolean>;
+  presentApprovalCard(target: SurfaceRef, card: ApprovalRequest, signal?: AbortSignal): void | Promise<void>;
+  presentQuestionCard(target: SurfaceRef, card: AskUserQuestionRequest, signal?: AbortSignal): void | Promise<void>;
 }
 
 let cardPresentation: { presenters: ApprovalCardPresenters } | undefined;
@@ -39,11 +42,13 @@ export function installApprovalCardPresenters(presenters: ApprovalCardPresenters
   return () => { if (cardPresentation === registration) cardPresentation = undefined; };
 }
 
+export function approvalCardDelivery(): ApprovalCardPresenters {
+  if (!cardPresentation) throw new Error("Approval cards require a desktop host");
+  return cardPresentation.presenters;
+}
+
 export function requireApprovalCardPresenters(): ApprovalCardPresenters {
-  return presentRequiredApproval(() => {
-    if (!cardPresentation) throw new Error("Approval cards require a desktop host");
-    return cardPresentation.presenters;
-  });
+  return presentRequiredApproval(approvalCardDelivery);
 }
 
 export function presentRemoteApprovalCard(

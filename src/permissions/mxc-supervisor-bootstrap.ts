@@ -14,12 +14,17 @@ import type { MxcApprovedReadHandleSource } from "./mxc-start-authorization.js";
 import type { MxcApprovedReadHold } from "./mxc-supervisor-approved-child.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
-import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
+import type { MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
+import { inspectMxcSealedDependency } from "./mxc-supervisor-dependency.js";
+import { holdMxcSupervisorImage, mxcBootDrive, mxcRuntimeWriters, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
+
+declare const __AVE_MXC_DEV_HOLDER__: boolean;
 
 export interface MxcSupervisorRuntime {
   readonly ownerHandle: string;
   readonly sdk: Pick<typeof Sdk, "spawn" | "probe">;
   holdExecutable(command: string, managedPythonImage?: string, managedPythonImageSha256?: string): MxcHeldSupervisorImage;
+  inspectDependency(pin: MxcSealedDependencyPin): ReturnType<typeof inspectMxcSealedDependency>;
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
   prepareApprovedReadDirectoryHold?(): Promise<(source: MxcApprovedReadHandleSource) => MxcApprovedReadHold>;
@@ -153,14 +158,22 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   };
   assertModules();
   const isLifetimeJobDrained = createLifetimeJob(ffi, kernel);
-  const readImageDacl = createMxcImageDaclReader(ffi, kernel, ffi.load(winPath.join(system, "advapi32.dll")));
+  const advapi = ffi.load(winPath.join(system, "advapi32.dll"));
+  const readImageDacl = createMxcImageDaclReader(ffi, kernel, advapi);
+  // A development build's supervisor holds only its staged copy; a release build has no such route.
+  const devStagedImage = typeof __AVE_MXC_DEV_HOLDER__ !== "undefined" && __AVE_MXC_DEV_HOLDER__
+    ? (await import("./mxc-dev-staged-image.js")).createMxcDevStagedImageHold(ffi, kernel, advapi, readImageDacl, resolve(nodeModules, "..", ".."), arch)
+    : undefined;
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules, isLifetimeJobDrained,
+    inspectDependency: pin => inspectMxcSealedDependency(kernel, pin, readImageDacl, mxcRuntimeWriters(ffi, kernel, advapi)),
     holdExecutable: (command, managedPythonImage, managedPythonImageSha256) => {
-      const installRoot = findMachineInstallRoot(ffi, process.execPath, system);
+      if (devStagedImage && managedPythonImage === undefined) return devStagedImage(command);
+      const installRoot = devStagedImage ? winPath.dirname(process.execPath) : findMachineInstallRoot(ffi, process.execPath, system);
       if (installRoot === undefined) throw new MxcImagePathUnverifiedError();
-      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, mxcBootDrive(kernel), managedPythonImage, managedPythonImageSha256);
+      const bootDrive = mxcBootDrive(kernel);
+      return holdMxcSupervisorImage(kernel, command, installRoot, readImageDacl, bootDrive, managedPythonImage, managedPythonImageSha256);
     },
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     async prepareApprovedReadDirectoryHold() {

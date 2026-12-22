@@ -3,16 +3,19 @@ import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+import { verifyWindowsJobReceipt, windowsJobSourceFiles } from "./lib/windows-job-build.mjs";
 
 if (process.platform !== "win32") throw new Error("This test requires Windows");
 const helper = resolve(`resources/windows-job/${process.arch}/ave-job.exe`);
 const failureHelper = resolve(`resources/windows-job/${process.arch}/ave-job-failure.exe`);
 const queryFailureHelper = resolve(`resources/windows-job/${process.arch}/ave-job-query-failure.exe`);
 const policyReaderHelper = resolve(`resources/windows-job/${process.arch}/ave-job-policy-reader-test.exe`);
+const tokenCapabilitiesFixture = resolve(`resources/windows-job/${process.arch}/ave-job-token-capabilities-fixture.exe`);
 const pathKindHelper = resolve(`resources/windows-path-kind/${process.arch}/ave-path-kind.exe`);
 const directory = mkdtempSync(join(tmpdir(), "ave job test "));
 const fixture = join(directory, "child fixture.cjs");
@@ -59,6 +62,43 @@ function track(child) {
   active.push({ child, closed: new Promise(resolve => child.once('close', resolve)) });
 }
 try {
+  const runDirect = async (binary, args) => {
+    const child = spawn(binary, args, { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    track(child);
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    const [code] = await deadline(once(child, 'close'));
+    return { code, stdout, stderr };
+  };
+  // A standard token never reaches the capabilities query, with or without extra arguments.
+  for (const args of [['--mxc-token-capabilities'], ['--mxc-token-capabilities', 'extra']]) {
+    assert.deepEqual(await runDirect(helper, args), { code: 125, stdout: '', stderr: '' }, args.join(' '));
+  }
+  assert.ok(existsSync(tokenCapabilitiesFixture), 'Run build-windows-job.mjs --token-capabilities-fixture before this suite');
+  assert.deepEqual(await runDirect(tokenCapabilitiesFixture, []), { code: 0, stderr: '', stdout: [
+    'empty []',
+    'one ["S-1-15-3-1"]',
+    'many ["S-1-15-3-1","S-1-15-3-3","S-1-15-3-1024-1-2-3-4-5-6-7"]',
+    'null-sid ERR',
+    'invalid-sid ERR',
+    'short ERR',
+    'truncated ERR',
+    'count-overflow ERR',
+    'route token argc=2 appcontainer=1 token-capabilities',
+    'route token argc=2 appcontainer=0 refused-125',
+    'route token argc=2 appcontainer=failed refused-125',
+    'route token argc=2 appcontainer=2 refused-125',
+    'route token argc=1 appcontainer=1 refused-125',
+    'route token argc=3 appcontainer=1 refused-125',
+    'route other argc=2 appcontainer=1 refused-126',
+    'route other argc=4 appcontainer=1 refused-126',
+    'route other argc=4 appcontainer=failed refused-126',
+    'route other argc=4 appcontainer=0 host',
+    '',
+  ].join('\n') });
+  console.log('PASS token capabilities refuse a standard token and parse synthetic TOKEN_GROUPS');
+
   const startExtension = (args) => {
     const child = spawn(helper, ['--extension-stdio-v2', process.execPath, '-e', ...args],
       { cwd: directory, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -154,7 +194,7 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   const ERROR_FILE_INVALID = 1006;
   const ERROR_INVALID_PARAMETER = 87;
   const ERROR_FILE_NOT_FOUND = 2;
-  assert.ok(existsSync(policyReaderHelper), 'Build -PolicyReaderFixture before running this suite');
+  assert.ok(existsSync(policyReaderHelper), 'Run build-windows-job.mjs --policy-reader-fixture before this suite');
   for (const [name, identity, otherIdentity, workload, marker, decoy] of [
     ['cmd.exe', cmdIdentity, nodeIdentity, cmdWorkload, cmdMarker, node],
     ['Node executable', nodeIdentity, cmdIdentity, nodeWorkload, nodeMarker, cmd],
@@ -200,20 +240,57 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   }
   console.log('PASS MXC holder rejects malformed or missing image identity before process creation');
 
+  // A held run's verdict goes to fd 4; refusals before the job report unconfirmed and run nothing.
+  async function runHeld(binary, args, env = process.env) {
+    const child = spawn(binary, ['--hold', ...args], { cwd: directory, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true });
+    track(child);
+    let stdout = '', stderr = '', verdict = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    child.stdio[4].on('data', data => { verdict += data; });
+    const [code] = await deadline(once(child, 'close'));
+    return { code, stdout, stderr, verdict };
+  }
+  const heldMarker = join(directory, 'held-must-not-run');
+  const heldWorkload = [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(heldMarker)},'ran')`];
+  for (const pipe of ['\\\\.\\pipe\\ave-policy', '\\\\.\\PiPe\\ave-policy']) {
+    assert.deepEqual(await runHeld(helper, [...heldWorkload, '--config', pipe]), { code: 125, stdout: '', stderr: '', verdict: 'AVJ1 unconfirmed\n' });
+  }
+  assert.equal(existsSync(heldMarker), false);
+  console.log('PASS legacy hold refuses a pipe-backed policy in any letter case');
+  assert.deepEqual(await runHeld(policyReaderHelper, heldWorkload, { ...process.env, AVE_TEST_POLICY_FAULT: 'panic in deadline' }),
+    { code: 125, stdout: '', stderr: '', verdict: 'AVJ1 unconfirmed\n' });
+  assert.equal(existsSync(heldMarker), false);
+  console.log('PASS a panic in a deadline thread ends the held run unconfirmed');
+  for (const exe of ['node.exe', 'relative\\node.exe', '\\rooted\\node.exe']) {
+    const relative = await deadline(launch(exe, ['-e', `require('fs').writeFileSync(${JSON.stringify(heldMarker)},'ran')`]).done);
+    assert.equal(relative.code, 125);
+    assert.match(relative.stderr, /requires an absolute executable path/);
+  }
+  assert.equal(existsSync(heldMarker), false);
+  console.log('PASS non-absolute executable never runs');
+
+  // The builder resolves its checkout from its own location, so a copy of the hashed sources builds here.
+  const repository = fileURLToPath(new URL('../', import.meta.url));
   const buildRoot = join(directory, '검증 %TEST% path');
-  mkdirSync(join(buildRoot, 'scripts'), { recursive: true });
-  mkdirSync(join(buildRoot, 'native/windows-job'), { recursive: true });
-  const buildScript = join(buildRoot, 'scripts/build-windows-job.ps1');
-  copyFileSync(new URL('./build-windows-job.ps1', import.meta.url), buildScript);
-  copyFileSync(new URL('../native/windows-job/launcher.cpp', import.meta.url), join(buildRoot, 'native/windows-job/launcher.cpp'));
-  const build = () => execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', buildScript, '-Arch', process.arch], {
-    env: windowsPowerShellEnv({ ...process.env, TEST: 'must-not-expand' }), encoding: 'utf8',
+  for (const file of windowsJobSourceFiles(repository)) {
+    mkdirSync(dirname(join(buildRoot, file)), { recursive: true });
+    copyFileSync(join(repository, file), join(buildRoot, file));
+  }
+  // Accepted limit: rust-lld treats every '%' in its output path as a temp-name placeholder, so the
+  // build's staging TEMP may not contain '%'; the checkout, outputs and execution stay under it.
+  const buildTemp = join(directory, '검증 staging temp');
+  mkdirSync(buildTemp);
+  const build = () => execFileSync(process.execPath, [join(buildRoot, 'scripts/build-windows-job.mjs'), '--arch', process.arch], {
+    env: { ...process.env, TEST: 'must-not-expand', TMP: buildTemp, TEMP: buildTemp, TMPDIR: buildTemp },
+    encoding: 'utf8', windowsHide: true,
   });
-  const pathHelper = join(buildRoot, `resources/windows-job/${process.arch}/ave-job.exe`);
   build();
+  const pathHelper = join(buildRoot, `resources/windows-job/${process.arch}/ave-job.exe`);
   const firstHash = createHash('sha256').update(readFileSync(pathHelper)).digest('hex');
   build();
   assert.equal(createHash('sha256').update(readFileSync(pathHelper)).digest('hex'), firstHash);
+  assert.equal(verifyWindowsJobReceipt(buildRoot, process.arch).sha256, firstHash);
   const pathRun = await deadline(launch(process.execPath, ['-e', 'process.stdout.write("literal-path-ok");process.exit(19)'], pathHelper).done);
   assert.equal(pathRun.code, 19); assert.equal(pathRun.stdout, 'literal-path-ok');
   console.log('PASS reproducible native build and execution from Unicode, spaces, and literal percent path');
@@ -259,7 +336,7 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   const [killedOutput]=await deadline(once(killedOwner.stdout,'data'));
   killedOwner.kill();await deadline(killedOwnerDone);await gone(Number(killedOutput.toString().trim()));
   console.log('PASS forced owner termination closes lifetime pipe and kills descendant');
-  assert.ok(existsSync(failureHelper),'Build -FailureFixture before running this suite');
+  assert.ok(existsSync(failureHelper),'Run build-windows-job.mjs --failure-fixture before this suite');
   const marker=join(directory,'must-not-exist');
   run=launch(process.execPath,['-e',`require('fs').writeFileSync(${JSON.stringify(marker)},'ran')`],failureHelper);
   result=await deadline(run.done);assert.equal(result.code,125);assert.equal(existsSync(marker),false);assert.match(result.stderr,/failed/);
@@ -294,7 +371,7 @@ process.stdout.write(JSON.stringify({ code: result.status, record: result.stderr
   await gone(Number(leftoverOutput.toString().trim()));
   assert.equal(readFileSync(leftoverReceipt, 'utf8'), `${registered}0`);
   console.log('PASS strict receipt requires natural exit and proves cleanup on failure');
-  assert.ok(existsSync(queryFailureHelper),'Build -QueryFailureFixture before running this suite');
+  assert.ok(existsSync(queryFailureHelper),'Run build-windows-job.mjs --query-failure-fixture before this suite');
   const unqueried=join(directory,'unqueried.receipt');
   writeFileSync(unqueried,registered);
   run=launch(process.execPath,[fixture,'root-exit'],queryFailureHelper,unqueried);

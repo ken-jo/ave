@@ -1,13 +1,16 @@
 /** Render with only required props to verify optional interaction clusters have safe defaults. */
-import { t as translate } from "../../../i18n/runtime.js";
+import { getLocale, setLocale, t as translate } from "../../../i18n/runtime.js";
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
-import { withTz, userEntry } from "../../../__tests__/test-helpers.js";
-import { fireEvent, render } from "@testing-library/react";
+import { deferred, withTz, userEntry } from "../../../__tests__/test-helpers.js";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import type React from "react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
-import { TranscriptRenderer, type TurnSummary } from "../components/TranscriptRenderer.js";
-import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
+import type { TurnSummary } from "../components/TranscriptRenderer.js";
+import { appendUserEntry, applyReasoningDelta, applyToolStart, applyUserMessageFrame, commitAssistantRound, type ChatEntry } from "../../../lib/chat-stream-state.js";
+import * as browserControl from "../preview/agent-browser-bridge.js";
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
@@ -51,6 +54,43 @@ const completedTurnSummary = (): Map<number, TurnSummary> => new Map([[
 describe("transcript file locations", () => {
   const reference = { path: "src/example.ts", startLine: 3, endLine: 5, turnId: "source-turn", hunkId: "change" };
   const text = `Please inspect ${formatFileMentionReference(1, reference)} next.`;
+
+  const show = (entries: ChatEntry[]) => <TooltipProvider>
+    <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
+  </TooltipProvider>;
+  const pending = appendUserEntry([], text);
+  const saved = applyUserMessageFrame(pending, { text, messageId: "saved" });
+  const earlier = [userEntry("Earlier"), assistant("Reply")];
+  const append = (rows: ChatEntry[], copy = rows) => [...rows, assistant("Reply"), ...structuredClone(copy)];
+
+  it.each([
+    { change: "acknowledgement", before: pending, steps: [saved] },
+    { change: "pending append", before: pending, steps: [append(pending)] },
+    { change: "saved append", before: saved, steps: [append(saved)] },
+    { change: "acknowledgement and pending append", before: pending, steps: [append(saved, pending)] },
+    { change: "acknowledgement and prepend", before: pending,
+      steps: [[...earlier, ...saved], [...earlier, ...append(structuredClone(saved))]] },
+  ])("keeps the same focused file location through $change", ({ before, steps }) => {
+    const view = render(show(before));
+    const location = { name: "src/example.ts:3-5" };
+    const first = view.getByRole("button", location);
+    first.focus();
+    for (const rows of steps) {
+      view.rerender(show(rows));
+      const locations = view.getAllByRole("button", location);
+      expect(locations).toHaveLength(rows.filter(row => row.kind === "user" && row.text === text).length);
+      expect(locations[0]).toBe(first);
+      expect(first).toHaveFocus();
+    }
+  });
+
+  it("keeps the original bubble when a cloned prompt and a fingerprint collision arrive together", () => {
+    const row = { kind: "user", text: "02z777m", createdAt: 10, awaitingHostId: true } as const;
+    const view = render(show([row]));
+    const original = view.getByTestId("user-message-bubble");
+    view.rerender(show([{ ...row }, { ...row, text: "0muarvc" }]));
+    expect(view.getAllByTestId("user-message-bubble")[0]).toBe(original);
+  });
 
   it("opens a persisted location through the preview callback after reload", () => {
     const onPreviewTarget = vi.fn();
@@ -719,6 +759,73 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
     ...extra,
   });
 
+  it("refreshes a completed call's tooltip on a colliding rationale in another turn", async () => {
+    const entries = [userEntry("first"), toolGroup(), assistant("done"), userEntry("next")];
+    const show = (reason: string) => <TooltipProvider><TranscriptRenderer currentSessionId="s1"
+      entries={[...entries, review("t1", { reason })]} streaming={false} workGroupsForceOpen /></TooltipProvider>;
+    const view = render(show("02z777m"));
+    const chip = view.getByTestId("permission-review-status-card");
+    fireEvent.focus(chip);
+    await waitFor(() => expect(view.getByRole("tooltip").textContent).toBe("02z777m"));
+    view.rerender(show("0muarvc"));
+    expect(view.getByTestId("permission-review-status-card")).toBe(chip);
+    await waitFor(() => expect(view.getByRole("tooltip").textContent).toBe("0muarvc"));
+  });
+
+  it.each([true, false])("attributes a historical result when calls with a repeated id overlap: %s", overlap => {
+    const toolCalls = [{ id: "t1", name: "x", input: {} }];
+    const entries = historyToEntries([
+      { index: 0, role: "user", content: "first" },
+      { index: 1, role: "assistant", content: "working", toolCalls },
+      ...(overlap ? [] : [{ index: 2, role: "tool_result" as const, content: "done", toolUseId: "t1" }]),
+      { index: 3, role: "user", content: "second" },
+      { index: 4, role: "assistant", content: "again", toolCalls },
+      { index: 5, role: "tool_result", content: "ok", toolUseId: "t1", toolName: "x",
+        permissionReview: { status: "auto_approved", verdictLevel: "low" } },
+      { index: 6, role: "assistant", content: "done" },
+    ]);
+    const view = renderCore(<TranscriptRenderer currentSessionId="s1"
+      entries={entries} streaming={false} workGroupsForceOpen />);
+    const chips = view.getAllByTestId("permission-review-status-card");
+    expect(chips.map(chip => chip.dataset.variant)).toEqual([overlap ? "standalone" : "attached"]);
+  });
+
+  it("moves an unaddressed verdict off the call when a second turn reuses its id", () => {
+    const first = [userEntry("first"), toolGroup(), review("t1", { groupId: "" }), assistant("done")];
+    const show = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s1"
+      entries={entries} streaming={false} workGroupsForceOpen /></TooltipProvider>;
+    const view = render(show(first));
+    const chip = () => view.getByTestId("permission-review-status-card");
+    expect(chip()).toHaveAttribute("data-variant", "attached");
+    const next = applyToolStart([...first, userEntry("next")], { groupId: "later", toolUseId: "t1", name: "x" });
+    view.rerender(show([...next, assistant("done")]));
+    expect(chip()).toHaveAttribute("data-variant", "standalone");
+  });
+
+  it("checks the original group of each call in a merged display row", () => {
+    let entries = applyToolStart([userEntry("first")], { groupId: "a", toolUseId: "t1", name: "first" });
+    entries = applyToolStart(entries, { groupId: "b", toolUseId: "t2", name: "second" });
+    expect(entries).toHaveLength(2);
+    const view = renderCore(<TranscriptRenderer currentSessionId="s1"
+      entries={[...entries, review("t1", { groupId: "b" })]} streaming={false} workGroupsForceOpen />);
+    expect(view.getByTestId("permission-review-status-card")).toHaveAttribute("data-variant", "standalone");
+  });
+
+  it("keeps the verdict standalone until its own group appears", () => {
+    const entries = [userEntry("first"), toolGroup(), assistant("done"), userEntry("next")];
+    const verdict = review("t1", { groupId: "other" });
+    const show = (tail: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s1"
+      entries={[...entries, verdict, ...tail]} streaming={false} workGroupsForceOpen /></TooltipProvider>;
+    const view = render(show([]));
+    expect(view.getByTestId("permission-review-status-card")).toHaveAttribute("data-variant", "standalone");
+    const group = toolGroup();
+    if (group.kind !== "tool_group") throw new Error("Missing tool");
+    view.rerender(show([{ ...group, groupId: "other", groupIds: ["other"] }, assistant("done")]));
+    const chip = view.getByTestId("permission-review-status-card");
+    expect(chip).toHaveAttribute("data-variant", "attached");
+    expect(chip.closest("[data-chat-entry-index]")).toHaveAttribute("data-chat-entry-index", "5");
+  });
+
   it("renders the verdict inside the tool row when the tool call exists", () => {
     const entries = [userEntry("q"), review("t1"), toolGroup("t1"), assistant("done")];
     const { getByTestId } = renderCore(
@@ -734,6 +841,28 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
     // The chip lives inside the tool_group entry (index 2), not as its sibling.
     expect(getByTestId("work-group").contains(card)).toBe(true);
     expect(card.closest("[data-chat-entry-index]")?.getAttribute("data-chat-entry-index")).toBe("2");
+  });
+
+  it("updates an expanded earlier tool row when its review arrives in another turn", () => {
+    const entries = [userEntry("first"), toolGroup(), assistant("done"), userEntry("next")];
+    const show = (tail: ChatEntry[]) => (
+      <TooltipProvider>
+        <TranscriptRenderer entries={[...entries, ...tail]} streaming={false} currentSessionId="s1" />
+      </TooltipProvider>
+    );
+    const view = render(show([]));
+    const group = within(view.getByTestId("work-group"));
+    fireEvent.click(group.getByRole("button"));
+    expect(group.queryByTestId("permission-review-status-card")).toBeNull();
+
+    view.rerender(show([review("t1", { status: "reviewing" })]));
+    expect(group.getByTestId("permission-review-status-card")).toHaveAttribute("data-status", "reviewing");
+    view.rerender(show([review("t1")]));
+    const verdict = group.getByTestId("permission-review-status-card");
+    expect(verdict).toHaveAttribute("data-status", "auto_approved");
+    expect(verdict.closest("[data-chat-entry-index]")).toHaveAttribute("data-chat-entry-index", "1");
+    view.rerender(show([]));
+    expect(group.queryByTestId("permission-review-status-card")).toBeNull();
   });
 
   it("keeps the standalone card while no tool row carries that tool call", () => {
@@ -970,9 +1099,7 @@ describe("TranscriptRenderer — sub-agent report box", () => {
         streaming={false}
         currentSessionId="s1"
         edit={{
-          editingEntryIdx: null,
           editBusy: false,
-          setEditingEntryIdx: vi.fn(),
           onEditSave: vi.fn(),
         }}
         actions={{ onFork: vi.fn(), onToggleStar: vi.fn() }}
@@ -1009,6 +1136,183 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
     );
     expect(queryByTestId("user-message-origin-badge")).toBeNull();
   });
+});
+
+describe("transcript row identity", () => {
+  const records: ScheduleRunRecord[] = [{
+    kind: "schedule-run", id: "digest", title: "Daily digest", recordedAt: 200,
+    run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+  }];
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "Check", messageId: "check", createdAt: 100 },
+    assistant("Checking", { phase: "work", messageId: "work", createdAt: 300 }),
+    toolGroup(),
+    assistant("Checked", { phase: "final", messageId: "checked", createdAt: 400 }),
+    { kind: "user", text: "Explain", messageId: "explain", createdAt: 500 },
+    assistant("Preparing", { phase: "work", messageId: "prepare", createdAt: 600 }),
+    { kind: "reasoning", text: "Details" },
+    assistant("[Result](https://example.org/result)", { phase: "final", messageId: "result", createdAt: 700 }),
+  ];
+  const next: ChatEntry = { kind: "user", text: "Next", messageId: "next", createdAt: 800 };
+  const onOpenRoutine = vi.fn();
+
+  interface Timeline {
+    rows?: ChatEntry[];
+    streaming?: boolean;
+    level?: "tools" | "reasoning";
+    scheduled?: boolean;
+  }
+
+  function show({ rows = entries, streaming = false, level = "tools", scheduled }: Timeline) {
+    return (
+      <TooltipProvider>
+        <TranscriptRenderer entries={rows} streaming={streaming} processingDisplayLevel={level} currentSessionId="s1"
+          scheduleRunRecords={scheduled ? records : undefined} onOpenRoutine={onOpenRoutine} />
+      </TooltipProvider>
+    );
+  }
+
+  it("keeps the active work header when leading reasoning commits a tool round", () => {
+    const live = applyReasoningDelta([next], "Looking");
+    const view = render(show({ rows: live, streaming: true }));
+    const header = within(view.getByTestId("work-group")).getByRole("button");
+    const updated = applyReasoningDelta(live, "Looking up files");
+    view.rerender(show({ rows: updated, streaming: true }));
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
+    const committed = commitAssistantRound(updated, {
+      type: "assistant_round", text: "Reading", hasToolCalls: true, messageId: "read",
+    }, "");
+    view.rerender(show({ rows: committed, streaming: true }));
+    expect(within(view.getByTestId("work-group")).getByRole("button")).toBe(header);
+  });
+
+  it("reuses completed browser page lines during live updates", () => {
+    const control = vi.spyOn(browserControl, "useBrowserControlState");
+    try {
+      const view = render(show({ streaming: true }));
+      expect(control).toHaveBeenCalled();
+      control.mockClear();
+      view.rerender(show({ rows: applyReasoningDelta(entries, "Thinking"), streaming: true }));
+      expect(control).not.toHaveBeenCalled();
+    } finally {
+      control.mockRestore();
+    }
+  });
+
+  // The first turn has a manually expanded group. The second has a filterable group before its final link.
+  function checkTransitions(initial: Timeline, updates: Timeline[]) {
+    for (const focus of ["reply", "group"]) {
+      const view = render(show(initial));
+      const group = view.getAllByTestId("work-group")[0];
+      const toggle = within(group).getByRole("button");
+      fireEvent.click(toggle);
+      const reply = view.getByRole("link", { name: "Result" });
+      const target = focus === "reply" ? reply : toggle;
+      const prompt = view.getByText("Check");
+      const tool = group.querySelector("[data-chat-entry-index]");
+      expect(tool).toBeTruthy();
+      target.focus();
+      expect(target).toHaveFocus();
+      for (const update of updates) {
+        view.rerender(show(update));
+        expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(update.scheduled ? 1 : 0);
+        expect(view.getAllByTestId("work-group")).toHaveLength(update.streaming || update.level === "reasoning" ? 2 : 1);
+        expect(target).toHaveFocus();
+        expect(view.getByRole("link", { name: "Result" })).toBe(reply);
+        expect(view.getByText("Check")).toBe(prompt);
+        expect(view.getAllByTestId("work-group")[0]).toBe(group);
+        expect(group.querySelector("[data-chat-entry-index]")).toBe(tool);
+        expect(group.querySelector("button")).toBe(toggle);
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+      }
+      view.unmount();
+    }
+  }
+
+  it("keeps focus when an empty work group disappears at turn end", () => {
+    checkTransitions({ streaming: true }, [{}]);
+  });
+
+  it("keeps focus when switching from Reasoning to Tools", () => {
+    checkTransitions({ level: "reasoning" }, [{}]);
+  });
+
+  it.each(["insert", "remove"])("keeps focus through schedule %s with and without late work timestamps", (change) => {
+    const pending = entries.map(entry => entry.kind === "assistant" && entry.phase === "work"
+      ? { ...entry, createdAt: undefined } : entry);
+    const scheduled = change === "remove";
+    checkTransitions({ scheduled }, [{ scheduled: !scheduled }]);
+    checkTransitions({ rows: pending, scheduled }, [{ scheduled: !scheduled }]);
+  });
+
+  it("keeps focus when a new prompt arrives during streaming", () => {
+    checkTransitions({ streaming: true }, [{ rows: [...entries, next], streaming: true }]);
+  });
+});
+
+it.each(["insert", "remove"])("keeps work expanded after an async schedule %s between the prompt and work", async (change) => {
+  const entries: ChatEntry[] = [
+    { kind: "user", text: "First", createdAt: 100 },
+    assistant("Checking files", { phase: "work", createdAt: 300 }),
+    toolGroup(),
+    assistant("Done", { createdAt: 400 }),
+  ];
+  const records: ScheduleRunRecord[] = [{
+    kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+    run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+  }];
+  const onOpenRoutine = vi.fn();
+  const show = (scheduleRunRecords: ScheduleRunRecord[]) => (
+    <TooltipProvider>
+      <TranscriptRenderer currentSessionId="s1" streaming={false} entries={entries}
+        scheduleRunRecords={scheduleRunRecords} onOpenRoutine={onOpenRoutine} />
+    </TooltipProvider>
+  );
+  const view = render(show(change === "remove" ? records : []));
+  const refresh = deferred<ScheduleRunRecord[]>();
+  const updated = refresh.promise.then((next) => view.rerender(show(next)));
+  const group = view.getByTestId("work-group");
+  const toggle = within(group).getByRole("button");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(change === "remove" ? 1 : 0);
+
+  refresh.resolve(change === "insert" ? records : []);
+  await updated;
+  expect(view.queryAllByTestId("schedule-run-record")).toHaveLength(change === "insert" ? 1 : 0);
+  const current = view.getByTestId("work-group");
+  expect(current.querySelector("button")).toHaveAttribute("aria-expanded", "true");
+  expect(current).toBe(group);
+});
+
+it("keeps a trailing schedule run pending across the next prompt and shows its eventual error", async () => {
+  const run = deferred<{ ok: boolean }>();
+  const onRunRoutine = vi.fn(() => run.promise);
+  const show = (entries: ChatEntry[]) => (
+    <TooltipProvider>
+      <TranscriptRenderer currentSessionId="s1" streaming={false} entries={entries}
+        scheduleRunRecords={[{
+          kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+          run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+        }]}
+        onOpenRoutine={vi.fn()} onRunRoutine={onRunRoutine} runnableRoutineIds={new Set(["digest"])} />
+    </TooltipProvider>
+  );
+  const entries: ChatEntry[] = [{ kind: "user", text: "First", createdAt: 100 }, assistant("Done", { createdAt: 150 })];
+  const view = render(show(entries));
+  const runNow = () => view.getByRole("button", { name: translate("schedulePanel.chipRunNow") });
+  fireEvent.click(runNow());
+  expect(runNow()).toBeDisabled();
+  view.rerender(show([...entries, { kind: "user", text: "Next", createdAt: 300 }]));
+  expect(runNow()).toBeDisabled();
+  fireEvent.click(runNow());
+  expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest", "s1");
+
+  await act(async () => run.resolve({ ok: false }));
+  expect(runNow()).toBeEnabled();
+  expect(view.getByRole("alert")).toHaveTextContent(translate("schedulePanel.errorActionFailed"));
+  view.rerender(show(entries));
+  expect(view.getByRole("alert")).toHaveTextContent(translate("schedulePanel.errorActionFailed"));
 });
 
 it.each([150, 250])("shows one host schedule record around the original assistant reply at %d", (replyAt) => {
@@ -1170,9 +1474,31 @@ describe("TranscriptRenderer checkpoint divider", () => {
   const checkpoint = (removedMessages: number): ChatEntry => ({
     kind: "checkpoint", trigger: "auto-compact", removedMessages, freedTokens: 100, compactNum: 1, compactStatus: "summarized",
   });
-  it("shows how many messages a compaction removed", () => {
+  it("renders a checkpoint saved before summary counts were available", () => {
     const { container } = renderCore(<TranscriptRenderer entries={[checkpoint(4)]} streaming={false} currentSessionId="s1" />);
     expect(container.textContent).toContain(translate("checkpointDivider.messageCount", { count: 4 }));
+    expect(container.textContent).not.toContain(translate("checkpointDivider.droppedMessages", { count: 4 }));
+  });
+
+  it.each([
+    ["en", "Messages left out of this summary: 3"],
+    ["ko", "요약에서 빠진 메시지 3개"],
+  ])("shows the summarized count and omission notice in %s", (locale, notice) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const row = historyToEntries([serializeHistoryMessage({
+        role: "user", content: "recap", meta: {
+          compactBoundary: true,
+          checkpointMeta: { removedMessages: 7, freedTokens: 100, summaryCounts: { summarized: 4, dropped: 3 } },
+        },
+      }, 0)]);
+      const { container } = renderCore(<TranscriptRenderer entries={row} streaming={false} currentSessionId="s1" />);
+      expect(container.textContent).toContain(translate("checkpointDivider.summarizedMessages", { count: 4 }));
+      expect(container.textContent).toContain(notice);
+    } finally {
+      setLocale(previous);
+    }
   });
 
   it("omits the count when the compaction summarized only schedule runs", () => {

@@ -12,7 +12,7 @@ import {
   pluginCardRuntimeFixture,
 } from "../../plugins/__tests__/plugin-card-runtime-fixture.js";
 import type { Tool } from "../../tools/base.js";
-import { makePromptMemorySource } from "./test-helpers.js";
+import { makePromptMemorySource, viewContextText } from "./test-helpers.js";
 
 const HOST_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const memoryManager = makePromptMemorySource();
@@ -40,14 +40,16 @@ function globalRegistry(): ToolRegistry {
   return registry;
 }
 
+/** Everything the builder advertises for one turn: the system prompt and the turn context (which holds the catalogs). */
 function buildWithScope(builder: ReturnType<typeof createSystemPromptBuilder>): string {
-  builder.setToolScope({
+  const toolScope = {
     activePluginIds: new Set<string>(),
     includeBuiltins: true,
     includeMcp: true,
     includeEgress: true,
-  });
-  return builder.build();
+  };
+  builder.setToolScope(toolScope);
+  return `${builder.build()}\n\n${viewContextText(builder, { toolScope })}`;
 }
 
 describe("sub-agent prompt scope — advertisement is bounded by the child's registry", () => {

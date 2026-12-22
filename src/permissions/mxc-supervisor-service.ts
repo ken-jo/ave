@@ -4,7 +4,7 @@ import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcLaunchRejection, MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
 import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { ManagedPythonUnverifiedError, MxcBaseContainmentUnavailableError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcBaseContainmentUnavailableError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { mxcImageToken } from "./mxc-holder-command.js";
@@ -142,16 +142,24 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             }
             if (!image) throw new MxcImagePathUnverifiedError();
             let original: ReturnType<MxcSupervisorRuntime["holdExecutable"]> | undefined;
+            let dependency: ReturnType<MxcSupervisorRuntime["inspectDependency"]> | undefined;
             releaseImage = () => { original?.release(); image.release(); };
-            if (wrapped !== undefined) {
+            if (wrapped?.ownerApprovedMcp && (frame.sealedDependency || frame.managedPythonImage)) {
+              throw new MxcProcessContractError("Invalid MCP holder image authorization");
+            }
+            if (wrapped !== undefined && !wrapped.ownerApprovedMcp) {
               try {
-                original = frame.managedPythonImage === undefined
-                  ? runtime.holdExecutable(wrapped.originalLine)
-                  : runtime.holdExecutable(wrapped.originalLine, frame.managedPythonImage, frame.managedPythonImageSha256);
-                if (!original || original.chain.at(-1)?.identity !== wrapped.imageIdentity) {
-                  throw new MxcImagePathUnverifiedError();
+                if (frame.sealedDependency !== undefined) {
+                  dependency = runtime.inspectDependency(frame.sealedDependency);
+                  if (dependency.chain.at(-1)?.identity !== wrapped.imageIdentity) throw new MxcImagePathUnverifiedError();
+                } else {
+                  original = frame.managedPythonImage === undefined
+                    ? runtime.holdExecutable(wrapped.originalLine)
+                    : runtime.holdExecutable(wrapped.originalLine, frame.managedPythonImage, frame.managedPythonImageSha256);
+                  if (original?.chain.at(-1)?.identity !== wrapped.imageIdentity) throw new MxcImagePathUnverifiedError();
                 }
               } catch (cause) {
+                if (cause instanceof DependencySealMismatchError) throw cause;
                 if (frame.managedPythonImage !== undefined) throw new ManagedPythonUnverifiedError();
                 if (cause instanceof MxcImagePathUnverifiedError || cause instanceof MxcInstallAclWeakError) throw cause;
                 throw new MxcImagePathUnverifiedError({ cause });
@@ -175,8 +183,9 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             runtime.auditModules();
             if (stopping) return null;
             const authorized = new Promise<boolean | MxcStartAuthorization>((resolve) => { admissionAuthorization = { resolve }; });
+            const originalImageChain = dependency?.chain ?? original?.chain;
             await channel.send({ type: "creating", imageChain: image.chain,
-              ...(original === undefined ? {} : { originalImageChain: original.chain }) });
+              ...(originalImageChain === undefined ? {} : { originalImageChain }) });
             // No native creation until the owner revalidates admitted roots after
             // bootstrap/probing and acknowledges over the authenticated channel.
             const release = await authorized;
@@ -213,6 +222,16 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                 }
                 assertMxcStartAuthorization(release);
               }, () => {
+                if (dependency) {
+                  try { dependency.verifyBeforeLaunch(); }
+                  catch (cause) {
+                    // Only a completed comparison can establish a seal mismatch. An unreadable tree is unverified.
+                    if (cause instanceof DependencySealMismatchError || cause instanceof MxcImagePathUnverifiedError
+                      || cause instanceof MxcInstallAclWeakError) throw cause;
+                    throw new MxcImagePathUnverifiedError({ cause });
+                  }
+                  if (release !== true) assertMxcStartAuthorization(release);
+                }
                 creationStarted = true;
                 spawnPending = true;
                 nativePending = runtime.sdk.spawn(sdkRequest).catch((error: unknown) => {
@@ -360,7 +379,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
     } finally { clearTimeout(timer); }
     const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
       : failure instanceof MxcImagePathUnverifiedError || failure instanceof MxcInstallAclWeakError
-        || failure instanceof ManagedPythonUnverifiedError ? failure.code
+        || failure instanceof ManagedPythonUnverifiedError || failure instanceof DependencySealMismatchError ? failure.code
       : failure instanceof PluginDirectoryReadGrantError && isMxcApprovedReadHoldRefusal(failure.code) ? failure.code
       : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"

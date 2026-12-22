@@ -34,7 +34,14 @@
         // The app's main entry (package.json main names its built file) and the bundled `ave` command it hands off to.
         "src/app-entry.ts",
         "src/main/windows-boot-path-facts-worker-main.ts",
+        "src/main/transcript-index-worker.ts",
+        "scripts/perf/transcript-index-scenarios.ts",
+        "scripts/perf/transcript-scale/page-worker.ts",
+        "scripts/perf/transcript-scale/view-worker.ts",
         "src/cli/ave-cli-main.ts",
+        // The core protocol contract package. Its consumers (main's forwarders and the core entry) land in later
+        // changes; until then the index is its declared public surface, and its exports are the contract.
+        "src/core-protocol/index.ts",
         // Bundled by the native capture fixture and loaded by its host page.
         "test/e2e/ui/browser-capture-native/renderer.tsx",
         // Bundled separately and launched by the governed shell runtime.
@@ -59,6 +66,8 @@
         "scripts/smoke-live-model.mjs",
         // Informational hook-matcher benchmark, run by hand (see its header).
         "scripts/bench-hook-matchers.ts",
+        // Perf-wave benchmarks, run by hand with `bun scripts/perf/bench-<item>.ts --json`.
+        "scripts/perf/bench-*.{ts,mjs}",
         "scripts/smoke-live-app.mjs",
         // Run by hand against a packaged Windows build.
         "scripts/smoke-packaged-cli.mjs",
@@ -68,6 +77,8 @@
         "config/vitest-installer.config.mjs",
         // Loaded by the installer packager through build.afterSign.
         "scripts/electron-after-sign.cjs",
+        // Run by .github/scripts/published-release-smoke.sh in the post-release workflow.
+        "scripts/published-release-updater.mjs",
         // Run by electron-before-pack.cjs through a path (Windows builds).
         "scripts/fetch-mxc.mjs",
         "scripts/hooks/run-local-checks.mjs",
@@ -141,11 +152,14 @@
   "ignoreFiles": [
     "src/__tests__/support/git-fixture-env.d.mts",
     "src/__tests__/support/posix-executable-fixture.d.mts",
+    "src/__tests__/support/windows-job-package-fixture.d.mts",
+    "src/__tests__/support/windows-rust-test-identity.d.mts",
     "resources/vendor/qr/encoder.d.mts",
     ".github/scripts/check-windows-workflow.d.mts",
     ".github/scripts/isolate-job-home.d.mts",
     ".github/scripts/python-archive-cache.d.mts",
-    ".github/scripts/python-download-mirror.d.mts"
+    ".github/scripts/python-download-mirror.d.mts",
+    "scripts/lib/windows-job-root-probe.d.mts"
   ],
   "ignoreDependencies": [
     // Invoked as a BINARY from an argv array the pre-push hook builds at runtime

@@ -1,6 +1,8 @@
+import { isMcpAccessScope } from "../../mcp/stdio-access.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
+import { Tickets } from "../../marketplace/app/tickets.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { showMainWindowFromNotification } from "../../main/main-window-presentation.js";
 import { stripMcpErrorCode } from "../../shared/mcp-error-code.js";
@@ -166,6 +168,15 @@ function sanitizeNotificationContextRef(value: unknown): NotificationContextRef 
   return Object.keys(contextRef).length > 0 ? contextRef : undefined;
 }
 
+function isMcpRouteChange(value: unknown): value is import("../../mcp/types.js").McpSettingsRouteChange {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "mode")) return false;
+  const { mode, image, reviewId, access, accessRevision } = value as Record<string, unknown>;
+  if (mode === "inherit") return Object.keys(value).length === 1;
+  if (mode === "on") return Object.keys(value).length === 1 || (Object.keys(value).length === 3
+    && isMcpAccessScope(access) && typeof accessRevision === "string" && /^[a-f0-9]{64}$/u.test(accessRevision));
+  return mode === "off" && Object.keys(value).length === 3 && typeof reviewId === "string" && typeof image === "string" && /^[a-f0-9]{64}$/u.test(image);
+}
+
 function mcpServerLogId(serverId: unknown): string | undefined {
   return isUsableMcpServerId(serverId) && maskSensitiveData(serverId).detections.length === 0 ? serverId : undefined;
 }
@@ -216,14 +227,14 @@ export function pluginLifecycleServices(deps: IpcDeps) {
     pluginMarketplace,
     settingsService,
     pluginPaths,
-    clearAuthPartitionService,
+    pluginWindows,
     listPluginAuthPartitionsService,
     forgetPluginAuthPartitionsService,
   } = deps;
   const requireCleanupServices = () => {
     if (
       !pluginPaths
-      || !clearAuthPartitionService
+      || !pluginWindows
       || !listPluginAuthPartitionsService
       || !forgetPluginAuthPartitionsService
     ) {
@@ -231,7 +242,7 @@ export function pluginLifecycleServices(deps: IpcDeps) {
     }
     return {
       pluginPaths,
-      clearAuthPartitionService,
+      pluginWindows,
       listPluginAuthPartitionsService,
       forgetPluginAuthPartitionsService,
     };
@@ -263,6 +274,7 @@ export function pluginLifecycleServices(deps: IpcDeps) {
       emitHostEvent,
       // Its MCP sign-ins go the moment the registry stops naming it, whatever is reinstalled under the same id later.
       onRegistryRemovalCommitted: (removed) => {
+        deps.pluginBundleLifecycle?.mcpTrust?.clearAccess(removed);
         void deps.mcpManager.reconcileBundledCredentials("plugin", { removed });
         // A reinstall under the same id, from any source, asks again.
         deps.pluginBackgroundEffects?.revoke(removed);
@@ -464,17 +476,41 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (typeof pluginId !== "string" || !pluginId || typeof reviewSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(reviewSha256)) {
       return { ok: false, error: "invalid-background-effects-request" };
     }
-    if (!deps.pluginRuntime.getPluginManifest(pluginId)) return { ok: false, error: "no-such-plugin" };
+    const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
+    if (!manifest) return { ok: false, error: "no-such-plugin" };
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
     if (store.reviewSha256(subject) !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
+    // A second Allow (another window, the Review row) saves nothing new and must not restart the plugin again.
+    const wasApproved = store.isApproved(subject);
     try {
       store.approve(subject);
     } catch (error) {
       log.error(`background effect approval failed (${pluginId}): %s`, errMessage(error));
       return { ok: false, error: "background-effects-update-failed" };
     }
+    if (wasApproved || !deps.pluginRuntime.isPluginEnabled(pluginId)) return { ok: true, pluginId, reviewSha256 };
+    // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
+    // Not awaited: a restart also waits for the plugin's startup work. Both failures (a local build, a queued all-plugin
+    // mutation) repeat on retry, so the approval stays for the next start and a notice says so. A "deferred" restart runs
+    // detached in the runtime once its lease is released; its later failure is only logged there.
+    const name = manifest.name ?? pluginId;
+    void Promise.resolve()
+      .then(() => deps.pluginRuntime.restartPlugin(pluginId, { skipPreparation: true }))
+      .then((result) => result !== "failed", (error: unknown) => {
+        log.warn(`restart after background effect approval failed (${pluginId}): %s`, errMessage(error));
+        return false;
+      })
+      .then((restarted) => {
+        if (restarted) return;
+        log.warn(`restart after background effect approval did not run (${pluginId})`);
+        deps.notificationService?.fire({
+          kind: "plugin",
+          title: t("pluginBackgroundEffectsNotice.restartFailedTitle", { name }),
+          body: t("pluginBackgroundEffectsNotice.restartFailedBody"),
+        });
+      });
     return { ok: true, pluginId, reviewSha256 };
   });
 
@@ -880,24 +916,62 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!admitHostRendererSender(e, CHANNELS.mcp.configPath)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.getConfigPath();
   });
-  ipcMain.handle(CHANNELS.mcp.managementState, (event) => {
+  const offReviews = new Tickets<{
+    sender: WebContents; frame: WebContents["mainFrame"]; current: () => boolean; serverId: string; fingerprint: string; image: string;
+  }>("MCP host review", () => Date.now(), 60_000);
+  ipcMain.handle(CHANNELS.mcp.managementState, async (event, reviewOff?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.mcp.managementState)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.getManagementState();
+    if (reviewOff === undefined) return deps.mcpManager.getManagementState();
+    const { sender, senderFrame: frame } = event;
+    const operation = { channel: CHANNELS.mcp.managementState, payload: { serverId: reviewOff, mode: "off" } };
+    if (!isUsableMcpServerId(reviewOff) || frame !== sender.mainFrame || !sender.isFocused() || !hasUserKeyboardIntent(intent)) {
+      throw new Error("mcp-owner-required: Open the review from local Settings");
+    }
+    const proof = securitySettingsGestures.consume(sender, operation);
+    if (!proof) throw new Error("user-keyboard-required: A native user gesture is required");
+    const state = await deps.mcpManager.getManagementState();
+    const launch = state.servers[reviewOff];
+    if (sender.isDestroyed() || !sender.isFocused() || sender.mainFrame !== frame || !validateHostRendererSender(event)
+      || !securitySettingsGestures.matches(sender, proof, operation) || !launch) {
+      throw new Error("mcp-trust-stale: Reopen the server review");
+    }
+    if (launch.image) {
+      const ticket = offReviews.issue({ sender, frame, current: securitySettingsGestures.bindSurface(sender), serverId: reviewOff, fingerprint: launch.fingerprint,
+        image: launch.image.identity }, String(sender.id));
+      launch.offReviewId = ticket.id;
+    }
+    return state;
   });
-  ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown) => {
+  ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown, change?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
       auditUnauthorized(CHANNELS.mcp.startServer);
       return UNAUTHORIZED_FRAME;
     }
-    if (!hasUserKeyboardIntent(intent)
-      || !securitySettingsGestures.consume(event.sender, { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint } })) {
+    if (change !== undefined && (!isMcpRouteChange(change) || approvedFingerprint === undefined)) {
+      throw new Error("invalid-mcp-route: Invalid server confinement setting");
+    }
+    const operation = { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint, change } };
+    const proof = hasUserKeyboardIntent(intent) && securitySettingsGestures.consume(event.sender, operation);
+    if (change?.mode === "off") {
+      const stale = new Error("mcp-trust-stale: Reopen the server review");
+      let review: ReturnType<typeof offReviews.take>;
+      try { review = offReviews.take(change.reviewId); }
+      catch { throw stale; }
+      if (review.sender !== event.sender || review.frame !== event.senderFrame || !review.current() || !event.sender.isFocused()
+        || review.serverId !== serverId || review.fingerprint !== approvedFingerprint || review.image !== change.image) throw stale;
+    }
+    if (!proof) {
       logPermissionEvent("mcp_server_start_refused", { sessionId: permissionLogId("mcp"), action: permissionLogId("mcp_server_start_refused") }, "warn");
       throw new Error("user-keyboard-required: A native user gesture is required");
     }
     if (!isUsableMcpServerId(serverId) || approvedFingerprint !== undefined && (typeof approvedFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(approvedFingerprint))) {
       throw new Error("invalid-mcp-start: Invalid server start request");
     }
-    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined);
+    const frame = event.senderFrame;
+    const owner = () => !event.sender.isDestroyed() && event.sender.isFocused() && event.sender.mainFrame === frame
+      && validateHostRendererSender(event) && securitySettingsGestures.matches(event.sender, proof, operation);
+
+    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined, change, owner);
   });
   ipcMain.handle(CHANNELS.mcp.undoRemove, async (event, serverId: unknown, intent?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
@@ -975,7 +1049,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     // The bound server must own the requested tool.
     const owner = backend.resolveToolOwner(name);
     if (owner !== serverId) {
-      logPermissionEvent("mcp_app_cross_server_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId) }, "warn");
+      logPermissionEvent("mcp_app_cross_server_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId, "token") }, "warn");
       return {
         ok: false,
         error: "cross-server-call-denied",
@@ -1009,7 +1083,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     } catch (err) {
       // Map visibility, permission, and execution failures to one error outcome for the app bridge.
       const message = errMessage(err);
-      logPermissionEvent("mcp_app_tool_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId) }, "warn");
+      logPermissionEvent("mcp_app_tool_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId, "token") }, "warn");
       return { ok: false, error: "tool-call-failed", message } satisfies McpUiToolCallOutcome;
     }
   });

@@ -174,6 +174,12 @@ impl Descriptor {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION).ok()
     }
 
+    // Only the job-root probe reads the owner and DACL without the group.
+    #[allow(dead_code)]
+    pub(crate) fn read_owner_dacl(handle: Raw) -> Option<Self> {
+        Self::read_security(handle, 5).ok()
+    }
+
     pub(crate) fn read_home(handle: Raw) -> Result<Self, DescriptorReadError> {
         Self::read_security(handle, OWNER_GROUP_DACL_SECURITY_INFORMATION)
     }

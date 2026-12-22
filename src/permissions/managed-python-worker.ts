@@ -456,8 +456,13 @@ export interface ManagedPythonBinding {
   assertCurrent(): void;
 }
 
+type ProgramWorkerSpec = PluginWorkerSpec & { readonly command: string };
+export function selectManagedPythonWorker(spec: ProgramWorkerSpec, binding?: ManagedPythonBinding): ProgramWorkerSpec;
+export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding: ManagedPythonBinding): ProgramWorkerSpec;
+export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding?: ManagedPythonBinding): PluginWorkerSpec;
 export function selectManagedPythonWorker(spec: PluginWorkerSpec, binding?: ManagedPythonBinding): PluginWorkerSpec {
   if (!binding) {
+    if (typeof spec.command !== "string") return spec;
     const command = windowsPathKey(spec.command);
     if (isManagedPythonRuntimePath(command) && /\\python(?:w)?\.exe$/iu.test(command)) {
       throw new ManagedPythonUnverifiedError();
@@ -557,7 +562,7 @@ function isManagedPythonRuntimePath(path: string): boolean {
     && isWindowsPathAtOrUnder(path, win32.join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY));
 }
 
-function ordinaryManagedPythonPathFacts(path: string, directory: boolean) {
+export function ordinaryManagedRuntimePathFacts(path: string, directory: boolean) {
   if (!isManagedPythonRuntimePath(path) || win32.normalize(path) !== path) return undefined;
   try {
     const [facts] = pinWindowsPaths([path]);
@@ -577,7 +582,7 @@ function isOrdinaryManagedPythonPath<T extends WindowsPathFacts>(path: string, d
 }
 
 export function assertOrdinaryManagedPythonPath(path: string, directory: boolean): void {
-  if (!ordinaryManagedPythonPathFacts(path, directory)) throw new ManagedPythonUnverifiedError();
+  if (!ordinaryManagedRuntimePathFacts(path, directory)) throw new ManagedPythonUnverifiedError();
 }
 
 export function managedPythonMarkerMatches(path: string, expected: Readonly<Record<string, string>>): boolean {

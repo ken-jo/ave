@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type ReactNode, type SetStateAction } from "react";
 import { ChevronDown, ChevronRight, MessageSquareText, MoreHorizontal, Pin, Plus } from "lucide-react";
 import { isValidSessionId } from "../../../../shared/session-id.js";
 import { Button } from "../../../../components/ui/button.js";
@@ -33,7 +33,10 @@ import { orderedProjects, ProjectMark } from "./ProjectMenu.js";
 import {
   bucketEntries,
   entryHoldsActive,
+  expandedParentIds,
   nestSessionEntries,
+  rememberSessionBranch,
+  selectedTreeSessionId,
   sessionBranchExpanded,
   GROUP_PAGE_SIZE,
   sessionEntryKey,
@@ -41,6 +44,7 @@ import {
   TREE_PAGE_SIZE,
   TREE_RECENT_LIMIT,
   treeEntries,
+  type SessionBranches,
   type TreeBucket,
   type TreeEntry,
 } from "./project-tree-model.js";
@@ -436,6 +440,11 @@ export function belongsToProject(root: string | undefined, project: ProjectIdent
   return !projects.some((each) => !each.isDefault && projectRootEquals(each.projectRoot, root));
 }
 
+/** The conversations one project's list nests over. */
+export function projectSessions(sessions: readonly SessionSummary[], project: ProjectIdentity, projects: readonly ProjectIdentity[]): SessionSummary[] {
+  return sessions.filter((session) => belongsToProject(session.projectRoot, project, projects));
+}
+
 const BUCKET_LABEL_KEYS: Record<TreeBucket, string> = {
   pinned: "sidebar.treePinned",
   recent: "sidebar.treeRecent",
@@ -479,6 +488,9 @@ export interface ProjectTreeProps {
   projectName: (project: ProjectIdentity) => string;
   isProjectExpanded: (root: string) => boolean;
   onSetProjectExpanded: (root: string, expanded: boolean) => void;
+  /** Which conversation branches the person opened or closed, kept by the sidebar so the rail does not reset them. The sidebar
+   * also records the selected conversation's branch there. Without it the tree keeps only the person's own choices, as before. */
+  sessionBranches?: readonly [SessionBranches, Dispatch<SetStateAction<SessionBranches>>];
   addFlow: SidebarAddFlow;
   sessions: SessionSummary[];
   /** Main answered the first session query: the rows before it are a loading list, the first ones after it restored. */
@@ -550,6 +562,7 @@ export function ProjectTree({
   projectName,
   isProjectExpanded,
   onSetProjectExpanded,
+  sessionBranches,
   addFlow,
   sessions,
   sessionsLoaded,
@@ -605,7 +618,8 @@ export function ProjectTree({
   const [showArchived, setShowArchived] = useState(false);
   // How many rows each list shows; a list not listed shows its first page.
   const [shownByScope, setShownByScope] = useState<Readonly<Record<string, number>>>({});
-  const [expandedSessions, setExpandedSessions] = useState<Readonly<Record<string, boolean>>>({});
+  const localBranches = useState<SessionBranches>({});
+  const [expandedSessions, setExpandedSessions] = sessionBranches ?? localBranches;
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
   const keyActions = useRef(new Map<string, RowKeyActions>());
@@ -641,7 +655,7 @@ export function ProjectTree({
   const surfaceRoot = (surface: SidebarSurface) => surface.projectRoot ?? (surface.sessionId ? sessionRoot.get(surface.sessionId) : undefined);
   const now = Date.now();
   const entriesOf = (project: ProjectIdentity): TreeEntry[] => nestSessionEntries(treeEntries({
-    sessions: sessions.filter((session) => belongsToProject(session.projectRoot, project, projects)),
+    sessions: projectSessions(sessions, project, projects),
     surfaces: surfaces.filter((surface) => belongsToProject(surfaceRoot(surface), project, projects) && (visibleSurfaceIds === undefined || visibleSurfaceIds.includes(surface.tabId))),
     isPinned: isSessionPinned,
     surfaceAt: (tabId) => surfaceUsedAt(tabId, now),
@@ -656,7 +670,7 @@ export function ProjectTree({
     setShownByScope((current) => ({ ...current, [scope]: (current[scope] ?? firstPage(scope)) + page }));
   const shownRecent = shownByScope.project ?? TREE_RECENT_LIMIT;
 
-  const selectedId = activeSubAgentSessionId ?? (conversationSurfaceVisible ? currentSessionId : undefined);
+  const selectedId = selectedTreeSessionId(activeSubAgentSessionId, conversationSurfaceVisible, currentSessionId);
   // Main projects at least a full page for a project's list even while the tree shows fewer rows: the rest of the window reads
   // the same list (a pane's title, the project chats view, search).
   const rootLimits = Object.fromEntries(Object.entries(shownByScope).map(([scope, count]) => [
@@ -665,7 +679,7 @@ export function ProjectTree({
   const sessionListOptions = JSON.stringify({
     rootLimit: selectedProject ? TREE_PAGE_SIZE : GROUP_PAGE_SIZE,
     rootLimits,
-    expandedParentIds: [...new Set([...Object.keys(expandedSessions).filter((id) => expandedSessions[id]), ...(selectedId ? [selectedId] : [])])],
+    expandedParentIds: expandedParentIds(expandedSessions, selectedId),
     selectedSessionId: selectedId,
     // The rows the recent cap keeps (keepsRow below) must also survive main's page.
     // Main retains running sub-agents itself, but not a conversation whose own turn is responding.
@@ -946,7 +960,7 @@ export function ProjectTree({
   const renderSessionRow = (entry: Extract<TreeEntry, { kind: "session" }>, key: string, level: number) => {
     const listed = entry.session;
     const expanded = branchExpanded(entry);
-    const branch = listed.hasChildren || entry.children?.length ? { expanded, onToggleExpanded: () => setExpandedSessions((current) => ({ ...current, [listed.id]: !expanded })) } : {};
+    const branch = listed.hasChildren || entry.children?.length ? { expanded, onToggleExpanded: () => setExpandedSessions((current) => rememberSessionBranch(current, listed.id, !expanded)) } : {};
     if (listed.family !== "main") return renderFamilyRow(listed, key, level, branch);
     // The dedicated Suggestions conversation is named from the catalog by its id and carries the number of suggestions
     // waiting in it.

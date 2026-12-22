@@ -1,3 +1,4 @@
+import { hostExecutable } from "../host-resources.js";
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
@@ -12,7 +13,7 @@ import { spawnLinuxOfflineHolder, spawnSeatbeltOfflineHolder } from '../../sandb
 import { createLogger } from '../../lib/logger.js';
 import { mainDir } from '../main-paths.js';
 import { MemoryMapHostError } from './errors.js';
-import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES } from './inference-request.js';
+import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES, INFERENCE_SESSION_ARG } from './inference-request.js';
 import { assertLocalEmbeddingRuntime } from './local-runtime.js';
 import type { ModelFile } from './model-manifest.js';
 import type { MemoryInferenceTask } from './worker-client.js';
@@ -25,7 +26,7 @@ function write(output: Writable, chunk: Buffer): Promise<void> {
 }
 
 // The child reads no model file: the host streams the verified bytes, so no grant reaches the model folder.
-async function writeRequest(output: Writable, folder: string, taskJson: string, lengths: readonly number[]): Promise<void> {
+export async function writeRequest(output: Writable, folder: string, taskJson: string, lengths: readonly number[]): Promise<void> {
   const handles: FileHandle[] = [];
   const opened: { handle: FileHandle; file: ModelFile; initial: BigIntStats }[] = [];
   try {
@@ -75,11 +76,11 @@ const log = createLogger('memory-map-inference');
 /** The running child as the request loop sees it: its two pipes and one way to end it, idempotent. */
 interface InferenceChild { readonly input: Readable; readonly output: Writable; stop(): void | Promise<void> }
 
-async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild> {
+async function spawnInferenceChild(signal: AbortSignal, extraArgs: readonly string[] = []): Promise<InferenceChild> {
   const linux = process.platform === 'linux';
   if (linux || isOfflineHolderConfinementActive()) {
     const launch = {
-      label: 'memory-map-inference', command: process.execPath, args: [join(mainDir, 'memory-map-child.js')],
+      label: 'memory-map-inference', command: hostExecutable(), args: [join(mainDir, 'memory-map-child.js'), ...extraArgs],
       baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT }), holderEnv: { ...TELEMETRY_OPT_OUT },
     };
     const holder = await (linux ? spawnLinuxOfflineHolder({ ...launch, signal }) : spawnSeatbeltOfflineHolder(launch));
@@ -91,6 +92,12 @@ async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild>
     };
   }
   throw new MemoryMapHostError('local-runtime-unavailable');
+}
+
+/** The memory retrieval session child: the same confined launch, kept running across requests (see `InferenceSession`). */
+export function spawnInferenceSessionChild(signal: AbortSignal): Promise<InferenceChild> {
+  assertLocalEmbeddingRuntime();
+  return spawnInferenceChild(signal, [INFERENCE_SESSION_ARG]);
 }
 
 /** Build or embed in a child the OS sandbox keeps off the network; without that sandbox local inference is unavailable. */

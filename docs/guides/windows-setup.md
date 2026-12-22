@@ -14,7 +14,7 @@ The general setup is in [Getting started](./getting-started.md). This page cover
 
 Both Bun and Node.js must be on `PATH`: Bun is the package manager, and the launcher and several build scripts run the system `node`. PowerShell, Windows Terminal and cmd all work.
 
-Optional, only for background shell commands (see section 5): C++ build tools that `vswhere` can find.
+Optional, only for background shell commands (see section 5): the pinned Rust toolchain from `rust-toolchain.toml`, plus the MSVC static CRT and Windows SDK libraries that `vswhere` can find.
 
 ## 2. Install and run from source
 
@@ -34,6 +34,15 @@ Install plugins from a marketplace, or link the folder that contains the local b
 Success: the log shows `boot: ready (N tools, N plugins, N mcp)` and the window opens.
 
 See Settings → Permissions for isolation status.
+
+### Extension isolation in a development build
+
+`bun run dev` builds the Windows extension holder into the development build. At boot it copies the pinned Electron runtime, the native SDK files and the supervisor to `%USERPROFILE%\.ave\runtime\mxc-dev-holder` and runs extension holders from that copy. It needs:
+
+- `bun run build:windows-job` done, and the Electron runtime present in `node_modules/electron/dist`.
+- A checkout that only you, SYSTEM and Administrators can write, in a location where nobody else can move or relabel a parent folder. Boot checks the checkout folder, `src`, `scripts`, `package.json`, the build output, and the Electron, SDK and job helper folders. A checkout under your profile usually qualifies. A folder on a secondary drive often inherits write access for Authenticated Users and is refused. `node_modules` must be a real folder, not a link.
+
+When boot refuses, the log shows `boot: MXC holder runtime unavailable` with the reason, for example `Development extension host refused: D:\src\ave is writable by S-1-5-11`. `bun run start` and other plain builds do not include the development holder.
 
 ## 3. What the Windows launcher sets
 
@@ -169,7 +178,7 @@ After rebuilding, choose **Reload local content**. Review changed executable byt
 
 ## 5. Windows-specific features
 
-- **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the C++ build tools. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
+- **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the pinned Rust toolchain from `rust-toolchain.toml` plus the Windows SDK and MSVC static CRT libraries. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
 - **Windows installer.** Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none.
 
 ## 6. Path-sensitive validation

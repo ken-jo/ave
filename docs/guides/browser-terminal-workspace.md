@@ -29,7 +29,7 @@ conversation ownership and privacy rules below.
 | Human paused (`human-paused`) | The user took over or pressed Stop. Agent mutation stays paused until explicit Resume. |
 
 1. Ask the pane chat to work with the displayed page, or name a tab from
-   `browser_tabs`. The agent can also create a tab; new agent tabs open in the
+   `browser.tabs()`. The agent can also create a tab; new agent tabs open in the
    background by default. While the agent works, a preview card shows the page.
    Afterwards, a line below the turn names each page the agent opened, with
    **Show page** while that tab is still this chat's and at the address the
@@ -120,7 +120,7 @@ tab previews address either host through the same workspace controls. The
 [browser lifetime contract](../architecture/architecture.md#browser-control-and-tab-lifetime)
 owns the distinction between presentation and page lifetime.
 
-Conversation-scoped `browser_tabs` can include the caller's direct child agents'
+Conversation-scoped `browser.tabs()` can include the caller's direct child agents'
 tabs. That relation is the actual direct parent, not every descendant sharing a window.
 Listing a tab does not grant control. An owned tab can be accessed by its creator,
 the creator's direct parent, or the creator's direct child, subject to the
@@ -144,17 +144,19 @@ down: `truncated` reports the cut and `originalHeight` retains the real page
 height. Metadata reports `captureMethod: "scroll-and-stitch"` and
 `stickyHeadersDeduplicated: false` together.
 
-| Tool | Operands |
-| --- | --- |
-| `browser_read_text` | Read bounded main-page text for headlines and summaries, without element refs. Hidden content and child frames are excluded. |
-| `browser_hover` | `ref` |
-| `browser_drag` | `sourceRef`, `targetRef` |
-| `browser_select` | `ref`, `value`; native single-select only |
-| `browser_scroll` | `ref`, `direction` (`up`, `down`, `left`, `right`), `pixels` |
-| `browser_upload` | `ref`; opens the approved native picker |
-| `browser_screenshot` | Viewport by default; `ref` or document-CSS `clip` captures a visible region. `fullPage` captures at the current viewport width with the limits described above. |
+The agent calls these from a `browser_execute` script; each call is approved as its own page action.
 
-Each accepts an optional `tabId` from `browser_tabs`. Unknown fields are rejected.
+| Method | Operands |
+| --- | --- |
+| `browser.readText()` | Read bounded main-page text for headlines and summaries, without element refs. Hidden content and child frames are excluded. |
+| `browser.hover()` | `ref` |
+| `browser.drag()` | `sourceRef`, `targetRef` |
+| `browser.select()` | `ref`, `value`; native single-select only |
+| `browser.scroll()` | `ref`, `direction` (`up`, `down`, `left`, `right`), `pixels` |
+| `browser.upload()` | `ref`; opens the approved native picker |
+| `browser.screenshot()` | Viewport by default; `ref` or document-CSS `clip` captures a visible region. `fullPage` captures at the current viewport width with the limits described above. |
+
+Each accepts an optional `tabId` from `browser.tabs()`. Unknown fields are rejected.
 
 Ordinary pointer/range drag requires native press and release receipts. HTML5
 drag uses the browser's own intercepted, bounded text payload for guarded
@@ -169,7 +171,7 @@ receives the drop. If a dispatched drop loses its acknowledgement, inspect the
 page before trying again: the effect may already have happened.
 
 For upload, the agent names the current file-input reference with
-`browser_upload({tabId?, ref})`. You explicitly allow that one upload and choose
+`browser.upload({tabId?, ref})`. You explicitly allow that one upload and choose
 files in the native picker showing the destination. The agent cannot submit a
 host file path. Composer attachments do not preapprove a website upload.
 Cancelling the picker sends no files. The host also cancels stale destinations

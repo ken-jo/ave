@@ -1,6 +1,7 @@
-import { chmodSync, constants, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, open, rename, rm, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { createUtf8FileAtomicSyncIf, isCommittedAtomicStageCleanupError, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
@@ -8,6 +9,8 @@ import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
 
 /** A host-issued effect bound to its logical authority destination. */
 const EFFECT_ROOT = Symbol("Ave home authority root");
+const MAX_WRITE_SUBMISSION_BYTES = 1024 * 1024;
+
 export type AveHomeAuthorityEffect = (() => void) & { readonly [EFFECT_ROOT]?: string };
 
 export function bindAveHomeAuthority(path?: string, home?: string): AveHomeAuthorityEffect {
@@ -63,6 +66,19 @@ export function openReadOnlyFile(path: string) {
   return open(path, constants.O_RDONLY | noFollow);
 }
 
+export function streamReadOnlyFile(path: string) {
+  return createReadStream(path);
+}
+
+export function openReadOnlyDirectory(path: string) {
+  return opendir(path);
+}
+
+export async function availableFileSystemBytes(path: string): Promise<number> {
+  const { bavail, bsize } = await statfs(path);
+  return bavail * bsize;
+}
+
 export interface AveHomeMoveRoots {
   readonly sourceHome: string;
   readonly destinationHome: string;
@@ -113,6 +129,30 @@ export function bindAveHomeFiles(destination: string, home?: string) {
       admit();
       return unlink(path);
     },
+    symlink: (target: string, path: string) => {
+      admit();
+      return symlink(target, path);
+    },
+    createExclusive: async (path: string, mode: number) => {
+      admit();
+      const handle = await open(path, "wx", mode);
+      return {
+        stat: () => handle.stat({ bigint: true }),
+        write: async (bytes: Uint8Array) => {
+          // Admit each bounded submission, including short-write retries; oversized buffers stay within the write length limit.
+          const size = bytes.byteLength;
+          if (size === 0) return admit();
+          let offset = 0;
+          while (offset < size) {
+            admit();
+            const { bytesWritten } = await handle.write(bytes, offset, Math.min(MAX_WRITE_SUBMISSION_BYTES, size - offset));
+            if (bytesWritten === 0) throw new Error("File write made no progress");
+            offset += bytesWritten;
+          }
+        },
+        close: () => handle.close(),
+      };
+    },
     write: (path: string, bytes: Uint8Array, options?: Parameters<typeof writeFile>[2]) => {
       admit();
       return writeFile(path, bytes, options);
@@ -161,6 +201,16 @@ export function bindAveHomeFilesSync(destination: string) {
       admit();
       fchmodSync(fd, mode);
     },
+    // Publish relative to a held directory even if a child replaces its name during the copy.
+    renameIntoDirectory: (from: string, to: string, directory: number) => {
+      bindAveHomeMove(from, to)();
+      if (process.platform === "linux") return renameFileOnceSync(from, `/proc/self/fd/${directory}/${basename(to)}`);
+      if (process.platform !== "darwin") throw new Error("Unsupported directory-relative rename");
+      const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
+      const ffi: typeof import("koffi") = requireNative("koffi");
+      const renameAt = ffi.load(null).func("int renameat(int, const char *, int, const char *)");
+      if (renameAt(-2, from, directory, basename(to)) !== 0) throw new Error("Directory-relative rename failed");
+    },
     rename: (from: string, to: string, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();
       renameFileOnceSync(from, to);
@@ -176,6 +226,11 @@ export function bindAveHomeFilesSync(destination: string) {
     write: (path: string, content: string | Uint8Array, options?: Parameters<typeof writeFileSync>[2]) => {
       admit();
       writeFileSync(path, content, options);
+    },
+    /** Never replaces an existing target. */
+    copy: (source: string, target: string) => {
+      admit();
+      copyFileSync(source, target, constants.COPYFILE_EXCL);
     },
   };
 }

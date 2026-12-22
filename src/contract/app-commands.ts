@@ -515,6 +515,8 @@ export const APP_SETTING_KEYS: readonly AppSettingKey[] = [
   // restore them: not a reversible change, so it is made only in Ave.
   { key: "features.automaticSkillMemory", section: "features", field: "automaticSkillMemory", summary: "Improve skill memory automatically from your own input.", values: "`true` or `false`", where: `Change it in ${settingsPlace("chat")} in Ave; turning it off discards evidence not yet reviewed.` },
   // Turning it on starts background model calls that send memories to the configured provider and cost money.
+  // Turning it on runs the local embedding model in the background over every memory note.
+  { key: "features.memoryRetrievalEmbeddings", section: "features", field: "memoryRetrievalEmbeddings", summary: "Recall memories by meaning as well as by words.", values: "`true` or `false`", where: `Change it in ${settingsPlace("chat")} in Ave; it runs the local embedding model in the background.` },
   { key: "features.idleMemoryConsolidation", section: "features", field: "idleMemoryConsolidation", summary: "Tidy memory while Ave is idle.", values: "`true` or `false`", where: `Change it in ${settingsPlace("chat")} in Ave; it runs background model calls with your memories.` },
   // Choosing a provider also chooses which credential and route the chat uses, and whether that provider is connected is known
   // only to the Model tab: readable here, changed only there.

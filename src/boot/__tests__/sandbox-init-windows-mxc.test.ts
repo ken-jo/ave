@@ -30,6 +30,7 @@ const POWERSHELL = vi.hoisted(() => ({
   roots: ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0"],
 }));
 const h = vi.hoisted(() => ({
+  token: vi.fn(),
   initialize: vi.fn(),
   checkDeps: vi.fn(),
   offlineConfinement: vi.fn(),
@@ -139,6 +140,8 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
   };
 });
 
+vi.mock("../../main/windows-process-token.js", () => ({ windowsTokenInformation: () => h.token }));
+import { stdioRoute } from "../../mcp/stdio-route.js";
 import { initSandboxGate, warmContainedPowerShellParser } from "../steps/sandbox-init.js";
 import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
@@ -207,6 +210,10 @@ beforeEach(() => {
   __resetWindowsSandboxSubstrateForTest();
   __resetSandboxHomesUnavailableForTest();
   h.initialize.mockReset();
+  h.token.mockReset().mockImplementation((_handle, _kind, _value, _size, length: Buffer) => {
+    length.writeUInt32LE(4);
+    return 1;
+  });
   h.initialize.mockImplementation(async () => {
     h.runtimeActive.mockReturnValue(true);
     return { isCurrent: h.runtimeActive };
@@ -290,10 +297,13 @@ it.each([
   const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
   const root = "C:/example/workspace";
   try {
-    await new SessionRepository({ aveDir: mainDir }).saveSession(sessionId, [{ role: "user", content: "boot evidence" }]);
+    const mainSeed = new SessionRepository({ aveDir: mainDir });
+    await mainSeed.saveSession(sessionId, [{ role: "user", content: "boot evidence" }]);
+    mainSeed.closeSearchIndex();
     const isolatedSeed = new SessionRepository({ aveDir: isolatedDir });
     await isolatedSeed.saveSession(sessionId, [{ role: "user", content: "detachment evidence" }]);
     await isolatedSeed.saveSessionMetadata(sessionId, { sessionKind: "main", projectRoot: root, title: "Session" });
+    isolatedSeed.closeSearchIndex();
     const main = new WindowsSessionRepository({ aveDir: mainDir, ...searchIndexPolicy });
     const isolated = new WindowsSessionRepository({ aveDir: isolatedDir, ...searchIndexPolicy });
     const originalMainIndex = readFileSync(mainIndex);
@@ -560,7 +570,9 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
   const beforeId = "aaaaaaaa-1111-2222-3333-444444444444";
   const duringId = "bbbbbbbb-1111-2222-3333-444444444444";
   try {
-    await new SessionRepository({ aveDir: dir }).saveSession(beforeId, [{ role: "user", content: "retained evidence" }]);
+    const seed = new SessionRepository({ aveDir: dir });
+    await seed.saveSession(beforeId, [{ role: "user", content: "retained evidence" }]);
+    seed.closeSearchIndex();
     const originalIndex = readFileSync(index);
     const main = new WindowsSessionRepository({ aveDir: dir, ...searchIndexPolicy });
     const empty = new WindowsSessionRepository({ aveDir: emptyDir, ...searchIndexPolicy });
@@ -676,7 +688,7 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
             }),
           },
         });
-        const deliver = vi.fn();
+        const deliver = vi.fn(() => ({ accepted: true }));
         const context = {
           ...harness.context(true, false),
           host: createBootHostFixture({ desktop: createDesktopHostFixture() }),
@@ -793,6 +805,19 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
     }
   });
 
+  it.each([0, 1, null])("checks the boot process token (%s) for Off with both scopes disabled", async container => {
+    h.token.mockImplementationOnce((handle, kind, value: Buffer, size, length: Buffer) => {
+      if (handle !== -4 || kind !== 29 || size !== 4 || container === null) return 0;
+      value.writeUInt32LE(container);
+      length.writeUInt32LE(4);
+      return 1;
+    });
+    await initSandboxGate(harness.context(false, false));
+    expect(getWindowsSandboxSubstrate()?.extensionPlan?.readiness).toBe("off");
+    expect(stdioRoute(false, true)).toBe(container === 0 ? "unconfined" : "denied");
+    expect(h.token).toHaveBeenCalled();
+  });
+
   it("keeps the extension plan off when the launcher was never installed", async () => {
     h.requireLauncher.mockImplementation(() => { throw new Error("launcher missing"); });
     h.detectMxc.mockResolvedValue({ ...MXC_OLD, reason: "binary-missing" });
@@ -848,7 +873,9 @@ it.each([
   const repository = new WindowsSessionRepository({ aveDir: dir, ...searchIndexPolicy });
   const warning = "host capability query could not complete";
   try {
-    await new SessionRepository({ aveDir: dir }).saveSession(sessionId, [{ role: "user", content: "retained evidence" }]);
+    const seed = new SessionRepository({ aveDir: dir });
+    await seed.saveSession(sessionId, [{ role: "user", content: "retained evidence" }]);
+    seed.closeSearchIndex();
     const originalIndex = readFileSync(indexPath);
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
     const run = vi.fn(async () => ({

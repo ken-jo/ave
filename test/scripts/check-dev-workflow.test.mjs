@@ -9,6 +9,7 @@ import { GenericProvider } from "electron-updater/out/providers/GenericProvider.
 import { parse } from "yaml";
 import { parseArgs } from "../../scripts/build-installers.mjs";
 import { devBuild, pruneDevBuilds } from "../../scripts/lib/dev-release.mjs";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const WORKFLOW = parse(readFileSync(".github/workflows/build-installers.yml", "utf8"));
 const PACKAGE = JSON.parse(readFileSync("package.json", "utf8"));
@@ -97,7 +98,7 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   }
   delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
-    "21de88cf4a95cef8344e6b004a8d1e8aeb19c50df735a799fabd1d046c7460b8");
+    "0a11698a801fbb74dc36a5e02c5cfbcfb78432f1a07fd41eb93d490c36da2ed3");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {
@@ -239,4 +240,24 @@ test("retention deletes only exact old dev build keys and preserves the pointer 
     ["list-objects-v2", "--bucket", "fixture", "--prefix", "dev/"],
     ...oldKeys.map((key) => ["delete-object", "--bucket", "fixture", "--key", key]),
   ]);
+});
+
+test("workflow Bash ignores parent startup files and uses a private home", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "workflow-parent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const name of [".bashrc", ".bash_profile", "startup.sh"]) {
+    writeFileSync(join(home, name), `echo "sourced ${name}" >&2\n`);
+  }
+  const startup = join(home, "startup.sh");
+  const run = spawnWorkflow("bash", ["-e", "-c", `
+    [[ -d "$HOME" && ! "$HOME" -ef "$1" ]]
+    [[ -z \${BASH_ENV+x} && -z \${ENV+x} ]]
+    echo isolated
+  `, "workflow", home], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, BASH_ENV: startup, ENV: startup },
+  });
+  assert.equal(run.stderr, "");
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout.trim(), "isolated");
 });

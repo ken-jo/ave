@@ -204,6 +204,7 @@ export const HOSTAPI_EFFECT_BY_PATH: Record<string, HostApiEffectSpec> = {
   "storage.exists": { kind: "storageRead", async: true, targetFromArgs: firstStringArg },
   "storage.write": { kind: "storageWrite", async: true, targetFromArgs: firstStringArg,
   },
+  publishWorkerOutput: { kind: "storageWrite", async: true, targetFromArgs: firstStringArg },
   "storage.writeJson": { kind: "storageWrite", async: true, targetFromArgs: firstStringArg,
   },
   "storage.rm": { kind: "storageRm", async: true, targetFromArgs: firstStringArg,

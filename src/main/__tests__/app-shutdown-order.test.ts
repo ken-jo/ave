@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
 // Global shortcuts must release before any shutdown step can fail; the log sink must close last on every exit path.
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,16 +65,6 @@ vi.mock("../../lib/logger.js", () => ({
   closeFileLogSink: (...a: unknown[]) => closeFileLogSink(...a),
 }));
 vi.mock("../shutdown-routines.js", () => ({ runShutdownRoutines: (...a: unknown[]) => runShutdownRoutines(...a) }));
-vi.mock("../local-api-server.js", () => ({ stopLocalApiServer: (...a: unknown[]) => stopLocalApiServer(...a) }));
-vi.mock("../tailnet-surface-server.js", () => ({
-  stopTailnetObserverServer: () => stopTailnetObserverServer(),
-}));
-vi.mock("../telegram-bridge-server.js", () => ({
-  stopTelegramBridgeServer: () => stopTelegramBridgeServer(),
-}));
-vi.mock("../a2a-remote-receiver-server.js", () => ({
-  stopRemoteA2AReceiverServer: () => stopRemoteA2AReceiverServer(),
-}));
 vi.mock("../subscription-runtime-service.js", () => ({
   stopSubscriptionRuntimes: () => stopSubscriptionRuntimes(),
 }));
@@ -140,6 +131,7 @@ vi.mock("../app-state.js", () => ({
   setAppShutdownCompleted: (v: boolean) => {
     shutdownCompleted = v;
   },
+  isAppShutdownStarted: () => false,
   setAppShutdownStarted: vi.fn(),
 }));
 
@@ -252,11 +244,12 @@ describe("OS sandbox release at quit", () => {
     vi.resetModules();
     await import("../../__tests__/vitest-approval-presentation.js");
     const { ApprovalGate } = await import("../../permissions/approval-gate.js");
+    const hostSurfaces = await import("../../main/approval-surfaces.js");
     const { makeMockWebContents } = await import("../../__tests__/test-helpers.js");
     const root = mkdtempSync(join(tmpdir(), "ave-shutdown-fallback-"));
     let parkedGate: { disposeAll(): void } | undefined;
     try {
-      const gate = new ApprovalGate(makeMockWebContents() as never, undefined, undefined);
+      const gate = new ApprovalGate(testSurface(makeMockWebContents(), hostSurfaces), undefined, undefined);
       parkedGate = gate;
       const decision = gate.requestAndWait({
         id: "parked-card", category: "tool", toolName: "write_file", toolCategory: "write", args: {},
@@ -337,6 +330,7 @@ describe("OS sandbox release at quit", () => {
     vi.resetModules();
     await import("../../__tests__/vitest-approval-presentation.js");
     const { ApprovalGate, IPC_APPROVAL_REQUEST } = await import("../../permissions/approval-gate.js");
+    const hostSurfaces = await import("../../main/approval-surfaces.js");
     const { PermissionManager } = await import("../../permissions/permission-manager.js");
     const { RULE_PROVENANCE } = await import("../../permissions/decision-provenance.js");
     const { ToolExecutor } = await import("../../tools/executor.js");
@@ -346,9 +340,9 @@ describe("OS sandbox release at quit", () => {
     try {
 
       const cards: string[] = [];
-      const gate = new ApprovalGate({ isDestroyed: () => false, send: (channel: string, card: { id: string }) => {
+      const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: (channel: string, card: { id: string }) => {
         if (channel === IPC_APPROVAL_REQUEST) cards.push(card.id);
-      } } as never);
+      } }, hostSurfaces));
       const manager = new PermissionManager(join(root, "permissions.json"));
       manager.checkDetailed = () => ({ decision: "ask", reason: "parked probe", provenance: RULE_PROVENANCE });
       const execute = vi.fn(async () => "must-not-run");
@@ -852,7 +846,10 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     const services = makeServices();
     getServices.mockReturnValue(services);
     vi.resetModules();
-    const { runAppShutdownCleanup } = await configuredShutdown();
+    const { runAppShutdownCleanup, registerTransportShutdown } = await configuredShutdown();
+    registerTransportShutdown({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
     const { browserTabRegistry } = await import("../browser/browser-tab-registry.js");
     let finishWrite!: () => void;
     browserTabRegistry.trackBindingWrite(new Promise<void>((resolve) => { finishWrite = resolve; }));
@@ -959,7 +956,10 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
   it("keeps subscription runtimes live through shutdown callbacks, then stops them at the service boundary", async () => {
     getServices.mockReturnValue(makeServices());
     vi.resetModules();
-    const { runAppShutdownCleanup } = await configuredShutdown();
+    const { runAppShutdownCleanup, registerTransportShutdown } = await configuredShutdown();
+    registerTransportShutdown({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
     await runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
     expect(calls.indexOf("stopDocumentEngines")).toBeGreaterThanOrEqual(0);
     expect(calls.indexOf("stopDocumentEngines")).toBeLessThan(calls.indexOf("stopLocalApi"));
@@ -1110,6 +1110,22 @@ describe("shutdown hooks", () => {
       "late-and-throws",
       "timer already gone",
     );
+  });
+
+  it("ends idle browser code standbys at quit and starts none after it", async () => {
+    vi.resetModules();
+    const { runShutdownHooks } = await configuredShutdown();
+    const standbys = await import("../browser/browser-code-standby.js");
+    const release = vi.fn();
+    standbys.putBrowserCodeStandby("session-1", { release });
+    const run = standbys.beginBrowserCodeStandbyRun("session-2");
+    expect(standbys.browserCodeStandbyRunMayArm(run)).toBe(true);
+
+    runShutdownHooks();
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(standbys.hasBrowserCodeStandby("session-1")).toBe(false);
+    expect(standbys.browserCodeStandbyRunMayArm(run)).toBe(false);
   });
 
   it("contains a throwing hook so the ones after it still run", async () => {

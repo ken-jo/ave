@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -405,10 +406,10 @@ function executorWithDock(options: {
   const send = vi.fn((channel: string, request: ApprovalRequest) => {
     if (channel !== "ave:approval:request") return;
     requests.push(request);
-    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: options.answer?.() ?? "allow-once", nonce: request.nonce, hmac: request.hmac }, nativeWebContents as never);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: options.answer?.() ?? "allow-once", nonce: request.nonce, hmac: request.hmac }, testSurface(nativeWebContents));
   });
   const nativeWebContents = { isDestroyed: () => false, send };
-  gate = new ApprovalGate(nativeWebContents as never);
+  gate = new ApprovalGate(testSurface(nativeWebContents));
   const executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined);
   const executionMode = options.executionMode ?? "host";
   const input = executionMode === "host"

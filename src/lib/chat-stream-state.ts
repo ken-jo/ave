@@ -35,6 +35,8 @@ export type ChatStreamEvent = {
   sessionId?: string;
   sendRequestId?: string;
   hostSubmitted?: true;
+  replayState?: "pending" | "accepted" | "refused";
+  replacesMessageId?: string;
   queueDelivery?: QueueDelivery;
   guidanceDropReason?: GuidanceDropReason;
   text?: string;
@@ -93,6 +95,7 @@ export type ChatStreamEvent = {
 
 
 
+  summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
   compactStatus?: "summarized" | "content_truncated" | "noop" | "reduced_insufficient_forced";
   truncatedDir?: string;
   /** Batch provenance distinguishes child reports from ordinary queued guidance. */
@@ -132,6 +135,8 @@ export type ChatStreamEvent = {
 
 export type ToolEntryItem = {
   toolUseId: string;
+  /** Original address when the display coalesces adjacent groups. */
+  sourceGroupId?: string;
   name: string;
   displayOrder: number;
   /** Cancelled is distinct from error so user stops cannot inherit failure styling or group error state. */
@@ -276,6 +281,7 @@ export type ChatEntry =
 
 
 
+      summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
       compactStatus?: "summarized" | "content_truncated" | "noop" | "reduced_insufficient_forced";
       truncatedDir?: string;
     }
@@ -296,6 +302,7 @@ export type ChatEntry =
   // Do not flatten isolated trigger prompts into user-authored messages or erase their origin.
   | {
       kind: "imported_trigger";
+      messageId?: string;
       sessionId: string;
       source: string;
       prompt: string;
@@ -347,18 +354,6 @@ export function normalizeSubscriptionUsageList(
 
 function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
   return entry?.kind === "user" || entry?.kind === "imported_trigger";
-}
-
-/** A Continue (a branch's auto-resume included) replays the row the transcript ends on, under a new row id. When that row's card
- * is already drawn with nothing after it but the continue's pending status, the frame names that card rather than a new turn. */
-function replaysTrailingCard(entries: readonly ChatEntry[], prompt: string): boolean {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index]!;
-    if (!isTurnStartEntry(entry)) continue;
-    return entry.kind === "imported_trigger" && entry.prompt === prompt
-      && entries.slice(index + 1).every((after) => after.kind === "assistant" && after.streaming === true);
-  }
-  return false;
 }
 
 /** Only the current draft can be interrupted. */
@@ -423,8 +418,22 @@ export function appendUserEntry(
 /** Append external inputs and reconcile local optimistic echoes in arrival order, binding the host's durable row id. */
 export function applyUserMessageFrame(
   entries: ChatEntry[],
-  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery">,
+  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery" | "replayState" | "replacesMessageId">,
 ): ChatEntry[] {
+  if (frame.replayState === "accepted") {
+    if (!frame.replacesMessageId || !frame.messageId || frame.text === undefined) return entries;
+    const index = entries.findIndex(entry => (entry.kind === "user" || entry.kind === "imported_trigger")
+      && entry.messageId === frame.replacesMessageId);
+    if (index < 0) return entries;
+    // The host names both sides of the replacement. No optimistic echo, guidance row or later send can claim its id.
+    const prefix = entries.slice(0, index);
+    if (stagedOriginForInput(frame.origin)) {
+      const next = applyUserMessageFrame(prefix, { origin: frame.origin, text: frame.text, messageId: frame.messageId });
+      // Retry sends only the card's visible body, so the same card continues under the new row id.
+      return next === prefix ? [...prefix, { ...entries[index]!, messageId: frame.messageId } as ChatEntry] : next;
+    }
+    return [...prefix, { kind: "user", text: frame.text, messageId: frame.messageId, createdAt: Date.now() }];
+  }
   const delivery = frame.queueDelivery ?? (frame.origin === "queue-auto" ? "queue" : undefined);
   // A staged turn (plugin trigger, MCP App message, MCP or plugin prompt) has no optimistic echo. The host announces it once,
   // only when it accepted the send, so its provenance card appears here and never for a refused send; a reload rebuilds the
@@ -432,8 +441,9 @@ export function applyUserMessageFrame(
   const staged = stagedOriginForInput(frame.origin);
   if (staged) {
     const card = stagedEnvelopeCard(typeof frame.text === "string" ? frame.text : "");
-    if (!card || card.kind !== staged || replaysTrailingCard(entries, card.prompt)) return entries;
+    if (!card || card.kind !== staged) return entries;
     return appendImportedTriggerEntry(entries, { sessionId: crypto.randomUUID(), source: card.source, prompt: card.prompt,
+      ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString(),
       ...(delivery ? { queueDelivery: delivery } : {}),
     });
@@ -475,6 +485,7 @@ export function dropOptimisticUserEntry(entries: ChatEntry[], text: string): Cha
 export function appendImportedTriggerEntry(
   entries: ChatEntry[],
   payload: {
+    messageId?: string;
     sessionId: string;
     source: string;
     prompt: string;
@@ -497,9 +508,15 @@ export function appendImportedTriggerEntry(
   ];
 }
 
+interface ReasoningArrival {
+  createdAt: number;
+  lastDeltaAt: number;
+}
+
 export function upsertStreamingReasoning(
   entries: ChatEntry[],
   text: string,
+  arrival?: ReasoningArrival,
 ): ChatEntry[] {
   if (!text) {
     return entries;
@@ -507,13 +524,16 @@ export function upsertStreamingReasoning(
 
   const next = [...entries];
   const reasoningIdx = streamingEntryIdx(next, "reasoning");
+  const lastDeltaAt = arrival?.lastDeltaAt ?? Date.now();
 
   if (reasoningIdx >= 0) {
-    next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt: Date.now() };
+    next[reasoningIdx] = { ...(next[reasoningIdx] as ReasoningEntry), text, streaming: true, lastDeltaAt };
     return next;
   }
-  const now = Date.now();
-  const reasoning = { kind: "reasoning" as const, text, streaming: true, createdAt: now, lastDeltaAt: now };
+  const reasoning = {
+    kind: "reasoning" as const, text, streaming: true,
+    createdAt: arrival?.createdAt ?? lastDeltaAt, lastDeltaAt,
+  };
 
   insertReasoning(next, reasoning);
   return next;
@@ -800,6 +820,7 @@ export function upsertPermissionReview(
     next,
     (candidate): candidate is PermissionReviewEntry =>
       candidate.kind === "permission_review" &&
+      candidate.groupId === payload.groupId &&
       candidate.toolUseId === payload.toolUseId,
   );
   const previous = idx >= 0 ? next[idx] : undefined;
@@ -864,6 +885,20 @@ export function applyToolStart(
   if (groupIdx >= 0) {
     const group = next[groupIdx] as ToolGroupEntry;
     const toolIdx = group.tools.findIndex((entry: ToolEntryItem) => entry.toolUseId === payload.toolUseId);
+    if (group.groupIds.length > 1) tool.sourceGroupId = payload.groupId;
+    const previous = group.tools[toolIdx];
+    if (previous?.sourceGroupId && previous.sourceGroupId !== payload.groupId) {
+      // A later sibling reused an id after the groups coalesced. Separate
+      // their rows before updating either call by its local id.
+      const rows = group.groupIds.map((groupId): ToolGroupEntry => {
+        const tools = group.tools.filter(item => (item.sourceGroupId ?? group.groupId) === groupId);
+        if (groupId === payload.groupId) tools.push(tool);
+        return { kind: "tool_group", groupId, groupIds: [groupId], tools,
+          status: tools.some(item => item.status === "running") ? "running" : "done" };
+      });
+      next.splice(groupIdx, 1, ...rows);
+      return next;
+    }
     const tools =
       toolIdx >= 0
         ? group.tools.map((entry: ToolEntryItem, index: number) => (index === toolIdx ? tool : entry))
@@ -873,8 +908,10 @@ export function applyToolStart(
     return next;
   }
 
-  if (adjacentGroupIdx >= 0) {
-    const group = next[adjacentGroupIdx] as ToolGroupEntry;
+  // A display row addresses each call by its local id. Keep collisions separate.
+  const adjacent = next[adjacentGroupIdx];
+  if (adjacent?.kind === "tool_group" && !adjacent.tools.some(item => item.toolUseId === payload.toolUseId)) {
+    const group = adjacent;
     const groupIds = group.groupIds.includes(payload.groupId)
       ? group.groupIds
       : [...group.groupIds, payload.groupId];
@@ -882,7 +919,10 @@ export function applyToolStart(
       ...group,
       groupIds,
       status: "running",
-      tools: [...group.tools, tool],
+      tools: [
+        ...group.tools.map(item => item.sourceGroupId ? item : { ...item, sourceGroupId: group.groupId }),
+        { ...tool, sourceGroupId: payload.groupId },
+      ],
     };
     return next;
   }
@@ -1098,8 +1138,8 @@ export function dropPendingLlmStatusAssistant(entries: ChatEntry[]): ChatEntry[]
   return [...entries.slice(0, idx), ...entries.slice(idx + 1)];
 }
 
-export function applyReasoningDelta(entries: ChatEntry[], thought: string): ChatEntry[] {
-  return upsertStreamingReasoning(dropPendingLlmStatusAssistant(entries), thought);
+export function applyReasoningDelta(entries: ChatEntry[], thought: string, arrival?: ReasoningArrival): ChatEntry[] {
+  return upsertStreamingReasoning(dropPendingLlmStatusAssistant(entries), thought, arrival);
 }
 
 function isFiniteNonNegative(value: unknown): value is number {
@@ -1435,6 +1475,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
         ...(ev.trigger ? { trigger: ev.trigger } : {}),
         ...(ev.summary ? { summary: ev.summary } : {}),
         ...(ev.compactNum !== undefined ? { compactNum: ev.compactNum } : {}),
+        ...(ev.summaryCounts !== undefined ? { summaryCounts: ev.summaryCounts } : {}),
         ...(ev.compactStatus !== undefined ? { compactStatus: ev.compactStatus } : {}),
         ...(ev.truncatedDir !== undefined ? { truncatedDir: ev.truncatedDir } : {}),
       };

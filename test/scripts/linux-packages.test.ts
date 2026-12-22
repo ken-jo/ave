@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const PACKAGE = "office-core";
 const PIN = "4:24.2.7-0ubuntu0.24.04.7";
@@ -13,7 +13,7 @@ const ACTION = parse(readFileSync(new URL("../../.github/actions/linux-packages/
 };
 
 const PACKAGE_COMMANDS = String.raw`
-export PATH="/usr/bin:/bin:$PATH"
+export PATH="$WORKFLOW_BIN:/usr/bin:/bin:$PATH"
 # Set the exact variable names after Bash starts to avoid case-folding at launch.
 export ImageOS=fixture ImageVersion=fixture
 export GITHUB_OUTPUT="$FIXTURE_ROOT/output" RUNNER_TEMP="$FIXTURE_ROOT"
@@ -138,7 +138,7 @@ function runAction({
         step.id === "install-cache" && invalidAuditInvocation
           ? step.run.replace("sudo dpkg --audit)", "sudo dpkg --audit --invalid-audit-option)")
           : step.run;
-      const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", PACKAGE_COMMANDS + script], {
+      const result = spawnWorkflow("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", PACKAGE_COMMANDS + script], {
         cwd,
         encoding: "utf8",
         env: { ...env, ARCHIVES: archives },

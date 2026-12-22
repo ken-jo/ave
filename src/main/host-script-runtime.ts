@@ -4,7 +4,7 @@ import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { admitWindowsReparse, mapWindowsGenericRights, readWindowsDacls } from "../shared/windows-path-facts.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
-import { getConfiguredHostResources, type HostResources } from "./host-resources.js";
+import { hostExecutable, getConfiguredHostResources, type HostResources } from "./host-resources.js";
 import { posixExecutableReadRoot } from "../shared/posix-executable-read-root.js";
 
 interface ScriptRuntimePaths { javascriptRuntime: string; bundledScriptsDirectory: string }
@@ -24,7 +24,7 @@ export function hostScriptRuntimePaths(): ScriptRuntimePaths | undefined {
     if (!lstatSync(directory).isSymbolicLink()) directory = realpathSync.native(directory);
   } catch { /* Missing outputs remain unverified. */ }
   const paths = Object.freeze({
-    javascriptRuntime: process.execPath,
+    javascriptRuntime: hostExecutable(),
     bundledScriptsDirectory: directory,
   });
   runtimePaths.set(resources, paths);

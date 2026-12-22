@@ -358,6 +358,10 @@ type MemoryDeleteResult =
 
 type MemoryUndoIpcResult = MemoryUndoResult | { ok: false; error: "invalid-input" | "write-failed" };
 
+type MemoryRestoreRetiredResult =
+  | { ok: true; title: string }
+  | { ok: false; error: "invalid-input" | "project-not-allowed" | "conflict" | "write-failed" | "unauthorized-frame" };
+
 type LongTermMemoryConsolidationScopeResult = {
   status: "updated" | "up-to-date" | "empty";
   sourceCount: number;
@@ -667,6 +671,7 @@ export type AvePreloadApi = {
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;
+  transcriptPages: import("../../shared/transcript-pages.js").TranscriptPages;
   chatMainActiveState: () => Promise<{ mainActiveSessionId: string | null; mainActiveMode: "resume" | "fresh"; updatedAt: string } | null>;
   chatSessionHistory: (sessionId: string) => Promise<SavedChatHistory>;
   /**
@@ -754,6 +759,8 @@ export type AvePreloadApi = {
 
   memoryDeleteEntry: (f: string, opts?: ProjectQueryOptions) => Promise<MemoryDeleteResult>;
   memoryUndo: (token: string) => Promise<MemoryUndoIpcResult>;
+  /** Restore a memory the memory manager retired, by the retired file the panel's summaries listed. */
+  memoryRestoreRetired: (retiredFile: string, opts?: ProjectQueryOptions) => Promise<MemoryRestoreRetiredResult>;
   onMemorySaveResult: (handler: (event: MemorySaveResultEvent) => void) => () => void;
   memorySearchEntries: (q: string, opts?: ProjectQueryOptions) => Promise<Array<MemoryEntry & { excerpt: string }>>;
   memoryGetIndex: (opts?: ProjectQueryOptions) => Promise<string>;
@@ -1258,6 +1265,8 @@ export type AvePreloadApi = {
       | { ok: true; runtimeOverride: number | null; envOverride: number | null; effective: number; provider: string; model: string }
       | { ok: false; error: string }
     >;
+    /** Present only in the E2E runtime: an empty renderer -> main round trip for the IPC latency bench. */
+    perfNoop?: () => Promise<{ ok: true } | { ok: false; error: string }>;
   };
 };
 
@@ -1581,8 +1590,8 @@ export type AveMcpApi = {
   authenticate: (id: string) => Promise<McpAuthenticationResult>;
   getConfigs: () => Promise<McpServerConfigDto[]>;
   getConfigPath: () => Promise<string>;
-  getManagementState: () => Promise<import("../../mcp/types.js").McpManagementState>;
-  startServer: (id: string, approvedFingerprint?: string) => Promise<McpConfigMutationResult>;
+  getManagementState: (reviewOff?: string) => Promise<import("../../mcp/types.js").McpManagementState>;
+  startServer: (id: string, approvedFingerprint?: string, change?: import("../../mcp/types.js").McpSettingsRouteChange) => Promise<McpConfigMutationResult>;
   undoRemove: (id: string) => Promise<void>;
   clearApiKey: (id: string) => Promise<void>;
   addConfig: (config: McpServerConfig) => Promise<McpConfigMutationResult>;

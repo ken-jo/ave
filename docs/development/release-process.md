@@ -70,9 +70,8 @@ electron-updater metadata files:
 | Linux (`AppImage`, `deb`, `rpm`) | `Ave-X.Y.Z-linux-x86_64.AppImage`, `Ave-X.Y.Z-linux-amd64.deb`, `Ave-X.Y.Z-linux-x86_64.rpm`, `latest-linux.yml` |
 
 GitHub records a `sha256` digest for every asset, and the `latest*.yml` files
-carry the `sha512` that electron-updater verifies. The draft Release is the
-secondary record; the source repository is private, so installed apps never
-read it.
+carry the `sha512` that electron-updater verifies. The public Release is the
+secondary record. Installed apps read the stable R2 channel.
 
 The `publish-r2` job uploads the same files to the Cloudflare R2 release
 channel, which is what installed apps update from (`package.json`
@@ -120,6 +119,57 @@ marketplace updates.
 Review the [hosted acceptance checklist](../references/production-release-checklist.md#release-rehearsal)
 before relying on this path. A real release starts with review and merge of
 the version PR. The protected tag then builds its own installer artifacts.
+
+## Verify a published release
+
+**Verify Published Release** starts when the operator publishes a stable
+release. Install the workflow on `main` before cutting the first tag it
+covers. The workflow ties the exact release ID and annotated tag commit to
+the successful tag-push installer run and both publisher jobs. Readiness
+polling allows up to ten minutes for the publishers and stable feeds to
+converge.
+
+The verifier checks all 13 Release assets against their recorded SHA-256,
+compares ten immutable R2 objects and seven stable aliases, and validates all
+three updater feeds. It records the initial and final feed fingerprints.
+An older or mixed feed at the deadline, an integrity failure, or a newer
+release makes the check red for the requested tag.
+
+Hosted runners re-download the verified installers and check their digests.
+Windows runs the silent NSIS install and keep-data uninstall before launching
+the ZIP. macOS launches the arm64 bundle copied from the read-only DMG.
+Linux boots the installed DEB and launches the native x64 AppImage. A fresh
+prior-version client on each platform checks its configured feed. The
+observation requires the client's production update offer to match the tag.
+A loopback proxy opens tunnels only to the official feed host on port 443 and
+never decrypts them. The offer must follow an accepted tunnel, and the client
+must not download the update. The prior package's embedded feed URL must name
+the official feed host and path. The run changes no trust store. The feed
+fingerprints before and after the run cover the bytes the client could read.
+A prerelease or draft publication event skips the workflow.
+
+For a missed or failed event, open **Verify Published Release** in Actions,
+choose **Run workflow** on `main`, and enter the exact published tag.
+Check the inventory, the three platform jobs, and the
+final fingerprint job in the run summary. Download the evidence artifacts
+for digest, boot, and updater details. If the stable channel has advanced,
+the replay reports that the requested tag is superseded. For a first
+release without a supported prior client, record the release owner's
+disposition in the run summary alongside the red result.
+
+Replay supports only tags whose source carries the verifiable release
+contract. The tag's own source supplies both inputs. Every installer matrix
+entry declares its `arch`, and `package.json` `build.<os>.target` is the only
+installer target list. `scripts/build-installers.mjs` must not inject targets
+on the command line. Commit `bdb8ff6299` introduced both. Before reading any
+asset, the verifier fails red for an older tag, such as `v0.15.0` or
+`v0.16.0`, and names the missing parts. The first release cut after this
+check landed is the first fully verified release.
+
+The verifier uses read-only API access and anonymous downloads. A red
+Actions result and its summary are the alert. The operator still owns
+publication, rollback, interactive trust prompts, and signed or cross-account
+acceptance. See the [production checklist](../references/production-release-checklist.md).
 
 ## Windows release checks
 

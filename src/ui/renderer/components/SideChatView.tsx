@@ -1,3 +1,4 @@
+import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
 /** Pane side chats bind every turn to their surface tab; rail side chats name no tab. Both use the shared transcript
  * renderer. */
 import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
@@ -6,6 +7,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { ChevronDown, Plus } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
@@ -37,7 +39,7 @@ import { parksConversationTurn, sessionOwnedBy } from "./chat-group-session-regi
 import { attachmentRejectionMessage, formatIpcError } from "../format-ipc-error.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { DEFAULT_PROCESSING_DISPLAY_LEVEL } from "../../../shared/processing-display-level.js";
-import { estimateOutgoingUserMessageTokens } from "../../../shared/multimodal-token-estimate.js";
+import { estimateOutgoingUserMessageTokens, type ImageTokenRoute } from "../../../shared/multimodal-token-estimate.js";
 import { useContextBudget } from "../hooks/use-context-budget.js";
 import { ComposerContextNotice } from "./ComposerContextNotice.js";
 import { useStatusNotices, type ToastItem } from "../hooks/use-status-bar.js";
@@ -78,6 +80,8 @@ const NO_CHILD_SESSIONS: ReadonlySet<string> = new Set();
 const NO_COMMAND_ACTIONS: never[] = [];
 const NO_INLINE_PLUGINS: never[] = [];
 const NO_QUESTIONS: never[] = [];
+/** Before any runtime is known there is no model to count for; images are counted so no draft is undercounted. */
+const CONSERVATIVE_IMAGE_ROUTE: ImageTokenRoute = { kind: "conservative" };
 const NOOP_SELECT_PLUGIN = () => {};
 
 /** What the composer needs to know about the model it sends to. Inside a conversation tile it comes from the tile's chat
@@ -86,7 +90,7 @@ export type SideChatRuntime = Pick<ChatContextValue,
   | "hasApiKey" | "settingsLoaded" | "onOpenSettings"
   | "subscriptionRuntimePolicy" | "subscriptionImageAttachmentProvider" | "subscriptionFileAttachmentProvider"
   | "subscriptionUnavailableProvider" | "subscriptionPendingProvider"
-  | "llmVendor" | "llmModel" | "llmRouteModalities" | "processingDisplayLevel" | "usageAvailable"
+  | "llmVendor" | "llmModel" | "llmRouteModalities" | "llmImageTokenRoute" | "processingDisplayLevel" | "usageAvailable"
   | "llmContextWindow" | "llmInputLimit" | "autoCompactEnabled" | "busyEnterMode">;
 
 interface SideChatViewProps {
@@ -389,16 +393,22 @@ function SideChatSession({
     entries,
     contextWindow: runtime?.llmContextWindow ?? 0,
     inputLimit: runtime?.llmInputLimit,
-    draftTokenEstimate: estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments),
+    draftTokenEstimate: estimateOutgoingUserMessageTokens(composedDraft.text, composedDraft.attachments, runtime?.llmImageTokenRoute ?? CONSERVATIVE_IMAGE_ROUTE),
     enabled: runtime?.usageAvailable !== false,
   });
 
   // Up/Down recall in the side composer walks this side conversation's prompts.
   const promptHistory = useMemo(() => collectPromptHistory(entries), [entries]);
 
+  const transcriptView = useTranscriptView({
+    tile: boundSurface?.tabId ?? chatGroupId ?? "side-chat",
+    scope: boundSurface?.kind ?? "side-chat",
+    lineage: sessionId ?? "",
+  });
   // The main transcript's scroll model: follow the stream only while pinned near the bottom, and offer a jump back once the
   // reader has scrolled away.
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
+    view: transcriptView,
     entries,
     currentSessionId: sessionId ?? "",
     chatEndRef,
@@ -408,6 +418,9 @@ function SideChatSession({
     searchIdx: 0,
     hidden: tileHidden || !shown,
   });
+
+  useTranscriptInteractions(transcriptView, scrollViewportRef,
+    tileHidden || !shown || approvalHead !== null || askQuestions.length > 0);
 
   const allocateN = useCallback(() => ++attachmentNCounter.current, []);
 
@@ -608,6 +621,7 @@ function SideChatSession({
         ) : (
           <GuideReplyShownContext.Provider value={replyShown}>
           <TranscriptRenderer
+            view={transcriptView}
             observeTerminal={shown && !tileHidden && sessionOwned}
             entries={entries}
             streaming={isStreaming}

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { trace } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
@@ -63,6 +64,7 @@ import { A2A_ROLE_AGENT, A2ATaskState, type A2AMessage,
 import { A2ASubAgentMessageBus } from "../a2a-subagent-message-bus.js";
 import { SubAgentMessageMailbox } from "../subagent-message-mailbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import type { PromptMemorySource } from "../../memory/memory-manager.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
@@ -108,6 +110,7 @@ function fakeSubAgentMemoryManager(memory: Partial<PromptMemorySource> = {}) {
     // Prompt fixtures must implement the child store reader contract.
     ...makePromptMemorySource(memory),
     sessions: {
+      ...makeTurnJournalStore(),
       saveSession: () => Promise.resolve(),
       saveSessionMetadata: () => Promise.resolve(),
       listSessions: () => [],
@@ -156,7 +159,7 @@ describe("SubAgentRunner approval-owner setup", () => {
 describe("SubAgentRunner pending approval status", () => {
   it.each(["allow", "deny", "cancel"] as const)("reports a child's user approval until %s settles it", async (answer) => {
     const contents = makeMockWebContents();
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const registry = new ToolRegistry();
     const runner = new SubAgentRunner({ parentDeps: buildLoopDeps(registry, { approvalGate: gate }), toolRegistry: registry, subAgentMemoryManager: fakeSubAgentMemoryManager() });
     const parentId = "approval-parent";
@@ -187,7 +190,7 @@ describe("SubAgentRunner pending approval status", () => {
       expect(card).toBeDefined();
       const request = card?.[1] as ApprovalRequest;
       if (answer === "cancel") gate.cancelPendingRequest(request.id, childId, "caller-abort");
-      else gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: answer === "allow" ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac, ...(answer === "allow" ? { browserSiteChoice: "this-site" as const } : {}) }, contents as never);
+      else gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: answer === "allow" ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac, ...(answer === "allow" ? { browserSiteChoice: "this-site" as const } : {}) }, testSurface(contents));
       await vi.waitFor(() => expect(resumed).toBe(true));
       expect(gate.pendingCount).toBe(0);
       expect(runner.getRunStatus(childId, parentId)).toMatchObject({ status: "running" });
@@ -460,7 +463,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
   manager.setMode("strict");
   const check = vi.spyOn(manager, "checkDetailed");
   const contents = makeMockWebContents();
-  const gate = new ApprovalGate(contents as never);
+  const gate = new ApprovalGate(testSurface(contents));
   const originSessionId = workBoardOriginSessionId(97);
   const cards: ApprovalRequest[] = [];
   contents.send.mockImplementation((channel, value) => {
@@ -470,7 +473,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
     const path = (request.args as { path?: string }).path;
     queueMicrotask(() => gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id, choice: path?.endsWith("output.txt") ? "allow-once" : "deny-once", nonce: request.nonce, hmac: request.hmac,
-    }, contents as never));
+    }, testSurface(contents)));
   });
   const registry = new ToolRegistry();
   registry.register(new ReadFileTool());
@@ -493,7 +496,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
   const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
   let sessionId: string | undefined;
   try {
-    updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: contents as never });
+    updateApprovalSurface({ kind: "attach", sessionId: originSessionId, surface: testSurface(contents) });
     await runner.spawn({
       title: "Gather stage", instructions: "Read the input", toolScope: exactToolScope(["read_file", "write_file"]),
       originSessionId, projectRoot: stage,
@@ -600,7 +603,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
   it("a scheduled stage denies a secret read without a card when its work item has an open local surface", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-unattended-stage-"));
     const contents = makeMockWebContents();
-    const gate = new ApprovalGate(contents as never);
+    const gate = new ApprovalGate(testSurface(contents));
     const manager = new PermissionManager(join(dir, "permissions.json"));
     manager.setMode("allow");
     const check = vi.spyOn(manager, "checkDetailed");
@@ -618,7 +621,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     const { hasProviderSpy, refreshProviderSpy } = patchLoopProvider(provider);
     try {
       await writeFile(join(dir, ".env"), "FIXTURE_VALUE=fixture-private-value");
-      updateApprovalSurface({ kind: "attach", sessionId: origin, surface: contents as never });
+      updateApprovalSurface({ kind: "attach", sessionId: origin, surface: testSurface(contents) });
       const result = await runner.spawn({
         title: "Scheduled report", instructions: "Read report input", toolScope: exactToolScope(["read_file"]),
         projectRoot: dir, originSessionId: origin, unattendedStage: { runKey: "report-run", stageId: "read" },
@@ -1815,7 +1818,7 @@ describe("SubAgentRunner — what each tool scope grants", () => {
     registry.register(createDynamicTool({
       name: "read_outline", description: "Read outline", source: "builtin", category: "read",
       isReadOnly: () => true, jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({ output: "retained outline ".repeat(900), isError: false }),
+      execute: async () => ({ output: "retained outline ".repeat(7_000), isError: false }),
     }));
     const provider = new ScriptedProvider([
       [{ type: "tool_call", id: "child-result", name: "read_outline", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
@@ -1833,7 +1836,7 @@ describe("SubAgentRunner — what each tool scope grants", () => {
       const messages = provider.observedMessages.at(-1) ?? [];
       const own = messages.find((m) => m.role === "tool_result" && m.toolUseId === "own-read");
       const foreign = messages.find((m) => m.role === "tool_result" && m.toolUseId === "foreign-read");
-      expect(JSON.parse(String(own?.content))).toMatchObject({ toolUseId: "child-result", chunk: "retained outline ".repeat(900).slice(0, 500) });
+      expect(JSON.parse(String(own?.content))).toMatchObject({ toolUseId: "child-result", chunk: "retained outline ".repeat(7_000).slice(0, 500) });
       expect(JSON.parse(String(foreign?.content))).toMatchObject({ error: "toolUseId was not found in the current in-memory session" });
     } finally { restore.hasProviderSpy.mockRestore(); restore.refreshProviderSpy.mockRestore(); }
   });
@@ -1841,6 +1844,92 @@ describe("SubAgentRunner — what each tool scope grants", () => {
   it("grants no source tool at all for `deny-all`", async () => {
     // A tool-less wire profile must grant nothing rather than the parent registry.
     expect(await advertisedToolNames(DENY_ALL_TOOL_SCOPE)).toEqual([]);
+  });
+
+  // Browser actions are not registry tools: they are reached only through browser_execute's inner calls.
+  async function browserScopeProbe(toolScope: SubAgentToolScope): Promise<{ advertised: string[]; child: ToolRegistry; executing: ToolRegistry | undefined }> {
+    const toolRegistry = scopeProbeRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: BROWSER_TOOL.execute, description: "browser code", source: "builtin", category: "network",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ran", isError: false }),
+    }));
+    const views: ToolRegistry[] = [];
+    const scopedView = ToolRegistry.prototype.createScopedView;
+    const viewSpy = vi.spyOn(ToolRegistry.prototype, "createScopedView").mockImplementation(function (this: ToolRegistry, names) {
+      const view = scopedView.call(this, names);
+      views.push(view);
+      return view;
+    });
+    const provider = new ScriptedProvider([[{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }]]);
+    const restore = patchLoopProvider(provider);
+    // The registry the child's executor hands each invocation: the one browser_execute's inner calls are checked against.
+    let executing: ToolRegistry | undefined;
+    restore.refreshProviderSpy.mockImplementation(async function (this: ConversationLoop) {
+      executing = (this as unknown as { toolExecutor: { toolRegistry: ToolRegistry } }).toolExecutor.toolRegistry;
+      (this as { provider: LLMProvider | null }).provider = provider;
+    });
+    try {
+      await makeRunner(toolRegistry).spawn({ title: "browser scope probe", instructions: "probe", toolScope, maxRounds: 1 });
+    } finally {
+      viewSpy.mockRestore();
+      restore.hasProviderSpy.mockRestore();
+      restore.refreshProviderSpy.mockRestore();
+    }
+    const child = views.at(-1);
+    if (!child) throw new Error("the spawn built no scoped registry");
+    return { advertised: provider.observedToolNames[0] ?? [], child, executing };
+  }
+
+  it("limits browser_execute to the browser actions an `exactly` scope names", async () => {
+    const { advertised, child, executing } = await browserScopeProbe(exactToolScope([BROWSER_TOOL.execute, BROWSER_TOOL.snapshot]));
+    expect(advertised).toContain(BROWSER_TOOL.execute);
+    expect(advertised).not.toContain(BROWSER_TOOL.snapshot);
+    expect(executing).toBe(child);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.navigate)).toBe(false);
+  });
+
+  it("reaches every browser action when an `exactly` scope names browser_execute and no action", async () => {
+    const { advertised, child } = await browserScopeProbe(exactToolScope([BROWSER_TOOL.execute]));
+    expect(advertised).toContain(BROWSER_TOOL.execute);
+    for (const name of Object.values(BROWSER_TOOL)) expect(child.allowsBrowserAction(name)).toBe(true);
+  });
+
+  it("grants no browser surface when an `exactly` scope names actions but not browser_execute", async () => {
+    const { advertised } = await browserScopeProbe(exactToolScope(["read_file", BROWSER_TOOL.snapshot, BROWSER_TOOL.click]));
+    expect(advertised).toEqual(["read_file", "read_tool_result_chunk"]);
+  });
+
+  it("leaves `parent-all` reaching every browser action", async () => {
+    const { advertised, child } = await browserScopeProbe(PARENT_ALL_TOOL_SCOPE);
+    expect(advertised).toContain(BROWSER_TOOL.execute);
+    for (const name of Object.values(BROWSER_TOOL)) expect(child.allowsBrowserAction(name)).toBe(true);
+  });
+
+  it("never widens the action limit in a view of a limited view, as a stage child's own sub-agents get", () => {
+    const parent = scopeProbeRegistry().createScopedView(["read_file"]);
+    parent.limitBrowserActions([BROWSER_TOOL.snapshot, BROWSER_TOOL.readText]);
+    // A parent-all or browser_execute-only grandchild keeps the parent's limit.
+    const grandchild = parent.createScopedView(["read_file"]);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+    // A grandchild scope naming more actions only narrows to what both allow.
+    grandchild.limitBrowserActions([BROWSER_TOOL.snapshot, BROWSER_TOOL.click]);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
+    expect(grandchild.allowsBrowserAction(BROWSER_TOOL.readText)).toBe(false);
+  });
+
+  it("keeps a persisted scope with legacy action names as the same action filter", async () => {
+    const persisted = toPersistedToolScope(exactToolScope([BROWSER_TOOL.execute, BROWSER_TOOL.snapshot]));
+    expect(persisted).toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.snapshot]);
+    const restored = fromPersistedToolScope(JSON.parse(JSON.stringify(persisted)) as string[], false);
+    expect(restored).toEqual({ kind: "exactly", names: [BROWSER_TOOL.execute, BROWSER_TOOL.snapshot] });
+    if (!restored) throw new Error("the persisted scope did not decode");
+    const { child } = await browserScopeProbe(restored);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.snapshot)).toBe(true);
+    expect(child.allowsBrowserAction(BROWSER_TOOL.click)).toBe(false);
   });
 });
 
@@ -1918,13 +2007,13 @@ describe("SubAgentRunner — sourceTools allowlist", () => {
     ]);
     const permissionDirectory = mkdtempSync(join(tmpdir(), "ave-plugin-scope-permissions-"));
     const contents = makeMockWebContents();
-    const approvalGate = new ApprovalGate(contents as never);
+    const approvalGate = new ApprovalGate(testSurface(contents));
     const requestAndWait = vi.spyOn(approvalGate, "requestAndWait");
     contents.send.mockImplementation((channel: string, request: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;
       queueMicrotask(() => approvalGate.resolveFromDesktopRenderer(request.id, {
         requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac,
-      }, contents as never));
+      }, testSurface(contents)));
     });
     const parentDeps = buildLoopDeps(toolRegistry, {
       approvalGate,

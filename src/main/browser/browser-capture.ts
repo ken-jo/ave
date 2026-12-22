@@ -228,7 +228,7 @@ async function capturePage(
     }
     if (bytes > BROWSER_CAPTURE_LIMITS.bytes) throw new BrowserActionError("screenshot-limit", "the image exceeds the capture byte limit; capture a smaller region");
     const imageScaleNote = scale < 1 || pixelRatio !== 1
-      ? `Image ${width}x${height} (${mimeType}, CSS ${originalWidth}x${originalHeight}, scale=${Number(scale.toFixed(4))}, dpr=${pixelRatio}); pass CSS coordinates to browser_click.`
+      ? `Image ${width}x${height} (${mimeType}, CSS ${originalWidth}x${originalHeight}, scale=${Number(scale.toFixed(4))}, dpr=${pixelRatio}); pass CSS coordinates to browser.click().`
       : undefined;
     return { data, mimeType, bytes, width, height, originalWidth, originalHeight, scale, truncated: captureHeight < originalHeight,
       ...(imageScaleNote ? { imageScaleNote } : {}),

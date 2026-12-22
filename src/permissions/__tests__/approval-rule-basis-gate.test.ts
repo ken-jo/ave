@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { describe, expect, it } from "vitest";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
@@ -33,13 +34,13 @@ function request(): ApprovalRequestInput {
 
 async function cardSnapshot(input: ApprovalRequestInput) {
   const surface = makeMockWebContents();
-  const gate = new ApprovalGate(surface as never);
+  const gate = new ApprovalGate(testSurface(surface));
   const pending = gate.requestAndWait(input);
   const card = sentApprovalCards<ApprovalRequest>(surface)[0]!;
   const snapshot = gate.getRequestSnapshot(input.id);
   expect(card).not.toHaveProperty("approvalRuleBasis");
   expect(card).not.toHaveProperty("reviewerApprovalBasis");
-  await gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, surface as never);
+  await gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, { surface: testSurface(surface), frame: "main" });
   await pending;
   return snapshot;
 }

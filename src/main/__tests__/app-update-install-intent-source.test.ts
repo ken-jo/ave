@@ -19,7 +19,7 @@ describe("app update install intent source contract", () => {
     const mainSource = readFileSync(new URL("../../main.ts", import.meta.url), "utf8");
     expect(mainSource).toContain('app.on("before-quit", createAppBeforeQuitHandler({');
     expect(mainSource).toContain("app.quit();");
-    const shutdownSource = readFileSync(new URL("../app-shutdown.ts", import.meta.url), "utf8");
+    const shutdownSource = readFileSync(new URL("../app-quit.ts", import.meta.url), "utf8");
     const handlerStart = shutdownSource.indexOf("export function createAppBeforeQuitHandler");
     const source = shutdownSource.slice(handlerStart, shutdownSource.indexOf("async function flushLogger", handlerStart));
     expect(source).toContain("if (isAppUpdateInstallPrepared()) return;");
@@ -37,7 +37,7 @@ describe("app update install intent source contract", () => {
     expect(pluginSource).toContain("registerBootPluginShutdown({");
     expect(pluginSource).toContain("closeAdmission: () => pluginRuntime.beginShutdown()");
     expect(pluginSource).toContain("stopRuntime: (signal) => pluginRuntime.stopAll({ signal })");
-    const shutdownSource = readFileSync(new URL("../app-shutdown.ts", import.meta.url), "utf8");
+    const shutdownSource = readFileSync(new URL("../app-quit.ts", import.meta.url), "utf8");
     const incompleteBootStart = shutdownSource.indexOf("export async function runIncompleteBootShutdown");
     const incompleteBoot = shutdownSource.slice(incompleteBootStart, shutdownSource.indexOf("export async function runAppShutdownCleanup", incompleteBootStart));
     expect(incompleteBoot).toContain("() => bootPluginShutdown?.closeAdmission()");

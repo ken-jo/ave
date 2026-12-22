@@ -1,4 +1,6 @@
-import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
+import { createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { CHANNELS } from "../../../contract/app-contract.js";
 /** Drive setupWorkflowStores to verify first-use approval shares the executor’s gate instance. */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { answeringRequestAndWait } from "../../../__tests__/support/answering-approval-gate.js";
@@ -181,22 +183,22 @@ describe("setupWorkflowStores — ask_user_question on a headless turn", () => {
     questions: [{ question: "Which way?", choices: ["left", "right"] }],
   };
 
-  function ctxWithWindow(): {
+  function ctxWithWindow(registered = true): {
     ctx: BootContext;
     registry: InstanceType<typeof ToolRegistry>;
     sent: string[];
   } {
     const registry = new ToolRegistry();
     const sent: string[] = [];
+    const webContents = {
+      send: (channel: string) => sent.push(channel),
+      ...(registered && { isDestroyed: () => false }),
+    };
+    const surface = registered ? testSurface(webContents) : null;
+    const window = { webContents };
     const ctx = {
-      host: createBootHostFixture(),
-      getMainWindow: () => ({
-        webContents: {
-          send: (channel: string) => {
-            sent.push(channel);
-          },
-        },
-      }),
+      host: createBootHostFixture({ desktop: createDesktopHostFixture({ resolveQuestionSurface: () => surface }) }),
+      getMainWindow: () => window,
       approvalGate: { setConversationTitleResolver: vi.fn(), requestAndWait: answeringRequestAndWait(() => ({ choice: "allow-once" })) },
       toolRegistry: registry,
       settingsService: { get: () => undefined, getAll: () => ({}) },
@@ -223,11 +225,29 @@ describe("setupWorkflowStores — ask_user_question on a headless turn", () => {
     // Abort the parked interactive gate so its timer does not outlive the test.
     const abort = new AbortController();
     const pending = tool!.execute(CARD, { ...toolCtx("sess-ask"), abortSignal: abort.signal });
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
-    abort.abort();
-    await pending;
+    try {
+      await vi.waitFor(() => expect(sent).toEqual([CHANNELS.askUserQuestion.request]));
+    } finally {
+      abort.abort();
+      await pending;
+      ctx.idleScheduler?.stop();
+    }
+  });
 
-    ctx.idleScheduler?.stop();
+  it("dismisses the question when the window has no registered surface", async () => {
+    process.argv = ["electron", "main.js"];
+    const { ctx, registry, sent } = ctxWithWindow(false);
+    await setupWorkflowStores(ctx, []);
+    try {
+      const tool = registry.findByName("ask_user_question");
+      expect.assert(tool);
+      const result = await tool.execute(CARD, toolCtx("sess-unregistered"));
+      expect(result.isError).toBe(false);
+      expect(JSON.parse(result.output).dismissed).toBe(true);
+      expect(sent).toHaveLength(0);
+    } finally {
+      ctx.idleScheduler?.stop();
+    }
   });
 
   it("answers a headless turn itself instead of opening a gate no one can close", async () => {
@@ -289,7 +309,7 @@ describe("idle scheduler shutdown admission", () => {
     const { wireIdleScheduler } = await import("../../tools.js");
     const { runShutdownHooks } = await import("../../../main/app-shutdown.js");
     const powerMonitor = {
-      getSystemIdleTime: vi.fn(() => 0),
+      getSystemIdleTime: vi.fn(async () => 0),
       onBatteryPower: false,
       on: vi.fn(), removeListener: vi.fn(), removeAllListeners: vi.fn(),
     };

@@ -1,7 +1,28 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { PARSER_TEXT_FILE } from "./powershell-ast.js";
+
 export const MAX_POWERSHELL_PARSER_RESPONSE_BYTES = 1024 * 1024;
 
+export interface PowerShellParserResponse {
+  collect(chunk: Buffer): void;
+  read(): string;
+  /** Told the parser's own HOME before its container starts. */
+  homeReady?(home: string): void;
+}
+
+/** Puts the command text in a contained parser's own HOME. */
+export function writePowerShellParserText(home: string, command: string): void {
+  try {
+    writeFileSync(join(home, PARSER_TEXT_FILE), command, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  } catch (cause) {
+    throw new Error("the command text could not be handed to its parser", { cause });
+  }
+}
+
 /** A parser protocol response has its own byte bound, independent of display. */
-export function createPowerShellParserResponse(): { collect(chunk: Buffer): void; read(): string } {
+export function createPowerShellParserResponse(): PowerShellParserResponse {
   const chunks: Buffer[] = [];
   let size = 0;
   let exceeded = false;

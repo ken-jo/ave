@@ -92,4 +92,21 @@ describe("BrowserToolPageLines", () => {
       view.unmount();
     }
   });
+
+  it("names the page a browser_execute script opened and follows later scripts inside it", async () => {
+    const selectTab = await windowWithTab("browser:7");
+    const opened = fenceBrowserContent({ done: "browser_execute", calls: 2, tabId: "tab-2", url: "https://ko.example/wiki/%EC%84%B8%EC%A2%85", title: "세종 - 백과", opened: true });
+    const clicked = fenceBrowserContent({ done: "browser_execute", calls: 1, tabId: "tab-2", url: MOVED_URL, title: "한글" });
+    render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_execute", result: opened }, { name: "browser_execute", result: clicked })} trail={new Map()} />);
+    expect(screen.getAllByTestId("browser-tool-page-line").map((line) => line.textContent)).toEqual(["한글"]);
+    fireEvent.click(screen.getByRole("button", { name: "페이지 보기" }));
+    expect(selectTab).toHaveBeenCalledWith("browser:7");
+  });
+
+  it("does not list a page a browser_execute script only acted in", async () => {
+    await windowWithTab("browser:7");
+    const acted = fenceBrowserContent({ done: "browser_execute", calls: 1, tabId: "tab-2", url: MOVED_URL, title: "한글" });
+    const view = render(<BrowserToolPageLines sessionId="s1" groups={turn({ name: "browser_execute", result: acted })} trail={new Map()} />);
+    expect(view.queryByTestId("browser-tool-page-line")).toBeNull();
+  });
 });

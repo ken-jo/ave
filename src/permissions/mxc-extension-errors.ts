@@ -75,6 +75,22 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
   }
 }
 
+export class DependencySealMismatchError extends MxcProcessContractError {
+  readonly code = "dependency-seal-mismatch";
+  constructor() {
+    super("The installed worker dependency does not match its seal.");
+    this.name = "DependencySealMismatchError";
+  }
+}
+
+export class DependencyLaunchUnsupportedError extends MxcProcessContractError {
+  readonly code = "dependency-launch-unsupported";
+  constructor() {
+    super("Sealed dependency workers are unsupported on this platform");
+    this.name = "DependencyLaunchUnsupportedError";
+  }
+}
+
 export class ManagedPythonUnverifiedError extends MxcProcessContractError {
   readonly code = "managed-python-unverified";
   constructor(readonly reason?: string) {

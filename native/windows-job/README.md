@@ -1,6 +1,6 @@
 # Windows background process ownership
 
-`launcher.cpp` owns an unnamed kill-on-close Job Object. The command joins the
+`ave-job.exe`, built from this Rust crate, owns an unnamed kill-on-close Job Object. The command joins the
 job atomically during creation, receives ordinary stdout/stderr pipes and NUL
 stdin, and inherits the caller's prepared environment and working directory.
 The helper's stdin is a private owner-lifetime pipe. Closing it or terminating
@@ -73,6 +73,16 @@ same open file handle refers to the file backing the child’s image section.
 A mismatch or failed identity check terminates the child with exit code 125
 and reports `ERROR_FILE_INVALID` (1006) in the `AVEMXC01` startup record.
 
+Only the holder and `--mxc-token-capabilities` run under an AppContainer token.
+Every host mode exits 126 there, before arguments are read. The token mode
+accepts exactly that one argument. It prints the token's capability SIDs as a
+compact JSON array, such as `["S-1-15-3-3"]`, then a newline, and exits 0. With
+extra arguments, a token that is not an AppContainer, or any failure, it exits
+125 with no output. The MXC start probe uses it. The unshipped
+`ave-job-token-capabilities-fixture.exe` runs the same `TOKEN_GROUPS` parser over
+synthetic buffers and prints the routing table, so CI checks both on x64 and
+ARM64.
+
 Call `spawnWindowsJobProcess` with an absolute executable path already selected
 by the shell resolver. Keep its stdin open until disposal; never expose that pipe
 as command input. The helper forwards the original command-line tail without
@@ -80,14 +90,20 @@ re-quoting. Internal launch failures print a diagnostic and exit 125; owner EOF
 exits 130. A command can itself return those codes, so use the diagnostic to
 identify launcher failures rather than interpreting the code alone.
 
-The unshipped `-PolicyReaderFixture` build also attempts a policy read from the
+The unshipped policy reader fixture (`ave-job-policy-reader-test.exe`) also attempts a policy read from the
 launcher and from a sibling of the suspended command. The held policy tests
 assert both byte counts are zero before checking the two authorized deliveries.
 
 For local Windows development, run `bun run build:windows-job` before executing
-background commands. Building requires installed C++ build tools and a Windows
-SDK; the build script downloads nothing. `-Arch arm64` supports the corresponding
-installed cross tools. Installer `beforePack` always rebuilds the matching
+background commands. Building requires the pinned Rust toolchain from
+`rust-toolchain.toml` with the matching Windows target, plus the Windows SDK and
+MSVC static CRT libraries it links against; the build runs Cargo offline and
+downloads nothing. `--arch arm64` builds with the corresponding installed target.
+Each build writes `ave-job.exe.build.json`, recording the sources, compiler
+identity, exact compiler command and every binary digest, and the receipt is
+verified without the toolchain before a helper is used. The build stages under
+TEMP, which must not contain `%`: rust-lld treats `%` in its output path as a
+temporary-name placeholder. Installer `beforePack` always rebuilds the matching
 architecture and packages only its executable outside ASAR. Missing assets fail
 clearly at launch. No process-tree fallback is available. Windows 10 or newer is required for atomic
 job assignment; unsupported APIs fail the launch. If root exit and owner EOF are
@@ -97,19 +113,19 @@ to the helper, and `kill()` terminates the entire job.
 Native verification from the repository root:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -FailureFixture
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -QueryFailureFixture
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -PolicyReaderFixture
-node scripts/build-windows-path-kind.mjs
+node scripts/build-windows-job.mjs --fixtures
+node scripts/build-windows-path-kind.mjs --fixture
 node scripts/test-windows-job.mjs
 ```
 
-The failure fixture is a separate executable compiled with an invalid job handle;
-the query failure fixture cannot query its job after termination. Neither is packaged. Tests launch only owned synthetic processes, check their
+Each fixture is the same crate built with one Cargo feature. The failure fixture
+passes an invalid job handle; the query failure fixture cannot query its job after
+termination. Neither is packaged. Tests launch only owned synthetic processes, check their
 actual OS lifetime after disposal, and exercise the installed Bash executable.
-The gate also builds twice from a path containing Unicode, spaces, and literal
-percent signs, compares binary hashes, and executes that output. Test cleanup
+The gate also builds twice from a checkout path containing Unicode, spaces, and
+literal percent signs (staging under a Unicode TEMP without `%`), compares binary
+hashes, verifies the receipt, and executes that output. A panic in any thread ends
+the process with exit 125 (a held run reports `AVJ1 unconfirmed`), never Rust's 101. Test cleanup
 waits for owned process handles to close before removing fixtures. The Windows
 CI job runs this gate. Performance output reports median command
 latency and helper working set as observations, without a machine-specific budget.

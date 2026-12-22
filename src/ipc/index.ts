@@ -44,6 +44,7 @@ import { getIsPackaged } from "../boot/dev-flags.js";
 import { registerSettingsHandlers } from "./domains/settings.js";
 import { registerTourHandlers } from "./domains/tour.js";
 import { registerChatHandlers } from "./domains/chat.js";
+import type { MemoryRetrievalEmbedder } from "./domains/memory-retrieval-embeddings.js";
 import { registerSideChatHandlers } from "./domains/sidechat.js";
 import { registerPluginsHandlers } from "./domains/plugins.js";
 import { registerPromptHandlers } from "./domains/prompts.js";
@@ -98,6 +99,8 @@ export { validateSender, validateHostRendererSender, UNAUTHORIZED_FRAME, auditUn
 /** What the desktop launch starts once the window has loaded. */
 export interface IpcRegistration {
   gitMarketplace: GitMarketplaceRegistration;
+  /** The memory map's local embedder, which boot hands to memory retrieval's optional embeddings. */
+  memoryRetrievalEmbedder: MemoryRetrievalEmbedder;
 }
 
 export function registerIpcHandlers(
@@ -130,8 +133,8 @@ export function registerIpcHandlers(
     marketplaceSettingsChanged: () => gitMarketplaceRegistration!.settingsChanged(),
   });
   registerTourHandlers(deps);
-  registerChatHandlers(deps);
-  registerSideChatHandlers(deps);
+  const chat = registerChatHandlers(deps, (...args) => paneAdmission?.(...args));
+  const paneAdmission = registerSideChatHandlers(deps);
   registerPromptHandlers(deps);
   registerHomeDocsHandlers();
   registerUsageHandlers(deps);
@@ -171,5 +174,5 @@ export function registerIpcHandlers(
   if (!getIsPackaged()) {
     registerDevHandlers(deps);
   }
-  return { gitMarketplace };
+  return { gitMarketplace, memoryRetrievalEmbedder: chat.memoryRetrievalEmbedder };
 }

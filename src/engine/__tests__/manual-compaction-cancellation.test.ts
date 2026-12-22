@@ -45,6 +45,40 @@ function manualCompactionFixture() {
 }
 
 describe("manual compaction cancellation", () => {
+  it("keeps the tail when the replay prefix has nothing to compact", async () => {
+    const { loop } = manualCompactionFixture();
+    const before = loop.history.getMessages();
+    const accept = vi.fn();
+    await loop.runTurn("/compact", {}, undefined, { ...userKeyboardTurn(), replay: { from: 2, accept } });
+    expect(accept).not.toHaveBeenCalled();
+    expect(loop.history.getMessages()).toEqual(before);
+  });
+
+  it.each([true, false])("accepts a compact replay only at boundary commit (cancelled=%s)", async (cancelled) => {
+    const { loop, memoryManager } = manualCompactionFixture();
+    const before = loop.history.getMessages();
+    const prefix = before.slice(0, -2);
+    vi.mocked(loop.generateCompactionText).mockResolvedValue(SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nsummary`).join("\n\n"));
+    const accept = vi.fn(() => loop.history.truncate(prefix.length));
+    vi.mocked(memoryManager.sessions.saveCheckpointSnapshot).mockImplementationOnce(async () => {
+      if (cancelled) loop.abortCurrentTurn();
+    });
+    const occurred = vi.fn();
+    await loop.runTurn("/compact", { onCompactOccurred: occurred }, undefined, {
+      ...userKeyboardTurn(), replay: { from: prefix.length, accept },
+    });
+    expect(memoryManager.sessions.saveCheckpointSnapshot).toHaveBeenCalledWith(loop.sessionId, 1, prefix);
+    if (cancelled) {
+      expect(accept).not.toHaveBeenCalled();
+      expect(loop.history.getMessages()).toEqual(before);
+    } else {
+      expect(accept).toHaveBeenCalledOnce();
+      expect(memoryManager.sessions.saveCheckpointSnapshot).toHaveBeenCalledBefore(accept);
+      expect(accept).toHaveBeenCalledBefore(occurred);
+      expect(loop.history.getMessages().at(-1)?.content).toEqual(prefix.at(-1)?.content);
+    }
+  });
+
   it.each(["caller", "stop", "transition", "replacement", "workspace"] as const)("interrupts the compact command on %s without publishing completion", async (action) => {
     const { loop, memoryManager, recapStarted } = manualCompactionFixture();
     const before = loop.history.getMessages();

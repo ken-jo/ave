@@ -16,6 +16,7 @@ import * as permissionSettings from "../../../permissions/permission-settings-st
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import type { PermissionJudgeReadResult } from "../../../shared/permission-judge-settings.js";
+import { readSecretsThrough } from "../../../__tests__/support/settings-secrets.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({ ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) } }));
@@ -49,6 +50,7 @@ beforeEach(() => {
     settingsService: {
       get: () => ({ vendors: { "openai-compatible": { model: "team/local", baseUrl: "http://localhost:9000/v1" } } }),
       getSecret: () => null,
+      getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); },
     },
     rewireReviewerAgent: vi.fn(),
     getMainWindow: () => null,

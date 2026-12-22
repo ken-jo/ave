@@ -9,7 +9,7 @@ const CRATE = "native/windows-path-kind";
 const TARGETS = { x64: ["x86_64-pc-windows-msvc", 0x8664], arm64: ["aarch64-pc-windows-msvc", 0xaa64] };
 const SYSTEM_IMPORT_LIBRARIES = [
   "advapi32.lib", "bcrypt.lib", "crypt32.lib", "dbghelp.lib", "kernel32.lib", "ntdll.lib", "ole32.lib",
-  "shell32.lib", "userenv.lib", "ws2_32.lib",
+  "oleaut32.lib", "shell32.lib", "user32.lib", "userenv.lib", "ws2_32.lib",
 ];
 const RUST_SYSROOT_CRATES = [
   "alloc", "cfg_if", "compiler_builtins", "core", "getopts", "hashbrown", "panic_abort", "panic_unwind",
@@ -28,6 +28,20 @@ const IMPORT_DIRECTORIES = [
 const SYSTEM_DLLS = new Set([
   "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "bcrypt.dll", "crypt32.dll", "dbghelp.dll", "kernel32.dll",
   "ntdll.dll", "ole32.dll", "shell32.dll", "userenv.dll", "ws2_32.dll",
+]);
+// Only the notification cleanup helper drives automation objects, and only the
+// test-only uninstall-dialog tools import user32.dll.
+const TARGET_DLLS = new Map([
+  ["ave-notification-cleanup", new Set(["oleaut32.dll"])],
+  ["ave-uninstall-dialog-observer-fixture", new Set(["user32.dll"])],
+  ["ave-owner-flow-probe-fixture", new Set(["user32.dll"])],
+  ["ave-uninstall-dialog-probe-fixture", new Set(["user32.dll"])],
+]);
+// The CI job-root probes may import only these DLLs (Rust std's wait-on-address API set included), not all of SYSTEM_DLLS.
+const JOB_ROOT_PROBE_DLLS = new Set(["advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "kernel32.dll", "ntdll.dll"]);
+const TARGET_EXACT_DLLS = new Map([
+  ["ave-job-root-probe", JOB_ROOT_PROBE_DLLS],
+  ["ave-job-root-probe-fixture", JOB_ROOT_PROBE_DLLS],
 ]);
 export const WINDOWS_PATH_KIND_PROFILE = "release";
 export const WINDOWS_PATH_KIND_PROFILE_SETTINGS = Object.freeze({
@@ -233,6 +247,30 @@ const PATH_KIND_TARGETS = new Map([
   ["ave-owner-claim-fixture", "owner-claim-fixture.rs"],
   ["ave-path-pin-test", "fixture.rs"],
   ["ave-path-kind-hold-fixture", "hold-fixture.rs"],
+  ["ave-notification-cleanup", "notification-cleanup.rs"],
+  ["ave-notification-cleanup-fixture", "notification-cleanup-fixture.rs"],
+  ["ave-uninstall-dialog-observer-fixture", "uninstall-dialog-observer-fixture.rs"],
+  ["ave-owner-flow-probe-fixture", "owner-flow-probe-fixture.rs"],
+  ["ave-uninstall-dialog-probe-fixture", "uninstall-dialog-probe-fixture.rs"],
+  ["ave-native-test-fixture", "native-test-fixture.rs"],
+  ["ave-argv-echo-fixture", "argv-echo-fixture.rs"],
+  ["ave-mxc-kernel-objects-probe", "mxc-kernel-objects-probe.rs"],
+  ["ave-job-root-probe", "job-root-probe.rs"],
+  ["ave-job-root-probe-fixture", "job-root-probe-fixture.rs"],
+]);
+const FIXTURE_TARGETS = new Set([
+  "ave-path-pin-test",
+  "ave-path-kind-hold-fixture",
+  "ave-owner-claim-fixture",
+  "ave-notification-cleanup-fixture",
+  "ave-uninstall-dialog-observer-fixture",
+  "ave-owner-flow-probe-fixture",
+  "ave-uninstall-dialog-probe-fixture",
+  "ave-native-test-fixture",
+  "ave-argv-echo-fixture",
+  "ave-mxc-kernel-objects-probe",
+  "ave-job-root-probe",
+  "ave-job-root-probe-fixture",
 ]);
 
 export function windowsPathKindCompilerCommand(identity, targetDir, metadata, name = "ave-path-kind") {
@@ -247,7 +285,7 @@ export function windowsPathKindCompilerCommand(identity, targetDir, metadata, na
     "--crate-type", "bin", "--emit=dep-info,link",
     "-C", `opt-level=${profileSettings["opt-level"]}`, "-C", "embed-bitcode=no",
     "-C", `codegen-units=${profileSettings["codegen-units"]}`,
-    ...(name.endsWith("-fixture") || name === "ave-path-pin-test" ? ["--cfg", 'feature="fixture"'] : []),
+    ...(FIXTURE_TARGETS.has(name) ? ["--cfg", 'feature="fixture"'] : []),
     "--check-cfg", "cfg(docsrs,test)", "--check-cfg", 'cfg(feature, values("fixture"))',
     "-C", `metadata=${metadata}`, "--out-dir", deps, "--target", target,
     "-C", `strip=${profileSettings.strip}`,
@@ -311,12 +349,70 @@ export function windowsGitArchPath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-git-arch.exe");
 }
 
+export function windowsNotificationCleanupPath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-notification-cleanup.exe");
+}
+
+export function windowsNotificationCleanupFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-notification-cleanup-fixture.exe");
+}
+
 export function windowsOwnerClaimPath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-owner-claim.exe");
 }
 
 export function windowsOwnerClaimFixturePath(arch) {
   return join(dirname(windowsPathKindPath(arch)), "ave-owner-claim-fixture.exe");
+}
+
+export function windowsUninstallDialogObserverFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-uninstall-dialog-observer-fixture.exe");
+}
+
+export function windowsOwnerFlowProbeFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-owner-flow-probe-fixture.exe");
+}
+
+export function windowsUninstallDialogProbeFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-uninstall-dialog-probe-fixture.exe");
+}
+
+export function windowsNativeTestFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-native-test-fixture.exe");
+}
+
+export function windowsArgvEchoFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-argv-echo-fixture.exe");
+}
+
+export function windowsMxcKernelObjectsProbePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-mxc-kernel-objects-probe.exe");
+}
+
+export function windowsJobRootProbePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-job-root-probe.exe");
+}
+
+export function windowsJobRootProbeFixturePath(arch) {
+  return join(dirname(windowsPathKindPath(arch)), "ave-job-root-probe-fixture.exe");
+}
+
+export function windowsJobRootProbeDir(arch) {
+  windowsPathKindTarget(arch);
+  return join("build-evidence", "job-root-probe", arch);
+}
+
+export function windowsJobRootProbeReceiptPath(arch) {
+  return join(windowsJobRootProbeDir(arch), "job-root-probe.build.json");
+}
+
+export function windowsUninstallDialogToolsDir(arch) {
+  windowsPathKindTarget(arch);
+  return join("build-evidence", "uninstall-dialog-tools", arch);
+}
+
+export function windowsUninstallDialogToolsReceiptPath(arch) {
+  return join(windowsUninstallDialogToolsDir(arch), "uninstall-dialog-tools.build.json");
 }
 
 export function windowsPathKindReceiptPath(arch) {
@@ -358,7 +454,14 @@ export function assertWindowsPathKindMachine(bytes, arch) {
   }
 }
 
-function assertSystemImports(bytes) {
+export function assertSystemImports(bytes, name = "ave-path-kind") {
+  // An exact list replaces the shared system set; otherwise the target's extras add to it.
+  const allowed = TARGET_EXACT_DLLS.get(name) ?? new Set([...SYSTEM_DLLS, ...(TARGET_DLLS.get(name) ?? [])]);
+  assertWindowsPeSystemImports(bytes, allowed);
+}
+
+// Parses the PE import and delay-import tables; every named DLL must be in `allowedDlls` (lowercase).
+export function assertWindowsPeSystemImports(bytes, allowedDlls) {
   const pe = bytes.readUInt32LE(60);
   const optional = pe + 24;
   const optionalSize = bytes.readUInt16LE(pe + 20);
@@ -401,7 +504,7 @@ function assertSystemImports(bytes) {
       const end = name.indexOf(0);
       if (end <= 0) throw invalid();
       const dll = name.toString("latin1", 0, end);
-      if (!SYSTEM_DLLS.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
+      if (!allowedDlls.has(dll.toLowerCase())) throw new Error(`Windows path helper imports an unapproved DLL: ${dll}`);
     }
     if (offset + descriptorSize > size) throw invalid();
   }
@@ -409,7 +512,7 @@ function assertSystemImports(bytes) {
 
 export function windowsPathKindReceipt(root, arch, build, binary, name) {
   assertWindowsPathKindMachine(binary, arch);
-  assertSystemImports(binary);
+  assertSystemImports(binary, name);
   assertWindowsPathKindInvocation(build, name);
   const { identity, invocation, targetDir } = build;
   return { identity, invocation, targetDir, sourceSha256: windowsPathKindSourceDigest(root), binarySha256: sha256(binary) };
@@ -418,13 +521,21 @@ export function windowsPathKindReceipt(root, arch, build, binary, name) {
 export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256, receiptSha256, holdFixtureSha256, gitArch = false }) {
   for (const [file, expected] of [
     [windowsPathKindPath(arch), binarySha256],
-    [windowsPathKindReceiptPath(arch), receiptSha256],
     [windowsPathKindHoldFixturePath(arch), holdFixtureSha256],
   ]) {
     if (!/^[0-9a-f]{64}$/u.test(expected ?? "")) throw new Error(`Missing the producing build's digest for ${file}`);
     if (sha256(readFileSync(join(root, file))) !== expected) throw new Error(`${file} is not the output of the producing build`);
   }
-  const { ownerClaim, ownerClaimFixtureSha256, gitArch: query } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(arch)), "utf8"));
+  // Hash and parse one snapshot of the receipt.
+  const receiptFile = windowsPathKindReceiptPath(arch);
+  const receiptBytes = readFileSync(join(root, receiptFile));
+  if (!/^[0-9a-f]{64}$/u.test(receiptSha256 ?? "")) throw new Error(`Missing the producing build's digest for ${receiptFile}`);
+  if (sha256(receiptBytes) !== receiptSha256) throw new Error(`${receiptFile} is not the output of the producing build`);
+  const {
+    ownerClaim, ownerClaimFixtureSha256, gitArch: query, notificationCleanup, notificationCleanupFixtureSha256,
+    uninstallDialogObserver, ownerFlowProbe, uninstallDialogProbe,
+    nativeTestFixture, argvEchoFixture, mxcKernelObjectsProbe, jobRootProbe, jobRootProbeFixture,
+  } = JSON.parse(receiptBytes.toString("utf8"));
   if (!/^[0-9a-f]{64}$/u.test(ownerClaim?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsOwnerClaimPath(arch)))) !== ownerClaim.binarySha256) {
     throw new Error("The Windows owner claim helper is not the output of the producing build");
@@ -433,22 +544,46 @@ export function assertWindowsPathKindArtifactDigests(root, arch, { binarySha256,
     || sha256(readFileSync(join(root, windowsOwnerClaimFixturePath(arch)))) !== ownerClaimFixtureSha256) {
     throw new Error("The Windows owner claim fixture is not the output of the producing build");
   }
+  for (const [entry, path, label] of [
+    [nativeTestFixture, windowsNativeTestFixturePath(arch), "Windows native test fixture"],
+    [argvEchoFixture, windowsArgvEchoFixturePath(arch), "Windows argv echo fixture"],
+    [mxcKernelObjectsProbe, windowsMxcKernelObjectsProbePath(arch), "Windows MXC kernel objects probe"],
+    [jobRootProbe, windowsJobRootProbePath(arch), "Windows job-root probe"],
+    [jobRootProbeFixture, windowsJobRootProbeFixturePath(arch), "Windows job-root probe fixture"],
+  ]) {
+    if (!/^[0-9a-f]{64}$/u.test(entry?.binarySha256 ?? "")
+      || sha256(readFileSync(join(root, path))) !== entry.binarySha256) {
+      throw new Error(`The ${label} is not the output of the producing build`);
+    }
+  }
   if (gitArch && (!/^[0-9a-f]{64}$/u.test(query?.binarySha256 ?? "")
     || sha256(readFileSync(join(root, windowsGitArchPath(arch)))) !== query.binarySha256)) {
     throw new Error("The Windows Git architecture helper is not the output of the producing build");
   }
+  if (gitArch && (!/^[0-9a-f]{64}$/u.test(notificationCleanup?.binarySha256 ?? "")
+    || sha256(readFileSync(join(root, windowsNotificationCleanupPath(arch)))) !== notificationCleanup.binarySha256)) {
+    throw new Error("The Windows notification cleanup helper is not the output of the producing build");
+  }
+  if (gitArch && (!/^[0-9a-f]{64}$/u.test(notificationCleanupFixtureSha256 ?? "")
+    || sha256(readFileSync(join(root, windowsNotificationCleanupFixturePath(arch)))) !== notificationCleanupFixtureSha256)) {
+    throw new Error("The Windows notification cleanup fixture is not the output of the producing build");
+  }
+  if (gitArch) {
+    for (const [entry, path, label] of [
+      [uninstallDialogObserver, windowsUninstallDialogObserverFixturePath(arch), "Windows uninstall dialog observer fixture"],
+      [ownerFlowProbe, windowsOwnerFlowProbeFixturePath(arch), "Windows owner flow probe fixture"],
+      [uninstallDialogProbe, windowsUninstallDialogProbeFixturePath(arch), "Windows uninstall dialog probe fixture"],
+    ]) {
+      if (!/^[0-9a-f]{64}$/u.test(entry?.binarySha256 ?? "")
+        || sha256(readFileSync(join(root, path))) !== entry.binarySha256) {
+        throw new Error(`The ${label} is not the output of the producing build`);
+      }
+    }
+  }
 }
 
-// Checks the receipt against its files. Callers establish build provenance.
-export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false, expectedReceiptSha256 } = {}) {
-  const receiptBytes = readFileSync(join(root, windowsPathKindReceiptPath(arch)));
-  if (expectedReceiptSha256 !== undefined && sha256(receiptBytes) !== expectedReceiptSha256) {
-    throw new Error("Windows Git architecture helper receipt changed after build");
-  }
-  const binary = readFileSync(join(root, windowsPathKindPath(arch)));
-  const receipt = JSON.parse(receiptBytes.toString("utf8"));
+export function verifyWindowsPathKindIdentity(root, arch, identity) {
   const pinned = windowsPathKindToolchain(root);
-  const { identity, invocation, targetDir } = receipt;
   if (identity?.toolchain !== pinned || identity.target !== windowsPathKindTarget(arch)
     || !Object.values(TARGETS).some(([target]) => target === identity.host)
     || !isFullyQualifiedWindowsPath(identity.rustupRoot)
@@ -463,6 +598,21 @@ export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false, expe
     || !isDeepStrictEqual(identity.rustflags, windowsPathKindRustflags(tools.linker, inputs))) {
     throw new Error("Windows path helper toolchain identity changed");
   }
+}
+
+// Checks the receipt against its files. Callers establish build provenance.
+// With `gitArch` the installer helpers are verified too and their digests returned.
+export function verifyWindowsPathKindReceipt(root, arch, {
+  gitArch = false, uninstallDialogFixtures = false, fixture = false, expectedReceiptSha256,
+} = {}) {
+  const receiptBytes = readFileSync(join(root, windowsPathKindReceiptPath(arch)));
+  if (expectedReceiptSha256 !== undefined && sha256(receiptBytes) !== expectedReceiptSha256) {
+    throw new Error("Windows Git architecture helper receipt changed after build");
+  }
+  const binary = readFileSync(join(root, windowsPathKindPath(arch)));
+  const receipt = JSON.parse(receiptBytes.toString("utf8"));
+  const { identity, invocation, targetDir } = receipt;
+  verifyWindowsPathKindIdentity(root, arch, identity);
   const current = windowsPathKindReceipt(root, arch, { identity, invocation, targetDir }, binary);
   if (receipt.sourceSha256 !== current.sourceSha256 || receipt.binarySha256 !== current.binarySha256) {
     throw new Error("Windows path helper build inputs or binary changed");
@@ -473,12 +623,53 @@ export function verifyWindowsPathKindReceipt(root, arch, { gitArch = false, expe
   if (claim.sourceSha256 !== claimBuild.sourceSha256 || claim.binarySha256 !== claimBuild.binarySha256) {
     throw new Error("Windows owner claim helper build inputs or binary changed");
   }
-  if (!gitArch) return;
-  const query = receipt.gitArch;
-  const queryBuild = windowsPathKindReceipt(root, arch, { identity, invocation: query?.invocation, targetDir },
-    readFileSync(join(root, windowsGitArchPath(arch))), "ave-git-arch");
-  if (query.sourceSha256 !== queryBuild.sourceSha256 || query.binarySha256 !== queryBuild.binarySha256) {
-    throw new Error("Windows Git architecture helper build inputs or binary changed");
+  const verifyTarget = (entry, path, name, label) => {
+    const build = windowsPathKindReceipt(root, arch, { identity, invocation: entry?.invocation, targetDir },
+      readFileSync(join(root, path)), name);
+    if (entry.sourceSha256 !== build.sourceSha256 || entry.binarySha256 !== build.binarySha256) {
+      throw new Error(`${label} build inputs or binary changed`);
+    }
+    return build.binarySha256;
+  };
+  const verifiedDialogFixtures = uninstallDialogFixtures
+    ? {
+        uninstallDialogObserverSha256: verifyTarget(receipt.uninstallDialogObserver,
+          windowsUninstallDialogObserverFixturePath(arch), "ave-uninstall-dialog-observer-fixture",
+          "Windows uninstall dialog observer fixture"),
+        ownerFlowProbeSha256: verifyTarget(receipt.ownerFlowProbe,
+          windowsOwnerFlowProbeFixturePath(arch), "ave-owner-flow-probe-fixture",
+          "Windows owner flow probe fixture"),
+        uninstallDialogProbeSha256: verifyTarget(receipt.uninstallDialogProbe,
+          windowsUninstallDialogProbeFixturePath(arch), "ave-uninstall-dialog-probe-fixture",
+          "Windows uninstall dialog probe fixture"),
+      }
+    : undefined;
+  const verifiedFixtures = fixture
+    ? {
+        nativeTestFixtureSha256: verifyTarget(receipt.nativeTestFixture,
+          windowsNativeTestFixturePath(arch), "ave-native-test-fixture",
+          "Windows native test fixture"),
+        argvEchoFixtureSha256: verifyTarget(receipt.argvEchoFixture,
+          windowsArgvEchoFixturePath(arch), "ave-argv-echo-fixture",
+          "Windows argv echo fixture"),
+        mxcKernelObjectsProbeSha256: verifyTarget(receipt.mxcKernelObjectsProbe,
+          windowsMxcKernelObjectsProbePath(arch), "ave-mxc-kernel-objects-probe",
+          "Windows MXC kernel objects probe"),
+        jobRootProbeSha256: verifyTarget(receipt.jobRootProbe,
+          windowsJobRootProbePath(arch), "ave-job-root-probe", "Windows job-root probe"),
+        jobRootProbeFixtureSha256: verifyTarget(receipt.jobRootProbeFixture,
+          windowsJobRootProbeFixturePath(arch), "ave-job-root-probe-fixture", "Windows job-root probe fixture"),
+      }
+    : undefined;
+  if (!gitArch) {
+    if (!verifiedDialogFixtures && !verifiedFixtures) return undefined;
+    return { ...verifiedDialogFixtures, ...verifiedFixtures };
   }
-  return queryBuild.binarySha256;
+  return {
+    gitArchSha256: verifyTarget(receipt.gitArch, windowsGitArchPath(arch), "ave-git-arch", "Windows Git architecture helper"),
+    notificationCleanupSha256: verifyTarget(receipt.notificationCleanup, windowsNotificationCleanupPath(arch),
+      "ave-notification-cleanup", "Windows notification cleanup helper"),
+    ...verifiedDialogFixtures,
+    ...verifiedFixtures,
+  };
 }

@@ -8,7 +8,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { resolvePluginPaths } from "../../plugins/plugin-paths.js";
 import { PLUGIN_WORKER_STATE_DIR_NAME } from "../../plugins/plugin-storage-layout.js";
 import type { MxcConfinedChildSpawn } from "../confined-child.js";
-import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
+import { DependencySealMismatchError, MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { registerMxcHolderLifetime, registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 
 interface FakeHolder {
@@ -87,7 +87,7 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: () => () => {},
 }));
 
-import { __resetActiveWrappedWorkersForTest, spawnWorker, waitForPluginWorkersStopped, WorkerAlreadyRunningError } from "../worker-spawn.js";
+import { runWithWindowsMxcWorkerParent, withWorkerCommand, __resetActiveWrappedWorkersForTest, spawnWorker, waitForPluginWorkersStopped, WorkerAlreadyRunningError } from "../worker-spawn.js";
 
 const platform = process.platform;
 beforeAll(() => { Object.defineProperty(process, "platform", { value: "win32" }); });
@@ -117,6 +117,45 @@ const spec = (write: string) => ({
 });
 
 describe("contained plugin worker", () => {
+  it("keeps the host binding across review and launches only in the caller's holder", async () => {
+    const dependency = await import("../sealed-dependency-worker.js");
+    const image = "D:\\sealed\\bin\\tool.exe";
+    const binding = { assertBound: vi.fn(), pin: { image, root: dirname(image) } };
+    const select = vi.spyOn(dependency, "resolveDependencyCommand").mockResolvedValue(
+      binding as unknown as Awaited<ReturnType<typeof dependency.resolveDependencyCommand>>,
+    );
+    const command = { dependency: "tool", executable: "tool" };
+    const request = { command, control: "output-only-v1" as const, workerId: "indexer" };
+    const launch = () => withWorkerCommand("example-plugin", {}, request, async resolved => {
+      await Promise.resolve();
+      expect(resolved.command).toBe(image);
+      return spawnWorker({ ...resolved, pluginId: "example-plugin" });
+    });
+    try {
+      await expect(launch()).rejects.toThrow(/confined dependency worker/);
+      await runWithWindowsMxcWorkerParent(parent, launch);
+      expect(binding.assertBound).toHaveBeenCalledWith("example-plugin", image);
+      expect(holder(0).input).toMatchObject({ command: image, dependency: binding, allowWrite: [] });
+      expect(holder(0).input).not.toHaveProperty("posixDependency");
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it("preserves the supervisor cleanup error and reservation when a seal refusal is wrapped", async () => {
+    const image = "D:\\sealed\\bin\\tool.exe";
+    const binding = { assertBound: vi.fn(), pin: { image, root: dirname(image) } };
+    const launch = () => runWithWindowsMxcWorkerParent(parent, () => spawnWorker({
+      pluginId: "example-plugin", workerId: "indexer", command: image, control: "output-only-v1",
+    }), undefined, undefined, binding as unknown as import("../sealed-dependency-worker.js").WindowsDependencyWorker);
+    startFailure = new MxcProcessCleanupError("Cleanup unverified", {
+      cause: new AggregateError([new DependencySealMismatchError(), new Error("release")]),
+    });
+    await expect(launch()).rejects.toBe(startFailure);
+    await expect(launch()).rejects.toBeInstanceOf(WorkerAlreadyRunningError);
+    expect(spawnMxcBundledHolder).toHaveBeenCalledOnce();
+  });
+
   it("starts in its own holder with the spec's grants and never reaches the account route", async () => {
     const worker = await spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" });
 

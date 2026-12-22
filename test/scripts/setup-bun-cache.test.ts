@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const script = resolve(".github/actions/setup-bun/bun-archive.sh");
 const asset = "bun-windows-x64";
@@ -50,9 +51,14 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 const runBash = (args: string[], expectsFetch = false) => {
   const fetches = join(root, "fetches");
   const previousFetches = existsSync(fetches) ? readFileSync(fetches, "utf8").length : 0;
-  const result = spawnSync("bash", ["-c", `
+  const result = spawnWorkflow("bash", ["-c", `
+if [ -d "$FIXTURE_ROOT/bypass-bin" ]; then
+  bypass_bin="$(cd "$FIXTURE_ROOT/bypass-bin" && pwd -P)" || exit 1
+  export PATH="$WORKFLOW_BIN:$bypass_bin:$PATH"
+  command -v curl
+fi
 fixture_bin="$(cd "$FIXTURE_ROOT/bin" && pwd -P)" || exit 1
-export PATH="$fixture_bin:$PATH"
+export PATH="$WORKFLOW_BIN:$fixture_bin:$PATH"
 if [ "$(command -v curl)" != "$fixture_bin/curl" ]; then
   echo 'fixture curl is not first on PATH' >&2
   exit 1
@@ -78,7 +84,7 @@ describe("runtime archive cache", () => {
     expect(existsSync(join(root, "fetches"))).toBe(false);
   });
 
-  it("keeps the fixture curl first after shell startup changes PATH", () => {
+  it("puts the fixture curl ahead of a decoy already on PATH", () => {
     mkdirSync(join(root, "bypass-bin"));
     const bypassCurl = join(root, "bypass-bin", "curl");
     writeFileSync(bypassCurl, `#!/bin/sh
@@ -86,11 +92,9 @@ printf 'bypassed\\n' >> "$FIXTURE_ROOT/bypassed"
 exit 97
 `);
     chmodSync(bypassCurl, 0o755);
-    const startup = join(root, "startup.sh");
-    writeFileSync(startup, 'export PATH="$(cd "$FIXTURE_ROOT/bypass-bin" && pwd -P):$PATH"\nunset BASH_ENV\n');
-    env.BASH_ENV = startup;
     const result = run("verify");
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("/bypass-bin/curl\n");
     expect(existsSync(join(root, "bypassed"))).toBe(false);
     expect(readFileSync(join(root, "fetches"), "utf8")).toBe("fetch\nfetch\n");
   });
