@@ -373,9 +373,9 @@ describe("live native approval ownership", () => {
         expect(stale).toEqual([expect.objectContaining({ requestId: card.id, choice: "allow-once", reasonCode: "stale-reasked" })]);
         const decided = f.logs.events.filter(({ event, requestId }) => event === "approval_decided" && requestId === card.id);
         expect(decided).toEqual([expect.objectContaining({ choice: "allow-once" })]);
-        expect(invoke(PERMISSIONS.approvalPending, frame)).toEqual([fresh]);
+        expect(await invoke(PERMISSIONS.approvalPending, frame)).toEqual([fresh]);
         await invoke(PERMISSIONS.approvalRespond, frame, allowOnceCardAnswer(card));
-        expect(invoke(PERMISSIONS.approvalPending, frame)).toEqual([fresh]);
+        expect(await invoke(PERMISSIONS.approvalPending, frame)).toEqual([fresh]);
         await invoke(PERMISSIONS.approvalRespond, frame, allowOnceCardAnswer(fresh));
         const [result] = await pending;
         expect(result?.is_error, result?.content).toBeFalsy();
@@ -1458,8 +1458,8 @@ describe("live native approval ownership", () => {
     expect(f.manager.getJudgeBreaker().snapshot(SESSION_ID)).toEqual(breakerBefore);
     expect(f.manager.isAutomatedApprovalPaused(SESSION_ID)).toBe(lane !== "ordinary default");
     expect(f.logs.events).toContainEqual(expect.objectContaining({ event: "approval_response_rejected", sessionId: SESSION_ID, reasonCode: "surface-owner-required" }));
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowB))).toEqual([]);
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([card]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowB))).toEqual([]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([card]);
     invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
     expect((await pending)[0].is_error).toBeUndefined();
     expect(f.execute).toHaveBeenCalledOnce();
@@ -1472,11 +1472,11 @@ describe("live native approval ownership", () => {
     await f.pause();
     const pending = f.start();
     const card = await f.waitForCard();
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowB))).toEqual([]);
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([card]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowB))).toEqual([]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([card]);
     f.setOwner(f.windowB);
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([]);
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowB))).toEqual([card]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowB))).toEqual([card]);
     invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
     expect(f.gate.pendingCount).toBe(1);
     expect(f.execute).not.toHaveBeenCalled();
@@ -1494,7 +1494,7 @@ describe("live native approval ownership", () => {
     const card = await f.waitForCard();
     f.setOwner(undefined);
     for (const window of [f.windowA, f.windowB]) {
-      expect(invoke(PERMISSIONS.approvalPending, frameEvent(window))).toEqual([]);
+      expect(await invoke(PERMISSIONS.approvalPending, frameEvent(window))).toEqual([]);
       invoke(PERMISSIONS.approvalRespond, frameEvent(window), allowOnceCardAnswer(card));
     }
     expect(f.gate.pendingCount).toBe(1);
@@ -1517,7 +1517,7 @@ describe("live native approval ownership", () => {
       : source === "unregistered renderer" ? frameEvent(stranger) : frameEvent(f.windowA);
     if (source === "destroyed window") f.windowA.isDestroyed.mockReturnValue(true);
     if (source === "destroyed contents") f.windowA.webContents.isDestroyed.mockReturnValue(true);
-    expect(invoke(PERMISSIONS.approvalPending, event)).toEqual(UNAUTHORIZED_FRAME);
+    expect(await invoke(PERMISSIONS.approvalPending, event)).toEqual(UNAUTHORIZED_FRAME);
     expect(await invoke(PERMISSIONS.approvalRespond, event, allowOnceCardAnswer(card))).toEqual(UNAUTHORIZED_FRAME);
     expect(f.gate.pendingCount).toBe(1);
     expect(f.execute).not.toHaveBeenCalled();
@@ -1540,7 +1540,7 @@ describe("live native approval ownership", () => {
     expect(f.cards(f.windowB)).toHaveLength(0);
     expect(f.gate.pendingCount).toBe(0);
     expect(f.execute).not.toHaveBeenCalled();
-    expect(invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([]);
+    expect(await invoke(PERMISSIONS.approvalPending, frameEvent(f.windowA))).toEqual([]);
     invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: "headless", choice: "allow-once" });
     expect(f.gate.pendingCount).toBe(0);
     expect(f.execute).not.toHaveBeenCalled();

@@ -89,6 +89,64 @@
             "type": "object"
           }
         },
+        "permission/changed": {
+          "description": "A permission state that windows show changed.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "config",
+                      "sandbox",
+                      "home-trust"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "mode",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change",
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "review-suggestion",
+                    "type": "string"
+                  },
+                  "suggestion": {
+                    "$ref": "#/$defs/types/JsonObject"
+                  }
+                },
+                "required": [
+                  "change",
+                  "suggestion"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "settings/changed": {
           "description": "The settings the core owns changed.",
           "params": {
@@ -2008,6 +2066,9 @@
               },
               "deadlineMs": {
                 "type": "number"
+              },
+              "keyboard": {
+                "$ref": "#/$defs/types/CoreKeyboardProof"
               }
             },
             "required": [

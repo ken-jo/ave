@@ -128,13 +128,9 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
   // Substitute longer reference strings first so prefix collisions don't corrupt later
   // replacements (e.g. `ROUTINES.list` would otherwise partially rewrite `ROUTINES.listSessions`).
   constInlinePairs.sort((a, b) => b[0].length - a[0].length);
-  const rawSource = domainFiles
-    .map((f) => readFileSync(join(domainDir, f), "utf-8"))
-    .join("\n");
-  let source = rawSource;
-  for (const [ref, literal] of constInlinePairs) {
-    source = source.split(ref).join(literal);
-  }
+  // One source per file: a helper is only a guard where that file really defines it.
+  const sources = domainFiles.map((f) => constInlinePairs.reduce(
+    (text, [ref, literal]) => text.split(ref).join(literal), readFileSync(join(domainDir, f), "utf-8")));
 
   const gatedChannels = Object.entries(CHANNEL_MANIFEST)
     .filter(([, access]) => access === "mutating" || access === "sensitive")
@@ -170,68 +166,96 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
   };
   const escapeRegex = (value: string): string =>
     value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  /** The registrars of `createCoreChannels`. Each checks the sender itself; core-command.test.ts holds every one of them to it. */
+  const CORE_REGISTRARS = "handleRead|handleChange|handleCommandLine";
+  const REGISTRATION = new RegExp(`\\b(?:ipcMain\\.handle|${CORE_REGISTRARS})\\(`, "g");
   const handlePatternFor = (channel: string): RegExp => {
     const literal = `"${escapeRegex(channel)}"`;
     const alias = channelConstantAliases[channel];
     const target = alias ? `(?:${literal}|${escapeRegex(alias)})` : literal;
-    return new RegExp(`ipcMain\\.handle\\(\\s*${target}\\s*,`);
+    return new RegExp(`\\b(ipcMain\\.handle|${CORE_REGISTRARS})\\(\\s*${target}\\s*,`);
+  };
+  /** Source from a registration to the next one of any shape (or 1000 chars), so no handler passes on its neighbour's check. */
+  const registrationAt = (src: string, index: number): string => {
+    const after = src.slice(index);
+    REGISTRATION.lastIndex = 10; // skip self
+    const next = REGISTRATION.exec(after);
+    return after.slice(0, next ? next.index : 1000);
   };
 
-  // Source from this channel's registration to the next ipcMain.handle (or 1000 chars), or null if unregistered.
-  // A helper-registered channel must be passed to the helper, and the helper's own handle block is checked.
-  const handlerSnippet = (src: string, channel: string): string | null => {
+  // admitHostRendererSender validates the sender and audits the refusal in one call.
+  const SENDER_GUARD = /\b(?:validate(?:HostRenderer)?Sender|admitHostRendererSender|admitTourSender)\(/;
+  /** A direct check, or `admitAppWindow` where this file defines it with one: it also asks for the main frame of an app window. */
+  const checksSender = (src: string, snippet: string): boolean => {
+    if (SENDER_GUARD.test(snippet)) return true;
+    const definition = src.match(/const admitAppWindow = [\s\S]*?\n {2}\};/)?.[0];
+    return /\badmitAppWindow\(/.test(snippet) && definition !== undefined && SENDER_GUARD.test(definition);
+  };
+
+  /** Whether this channel's registration checks its sender, or null if the source does not register it. */
+  const isGuarded = (src: string, channel: string): boolean | null => {
     const registrar = SHARED_REGISTRARS[channel];
     if (registrar === "scenarioMutations") {
       const entries = src.match(/const scenarioMutations = \[([\s\S]*?)\] as const;/)?.[1];
       if (!entries?.includes(`["${channel}",`) || !src.includes("handleMutation(channel,")) return null;
-      return handlerSnippet(src, CHANNELS.tour.setTipsEnabled);
+      return isGuarded(src, CHANNELS.tour.setTipsEnabled);
     }
     if (registrar) {
+      // A helper-registered channel must be passed to the helper, and the helper's own handle block is checked.
       if (!new RegExp(`\\b${registrar}\\(\\s*"${escapeRegex(channel)}"\\s*,`).test(src)) return null;
       const helperIdx = src.indexOf(`const ${registrar} =`);
       if (helperIdx < 0) return null;
       const handleIdx = src.slice(helperIdx).search(/ipcMain\.handle\(\s*channel\s*,/);
-      if (handleIdx < 0) return null;
-      const afterHandle = src.slice(helperIdx + handleIdx);
-      const next = afterHandle.indexOf("ipcMain.handle(", 10);
-      return next > 0 ? afterHandle.slice(0, next) : afterHandle.slice(0, 1000);
+      return handleIdx < 0 ? null : checksSender(src, registrationAt(src, helperIdx + handleIdx));
     }
-    const channelIdx = src.search(handlePatternFor(channel));
-    if (channelIdx < 0) return null;
-    const afterChannel = src.slice(channelIdx);
-    const nextHandleRealIdx = afterChannel.indexOf("ipcMain.handle(", 10); // skip self
-    return nextHandleRealIdx > 0 ? afterChannel.slice(0, nextHandleRealIdx) : afterChannel.slice(0, 1000);
+    const found = handlePatternFor(channel).exec(src);
+    if (!found) return null;
+    if (found[1] === "ipcMain.handle") return checksSender(src, registrationAt(src, found.index));
+    // A core registrar is a check only when it is the one `createCoreChannels` returns.
+    const definitions = src.match(new RegExp(`\\b(?:const|let|var|function) (?:\\{[^}]*\\b${found[1]}\\b[^}]*\\}|${found[1]}\\b).*`, "g")) ?? [];
+    return definitions.length === 1 && definitions[0].includes("} = createCoreChannels(");
   };
-  // admitHostRendererSender validates the sender and audits the refusal in one call.
-  const SENDER_GUARD = /\b(?:validate(?:HostRenderer)?Sender|admitHostRendererSender|admitTourSender)\(/;
+  const guardOf = (channel: string): boolean | null => sources.map((src) => isGuarded(src, channel)).find((guarded) => guarded !== null) ?? null;
 
   it("rejects a handler without a sender guard even when the next handler has one", () => {
-    const fixture = [
-      'ipcMain.handle("ave:chat:send", async (e, text) => { return run(text); });',
-      'ipcMain.handle("ave:chat:new", (e) => { if (!admitHostRendererSender(e, "ave:chat:new")) return UNAUTHORIZED_FRAME; });',
-    ].join("\n");
-    expect(handlerSnippet(fixture, "ave:chat:send")).not.toMatch(SENDER_GUARD);
-    expect(handlerSnippet(fixture, "ave:chat:new")).toMatch(SENDER_GUARD);
-    expect(handlerSnippet('ipcMain.handle("ave:chat:fork", (e) => { if (!validateHostRendererSender(e)) return null; });', "ave:chat:fork")).toMatch(SENDER_GUARD);
+    const guarded = 'ipcMain.handle("ave:chat:new", (e) => { if (!admitHostRendererSender(e, "ave:chat:new")) return UNAUTHORIZED_FRAME; });';
+    const bare = 'ipcMain.handle("ave:chat:send", async (e, text) => { return run(text); });';
+    expect(isGuarded(`${bare}\n${guarded}`, "ave:chat:send")).toBe(false);
+    expect(isGuarded(`${bare}\n${guarded}`, "ave:chat:new")).toBe(true);
+    // The next registration has the other shape: its body must not count for this one either.
+    expect(isGuarded(`${bare}\nhandleRead("ave:chat:new", () => admitHostRendererSender(e, "x"));`, "ave:chat:send")).toBe(false);
+    expect(isGuarded('ipcMain.handle("ave:chat:fork", (e) => { if (!validateHostRendererSender(e)) return null; });', "ave:chat:fork")).toBe(true);
+    expect(isGuarded(guarded, "ave:chat:fork")).toBeNull();
+  });
+
+  it.each(CORE_REGISTRARS.split("|"))("accepts %s only as the registrar createCoreChannels returns", (name) => {
+    const registration = `${name}("ave:chat:send", (body) => run(body));`;
+    expect(isGuarded(`const { command, ${name} } = createCoreChannels(commands);\n${registration}`, "ave:chat:send")).toBe(true);
+    expect(isGuarded(registration, "ave:chat:send")).toBe(false);
+    expect(isGuarded(`const ${name} = (channel, run) => ipcMain.handle(channel, (_e, body) => run(body));\n${registration}`, "ave:chat:send")).toBe(false);
+    expect(isGuarded(`function ${name}(channel, run) { ipcMain.handle(channel, (_e, body) => run(body)); }\n${registration}`, "ave:chat:send")).toBe(false);
+    expect(isGuarded(`const { ${name} } = otherChannels();\n${registration}`, "ave:chat:send")).toBe(false);
+  });
+
+  it("accepts admitAppWindow only where it checks the sender itself", () => {
+    const handler = '  ipcMain.handle("ave:chat:send", (e) => admitAppWindow(e, "ave:chat:send") ? run() : null);';
+    const define = (check: string) => `  const admitAppWindow = (event, channel) => {\n    return ${check} && isNativeApprovalFrame(event);\n  };\n`;
+    expect(isGuarded(define("validateHostRendererSender(event)") + handler, "ave:chat:send")).toBe(true);
+    expect(isGuarded(define("true") + handler, "ave:chat:send")).toBe(false);
+    expect(isGuarded(handler, "ave:chat:send")).toBe(false);
   });
 
   for (const channel of gatedChannels) {
     it(`${channel} has sender guard`, () => {
-      // A trusted-frame sender guard must appear between this channel registration and the next.
-      const snippet = handlerSnippet(source, channel);
-      expect(snippet, `channel "${channel}" not found in ipc-bridge.ts`).not.toBeNull();
-      expect(
-        snippet,
-        `channel "${channel}" (${CHANNEL_MANIFEST[channel]}) is missing sender guard`,
-      ).toMatch(SENDER_GUARD);
+      const guarded = guardOf(channel);
+      expect(guarded, `channel "${channel}" not found in src/ipc/domains`).not.toBeNull();
+      expect(guarded, `channel "${channel}" (${CHANNEL_MANIFEST[channel]}) is missing sender guard`).toBe(true);
     });
   }
 
   for (const channel of publicReadChannels) {
     it(`${channel} is classified read-only (public read-only)`, () => {
-      const channelPattern = handlePatternFor(channel);
-      const channelIdx = source.search(channelPattern);
-      expect(channelIdx, `channel "${channel}" not found in ipc-bridge.ts`).toBeGreaterThan(-1);
+      expect(guardOf(channel), `channel "${channel}" not found in src/ipc/domains`).not.toBeNull();
     });
   }
 });

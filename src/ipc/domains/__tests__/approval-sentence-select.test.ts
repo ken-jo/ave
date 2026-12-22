@@ -50,6 +50,7 @@ async function harness(
   handlers.clear();
   const wc = makeWebContents(1);
   const otherWc = makeWebContents(2);
+  testSurface(otherWc);
   const window = { isDestroyed: () => false, webContents: wc };
   const otherWindow = { isDestroyed: () => false, webContents: otherWc };
   const gate = new ApprovalGate(testSurface(wc), undefined, 60_000);
