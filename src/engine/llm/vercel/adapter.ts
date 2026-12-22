@@ -50,6 +50,7 @@ import { createLogger } from "../../../lib/logger.js";
 import { normalizeLocalUserContentParts } from "../../../main/subscription-attachment-input.js";
 import { extractSignatureSafely } from "./signature-shim.js";
 import {
+  OPENROUTER_MARKED_MODELS,
   cachedSystemPrompt,
   withCachedConversationPrefix,
   withCachedToolList,
@@ -986,7 +987,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         // Completions schema itself, not a server extension.
         includeUsage: true,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
-        transformRequestBody: modelId.startsWith("anthropic/") && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
+        transformRequestBody: OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
           ? (body) => body.stream === true ? withOpenRouterCacheBreakpoints(body) : body
           : undefined,
         fetch: observedFetch,

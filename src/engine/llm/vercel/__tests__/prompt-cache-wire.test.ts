@@ -384,8 +384,13 @@ describe("Claude through OpenRouter", () => {
     expect(markedRows(body)).toEqual([0, 2, 4]);
   });
 
+  it.each(["~anthropic/claude-opus-latest", "qwen/qwen3-coder-plus", "deepseek/deepseek-v3.2"])("marks %s, which needs explicit breakpoints too", async (model) => {
+    expect(countBreakpoints(await sentBody("openrouter", model, {}, OPENROUTER))).toBe(4);
+  });
+
   it.each([
     ["another model on OpenRouter", "openai/gpt-5.6", OPENROUTER],
+    ["a snapshot id without explicit caching", "qwen/qwen3.5-plus-02-15", OPENROUTER],
     ["a Claude id on another server", CLAUDE, "https://provider.invalid/v1"],
   ])("sends no marker to %s", async (_label, model, baseUrl) => {
     const body = await sentBody("openai-compatible", model, {}, baseUrl);
