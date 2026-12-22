@@ -9,7 +9,6 @@ import type {
   PlatformConversationEventEnvelope,
   PlatformConversationTimeline,
 } from "../engine/conversation-platform-protocol.js";
-export { createPlatformTurnId } from "../engine/conversation-platform-protocol.js";
 
 export interface LegacyChatStreamEventSource {
   subscribe(fn: LegacyChatStreamSink): () => void;
