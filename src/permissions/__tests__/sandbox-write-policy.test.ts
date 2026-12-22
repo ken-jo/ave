@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import * as filesystem from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, matchesGlob, resolve, sep } from "node:path";
+import { dirname, join, matchesGlob, parse, resolve, sep } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -829,7 +829,8 @@ describe("mandatory sandbox control-file writes", () => {
       writeFileSync(anchor, "");
     }
     const rows = nativeDenyRows(withPlatform(platform, () => buildMandatorySandboxWritePolicy([root])).denyWrite) ?? [];
-    const covered = (path: string) => rows.some(row => typeof row === "string" && (path === row || path.startsWith(`${row}/`) || matchesGlob(path, row)));
+    // The macOS patterns start at "/", so a Windows host running the darwin case matches without its drive.
+    const covered = (path: string) => rows.some(row => typeof row === "string" && (path === row || path.startsWith(`${row}/`) || matchesGlob(path.slice(parse(path).root.length - 1), row)));
     // Only the macOS patterns reach the submodules of another checkout. Elsewhere each checkout holds its own.
     expect(anchors.filter(anchor => !covered(anchor))).toEqual(platform === "darwin" ? [] : [anchors[1]]);
   });
