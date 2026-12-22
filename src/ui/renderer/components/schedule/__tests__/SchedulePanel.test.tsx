@@ -167,8 +167,15 @@ describe("SchedulePanel", () => {
     fireEvent.click(chip);
     const popover = await view.findByTestId("schedule-item-popover");
     expect(within(popover).getByTestId("schedule-missed-note").textContent).toContain("저절로 실행되지 않으니");
-    await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: /지금 실행/ })); });
-    expect(api.triggerRoutineNow).toHaveBeenCalledWith("build");
+    const pending = deferred<{ ok: boolean }>();
+    api.triggerRoutineNow.mockImplementationOnce(() => pending.promise);
+    const run = within(popover).getByRole("button", { name: /지금 실행/ });
+    fireEvent.click(run);
+    expect(run).toBeDisabled();
+    fireEvent.click(run);
+    expect(api.triggerRoutineNow).toHaveBeenCalledExactlyOnceWith("build");
+    await act(async () => pending.resolve({ ok: true }));
+    expect(run).toBeEnabled();
   });
 
   it("pauses and resumes at once, without confirmation", async () => {
