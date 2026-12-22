@@ -69,7 +69,7 @@ describe("host terminal commands over the desktop protocol", () => {
   });
 
   it("carries core's refusal back to the typing step", async () => {
-    const f = fixture({ type: async request => ({ ok: false, reason: "effect-refused", ...await request.effectCheck() }) });
+    const f = fixture({ type: async request => ({ reason: "effect-refused", ...await request.effectCheck() }) });
     await expect(f.type(async () => ({ ok: false, message: "the approval was withdrawn" }))).resolves.toMatchObject({ message: "the approval was withdrawn" });
   });
 
