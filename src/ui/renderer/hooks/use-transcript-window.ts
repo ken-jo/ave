@@ -12,6 +12,7 @@ export interface WindowOptions {
   viewport: RefObject<HTMLElement | null>;
   hidden: boolean;
   transfer?: Transfer;
+  overlayHost?: HTMLElement | null;
 }
 
 interface Anchor {

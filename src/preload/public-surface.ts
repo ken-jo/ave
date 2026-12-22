@@ -9,6 +9,7 @@ import {
   captureUserKeyboardIntent,
   consumeUserKeyboardIntent,
 } from "./gesture-intent.js";
+import { hasActiveUserGesture } from "./user-activation.js";
 import type {
   ChatSendInputOrigin,
   ChatSendOptions,
@@ -57,7 +58,7 @@ function transcriptTransfer(chatGroupId: string): import("../shared/transcript-b
     const event = transferGesture;
     transferGesture = undefined;
     if (!event?.eventPhase || event.type !== (request.action === "copy" ? "copy" : "click")
-      || !globalThis.navigator?.userActivation?.isActive) return { ok: false, error: "transfer-failed" };
+      || !hasActiveUserGesture()) return { ok: false, error: "transfer-failed" };
     return ipcRenderer.invoke(CHANNELS.transcript.transfer, request, chatGroupId);
   };
 }

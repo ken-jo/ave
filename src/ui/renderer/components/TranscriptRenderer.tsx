@@ -10,6 +10,7 @@ import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
 import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "./chat-surface.js";
@@ -1143,12 +1144,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   if (range) {
     rendered.unshift(<div key="window-start" data-window-start="" aria-hidden="true" style={{ height: range.before, margin: 0 }} />);
     rendered.push(<div key="window-end" aria-hidden="true" data-window-end="" style={{ height: range.after, margin: 0 }} />);
-    if (range.indicator) rendered.push(<output key="window-position" className="fixed right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</output>);
-    if (range.notice) rendered.push(<div key="window-notice" role="status" className="fixed bottom-4 right-4 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
-      {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
-        : t("transcriptContent.failed")}
-      <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
-    </div>);
   }
 
   const draft = view.editing;
@@ -1171,6 +1166,16 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
         {range ? <ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider> : rendered}
+        {range && windowing?.overlayHost && createPortal(<>
+          {range.indicator && <output className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</output>}
+          {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
+              {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
+                : t("transcriptContent.failed")}
+              <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
+            </div>
+          </div>}
+        </>, windowing.overlayHost)}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );

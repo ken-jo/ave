@@ -2547,6 +2547,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.inputAttestationRefused": "입력을 확인할 수 없습니다. 활성 창에서 다시 시도해 주세요.",
   "formatIpcError.userKeyboardRequired": "이 권한 변경은 활성 사용자 입력에서만 실행할 수 있습니다.",
   "formatIpcError.transcriptPagesDisabled": "대화 기록을 페이지별로 보는 기능이 꺼져 있습니다.",
+  "formatIpcError.operationCancelled": "작업이 취소되었습니다.",
   "formatIpcError.unauthorized": "권한이 없습니다.",
   "formatIpcError.eventTargetForbidden": "확장 기능은 자신의 패널에만 업데이트를 보낼 수 있습니다.",
   "formatIpcError.chatGroupLimitReached": "더 이상 대화를 열 수 없습니다.",

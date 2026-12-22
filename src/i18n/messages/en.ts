@@ -2545,6 +2545,7 @@ export const en = {
   "formatIpcError.inputAttestationRefused": "We couldn’t verify your input. Try again in the active window.",
   "formatIpcError.userKeyboardRequired": "This permission change can only be performed from active user input.",
   "formatIpcError.transcriptPagesDisabled": "Viewing conversation history by page is turned off.",
+  "formatIpcError.operationCancelled": "The operation was cancelled.",
   "formatIpcError.unauthorized": "You are not authorized.",
   "formatIpcError.eventTargetForbidden": "An extension can send updates only to its own panel.",
   "formatIpcError.chatGroupLimitReached": "No more conversations can be opened.",

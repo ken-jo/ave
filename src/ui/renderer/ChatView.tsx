@@ -908,11 +908,12 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   const { records: scheduleRunRecords, runnableRoutineIds } = useScheduleRunRecords(api, currentSessionId, onOpenRoutine !== undefined);
 
+  const [transcriptOverlayHost, setTranscriptOverlayHost] = useState<HTMLDivElement | null>(null);
   const transcriptEntries = (
     <TranscriptRenderer
       view={transcriptView}
       windowing={windowed
-        ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer } : undefined}
+        ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer, overlayHost: transcriptOverlayHost } : undefined}
       observeTerminal={!hidden}
       entries={visibleEntries}
       scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
@@ -958,7 +959,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
       <div ref={transcriptStageRef} data-testid="chat-transcript-stage" className="relative min-h-0 min-w-0 max-w-full flex-1 overflow-hidden">
       <div className="grid h-full min-h-0 min-w-0 grid-cols-1">
-      <div className="relative min-h-0 min-w-0 overflow-hidden">
+      <div ref={windowed ? setTranscriptOverlayHost : undefined} className="relative min-h-0 min-w-0 overflow-hidden">
       {/* Checkpoint view-mode banner — sticky at the top of the chat scroll area */}
       <ViewModeBanner viewMode={viewMode} onExit={() => { void handleExitView(); }} />
       {/* Fork-success toast — auto-dismisses after 3 s */}

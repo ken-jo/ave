@@ -112,7 +112,7 @@ describe("transcript file locations", () => {
         currentSessionId="s1" onPreviewTarget={onPreviewTarget} />);
       const openMention = () => view.queryByRole("button", { name: "src/example.ts:3-5" });
       expect(openMention()).toBeNull();
-      fireEvent.click(view.getByRole("button", { name: /show more/i }));
+      fireEvent.click(view.getByRole("button", { name: "더 보기" }));
       fireEvent.click(view.getByRole("button", { name: "src/example.ts:3-5" }));
       expect(onPreviewTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: "file", path: reference.path }));
     } finally {
