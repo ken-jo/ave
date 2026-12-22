@@ -17,7 +17,7 @@ import { approvalSurfaceStub, deferred } from "../../../../../test/renderer/help
 import { makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
 import { AVE_SIDE_BROWSER_PARTITION } from "../../../../shared/side-browser.js";
 import { SIDE_PANEL_MIN_WIDTH } from "../../../../shared/side-panel.js";
-import { ChatSidePanel } from "../ChatSidePanel.js";
+import { ChatSidePanel, SubAgentTranscriptDetail } from "../ChatSidePanel.js";
 import { FileBrowserWorkspace, deriveRovingPath } from "../ChatSidePanelWorkspaces.js";
 import { deriveWorkspaceChanges } from "../../preview/workspace-changes.js";
 import { WebSurfaceLayer } from "../WebSurfaceLayer.js";
@@ -1846,6 +1846,29 @@ describe("ChatSidePanel", () => {
     fireEvent.click(buttons[2]!);
     expect(detail.textContent).toContain("weather.example.test");
     expect(detail.textContent).toContain("Seoul weather source content");
+  });
+
+  it("restores the selected text when the same child transcript returns", async () => {
+    const child: SubAgentSpawn = {
+      spawnId: "child", title: "Child", status: "done", instructions: "Inspect",
+      entries: [{ kind: "assistant", text: "Child response", phase: "final" }], toolCallCount: 0,
+    };
+    const bridge = api();
+    const show = (spawn: SubAgentSpawn) =>
+      <SubAgentTranscriptDetail api={bridge} spawn={spawn} sideChatSessionId={null} visible />;
+    const { rerender } = renderPanel(show(child));
+    const text = () => screen.getByText("Child response").firstChild;
+    const selection = document.getSelection();
+    const node = text();
+    if (!selection || !node) throw new Error("Missing child text");
+    selection.setBaseAndExtent(node, 0, node, 5);
+    fireEvent(document, new Event("selectionchange"));
+    rerender(show({ ...child, entries: [] }));
+    expect(node.isConnected).toBe(false);
+    await act(async () => rerender(show(child)));
+    expect(selection.anchorNode).toBe(text());
+    expect(selection.toString()).toBe("Child");
+    selection.removeAllRanges();
   });
 
   it("subagent tab: applies the same tools-only processing detail policy", () => {
