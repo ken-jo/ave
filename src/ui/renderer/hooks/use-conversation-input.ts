@@ -210,7 +210,7 @@ export function useConversationInput({
   const store = useMemo<MessageQueueView>(() => ({
     getItems: () => rows,
     subscribe: subscribeToSnapshot,
-    update: (id, text, onStale) => { void mutate({ kind: "edit", id, text }, undefined, handleStaleRow(onStale)); },
+    update: (id, text, onStale) => mutate({ kind: "edit", id, text }, undefined, handleStaleRow(onStale)),
     remove: (id, onStale) => { void mutate({ kind: "remove", id }, undefined, handleStaleRow(onStale)); },
     move: async (id, direction) => {
       await mutate({ kind: "move", id, direction });
