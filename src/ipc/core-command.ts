@@ -61,21 +61,25 @@ export function createCoreCommands(request = desktopCalls.request) {
 }
 
 type Admit = (event: IpcMainInvokeEvent, channel: string) => boolean;
+const admitAny: Admit = () => true;
 export type CommandBody = Record<string, unknown>;
 const bodyOf = (payload: unknown): CommandBody =>
   payload && typeof payload === "object" && !Array.isArray(payload) ? payload as CommandBody : {};
 
-/** Channels whose whole body belongs to the core. Main admits the sender, checks the gesture of a change, and forwards the payload. */
+/**
+ * Channels whose whole body belongs to the core. Main admits the sender, checks the gesture of a change, and forwards the payload.
+ * Every registrar here checks the sender itself; `narrow` can refuse more, never less.
+ */
 export function createCoreChannels({ command, gestureCommand } = createCoreCommands()) {
   return {
-    handleRead<R>(channel: string, run: (body: CommandBody) => R, admit: Admit = admitHostRendererSender) {
+    handleRead<R>(channel: string, run: (body: CommandBody) => R, narrow = admitAny) {
       const read = command(channel, run);
-      ipcMain.handle(channel, (event, payload: unknown) => admit(event, channel) ? read(bodyOf(payload)) : UNAUTHORIZED_FRAME);
+      ipcMain.handle(channel, (event, payload: unknown) => admitHostRendererSender(event, channel) && narrow(event, channel) ? read(bodyOf(payload)) : UNAUTHORIZED_FRAME);
     },
-    handleChange<R>(channel: string, run: (body: CommandBody, surface: SurfaceRef) => R, admit: Admit = admitHostRendererSender) {
+    handleChange<R>(channel: string, run: (body: CommandBody, surface: SurfaceRef) => R, narrow = admitAny) {
       const change = gestureCommand(channel, run);
       ipcMain.handle(channel, (event, payload: unknown) => {
-        if (!admit(event, channel)) return UNAUTHORIZED_FRAME;
+        if (!admitHostRendererSender(event, channel) || !narrow(event, channel)) return UNAUTHORIZED_FRAME;
         const { intent, ...body } = bodyOf(payload);
         return change(event.sender, intent, body);
       });

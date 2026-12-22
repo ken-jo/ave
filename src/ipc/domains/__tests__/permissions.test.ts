@@ -1306,6 +1306,22 @@ describe("state-mutating permission channels refuse non-host frames", () => {
     expect(recordApprovalMock).not.toHaveBeenCalled();
   });
 
+  it("every channel of the domain refuses a foreign frame before anything reaches the core", async () => {
+    await setup();
+    const { registerPermissionJudgeHandlers } = await import("../permission-judge.js");
+    registerPermissionJudgeHandlers({} as never);
+    const { LoopbackTransport } = await import("../../../core-protocol/loopback-transport.js");
+    const frames = vi.spyOn(LoopbackTransport.prototype, "send");
+    try {
+      expect(handlers.size).toBeGreaterThan(30);
+      for (const channel of handlers.keys()) {
+        const reply = await invokeRegisteredHandlerWithEvent(handlers, channel, isolatedAppFrameEvent(), { rawArgs: "list", intent: USER_INTENT });
+        expect(reply, channel).toMatchObject({ error: "unauthorized-frame" });
+      }
+      expect(frames).not.toHaveBeenCalled();
+    } finally { frames.mockRestore(); }
+  });
+
   it("sandboxCapability, a read, refuses the same frames as its neighbours", async () => {
     await setup();
     for (const event of [isolatedAppFrameEvent(), framelessEvent()]) {
