@@ -953,7 +953,7 @@ describe("branch auto-continue grant", () => {
    * A branch click whose fork takes `forkMs`, then the renderer's load of the branch it created through session-resume. The loop
    * models the real one's session identity: every change of session (load, new chat, release) moves its epoch.
    */
-  async function branchClick(options: { gesture?: boolean; forkMs?: number } = {}) {
+  async function branchClick(options: { gesture?: boolean; forkMs?: number; contents?: EventEmitter } = {}) {
     let current = SOURCE;
     let epoch = 0;
     let fresh = 0;
@@ -978,7 +978,7 @@ describe("branch auto-continue grant", () => {
         return { newSessionId: TARGET, lastMessageRole: "user", shouldAutoContinue: true };
       }),
     });
-    const deps = await setupHandlers(loop);
+    const deps = await setupHandlers(loop, options.contents && { getMainWindow: () => ({ webContents: options.contents }) });
     deps.memoryManager.sessions.loadSessionMetadata.mockImplementation((id: string) => (id === TARGET ? { parentSessionId: SOURCE } : null));
     const branched = await invokeRegisteredHandler(handlers, BRANCH, {
       sessionId: SOURCE, compactNum: 1, intent: options.gesture === false ? { inputOrigin: "user-keyboard", userActivation: false } : KEYBOARD_GESTURE,
@@ -1007,6 +1007,19 @@ describe("branch auto-continue grant", () => {
     const { loop, branched, continueWith } = await branchClick({ gesture: false });
     expect(branched).not.toHaveProperty("branchContinuation");
     await expect(continueWith("guessed")).resolves.toEqual(BRANCH_CONTINUATION_REFUSED);
+    expect(loop.runTurn).not.toHaveBeenCalled();
+  });
+
+  it("spends the grant on an attempt from an offline window", async () => {
+    const contents = new EventEmitter();
+    const { loop, branched, continueWith } = await branchClick({ contents });
+    const { testSurface } = await import("../../../__tests__/support/approval-surface.js");
+    const { updateApprovalSurface } = await import("../../../permissions/approval-surface-registry.js");
+    const surface = testSurface(contents);
+    updateApprovalSurface({ kind: "surface/process", surface, state: "offline" });
+    await expect(continueWith(branched.branchContinuation)).resolves.toMatchObject({ ok: false, error: "input-attestation-refused" });
+    updateApprovalSurface({ kind: "surface/process", surface, state: "running" });
+    await expect(continueWith(branched.branchContinuation)).resolves.toEqual(BRANCH_CONTINUATION_REFUSED);
     expect(loop.runTurn).not.toHaveBeenCalled();
   });
 

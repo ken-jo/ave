@@ -1932,9 +1932,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const clickIntent = p.branchContinuation === undefined ? captureKeyboardGesture(p.intent) : undefined;
     if (p.branchContinuation === undefined && !clickIntent) return USER_KEYBOARD_REQUIRED;
     const keyboardSurface = captureKeyboardSurface(e.sender);
-    if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.continueLastUser);
+    // Spend the grant before any refusal so an attempt from an offline window cannot be repeated.
     const userKeyboardIntent = clickIntent ?? redeemBranchContinuation(group, group.loop, p.branchContinuation, p.sessionId);
+    if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
     if (p.sessionId !== group.loop.getSessionId()) return { ok: false, error: "session-mismatch" };
     if (!userKeyboardIntent) return BRANCH_CONTINUATION_REFUSED;
     return group.turns.continueFromLastUserTurn(keyboardSurface, { requireTerminalUser: true, restoreOnFailure: true, userKeyboardIntent }, p.sessionId);
