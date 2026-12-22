@@ -1686,6 +1686,70 @@ describe("Windows desktop facts lease", () => {
     });
   });
 
+  it.each(["complete", "cancel", "lost lock", "new seal"])("keeps boot responsive and publishes under the same owner: %s", async outcome => {
+    const { facts, home } = await setup(false);
+    const protection = await import("../windows-home-protection.js");
+    const launcher = await import("../../main/windows-path-kind-launcher.js");
+    const { canonical: root, currentUserSid: sid, volumeSerial, fileId } = DIRECTORY;
+    const rootIdentity = `${volumeSerial}:${fileId}`;
+    const controller = new AbortController();
+    const writer = deferred<void>();
+    const events: string[] = [];
+    let owns = true;
+    vi.spyOn(protection, "protectWindowsHomeAsync").mockImplementation(async targets => {
+      events.push("protect");
+      await writer.promise;
+      return targets.map(path => ({ path, rootIdentity }));
+    });
+    vi.spyOn(launcher, "withWindowsPathKindHelperAsync").mockImplementation(launch => launch(helper, imageIdentity));
+    const child = new BootChild();
+    startChild(child);
+    child.respond = frame => {
+      const [verb, ...args] = frame.subarray(8).toString("utf16le").split("\0");
+      const targets = verb === "--home-root" ? args.slice(2) : args;
+      events.push(verb === "--home-root" ? "root" : targets.length > 1 ? "boundaries" : "workspace");
+      const payload = targets.map(canonical => ({
+        ...DIRECTORY, canonical, identity: { volumeSerial, fileId }, owner: sid, protected: true, nullDacl: false,
+        aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid }], sacl: { integrityLabel: null, dynamicAccessControl: false },
+      }));
+      const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
+      child.chunks.push(Buffer.from(`${id}0${JSON.stringify(payload)}\r\n`));
+    };
+    delayWorkerStart = true;
+    try {
+      await facts.withWindowsBootPathFacts(import.meta.filename, async () => {
+        const task = home.protectAveHomeAtBoot(root, controller.signal, () => {}, () => {
+          if (!owns) throw new Error("Lock lost");
+        }).then(() => events.push("ready"));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(events).toEqual(["protect"]);
+        expect(home.isAveHomePrivacyVerifiedAtBoot()).toBe(false);
+        writer.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(events).toEqual(["protect"]);
+        expect(home.isAveHomePrivacyVerifiedAtBoot()).toBe(false);
+        const worker = workers.at(-1);
+        if (!worker) throw new Error("Missing facts worker");
+        if (outcome === "cancel") controller.abort(new Error("Cancelled"));
+        if (outcome === "lost lock") owns = false;
+        if (outcome === "new seal") home.sealAveHomeHelperUnavailable(root);
+        worker.start();
+        if (outcome === "complete") {
+          await task;
+          expect(events).toEqual(["protect", "root", "boundaries", "workspace", "ready"]);
+          expect(home.getWindowsDesktopHomeSeal()).toEqual({ home: root, rootIdentity });
+        } else {
+          await expect(task).rejects.toThrow(/Cancelled|Lock lost|superseded/);
+          expect(events).not.toContain("ready");
+          expect(home.isAveHomePrivacyVerifiedAtBoot()).toBe(false);
+        }
+      });
+    } finally {
+      delayWorkerStart = false;
+      home._resetAveHomePrivacyForTest();
+    }
+  });
+
   it("rejects an unsupported verb routed to the lease", async () => {
     const { facts } = await setup();
     expect(() => facts.readWindowsDesktopPathFacts(helper, ["--dacl", "--parent", DIRECTORY.canonical], 1024, Buffer.from))

@@ -89,7 +89,10 @@ import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
-import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
+import { isHostInstanceLockHeld } from "./main/host-instance-lock.js";
+import { isAppQuitRequested } from "./main/app-quit-intent.js";
+import { windowsBootFactsActive } from "./shared/windows-boot-path-facts.js";
+import { ensureAveHomePrivate, protectAveHomeAtBoot, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
 import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
@@ -226,10 +229,18 @@ export async function bootstrap(
   // Create protected storage boundaries before any feature writes.
   // Under the host-instance lock: the full protection (subdirectory repair, runtime-root claim, the narrow root repair) and the
   // sealed result. The pre-lock phase (createAveHomeIfAbsent, in ensureWorkspaceCwd) only ever creates a missing home.
-  let homePrivacy = ensureAveHomePrivate(undefined, undefined, (step, durationMs) => {
+  const recordProtection = (step: string, durationMs: number) => {
     log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
-  });
-  setAveHomePrivacyAtBoot(homePrivacy);
+  };
+  const desktopProtection = process.platform === "win32" && windowsBootFactsActive();
+  const assertBootOwner = () => {
+    startupSignal?.throwIfAborted();
+    if (!windowsBootFactsActive() || !isHostInstanceLockHeld() || isAppQuitRequested()) throw new Error("Home protection interrupted");
+  };
+  let homePrivacy = desktopProtection
+    ? await protectAveHomeAtBoot(aveHome(), startupSignal ?? new AbortController().signal, recordProtection, assertBootOwner)
+    : ensureAveHomePrivate(undefined, undefined, recordProtection);
+  if (!desktopProtection) setAveHomePrivacyAtBoot(homePrivacy);
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
     log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");
   }

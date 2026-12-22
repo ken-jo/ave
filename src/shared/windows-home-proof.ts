@@ -31,6 +31,10 @@ let generation = 0;
 let proof: Proof | undefined;
 let seeds = new WeakMap<object, Proof>();
 
+export function windowsHomeSealGeneration(): number {
+  return generation;
+}
+
 export function invalidateWindowsHomeProof(): void {
   proof = undefined;
   seeds = new WeakMap();

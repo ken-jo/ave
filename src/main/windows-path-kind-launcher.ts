@@ -93,7 +93,7 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?:
  * Async form of `withWindowsPathKindHelper`: the pinned image is locked off the main thread, and the lock stays held until `launch` settles.
  * `signal` abandons a lock that has not returned; a lock that completes later is closed at once.
  */
-export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string) => Promise<T>, signal: AbortSignal,
+export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string, identify?: () => string) => Promise<T>, signal: AbortSignal,
   resourcePath = getHostResources().resourcePath): Promise<T> {
   signal.throwIfAborted();
   if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
@@ -113,7 +113,7 @@ export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string)
   }
   try {
     assertBuiltHelper(executable.bytes);
-    return await launch(executable.path);
+    return await launch(executable.path, executable.identity);
   } finally {
     executable.close();
   }
@@ -129,7 +129,7 @@ type HelperPin = Pick<ReturnType<typeof lockWindowsExecutable>, "path" | "identi
   binary: string;
   digest: string | null;
   idle?: boolean;
-  systemDirectory?: string;
+  directory?: SystemDirectoryAnswer;
 };
 let pathKindPin: HelperPin | undefined;
 
@@ -139,7 +139,39 @@ function retirePathKindPin(): void {
   pathKindPin = undefined;
 }
 
-export const _releaseWindowsHelperPinsForTest = retirePathKindPin;
+interface SystemDirectoryAnswer {
+  binary: string;
+  path: string;
+  digest: string | null;
+  identity: string;
+  value?: string;
+}
+
+let directoryAnswer: SystemDirectoryAnswer | undefined;
+
+// Both launch paths verify the image first. A byte reread alone need not discard
+// the OS directory. A different file at the same path must earn its own answer.
+function verifiedDirectoryAnswer(binary: string, executable: Pick<HelperPin, "path" | "identity">): SystemDirectoryAnswer | undefined {
+  let identity: string;
+  try {
+    identity = executable.identity();
+  } catch {
+    // Identification is optional for this optimization. Keep the verified query.
+    directoryAnswer = undefined;
+    return undefined;
+  }
+  const { path } = executable;
+  const digest = __AVE_WINDOWS_PATH_KIND_SHA256__;
+  const prior = directoryAnswer;
+  if (prior && prior.binary === binary && prior.path === path && prior.digest === digest && prior.identity === identity) return prior;
+  directoryAnswer = { binary, path, digest, identity };
+  return directoryAnswer;
+}
+
+export function _releaseWindowsHelperPinsForTest(): void {
+  directoryAnswer = undefined;
+  retirePathKindPin();
+}
 
 function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launch: (helper: string, identify?: () => string) => T, retain = false): T {
   const pin = retain ? pathKindPin : undefined;
@@ -149,6 +181,7 @@ function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launc
     // Overlap the two image locks so a verified file is never writable during handoff.
     executable = previous ? lockWindowsExecutable(binary, previous) : lockWindowsExecutable(binary);
   } catch (error) {
+    if (retain) directoryAnswer = undefined;
     throw helperOpenFailure(error);
   } finally {
     if (pin) retirePathKindPin();
@@ -158,7 +191,7 @@ function withPinnedWindowsHelper<T>(binary: string, digest: string | null, launc
     if (bytes !== undefined || !previous) assertBuiltHelper(bytes, digest);
     if (retain) {
       pathKindPin = { binary, digest, path, identity, close,
-        systemDirectory: bytes === undefined ? previous?.systemDirectory : undefined };
+        directory: bytes === undefined ? previous?.directory : undefined };
     }
     return launch(path, identity);
   } finally {
@@ -352,14 +385,20 @@ export async function queryWindowsSystemDirectory(timeout: number = TOOL_TIMEOUT
     const prepareAndLaunch = async () => {
       const executable = await lockWindowsExecutableAsync(helper, checkDeadline).catch((error: unknown) => {
         checkDeadline();
+        directoryAnswer = undefined;
         throw helperOpenFailure(error);
       });
       try {
         checkDeadline();
         assertBuiltHelper(executable.bytes);
+        const answer = verifiedDirectoryAnswer(helper, executable);
         const spawnTimeout = checkDeadline();
         clearTimeout(timer);
-        return launch(executable.path, spawnTimeout);
+        if (answer?.value) return answer.value;
+        return launch(executable.path, spawnTimeout).then(path => {
+          if (answer) answer.value = path;
+          return path;
+        });
       } finally {
         executable.close();
       }
@@ -383,7 +422,8 @@ export function queryWindowsSystemDirectorySync(): string {
   return withWindowsPathKindHelper(helper => {
     // Only the OS directory is boot-stable. The caller still proves the command image at each use.
     const pin = pinned() && pathKindPin?.path === helper ? pathKindPin : undefined;
-    if (pin?.systemDirectory) return pin.systemDirectory;
+    if (pin) pin.directory ??= verifiedDirectoryAnswer(pin.binary, pin);
+    if (pin?.directory?.value) return pin.directory.value;
     const options = windowsSystemDirectorySpawnOptions(helper);
     const read = windowsHelper?.read(options.timeout);
     const result = read?.sync(["--system-directory"], options.maxBuffer)
@@ -393,7 +433,7 @@ export function queryWindowsSystemDirectorySync(): string {
       throw new Error(`Windows system directory query failed. ${REPAIR}`, { cause: result.error });
     }
     const path = parseWindowsSystemDirectory(result.stdout);
-    if (pin) pin.systemDirectory = path;
+    if (pin?.directory) pin.directory.value = path;
     return path;
   });
 }

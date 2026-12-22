@@ -1,3 +1,4 @@
+/// <reference lib="es2024.sharedmemory" />
 import { bindWindowsRootRequest, recordWindowsRootReply, replaceWindowsHomeProof } from "./windows-home-proof.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -74,6 +75,7 @@ class WindowsBootPathFactsSession {
   private readonly retiringWorkers = new Map<Worker, Promise<void>>();
   private shutdownSignal: AbortSignal | undefined;
   private nextId = 0;
+  private pendingBootRead = false;
   active = true;
 
   private executable: string | undefined;
@@ -221,11 +223,71 @@ class WindowsBootPathFactsSession {
     return this.nextId === 0xffffffff;
   }
 
+  private frame(args: readonly string[]) {
+    const argv = Buffer.from(args.join("\0"), "utf16le");
+    const frame = Buffer.allocUnsafe(8 + argv.length);
+    const id = ++this.nextId;
+    frame.writeUInt32LE(argv.length);
+    frame.writeUInt32LE(id, 4);
+    argv.copy(frame, 8);
+    return { id, frame };
+  }
+
+  async readBootDacls(executable: string, identify: (() => string) | undefined, args: readonly string[],
+    maxBytes: number, deadline: number, signal: AbortSignal, onSpawnTiming?: (step: string, durationMs: number) => void) {
+    signal.throwIfAborted();
+    if (!this.active || this.pendingBootRead || this.cleanupFailed || this.workerFailed || this.refused) {
+      throw requestFailure({ kind: "startup" });
+    }
+    const image = identify?.();
+    if (this.identity !== undefined && (this.identity !== image || this.executable !== executable)) {
+      throw windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
+    }
+    this.pendingBootRead = true;
+    try {
+      if (!this.connection) {
+        this.executable = executable;
+        this.identity = image;
+      }
+      const connection = this.connection ?? this.start(executable, deadline, onSpawnTiming);
+      if (!connection) return undefined;
+      const { id, frame } = this.frame(args);
+      const { port, state } = connection;
+      const { replied, waiting, closed } = WindowsBootPathFactsState;
+      if (Atomics.compareExchange(state, 0, replied, waiting) === closed) throw requestFailure({ kind: "framing" });
+      if (performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+      port.postMessage({ id, frame, maxBytes, deadline } satisfies WindowsBootPathFactsRequest);
+      const wait = Atomics.waitAsync(state, 0, waiting, Math.max(0, deadline - performance.now()));
+      const status = wait.async ? await raceWithAbort(wait.value, signal) : wait.value;
+      signal.throwIfAborted();
+      if (status === "timed-out" || performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
+      const reply = receiveMessageOnPort(port)?.message as WindowsBootPathFactsReply | undefined;
+      if (reply?.id !== id || this.connection !== connection || reply.kind === "invalid-reply") throw requestFailure({ kind: "framing" });
+      if (reply.kind === "startup") {
+        // A fresh launch is safe only after the failed helper has stopped. The caller's
+        // signal covers the remaining request budget, including asynchronous teardown.
+        const released = new Promise<void>(resolve => { connection.onRelease = resolve; });
+        if (!this.stop(0, false) && !this.cleanupFailed) await raceWithAbort(released, signal);
+        if (connection.childExited && !this.cleanupFailed) return undefined;
+      }
+      if (reply.kind !== "facts") throw requestFailure(reply);
+      if (Atomics.load(state, 0) !== replied) throw requestFailure({ kind: "framing" });
+      recordWindowsRootReply(connection, args, reply.bytes);
+      return reply.bytes;
+    } catch (error) {
+      this.stop(0, false);
+      throw error;
+    } finally {
+      this.pendingBootRead = false;
+    }
+  }
+
   read<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
     oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string,
     onSpawnTiming?: (step: string, durationMs: number) => void): T {
     this.assertCurrent?.();
     const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    if (this.pendingBootRead) return oneShot(deadline);
     if (this.cleanupFailed || this.refused || this.workerFailed) {
       if (this.runtime) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
@@ -283,12 +345,7 @@ class WindowsBootPathFactsSession {
         this.executable = executable;
       }
       const bound = bindWindowsRootRequest(connection, args);
-      const argv = Buffer.from(bound.join("\0"), "utf16le");
-      const frame = Buffer.allocUnsafe(8 + argv.length);
-      const id = ++this.nextId;
-      frame.writeUInt32LE(argv.length);
-      frame.writeUInt32LE(id, 4);
-      argv.copy(frame, 8);
+      const { id, frame } = this.frame(bound);
       const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, failTransport);
       const { state } = connection;
       const { replied } = WindowsBootPathFactsState;
@@ -415,12 +472,7 @@ class WindowsBootPathFactsSession {
       || this.connection !== connection || this.nextId >= 0xffffffff
       || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return undefined;
     const bound = bindWindowsRootRequest(connection, args);
-    const argv = Buffer.from(bound.join("\0"), "utf16le");
-    const frame = Buffer.allocUnsafe(8 + argv.length);
-    const id = ++this.nextId;
-    frame.writeUInt32LE(argv.length);
-    frame.writeUInt32LE(id, 4);
-    argv.copy(frame, 8);
+    const { id, frame } = this.frame(bound);
     try {
       const deadline = Math.min(expiry, performance.now() + WINDOWS_DESKTOP_EXCHANGE_MS);
       const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, error => { throw error; }, true);
@@ -736,6 +788,21 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
   } finally {
     if (!transferred) await session.close();
   }
+}
+
+export function windowsBootFactsActive(): boolean {
+  return bootPathFacts.getStore()?.active === true;
+}
+
+export async function readWindowsBootDaclBytes(executable: string, identify: (() => string) | undefined,
+  args: readonly string[], maxBytes: number, deadline: number, signal: AbortSignal,
+  onSpawnTiming?: (step: string, durationMs: number) => void): Promise<Uint8Array | undefined> {
+  const [verb, ...operands] = args;
+  if (!isRootObservation(args) && !(verb === "--dacl" && operands.every(arg => arg === "--access" || !arg.startsWith("--")))) {
+    throw new Error("Unsupported Windows boot path facts request");
+  }
+  if (operands.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
+  return bootPathFacts.getStore()?.readBootDacls(executable, identify, args, maxBytes, deadline, signal, onSpawnTiming);
 }
 
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,

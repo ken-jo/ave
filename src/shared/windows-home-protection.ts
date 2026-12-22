@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { win32 } from "node:path";
 import { z } from "zod";
-import { windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import type { WindowsDirectoryDacl } from "./ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
@@ -118,6 +118,10 @@ export function protectWindowsHome(paths: readonly string[], timing?: HomeProtec
   } finally {
     timing?.("protect-native", performance.now() - started);
   }
+  return protectionRows(reply, timing);
+}
+
+function protectionRows(reply: ReturnType<typeof decodeWindowsHomeProtectionReply>, timing?: HomeProtectionTiming) {
   if (reply.timing && timing) {
     const { aclWorkMs, rootMs, workspaceMs, inheritanceMs, staleScanMs, boundariesMs } = reply.timing;
     timing("protect-dacl", aclWorkMs);
@@ -128,4 +132,50 @@ export function protectWindowsHome(paths: readonly string[], timing?: HomeProtec
     timing("protect-boundaries", boundariesMs);
   }
   return reply.rows;
+}
+
+/** Hold the image pin through child exit, including cancellation during a repair. */
+export async function protectWindowsHomeAsync(paths: readonly string[], signal: AbortSignal, timing?: HomeProtectionTiming) {
+  const started = performance.now();
+  const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  let reply: ReturnType<typeof decodeWindowsHomeProtectionReply>;
+  try {
+    runWindowsNative(() => undefined);
+    const input = encodeWindowsHomeProtectionRequest(paths[0] ?? "", randomInt(MAX_START), timing !== undefined);
+    const output = await withWindowsPathKindHelperAsync(helper => new Promise<Buffer>((resolve, reject) => {
+      deadline.throwIfAborted();
+      const child = spawn(helper, ["--protect-home-v1"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let failed = false;
+      const stop = () => {
+        failed = true;
+        child.kill();
+      };
+      deadline.addEventListener("abort", stop, { once: true });
+      child.on("error", () => { failed = true; });
+      child.stdin.on("error", stop);
+      child.stdout.on("error", stop);
+      child.stdout.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 4 * 1024 * 1024) stop();
+        else chunks.push(chunk);
+      });
+      child.once("close", (code, reason) => {
+        deadline.removeEventListener("abort", stop);
+        if (failed || code !== 0 || reason) reject(new Error("Home protection helper did not complete"));
+        else resolve(Buffer.concat(chunks));
+      });
+      child.stdin.end(input);
+    }), deadline);
+    deadline.throwIfAborted();
+    reply = decodeWindowsHomeProtectionReply(decodeWindowsNativeReply(output), paths, timing !== undefined);
+  } catch {
+    signal.throwIfAborted();
+    throw windowsPathKindHelperUnavailable("Windows home protection helper did not return a verified result");
+  } finally {
+    timing?.("protect-native", performance.now() - started);
+  }
+  return protectionRows(reply, timing);
 }

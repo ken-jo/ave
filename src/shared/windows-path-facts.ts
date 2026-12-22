@@ -7,7 +7,7 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootDaclBytes, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
@@ -240,20 +240,24 @@ function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: strin
   try {
     return runWindowsNative(() => withWindowsPathKindHelper(launch));
   } catch (error) {
-    // Spawn and timeout errors name the helper's install path; only their code is kept.
-    if (isWindowsPathKindHelperTimeout(error)) {
-      throw windowsPathKindHelperUnavailable(`Windows path facts helper did not answer within ${TOOL_TIMEOUT_POLICY.windowsAclRequestMs} ms`, "ETIMEDOUT");
-    }
-    const launchCode = helperLaunchFailureCode(error);
-    if (launchCode !== undefined) throw windowsPathKindHelperUnavailable(`Windows path facts helper could not start (${launchCode})`, launchCode);
-    const failure = helperExitFailure(error);
-    if (flags.includes("--content") && failure?.status === CONTENT_TOO_LARGE_EXIT_CODE) {
-      const oversized: NodeJS.ErrnoException = new Error("Windows file content exceeds the native read limit", { cause: failure });
-      oversized.code = "EFBIG";
-      throw oversized;
-    }
-    throw failure ?? error;
+    throwPathFactsFailure(error, flags);
   }
+}
+
+function throwPathFactsFailure(error: unknown, flags: readonly string[]): never {
+  // Spawn and timeout errors name the helper's install path; only their code is kept.
+  if (isWindowsPathKindHelperTimeout(error)) {
+    throw windowsPathKindHelperUnavailable(`Windows path facts helper did not answer within ${TOOL_TIMEOUT_POLICY.windowsAclRequestMs} ms`, "ETIMEDOUT");
+  }
+  const launchCode = helperLaunchFailureCode(error);
+  if (launchCode !== undefined) throw windowsPathKindHelperUnavailable(`Windows path facts helper could not start (${launchCode})`, launchCode);
+  const failure = helperExitFailure(error);
+  if (flags.includes("--content") && failure?.status === CONTENT_TOO_LARGE_EXIT_CODE) {
+    const oversized: NodeJS.ErrnoException = new Error("Windows file content exceeds the native read limit", { cause: failure });
+    oversized.code = "EFBIG";
+    throw oversized;
+  }
+  throw failure ?? error;
 }
 
 function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: readonly string[] = [], batch = false,
@@ -677,11 +681,25 @@ export function readWindowsDacls(paths: readonly string[], options: {
  * with ETIMEDOUT whether or not it ever exits, and later output is ignored.
  */
 export async function readWindowsDaclSnapshot(path: string, deadlineMs: number = TOOL_TIMEOUT_POLICY.windowsAclRequestMs): Promise<WindowsDaclFacts> {
+  const [row] = await readDaclRows([path], ["--parent", "--content"], deadlineMs);
+  if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+  return row;
+}
+
+export async function readWindowsBootDacls(paths: readonly string[], signal: AbortSignal, root?: WindowsHomeObservation,
+  onSpawnTiming?: (step: string, durationMs: number) => void): Promise<readonly WindowsDaclFacts[]> {
+  if (!paths.length) return [];
+  if (root && (paths.length !== 1 || root.home !== paths[0])) throw new Error("Invalid Windows home request");
+  return readDaclRows(paths, root ? ["--access"] : [], TOOL_TIMEOUT_POLICY.windowsAclRequestMs, { signal, root, onSpawnTiming });
+}
+
+async function readDaclRows(paths: readonly string[], flags: readonly string[], deadlineMs: number,
+  boot?: { signal: AbortSignal; root?: WindowsHomeObservation; onSpawnTiming?: (step: string, durationMs: number) => void }) {
   assertWindowsNativeHost();
-  if (!isAbsolute(path)) throw new Error("Windows path facts require absolute paths");
-  const flags = ["--parent", "--content"];
-  const args = ["--dacl", ...flags, path];
+  if (paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
+  const args = ["--dacl", ...flags, ...paths];
   const deadline = new AbortController();
+  const signal = boot ? AbortSignal.any([deadline.signal, boot.signal]) : deadline.signal;
   const expiresAt = performance.now() + deadlineMs;
   const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
     `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
@@ -689,18 +707,16 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
   const remaining = () => {
     const ms = Math.floor(expiresAt - performance.now());
     if (ms <= 0) expireSnapshot();
-    deadline.signal.throwIfAborted();
+    signal.throwIfAborted();
     return ms;
   };
   try {
-    const decode = (status: number | null, bytes: Buffer) => {
-      if (status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
+    const decode = (status: number | null, bytes: Uint8Array) => {
+      if (!boot && status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
       if (status !== 0) throw Object.assign(new Error(status === null ? "Windows path facts helper failed" : `Windows path facts helper failed (exit ${status})`), { status });
-      const [row] = decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), 1, "--dacl", flags) as WindowsDaclFacts[];
-      if (row === undefined) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
-      return row;
+      return decodeWindowsPathFacts(decodeWindowsNativeReply(bytes), paths.length, "--dacl", flags) as WindowsDaclFacts[];
     };
-    const oneShot = (helper: string) => new Promise<WindowsDaclFacts>((resolve, reject) => {
+    const oneShot = (helper: string) => new Promise<WindowsDaclFacts[]>((resolve, reject) => {
       const child = spawn(helper, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       const chunks: Buffer[] = [];
       let received = 0;
@@ -708,15 +724,15 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
       const finish = (failed: boolean): boolean => {
         if (settled) return false;
         settled = true;
-        deadline.signal.removeEventListener("abort", expire);
+        signal.removeEventListener("abort", expire);
         if (failed) child.kill();
         child.stdout.destroy();
         child.stderr.destroy();
         return true;
       };
       const settle = (error: unknown): void => { if (finish(true)) reject(error); };
-      const expire = () => settle(deadline.signal.reason);
-      deadline.signal.addEventListener("abort", expire, { once: true });
+      const expire = () => settle(signal.reason);
+      signal.addEventListener("abort", expire, { once: true });
       const events: NodeJS.EventEmitter = child;
       events.on("error", (error: Error) => settle(error));
       child.stdout.on("data", (chunk: Buffer) => {
@@ -733,17 +749,31 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         }
       });
     });
-    return await withWindowsPathKindHelperAsync(async helper => {
+    return await withWindowsPathKindHelperAsync(async (helper, identify) => {
       if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
         throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
       }
+      if (boot) {
+        const conditional = boot.root?.args();
+        const sessionArgs = conditional && windowsCommandLineLength(helper, conditional) <= WINDOWS_COMMAND_LINE_LIMIT ? conditional : args;
+        remaining();
+        const bytes = await readWindowsBootDaclBytes(helper, identify, sessionArgs, MAX_PATH_FACTS_OUTPUT_BYTES,
+          expiresAt, signal, boot.onSpawnTiming);
+        remaining();
+        if (bytes) return decode(0, bytes);
+      }
       if (windowsHelper) {
-        const reply = await windowsHelper.read(remaining(), deadline.signal).exec(args, MAX_PATH_FACTS_OUTPUT_BYTES);
+        const reply = await windowsHelper.read(remaining(), signal).exec(args, MAX_PATH_FACTS_OUTPUT_BYTES);
         remaining();
         if (reply) return decode(reply.status, reply.stdout);
       }
-      return oneShot(helper);
-    }, deadline.signal);
+      const started = performance.now();
+      try { return await oneShot(helper); }
+      finally { boot?.onSpawnTiming?.("spawn-path-kind", performance.now() - started); }
+    }, signal);
+  } catch (error) {
+    if (boot) throwPathFactsFailure(error, flags);
+    throw error;
   } finally {
     clearTimeout(timer);
   }
