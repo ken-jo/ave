@@ -13,6 +13,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import { currentMxcRuntimeHost, linuxPrivateSocketRoots } from "./mxc-runtime-root.js";
+import type { PosixDependencyWorker } from "./sealed-dependency-worker.js";
 
 /**
  * The translation step of a Linux extension holder (design 1.3). The pinned launcher turns Ave's request into one
@@ -434,11 +435,20 @@ export function assertLinuxHolderBwrapIdentity(bwrap: LinuxHolderBwrap): void {
   }
 }
 
+/** Both digest measurements must match the sealed image admitted before request translation. */
+export interface LinuxSealedHolderImage {
+  readonly worker: PosixDependencyWorker;
+  readonly identity: string;
+}
+
 /** What admission saw: the staged request's bytes, the checked call and the holder executable's identity. */
-export function linuxHolderLaunchDigest(input: { readonly request: Buffer; readonly call: LinuxHolderCall; readonly executable: string }): string {
+export function linuxHolderLaunchDigest(input: { readonly request: Buffer; readonly call: LinuxHolderCall; readonly executable: string | LinuxSealedHolderImage }): string {
+  const { executable } = input;
+  const identity = typeof executable === "string" ? measurePosixExecutableIdentity(executable)
+    : executable.worker.measureIdentity(executable.identity);
   const hash = createHash("sha256");
   for (const part of [input.request, Buffer.from(JSON.stringify([input.call.options, input.call.command])), input.call.seccomp,
-    input.call.resolver ?? Buffer.alloc(0), Buffer.from(measurePosixExecutableIdentity(input.executable))]) {
+    input.call.resolver ?? Buffer.alloc(0), Buffer.from(identity)]) {
     hash.update(String(part.length)).update(":").update(part);
   }
   return hash.digest("hex");

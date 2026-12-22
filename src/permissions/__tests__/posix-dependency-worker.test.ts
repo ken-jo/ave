@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
@@ -6,13 +8,19 @@ import { nativeExecutableBytes } from "../../__tests__/support/native-executable
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
 import { pluginDependencyStore } from "../../plugins/dependencies/host.js";
+import { classifyHostApiError } from "../../plugins/isolation/host-api-dispatcher.js";
 import * as holders from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
 import * as files from "../../shared/ave-home-authority.js";
 import { bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 import type { MxcConfinedChildSpawn } from "../confined-child.js";
+import { startLinuxContainerHolder } from "../holder-admission-linux.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
+import * as launch from "../mxc-linux-holder-launch.js";
+import * as placeholders from "../mxc-linux-placeholders.js";
+import { posixPolicyLookups } from "../mxc-posix.js";
+import { buildPolicyModel } from "../policy-model.js";
 import { resolveDependencyCommand } from "../sealed-dependency-worker.js";
 import { __resetActiveWrappedWorkersForTest, spawnWorker, withWorkerCommand } from "../worker-spawn.js";
 
@@ -62,6 +70,52 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
     } finally {
       streams.mockRestore();
       opens.mockRestore();
+    }
+  });
+
+  it.each(["translation", "recheck", "ordinary"])("classifies a missing Linux holder image (%s)", async phase => {
+    const pluginId = `digest-${phase}`;
+    const { manifest, image, root } = await install(pluginId);
+    const binding = await resolveDependencyCommand(pluginId, manifest, command);
+    if (!("measureIdentity" in binding)) throw new Error("Missing native identity");
+    const identity = binding.measureIdentity();
+    const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "holder-digest-")));
+    const release = vi.fn(async () => {});
+    const hold = vi.spyOn(placeholders, "holdMxcLinuxPlaceholders").mockResolvedValue({
+      grants: { readwrite: [], readonly: [folder, root], denied: [], chainFolders: [], ungrantedDenies: [] },
+      validate() {}, recordHolder() {}, async recordLauncher() {}, async releaseForeignClaims() {}, release,
+    });
+    const translate = vi.spyOn(launch, "translateLinuxHolderRequest").mockImplementation(async () => {
+      if (phase !== "recheck") bindAveHomeFilesSync(image).unlink(image);
+      return { options: [], command: [image], seccomp: Buffer.alloc(0) };
+    });
+    const start = vi.spyOn(launch, "startLinuxHolder").mockImplementation(async (_call, options) => {
+      await options.verifyBeforeLaunch?.();
+      bindAveHomeFilesSync(image).unlink(image);
+      options.currentDigest();
+      throw new Error("Missing image admitted");
+    });
+    try {
+      const admission = startLinuxContainerHolder({
+        label: pluginId, staging: { folder }, argv: [image], cwd: folder, env: {}, proxySocket: "offline",
+        route: { programs: { launcher: "/launcher", helper: process.execPath, env: {}, validate() {} },
+          helperSha256: "0", captureFolder: folder, bwrap: { path: "/usr/bin/bwrap", identity: "1" } },
+        rows: { model: buildPolicyModel({ floors: [], userGrants: [], extensionManifests: [], launchGrants: [] }),
+          lookups: posixPolicyLookups(aveHome(), false), gitControlSnapshot: undefined, writeRoots: [] },
+        ...(phase === "ordinary" ? {} : { sealed: { worker: binding, identity } }),
+        commandId: pluginId, assertGrants() {}, recheck() {}, signal: new AbortController().signal,
+      });
+      await expect(admission.catch(classifyHostApiError)).resolves.toMatchObject(phase === "ordinary"
+        ? { code: "host-internal", name: "MxcProcessContractError" } : { code: "dependency-seal-mismatch" });
+      expect(translate).toHaveBeenCalledOnce();
+      expect(start).toHaveBeenCalledTimes(phase === "recheck" ? 1 : 0);
+      if (phase === "recheck") expect(start.mock.calls[0]?.[1].verifyBeforeLaunch).toBe(binding.verifyBeforeLaunch);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      start.mockRestore();
+      translate.mockRestore();
+      hold.mockRestore();
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 

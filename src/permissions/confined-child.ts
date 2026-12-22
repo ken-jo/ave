@@ -888,7 +888,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const staging = linuxStaging;
         starting = linuxAdmission.startLinuxContainerHolder({
           label: spec.label, route: linuxRoute, rows: linuxRows, staging,
-          ...(sealed ? { verifyBeforeLaunch: sealed.verifyBeforeLaunch } : {}),
+          ...(sealed ? { sealed: { worker: sealed, identity } } : {}),
           argv: [spec.command, ...spec.args], cwd: spec.cwd,
           env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
           proxySocket: "staging", commandId: egress.token,
