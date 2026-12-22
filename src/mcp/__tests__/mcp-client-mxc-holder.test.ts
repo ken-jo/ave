@@ -936,7 +936,7 @@ describe("contained MCP stdio server", () => {
   it("offers the image location question to an attended plugin MCP start and not to a plugin child", async () => {
     const launch = await import("../../permissions/windows-extension-launch.js");
     launch.configureWindowsExtensionDesktop({ secrets: async () => { throw new Error("unused"); },
-      surface: () => ({ kind: "main" }) as never, policyEpoch: () => "fixture" });
+      surface: () => ({ kind: "main" }) as never });
     setWindowsSandboxSubstrate(windowsSubstrateFor({ windowsBuild: null, shellRequested: false, workerRequested: true, mcpRequested: true,
       mxc: { state: "checking" }, extensionMxc: { state: "available" } }, "proxy-only"), undefined, undefined, undefined, true);
     const offered = async (kind: "mcp-stdio" | "plugin-child") => {
