@@ -186,7 +186,7 @@ function AssistantCardImpl({
         data-testid="assistant-message-body"
       >
         {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
-        {markdownText.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
+        {!entry.streaming && markdownText.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
           ? <ProgressiveContent source={entry} text={markdownText} /> : <ReactMarkdown
           remarkPlugins={MARKDOWN_REMARK_PLUGINS}
           urlTransform={markdownUrlTransform}

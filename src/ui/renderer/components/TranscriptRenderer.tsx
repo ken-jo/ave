@@ -1389,7 +1389,7 @@ export function ReasoningCard({
       </button>
       {bodyVisible && (
         <div className="ml-3 min-w-0 whitespace-pre-wrap break-words border-l-2 border-muted py-1 pl-3 text-dense italic leading-5 text-muted-foreground/(--opacity-intense) [overflow-wrap:anywhere] ave-anim-fade-in">
-          {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
+          {!streaming && entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
         </div>
       )}
     </div>
