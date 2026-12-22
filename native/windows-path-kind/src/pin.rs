@@ -734,7 +734,7 @@ mod tests {
 
     impl Drop for Tree {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = crate::faults::remove_fixture_tree(&self.0);
         }
     }
 
@@ -760,7 +760,7 @@ mod tests {
             let mut parents = SharedParents::default();
             let first = parents.pin(&wide(&parent.join("first"))).unwrap();
             assert!(parents.verify());
-            std::fs::rename(&parent, &moved).unwrap();
+            crate::faults::move_fixture_entry(&parent, &moved).unwrap();
             if replace {
                 junction(&parent, &moved);
             }
@@ -769,7 +769,7 @@ mod tests {
             assert!(Rc::ptr_eq(&first[first.len() - 2], &second[second.len() - 2]));
             assert!(!parents.verify());
             if replace {
-                std::fs::remove_dir(&parent).unwrap();
+                crate::faults::remove_fixture_directory(&parent).unwrap();
             }
         }
     }
@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(leaf(&mut parents, &late.join("child")), Some(true));
         junction(&link, &late);
         assert_eq!(leaf(&mut parents, &link.join("child")), None);
-        std::fs::remove_dir(&link).unwrap();
+        crate::faults::remove_fixture_directory(&link).unwrap();
         std::fs::create_dir_all(link.join("child")).unwrap();
         assert_eq!(leaf(&mut parents, &link.join("child")), Some(true));
         assert!(parents.verify());
