@@ -179,6 +179,13 @@ class BootChild {
 
   respond = (frame: Buffer): void => this.send(frame);
 
+  sendOversized(frame: Buffer, fault?: "stale ID" | "failure status" | "incomplete header"): void {
+    const id = frame.readUInt32LE(4) - (fault === "stale ID" ? 1 : 0);
+    this.chunks.push(Buffer.from(id.toString(16).padStart(8, "0")));
+    if (fault === "incomplete header") return;
+    this.chunks.push(Buffer.from(fault === "failure status" ? "4" : "0"), Buffer.alloc(8 * 1024 * 1024 + 1, " "));
+  }
+
   send(frame: Buffer, split = false): void {
     const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
     const [mode, ...args] = frame.subarray(8).toString("utf16le").split("\0");
@@ -334,7 +341,7 @@ describe("Windows path facts transport", () => {
   it.each(["boot", "scoped", "runtime"])("reopens the %s transport for both halves of an overflowing pin", async transport => {
     const first = new BootChild();
     const next = new BootChild();
-    first.respond = () => { first.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
+    first.respond = frame => first.sendOversized(frame);
     startChild(first);
     startChild(next);
     const paths = [resolve("left"), resolve("right")];
@@ -355,6 +362,60 @@ describe("Windows path facts transport", () => {
     expect(next.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
       .toEqual(paths.map(path => ["--pin", path]));
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["stale ID", "failure status", "incomplete header"] as const)("does not split a session pin on %s", async fault => {
+    const child = new BootChild();
+    child.respond = frame => child.sendOversized(frame, fault);
+    startChild(child);
+    await runBoot(() => {
+      expect(() => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true })).toThrow("Invalid Windows path facts response");
+    });
+    expect(startProcess).toHaveBeenCalledOnce();
+    expect(child.write).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("bounds stalled child teardown by the split pin deadline and refuses reuse", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = new BootChild();
+    first.respond = frame => first.sendOversized(frame);
+    const stalled = new BootChild();
+    stalled.respond = frame => {
+      if (stalled.write.mock.calls.length === 1) stalled.send(frame);
+      else now = 300;
+    };
+    stalled.exited.mockImplementation((deadline = 0) => {
+      now = Math.max(now, deadline);
+      return false;
+    });
+    startChild(first);
+    startChild(stalled);
+    const scope = createPinScope();
+    const read = () => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true });
+    try {
+      scope.run(() => {
+        expect(thrown(read).code).toBe("ETIMEDOUT");
+        expect(now).toBe(300);
+        expect(stalled.write).toHaveBeenCalledTimes(2);
+        expect(stalled.signalStop).toHaveBeenCalledOnce();
+        expect(stalled.exited).toHaveBeenLastCalledWith(0);
+        expect(read).toThrow("helper teardown could not be confirmed");
+      });
+      await expect(scope.close()).rejects.toThrow("helper teardown could not be confirmed");
+      stalled.exited.mockReturnValue(true);
+      vi.advanceTimersToNextTimer();
+      expect(stalled.closed).toBe(true);
+      expect(startProcess).toHaveBeenCalledTimes(2);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      warning.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it("charges all split pin reads to the original deadline", () => {
@@ -1250,7 +1311,7 @@ describe("Windows path facts transport", () => {
     const framing = new BootChild();
     framing.respond = () => { framing.chunks.push(Buffer.from("garbled\r\n")); };
     const overrun = new BootChild();
-    overrun.respond = () => { overrun.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
+    overrun.respond = frame => overrun.sendOversized(frame);
     const crashed = new BootChild();
     crashed.respond = () => {};
     crashed.exitStatus = () => 0xc0000005;
@@ -1645,9 +1706,9 @@ describe("Windows desktop facts lease", () => {
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const { facts, child, pinWindowsPaths } = await setup();
     facts.activateWindowsDesktopPathFacts();
-    child.respond = () => {
+    child.respond = frame => {
       now = 10;
-      child.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10));
+      child.sendOversized(frame);
     };
     const paths = ["left", "right"].map(name => resolve(DIRECTORY.canonical, name));
     try {

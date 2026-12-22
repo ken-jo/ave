@@ -316,7 +316,7 @@ class WindowsBootPathFactsSession {
       }
       if (this.ownsHelper) this.refused = true;
       const replay = this.runtime && error === transportFault;
-      this.stop(this.assertCurrent ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : deadline, !replay);
+      this.stop(this.assertCurrent && pinDeadline === undefined ? performance.now() + budget : deadline, !replay);
       if (replay) return recover();
       throw error;
     }

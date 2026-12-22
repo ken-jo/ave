@@ -81,19 +81,21 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
       finish(status === 0 ? { kind: "facts", bytes: payload } : { kind: "native-refusal", status: 1 });
       return;
     }
-    if (size > pending.maxBytes + REPLY_PREFIX_BYTES) {
-      stop({ kind: "overflow" });
+    chunks.push(chunk);
+    const oversized = size > pending.maxBytes + REPLY_PREFIX_BYTES;
+    const newline = chunk.indexOf(0x0a);
+    if (!oversized && newline < 0) return;
+    const expectedId = pending.id.toString(16).padStart(REPLY_ID_BYTES, "0");
+    if (oversized) {
+      const header = Buffer.concat(chunks, Math.min(size, REPLY_PREFIX_BYTES));
+      stop({ kind: header.toString("latin1") === `${expectedId}0` ? "overflow" : "framing" });
       return;
     }
-    chunks.push(chunk);
-    const newline = chunk.indexOf(0x0a);
-    if (newline < 0) return;
     const bytes = Buffer.concat(chunks, size);
     if (newline !== chunk.length - 1 || size < REPLY_PREFIX_BYTES + 2) {
       stop({ kind: "invalid-reply", bytes });
       return;
     }
-    const expectedId = pending.id.toString(16).padStart(REPLY_ID_BYTES, "0");
     const status = bytes.readUInt8(REPLY_ID_BYTES) - 0x30;
     if (status < 0 || status > 5
       || (status !== 0 && size !== REPLY_PREFIX_BYTES + 2) || bytes[size - 2] !== 0x0d
