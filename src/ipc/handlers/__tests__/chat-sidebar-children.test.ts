@@ -1,7 +1,8 @@
-import { mkdtempSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { SubAgentRunner } from "../../../engine/subagent-runner.js";
 import { SessionRepository } from "../../../memory/session-repository.js";
@@ -81,6 +82,81 @@ it("shares one metadata pass across families, pages, expansions, kept rows and p
 });
 
 const restored = (parent: string) => handleChatSessionHistory(deps, parent).restoredSubAgents;
+
+it("omits a child deleted while the board lookup is pending and clears its parent hint", async () => {
+  child(3, first, { projectRoot: "/project" });
+  child(4, "work-board:1");
+  const item = deferred<{ status: "found"; item: { title: string } }>();
+  const get = vi.fn(() => item.promise);
+  const pending = handleChatSessions({ ...deps, workBoardStore: { get } } as unknown as IpcDeps, {
+    families: ["main", "subagent", "work-board"], limit: 10, sidebar: { rootLimit: 10, expandedParentIds: [first] },
+  });
+  expect(get).toHaveBeenCalledWith(1);
+  unlinkSync(`${childPath(3)}.jsonl`);
+  item.resolve({ status: "found", item: { title: "Item" } });
+  const { sessions, related, sidebar } = await pending;
+  expect({
+    stale: [...sessions, ...(related ?? []), ...(sidebar?.rows ?? [])].some((row) => row.id === id(3)),
+    hasChildren: sidebar?.rows.find((row) => row.id === first)?.hasChildren,
+  }).toEqual({ stale: false, hasChildren: false });
+});
+
+it("includes a later child reparented during an earlier warm metadata read", () => {
+  child(3, first);
+  child(4, second);
+  const files = readdirSync(join(home, "children", "sessions")).filter((file) => file.endsWith(".jsonl"));
+  const [earlier, later] = files[0] === `${id(3)}.jsonl` ? [3, 4] : [4, 3];
+  const parent = earlier === 3 ? first : second;
+  const ids = () => restored(parent)?.map((row) => row.childSessionId);
+  expect(ids()).toEqual([id(earlier)]);
+  const load = children.loadSessionMetadata.bind(children);
+  vi.spyOn(children, "loadSessionMetadata").mockImplementationOnce((key) => {
+    expect(key).toBe(id(earlier));
+    const path = `${childPath(later)}.meta.json`;
+    writeFileSync(`${path}.new`, metadata(later, parent));
+    renameSync(`${path}.new`, path);
+    return load(key);
+  });
+  expect(ids()).toEqual([id(4), id(3)]);
+  expect(ids()).toEqual([id(4), id(3)]);
+});
+
+it.skipIf(process.platform === "win32")("restores healthy children despite a symlink loop on an unrelated sidecar", () => {
+  child(3, first);
+  child(4, second);
+  const path = `${childPath(4)}.meta.json`;
+  unlinkSync(path);
+  symlinkSync(path, path);
+  expect(children.listSubAgentSessionsForOrigin(first).map((row) => row.childSessionId)).toEqual([id(3)]);
+  unlinkSync(path);
+  writeFileSync(path, metadata(4, first));
+  expect(restored(first)?.map((row) => row.childSessionId)).toEqual([id(4), id(3)]);
+  unlinkSync(path);
+  symlinkSync(path, path);
+  expect(restored(second)).toEqual([]);
+});
+
+it("surfaces a metadata reader contract failure during checkpoint recovery", () => {
+  child(3, first);
+  writeFileSync(`${childPath(3)}.jsonl`, "");
+  const failure = new TypeError("unexpected metadata reader failure");
+  vi.spyOn(children, "loadSessionMetadata").mockImplementationOnce(() => { throw failure; });
+  expect(() => children.loadSession(id(3))).toThrow(failure);
+});
+
+it("reads child metadata once for empty transcripts with and without checkpoint recovery", async () => {
+  child(3, first);
+  child(4, first, { checkpoints: [{
+    id: "checkpoint", triggeredAt: "2026-01-01T00:00:00Z", trigger: "auto-compact",
+    ctxUsageAtTrigger: 0.9, summary: null, messageCountAtTrigger: 1, compactNum: 1,
+  }] });
+  for (const i of [3, 4]) writeFileSync(`${childPath(i)}.jsonl`, "");
+  await children.saveCheckpointSnapshot(id(4), 1, [{ role: "user", content: "Recovered" }]);
+  const read = vi.spyOn(children, "loadSessionMetadata");
+  const result = await handleChatSessions(deps, { families: ["subagent"], limit: 10, sidebar: { rootLimit: 10, expandedParentIds: [] } });
+  expect(result.sessions.find((row) => row.id === id(4))?.preview).toBe("Recovered");
+  expect(read.mock.calls.map(([key]) => key).sort()).toEqual([id(3), id(4)]);
+});
 
 it("rechecks matches only on a warm switch, keeping spawn fields and transcript order live", () => {
   child(2, first, { subAgentTitle: "specific", originToolUseId: "tool" });

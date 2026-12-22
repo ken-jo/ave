@@ -91,7 +91,7 @@ describe("listSessions with workBoardRuns", () => {
     expect(listing.hasChildren({ id: MAIN })).toBe(false);
     expect(summaries).not.toHaveBeenCalled();
     expect(mm.sessions.listSessionsPage({ kind: "subagent", workBoardRuns: false, originSessionId: MAIN, limit: 1 }).map((row) => row.id)).toEqual([CHAT_CHILD]);
-    expect(summaries).toHaveBeenCalledExactlyOnceWith(CHAT_CHILD);
+    expect(summaries.mock.calls.map(([id]) => id)).toEqual([CHAT_CHILD]);
     summaries.mockClear();
     expect(mm.sessions.listSessionsPage({ kind: "subagent", workBoardRuns: false, originSessionId: CHAT_CHILD, limit: 1 })).toEqual([]);
     expect(summaries).not.toHaveBeenCalled();

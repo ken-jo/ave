@@ -56,7 +56,7 @@ async function benchmark(root: string) {
   const samples: { sidebarMs: number; sidebarReads: number; historyMs: number; historyReads: number }[] = [];
   return {
     samples,
-    async run(i: number) {
+    async run(parent: number) {
       reads = 0;
       const start = performance.now();
       const sidebar = await chat.handleChatSessions(deps, query);
@@ -64,7 +64,7 @@ async function benchmark(root: string) {
       const sidebarReads = reads;
       reads = 0;
       const switching = performance.now();
-      const history = chat.handleChatSessionHistory(deps, id(i + 1));
+      const history = chat.handleChatSessionHistory(deps, id(parent));
       const historyMs = performance.now() - switching;
       assert.equal(sidebar.related?.length, 220);
       assert.equal(sidebar.sidebar?.rows.length, 300);
@@ -87,11 +87,15 @@ try {
   const base = process.argv.find((arg) => arg.startsWith("--base="))?.slice("--base=".length);
   const head = await benchmark(process.cwd());
   const runs = base ? [await benchmark(resolve(base)), head] : [head];
-  for (let i = -1; i < iterations; i++) {
-    const order = i % 2 === 0 ? runs : runs.toReversed();
-    const first = await order[0].run(i);
-    if (order.length === 2) assert.deepEqual(await order[1].run(i), first);
+  async function runPair(parent: number, headFirst: boolean) {
+    const order = headFirst ? runs.toReversed() : runs;
+    const first = await order[0].run(parent);
+    if (order.length === 2) assert.deepEqual(await order[1].run(parent), first);
+    return order.map((run) => run === head ? "head" : "base");
   }
+  const warmupOrder = await runPair(0, true);
+  const measuredOrder = [];
+  for (let i = 0; i < iterations; i++) measuredOrder.push(await runPair(i + 1, i % 2 === 1));
   const results = runs.map(({ samples: [warmup, ...samples] }) => ({
     warmup, samples,
     sidebarMs: stats(samples.map((s) => s.sidebarMs)), sidebarReads: stats(samples.map((s) => s.sidebarReads)),
@@ -99,7 +103,7 @@ try {
   }));
   console.log(JSON.stringify({
     host: [platform(), arch(), process.version], seed, parents, children, iterations, warmups: 1,
-    equalPairs: base ? iterations + 1 : 0, results,
+    warmupOrder, measuredOrder, equalPairs: base ? iterations + 1 : 0, results,
   }, null, process.argv.includes("--json") ? 0 : 2));
 } finally {
   rmSync(home, { recursive: true, force: true });
