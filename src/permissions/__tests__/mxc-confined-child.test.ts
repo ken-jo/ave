@@ -479,13 +479,13 @@ describe("native confined holder admission", () => {
     } finally { await holder.release(); }
   });
 
-  it.runIf(ORIGINAL_PLATFORM === "win32").each([
-    { mode: "attended", policy: {} },
-    { mode: "headless", policy: { headless: true } },
-    { mode: "remote", policy: { remoteControllerAuthority: { kind: "tailnet-controller" as const, actorId: "tailnet:fixture" as const } } },
-    { mode: "automation", policy: { unattendedStage: true as const } },
-    { mode: "invalid argv", policy: {} },
-  ])("orders external-image preflight for a hook ($mode)", async ({ mode, policy }) => {
+  it.runIf(ORIGINAL_PLATFORM === "win32").each((["mcp", "hook"] as const).flatMap(caller => [
+    { caller, mode: "attended", policy: {} },
+    { caller, mode: "headless", policy: { headless: true } },
+    { caller, mode: "remote", policy: { remoteControllerAuthority: { kind: "tailnet-controller" as const, actorId: "tailnet:fixture" as const } } },
+    { caller, mode: "automation", policy: { unattendedStage: true as const } },
+    { caller, mode: "invalid argv", policy: {} },
+  ]))("orders external-image preflight for $caller ($mode)", async ({ caller, mode, policy }) => {
     const input = spec();
     const image = "C:\\runtime\\node.exe";
     const command = "node.exe";
@@ -514,6 +514,13 @@ describe("native confined holder admission", () => {
     try {
       const result = await runWithWindowsExtensionDesktopOwner("fixture", undefined, () =>
         turnExtensionPolicyContext.run({ allowExternalHooks: true, ...policy }, async () => {
+          if (caller === "mcp") {
+            const id = `external-image-${mode}`;
+            const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
+            const client = new McpClient({ id, transport: "stdio", command, args: argv, cwd: input.cwd },
+              governance, new ToolRegistry(), unusedNetworkFetch);
+            return client.connect().catch((error: Error) => error.message);
+          }
           const result = await runOneHookScript({
             id: `external-image-${mode}`, hookType: "pre", hookPath: image, source: "config",
             command: [command, ...argv], configDir: process.cwd(),
@@ -569,7 +576,6 @@ describe("native confined holder admission", () => {
     state.spawn.mockImplementationOnce(async () => { throw new MxcImagePathUnverifiedError(); });
     const launch = {
       ...spec(), command, allowRead, args: mode === "line break" ? ["bad\nargument"] : [],
-      egressOwner: { kind: "worker", role: "hook", pluginId: "fixture" } as const,
       allowExternalImageLimitation: mode !== "headless",
     };
     try {

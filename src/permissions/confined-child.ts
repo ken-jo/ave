@@ -744,7 +744,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       return { request, admissionInput, admission, cwd, images };
     }));
     const isExternalImage = () => {
-      if (spec.egressOwner.role !== "hook" || !spec.allowExternalImageLimitation || spec.parent !== undefined
+      if (!spec.allowExternalImageLimitation || spec.parent !== undefined
         || process.platform !== "win32" || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1") return false;
       const resources = getConfiguredHostResources();
       return resources?.isPackaged === true && /^[a-z]:\\.*\.(?:exe|com)$/iu.test(spec.command)

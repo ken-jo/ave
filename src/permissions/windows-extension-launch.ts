@@ -180,7 +180,7 @@ export async function startWindowsExtension<T>(
         try {
           return { route: "mxc", process: await managed.mxc(classification ? {
             allowProtectedNameLimitation: true,
-            ...(eligible.session && input?.kind === "plugin-hook" ? { allowExternalImageLimitation: true } : {}),
+            ...(eligible.session && input?.kind !== "plugin-child" ? { allowExternalImageLimitation: true } : {}),
           } : {}) };
         } catch (error) {
           if (!isMxcHostLimitation(error)) throw error;

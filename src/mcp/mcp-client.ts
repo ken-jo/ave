@@ -2144,6 +2144,7 @@ class StdioTransport implements McpTransport {
         ...(access ? { mcpAccess: { sites: access.scope.sites, deniedSites: access.scope.deniedSites, onBlocked: access.onBlocked } } : {}) },
       ...(process.platform === "win32" ? {
         ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+        ...(admission.allowExternalImageLimitation && !ownerApprovedMcp ? { allowExternalImageLimitation: true } : {}),
         ...(this.config.sandboxEnabled === true || this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
         windowsAttempt: this.attempt,
         ...(admission.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
