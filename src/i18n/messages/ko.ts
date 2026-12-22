@@ -8254,6 +8254,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "mcpTab.access.deniedSites": "차단 사이트",
   "mcpTab.access.folders": "쓰기 폴더",
   "mcpTab.invalidAccess": "사이트 이름과 기존 폴더의 절대 경로를 확인한 뒤 다시 검토하세요.",
+  "mcpTab.tooManyGitStores": "쓰기 폴더의 Git 저장소에 연결된 워크트리나 서브모듈이 너무 많아 확인할 수 없습니다. 더 이상 쓰지 않는 것을 제거하거나 다른 폴더를 고른 뒤 서버를 다시 검토하세요.",
   "mcpTab.launcherUnavailable": "서버를 시작하려면 Node와 npm을 함께 설치하세요.",
   "mcpTab.trustReviewTitle": "서버 신뢰 검토",
   "mcpTab.trustReviewDescription": "이 서버는 명령을 실행하고 도구, 리소스, 프롬프트를 제공할 수 있습니다. 신뢰는 현재 설정에만 적용되며 실행 설정이 바뀌면 다시 검토해야 합니다.",

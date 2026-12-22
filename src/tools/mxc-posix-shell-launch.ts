@@ -119,7 +119,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const linuxModel = programs === undefined ? undefined : linuxContainerPolicyModel({
     allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite,
     denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
-    derivedRows: [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows], programs, runtimeRoot,
+    derivedRows: [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows], closedGitContainers: mandatory.closedGitContainers,
+    programs, runtimeRoot,
   });
   const roots = [hostHome, input.cwd, ...mandatory.allowWrite];
   const foldsCase = !linux && roots.every(path => posixPathFoldsCase(lookups.canonical(path)));
@@ -140,7 +141,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => ({
     ...buildSeatbeltShellRequest({ ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
       model: seatbeltModel(overlay), lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
-      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins, enclosingRepository: overlay }),
+      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins, closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay }),
     environment: undefined,
   });
   // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.

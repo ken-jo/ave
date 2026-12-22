@@ -51,7 +51,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     linuxQuarantinePath: string;
     quarantinedSymlinkTarget?: string;
     linuxTargetWriteAllowed?: true;
-  }): Promise<void> {
+  }): Promise<string> {
     const original = existsSync(target) ? readFileSync(target) : undefined;
     const ordinary = join(writeRoots[0]!, `allowed-${writes++}.txt`);
     const linuxQuarantine = process.platform === "linux" ? expectation : undefined;
@@ -83,6 +83,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     if (original === undefined) expect(existsSync(target)).toBe(false);
     else if (process.platform === "linux" && expectation?.linuxTargetWriteAllowed) expect(readFileSync(target, "utf8")).toBe(value);
     else expect(readFileSync(target)).toEqual(original);
+    return output;
   }
 
   beforeEach(async () => {
@@ -111,13 +112,13 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     const config = join(project, ".git", "modules", "child", "config");
     const attack = proveConfigAttack(join(project, "child"), config);
     await blockedWrite(config, attack, [project]);
-    // Newly discovered module directories receive controls on the next wrap.
+    // An unrecognised folder is read-only.
     mkdirSync(join(project, ".git", "modules", "future"));
     writeFileSync(join(project, ".git", "modules", "future", "HEAD"), "ref: refs/heads/main\n");
-    await blockedWrite(join(project, ".git", "modules", "future", "config"), attack, [project], undefined, undefined,
-      { linuxQuarantinePath: join(project, ".git", "modules", "future", "config") });
-    await blockedWrite(join(project, ".git", "modules", "future", "hooks", "pre-commit"), "payload", [project], undefined, undefined,
-      { linuxQuarantinePath: join(project, ".git", "modules", "future", "hooks") });
+    const future = join(project, ".git", "modules", "future");
+    expect(await blockedWrite(join(future, "config"), attack, [project])).not.toContain("moved to quarantine");
+    expect(await blockedWrite(join(future, "hooks", "pre-commit"), "payload", [project])).not.toContain("moved to quarantine");
+    expect(existsSync(join(future, "hooks"))).toBe(false);
     git(join(project, "child"), "status", "--porcelain");
     expect(existsSync(trace)).toBe(false);
   });
@@ -180,8 +181,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     await blockedWrite(commonPointer, `${source}\n`, [checkout, common, gitDir]);
     mkdirSync(join(common, "modules", "future"), { recursive: true });
     writeFileSync(join(common, "modules", "future", "HEAD"), "ref: refs/heads/main\n");
-    await blockedWrite(join(common, "modules", "future", "config"), attack, [checkout, common, gitDir], undefined, undefined,
-      { linuxQuarantinePath: join(common, "modules", "future", "config") });
+    expect(await blockedWrite(join(common, "modules", "future", "config"), attack, [checkout, common, gitDir])).not.toContain("moved to quarantine");
     git(checkout, "status", "--porcelain");
     expect(existsSync(trace)).toBe(false);
   });

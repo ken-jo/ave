@@ -6053,8 +6053,8 @@ function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: Retu
   const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite));
   return {
     filesystem: {
-      allowWrite: mandatory.allowWrite,
-      allowRead: readPolicy.allowRead,
+      allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
+      allowRead: [...readPolicy.allowRead, ...mandatory.closedGitContainers.map(({ path }) => path)],
       denyRead: readPolicy.denyRead,
       denyWrite: [...new Set(mandatory.denyWrite.map((entry) => typeof entry === "string" ? entry : entry.path))],
       independentWriteDenies: sensitiveDenyWrite,

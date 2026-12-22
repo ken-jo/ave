@@ -1035,8 +1035,10 @@ be created during execution and is quarantined after confirmed exit:
 | Path relative to a repository metadata directory | Write policy |
 | --- | --- |
 | `hooks/**`, `config`, `config.worktree` | Protected configuration and executable hooks. |
-| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. The submodule stores of a linked worktree, `worktrees/*/modules/**`, are protected the same way. What their configuration points to is held as for the repository itself. All submodule stores and linked worktrees share one limit. A `modules` folder whose rows do not fit is denied whole. When there are more stores than the limit allows to read, the write roots that hold the repository lose their write access and the command result names them. |
-| `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery, for every linked worktree. With very many, the whole `worktrees` folder is denied. |
+| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. The submodule stores of a linked worktree, `worktrees/*/modules/**`, are protected the same way. What their configuration points to is held as for the repository itself. All submodule stores and linked worktrees share one limit. A store whose rows do not fit stays read-only. When there are more stores than the limit allows to read, the write roots that hold the repository lose their write access and the command result names them. |
+| `modules` and `worktrees` themselves, at every level | Read-only, except the stores in them: a folder in `modules` with a regular `config` file, and each folder directly in `worktrees`. Anything else in them, such as a group folder or a name Ave does not recognize, is read-only. |
+| The `.git` file and a relative hook folder of each checkout that a store names | Protected when they lie in a write root. |
+| `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery, for every linked worktree. |
 | `commondir`, `gitdir` and a checkout's regular `.git` pointer file | Protected routing entries, including already resolved control targets. |
 | `objects/info/alternates`, `objects/info/http-alternates` | Protected object-store paths and alternate URLs. |
 | `worktrees/*/ave.id`, `ave-pins` | Protected anchors and pins by which a template run holds its worktree registrations. |
@@ -1120,8 +1122,7 @@ later quarantine outcome is logged after exit rather than changing that
 already returned error result.
 
 The Linux sweep covers each write root's own repository: a new or replaced
-`.git`, control names that were absent before the command, a newly created
-`modules` or `worktrees` folder or entry in one, and a resolved store that did not exist. It
+`.git`, control names that were absent before the command, and a resolved store that did not exist. It
 follows no new pointer or link. It is restricted to the final effective write
 roots, excludes read- or write-denied control subtrees and preserves pre-existing
 entries. Resolving an external store does not authorize quarantining
@@ -1210,12 +1211,12 @@ Recovery must preserve unrelated, replaced or nonempty paths.
 Ave never lists a project's folders to build this policy. It protects the `.git`
 at the top of each write root, the metadata and common directories it resolves to,
 submodule stores and configured hook paths. It holds the metadata of
-every linked worktree and the shared controls. Root bindings are captured once and
+every linked worktree and the shared controls. What Ave does not
+recognize in `modules` or `worktrees` stays read-only. Root bindings are captured once and
 retained grants use those canonical identities, so retargeting an alias cannot
 grant another target. Actual grants preserve physical Unicode and POSIX backslash
 spellings; matching normalization cannot grant or deny a different physical
-sibling. On macOS the patterns do not protect the target of a nested `.git` file
-when it lies outside any `.git` folder. A `.git` that cannot be read refuses the
+sibling. A `.git` that cannot be read refuses the
 command. A root whose route is not proven local loses its write grant. Containing
 ancestor grants are also removed so they cannot reopen it; narrower roots keep
 their grants. Required metadata denies remain explicit outside the roots
@@ -1247,7 +1248,8 @@ On macOS, case-insensitive backend patterns additionally protect nested Git
 controls at any depth, including future entries. Typed exact-entry Seatbelt
 rules protect marker creation and regular pointer-file writes without denying
 an existing directory's children, and keep the parent folders of Git control
-files in place. Linux uses `.git/HEAD` to classify repository
+files in place.
+Linux uses `.git/HEAD` to classify repository
 and non-repository roots, and also protects controls in a partial `.git`
 directory without `HEAD`. It uses literal controls of the write root's own
 repository, read on each command. Project size does not affect write access.

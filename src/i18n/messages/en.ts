@@ -8252,6 +8252,7 @@ export const en = {
   "mcpTab.access.deniedSites": "Denied sites",
   "mcpTab.access.folders": "Write folders",
   "mcpTab.invalidAccess": "Check the site names and existing absolute folder paths, then review the server again.",
+  "mcpTab.tooManyGitStores": "A write folder's Git repository has too many linked worktrees or submodules to check. Remove those you no longer need or choose another folder, then review the server again.",
   "mcpTab.launcherUnavailable": "Install Node and npm together before starting this server.",
   "mcpTab.trustReviewTitle": "Review server trust",
   "mcpTab.trustReviewDescription": "This server can run its command and provide tools, resources and prompts. Trust applies to this exact configuration; changed launch settings require review again.",

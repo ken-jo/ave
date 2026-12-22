@@ -9,10 +9,11 @@ import { dirname, join, matchesGlob, parse, resolve, sep } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry } from "../sandbox-write-policy.js";
+import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry, closedGitContainerRows } from "../sandbox-write-policy.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
-import { posixPolicyLookups } from "../mxc-posix.js";
-import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
+import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
+import { rankMxcRowsBySpelling } from "../mxc-windows.js";
+import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
 import { composeSeatbeltHolderLaunch } from "../seatbelt-holder-launch.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { PROTECTED_ROOT_ENTRIES } from "../sensitive-paths.js";
@@ -846,6 +847,7 @@ describe("mandatory sandbox control-file writes", () => {
     for (const directory of [marker, join(marker, "worktrees", "linked"), ...stores, ...stores.map(store => join(store, "worktrees", "w"))]) {
       mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, "HEAD"), "ref: refs/heads/main\n");
+      if (stores.includes(directory)) writeFileSync(join(directory, "config"), "");
     }
     const anchors = stores.map(store => join(store, "worktrees", "w", "ave.id"));
     for (const anchor of anchors) {
@@ -859,7 +861,7 @@ describe("mandatory sandbox control-file writes", () => {
   });
 
   it.each(["win32", "linux"] as const)("keeps the pins of stores under a folder named worktrees and the anchor of a stage's own admin folder on %s", platform => {
-    const head = (directory: string) => { mkdirSync(directory, { recursive: true }); writeFileSync(join(directory, "HEAD"), "ref: refs/heads/main\n"); };
+    const head = (directory: string) => { mkdirSync(directory, { recursive: true }); for (const [name, text] of [["HEAD", "ref: refs/heads/main\n"], ["config", ""]] as const) writeFileSync(join(directory, name), text); };
     const marker = join(root, ".git");
     const moduleStore = join(marker, "modules", "worktrees", "foo");
     const nestedModuleStore = join(marker, "modules", "group", "worktrees", "bar");
@@ -1412,7 +1414,17 @@ describe("mandatory sandbox control-file writes", () => {
     };
     const build = (platform: typeof platforms[number], roots: string[]) => withPlatform(platform, () => {
       const policy = buildMandatorySandboxWritePolicy(roots);
-      return { ...policy, rows: nativeDenyRows(policy.denyWrite) ?? [] };
+      const containers = policy.closedGitContainers.map(({ path }) => path);
+      const openStores = policy.closedGitContainers.flatMap(container => container.openStores);
+      const rows = nativeDenyRows(policy.denyWrite) ?? [];
+      // Refused to a command: a denied name, or a place in a closed container and in none of its open stores. macOS has patterns too.
+      const refused = (path: string): boolean => {
+        const covers = (parent: string) => path === parent || path.startsWith(parent + sep);
+        const nearest = [...containers, ...openStores].filter(covers).toSorted((left, right) => right.length - left.length)[0];
+        return rows.some(row => typeof row === "string" && covers(row)) || nearest !== undefined && containers.includes(nearest)
+          || platform === "darwin" && policy.denyWrite.some(row => typeof row === "string" && row.startsWith("/**/") && matchesGlob(path.slice(parse(path).root.length - 1), row));
+      };
+      return { ...policy, rows, containers, openStores, refused };
     });
 
     it.each(platforms)("never lists the project's folders on %s", platform => {
@@ -1447,26 +1459,117 @@ describe("mandatory sandbox control-file writes", () => {
         const policy = build(platform, [checkout]);
         expect(policy.allowWrite).toEqual([checkout]);
         expect(policy.rows).toEqual(expect.arrayContaining([join(common, "hooks"), join(common, "config")]));
-        const held = (path: string) => policy.rows.includes(path) || policy.rows.includes(join(common, "worktrees"));
-        if (platform !== "darwin") for (const { admin } of siblings) for (const entry of ["gitdir", "commondir"]) expect(held(join(admin, entry)), entry).toBe(true);
-        if (checkout !== project) {
+        if (checkout === project) for (const { admin } of siblings) for (const entry of ["gitdir", "commondir"]) expect(policy.refused(join(admin, entry)), entry).toBe(true);
+        else {
           expect(policy.rows).toContain(join(checkout, ".git"));
-          for (const entry of ["gitdir", "commondir"]) expect(held(join(own!.admin, entry)), entry).toBe(true);
+          for (const entry of ["gitdir", "commondir"]) expect(policy.refused(join(own!.admin, entry)), entry).toBe(true);
         }
       }
     });
 
-    it.each(["linux", "win32"] as const)("denies the whole worktrees folder instead of the project when it holds too many on %s", platform => {
+    it.each(platforms)("leaves the stores closed that do not fit, and the project writable, on %s", platform => {
       const common = head(join(root, ".git"));
-      const admins = (count: number) => {
-        for (let index = 0; index < count; index++) mkdirSync(join(common, "worktrees", `w${index}`), { recursive: true });
-        return build(platform, [root]);
-      };
-      expect(admins(20).rows).not.toContain(join(common, "worktrees"));
-      const many = admins(300);
-      expect(many.allowWrite).toEqual([root]);
-      expect(many.rows).toContain(join(common, "worktrees"));
-      expect(many.rows.filter(row => typeof row === "string" && row.startsWith(join(common, "worktrees", sep)))).toEqual([]);
+      for (const [container, count] of [["worktrees", 200], ["modules", 200]] as const) {
+        for (let index = 0; index < count; index++) head(join(common, container, `${index}-${"x".repeat(180)}`));
+        // Read again for every store: all of them would spend the metadata budget and refuse every command.
+        writeFileSync(join(root, ".gitconfig"), `[user]\n name = x\n${"# comment\n".repeat(600)}`);
+        const policy = build(platform, [root]);
+        expect(policy.allowWrite).toEqual([root]);
+        expect(policy.containers).toEqual([join(common, container)]);
+        expect(policy.openStores.length).toBeGreaterThan(0);
+        expect(policy.openStores.length).toBeLessThan(count);
+        for (let index = 0; index < count; index++) {
+          const store = join(common, container, `${index}-${"x".repeat(180)}`);
+          expect(policy.refused(join(store, "commondir")) || policy.gitControlSnapshot?.absent.has(join(store, "commondir")), store).toBe(true);
+          expect(policy.refused(join(store, "index")), store).toBe(!policy.openStores.includes(store));
+        }
+        rmSync(join(common, container), { recursive: true });
+      }
+    });
+
+    it.each(platforms)("keeps unrecognised Git folders read-only and known stores writable on %s", platform => {
+      const common = head(join(root, ".git"));
+      const store = head(join(common, "modules", "sub"));
+      const grouped = head(join(common, "modules", "vendor", "lib"));
+      const admin = head(join(common, "worktrees", "linked"));
+      writeFileSync(join(store, "config"), `[core]\n hooksPath = ${JSON.stringify(join(root, "hooks"))}\n`);
+      // Linux leaves an absent name to the check after the command.
+      for (const place of [store, grouped, admin]) for (const name of ["config.worktree", "commondir"]) writeFileSync(join(place, name), "");
+      const expected = build(platform, [root]);
+      expect(expected.openStores.toSorted()).toEqual([store, grouped, admin].toSorted());
+      for (const path of [join(store, "index"), join(grouped, "HEAD"), join(admin, "HEAD"), join(common, "index")]) expect(expected.refused(path), path).toBe(false);
+      for (const path of [store, grouped, admin].flatMap(place => [join(place, "config.worktree"), join(place, "commondir")])
+        .concat(join(root, "hooks"), join(common, "modules", "vendor", "HEAD"), join(common, "modules", "new"), join(common, "worktrees", "new"))) expect(expected.refused(path), path).toBe(true);
+    });
+
+    it.each(platforms)("protects the .git file and hook folder of submodule and worktree checkouts on %s", platform => {
+      const common = head(join(root, ".git"));
+      const store = head(join(common, "modules", "sub"));
+      const admin = head(join(common, "worktrees", "linked"));
+      writeFileSync(join(store, "config"), "[alias]\n worktree = !unrelated\n[core]\n worktree = ../../../packages/sub\n hooksPath = .husky\n");
+      writeFileSync(join(admin, "gitdir"), `${join(root, "linked", ".git")}\n`);
+      writeFileSync(join(admin, "config.worktree"), "[core]\n hooksPath = tools/hooks\n");
+      const checkouts = [join(root, "packages", "sub"), join(root, "linked")] as const;
+      for (const checkout of checkouts) {
+        mkdirSync(checkout, { recursive: true });
+        writeFileSync(join(checkout, ".git"), "gitdir: elsewhere\n");
+      }
+      expect(build(platform, [root]).rows).toEqual(expect.arrayContaining([
+        ...checkouts.map(checkout => join(checkout, ".git")), join(checkouts[0], ".husky"), join(checkouts[1], "tools", "hooks"),
+      ]));
+      // Settings per worktree move the place of the checkout to the other file.
+      writeFileSync(join(store, "config"), "[extensions]\n worktreeConfig = true\n");
+      writeFileSync(join(store, "config.worktree"), "[core]\n worktree = ../../../packages/sub\n");
+      expect(build(platform, [root]).rows).toContain(join(checkouts[0], ".git"));
+      rmSync(join(store, "config.worktree"));
+      // Outside the write roots nothing is looked up.
+      writeFileSync(join(store, "config"), "[core]\n worktree = ../../../../outside\n hooksPath = .husky\n");
+      const outside = resolve(root, "..", "outside");
+      const lookup = vi.spyOn(filesystem, "lstatSync");
+      expect(build(platform, [root]).rows.filter(row => typeof row === "string" && row.startsWith(outside))).toEqual([]);
+      expect(lookup.mock.calls.filter(([path]) => String(path).startsWith(outside))).toEqual([]);
+    });
+
+    it("keeps a closed container read-only on Windows and its open stores writable, except their controls", () => {
+      const common = "C:\\project\\.git";
+      const store = `${common}\\modules\\vendor\\lib`;
+      const ranked = rankMxcRowsBySpelling(buildPolicyModel({
+        floors: [policyFloorRow(`${store}\\config`, "ro", "protected-name", true)], userGrants: [], extensionManifests: [],
+        launchGrants: [policyGrantRow("C:\\project", "rw", "launch-grant", true), ...closedGitContainerRows([{ path: `${common}\\modules`, openStores: [store] }])],
+      }), () => true);
+      expect(ranked.readwrite.toSorted()).toEqual(["C:\\project", store]);
+      expect(ranked.readonly.toSorted()).toEqual([`${common}\\modules`, `${store}\\config`]);
+    });
+
+    it.runIf(process.platform !== "win32")("mounts a closed container read-only on Linux, its open stores writable and their controls read-only", () => {
+      const common = head(join(root, ".git"));
+      const store = head(join(common, "modules", "vendor", "lib"));
+      const policy = build("linux", [root]);
+      const model = buildPolicyModel({
+        floors: policy.rows.map(row => policyFloorRow(typeof row === "string" ? row : row.path, "ro", "protected-name", true)), userGrants: [], extensionManifests: [],
+        launchGrants: [policyGrantRow(root, "rw", "launch-grant", true), ...closedGitContainerRows(policy.closedGitContainers)],
+      });
+      const grants = rankPosixContainerRows(model, "bubblewrap", posixPolicyLookups(root, false));
+      expect(grants.readwrite).toEqual(expect.arrayContaining([root, store]));
+      expect(grants.readonly).toEqual(expect.arrayContaining([join(common, "modules"), join(store, "config"), join(store, "hooks")]));
+      expect(grants.readwrite).not.toContain(join(common, "modules", "vendor"));
+    });
+
+    it.each(platforms)("applies shared hook settings to linked checkouts on %s", platform => {
+      const common = head(join(root, ".git"));
+      const store = head(join(common, "modules", "sub"));
+      const expected: string[] = [];
+      for (const [directory, name] of [[common, "linked"], [store, "sub-linked"]] as const) {
+        writeFileSync(join(directory, "config"), "[core]\n hooksPath = tools/hooks\n");
+        const admin = join(directory, "worktrees", name);
+        mkdirSync(admin, { recursive: true });
+        writeFileSync(join(admin, "commondir"), "../..\n");
+        writeFileSync(join(admin, "gitdir"), `${join(root, name, ".git")}\n`);
+        mkdirSync(join(root, name));
+        writeFileSync(join(root, name, ".git"), `gitdir: ${admin}\n`);
+        expected.push(join(root, name, "tools", "hooks"));
+      }
+      expect(build(platform, [root]).rows).toEqual(expect.arrayContaining(expected));
     });
 
     it.each(platforms)("holds what the configuration of a submodule or linked worktree points to on %s", platform => {
@@ -1487,11 +1590,12 @@ describe("mandatory sandbox control-file writes", () => {
       const policy = build(platform, [root]);
       expect(policy.allowWrite).toEqual([root]);
       expect(policy.rows).toEqual(expect.arrayContaining(targets));
-      // Also where the submodule folder no longer fits and is denied whole.
+      // Also for stores that stay closed because they no longer fit.
       for (let index = 0; index < 120; index++) head(join(common, "modules", `${index}-${"x".repeat(200)}`));
       const large = build(platform, [root]);
       expect(large.allowWrite).toEqual([root]);
-      expect(large.rows).toEqual(expect.arrayContaining([join(common, "modules"), ...targets]));
+      expect(large.openStores.length).toBeLessThan(120);
+      expect(large.rows).toEqual(expect.arrayContaining(targets));
     });
 
     // 40 worktrees with 30 submodules, 1,500 submodules, and many folders beside one submodule.
@@ -1526,21 +1630,8 @@ describe("mandatory sandbox control-file writes", () => {
       const policy = build(platform, [root]);
       expect(policy.allowWrite).toEqual([root]);
       // The worktrees themselves stay usable.
-      expect(policy.rows).not.toContain(join(common, "worktrees"));
-      for (const admin of admins) {
-        const store = join(admin, "modules", "library-0");
-        expect([join(admin, "modules"), join(store, "config"), store].some(path => policy.rows.includes(path) || policy.routingPins.includes(path)), store).toBe(true);
-      }
-    });
-
-    it.each(["linux", "win32"] as const)("denies the whole submodule folder instead of the project when it holds too many controls on %s", platform => {
-      const marker = head(join(root, ".git"));
-      for (let index = 0; index < 300; index++) head(join(marker, "modules", `${index}-${"x".repeat(100)}`));
-      // Read again for every store: all of them would spend the metadata budget and refuse every command.
-      writeFileSync(join(root, ".gitconfig"), `[user]\n name = x\n${"# comment\n".repeat(600)}`);
-      const policy = build(platform, [root]);
-      expect(policy.allowWrite).toEqual([root]);
-      expect(policy.rows).toContain(join(marker, "modules"));
+      expect(policy.openStores).toEqual(expect.arrayContaining(admins));
+      for (const admin of admins) expect(policy.refused(join(admin, "modules", "library-0", "config"))).toBe(true);
     });
   });
 });

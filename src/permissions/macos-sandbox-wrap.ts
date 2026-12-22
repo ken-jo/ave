@@ -21,7 +21,7 @@ const GIT_MARKER_FILTER = '(regex #"/\\.[gG][iI][tT]$")';
 // below because the runtime re-allows those two operations for every write root by name, and a rule that names an operation
 // outranks a wildcard rule whatever their order.
 const EGRESS_SOCKET_DIRECTORY_FILTER = '(regex #"/srt-sock-[^/]*(/|$)")';
-// Keep the parent folders of Git control files in place, below every folder called `.git`:
+// Rules for the folders below every folder called `.git`:
 //   - submodule stores and linked worktrees, inside each other too, and `objects/info`;
 //   - submodules named with a slash (`modules/vendor/lib`). The folders Git itself removes inside a store are left out by name.
 const anyCase = (text: string): string => text.replace(/[a-z]/gu, letter => `[${letter}${letter.toUpperCase()}]`);

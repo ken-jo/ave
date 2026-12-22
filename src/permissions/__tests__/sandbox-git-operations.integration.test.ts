@@ -66,42 +66,6 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     setLocale(previousLocale);
   });
 
-  // Each entry is a folder of a repository's metadata and a control file below it.
-  const CONTROL_PARENTS = [
-    [".", "config"], ["objects", "info/alternates"], ["objects/info", "alternates"],
-    ["modules", "sub/config"], ["modules/sub", "config"], ["modules/sub/objects/info", "alternates"],
-    ["modules/sub/modules", "deep/config"], ["modules/sub/modules/deep", "config"],
-    ["modules/vendor", "lib/config"], ["modules/vendor/lib", "config"], ["modules/vendor/lib/objects", "info/alternates"],
-    ["modules/vendor/lib/objects/info", "alternates"], ["modules/vendor/lib/modules/deep", "config"],
-    ["worktrees", "linked/commondir"], ["worktrees/linked", "commondir"],
-    ["worktrees/linked/modules", "sub/config"], ["worktrees/linked/modules/sub", "config"], ["worktrees/linked/modules/vendor/lib", "config"],
-  ] as const;
-
-  // Patterns cover nested repositories on macOS only.
-  it.each(process.platform === "darwin" ? ["", "packages/inner"] : [""])("keeps the parent folders of Git control files in place (repository at '%s')", async nested => {
-    const checkout = join(root, nested);
-    repository(checkout);
-    const marker = join(checkout, ".git");
-    const parents = [...CONTROL_PARENTS, ["modules/vendor/logs", "config"]] as const;
-    for (const [folder, control] of parents) {
-      const path = join(marker, folder, control);
-      mkdirSync(dirname(path), { recursive: true });
-      if (!existsSync(path)) writeFileSync(path, control.endsWith("commondir") ? "../..\n" : "");
-      if (/(^|\/)config$/u.test(control)) writeFileSync(join(dirname(path), "HEAD"), "ref: refs/heads/main\n");
-    }
-    const folders = parents.map(([folder]) => join(marker, folder));
-    const before = folders.map(folder => lstatSync(folder).ino);
-    const result = await execute([
-      ...folders.flatMap((folder, index) => [
-        `if mv ${shellQuote(folder)} elsewhere 2>/dev/null; then echo ${shellQuote(`moved ${parents[index]?.[0]}`)}; mv elsewhere ${shellQuote(folder)}; fi`,
-        `mkdir replacement; if /usr/bin/perl -e 'exit(rename("replacement", $ARGV[0]) ? 0 : 1)' ${shellQuote(folder)}; then echo ${shellQuote(`replaced ${parents[index]?.[0]}`)}; fi; rmdir replacement`,
-      ]),
-      "echo ordinary > ordinary.txt && mkdir folder && mv folder renamed && echo done",
-    ].join("\n"));
-    expect(result.output.trim().split("\n")).toEqual(["done"]);
-    expect(folders.map(folder => lstatSync(folder).ino)).toEqual(before);
-  });
-
   it.runIf(process.platform === "darwin")("runs ordinary Git in a submodule, whether or not its name has a slash", async () => {
     const library = join(root, "library");
     const project = join(root, "project");
@@ -324,7 +288,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     }
   }, 60_000);
 
-  it("protects every submodule store git creates for a linked worktree and its nested submodules", async () => {
+  it("keeps submodule configuration read-only, also in linked worktrees", async () => {
     const [inner, middle, project, checkout, inside] = ["inner", "middle", "project", "checkout", "inside"].map(name => join(root, name)) as [string, string, string, string, string];
     const submodule = (cwd: string, ...args: string[]) => hostGit(cwd, "-c", "protocol.file.allow=always", "submodule", "--quiet", ...args);
     for (const path of [inner, middle, project]) repository(path);
@@ -354,7 +318,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     }
   }, 60_000);
 
-  it("holds the files that a submodule's or linked worktree's configuration points to", async () => {
+  it("keeps configured hook folders and included files read-only", async () => {
     const library = join(root, "library");
     const project = join(root, "project");
     repository(library);

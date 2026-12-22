@@ -1,3 +1,4 @@
+import type { ClosedGitContainer } from "./sandbox-write-policy.js";
 import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
 import { posix } from "node:path";
 import { escapeSeatbeltRegex, GIT_METADATA_RULES, inspectMacWriteRootNamedLinks, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules, seatbeltQuotedString, seatbeltRegexArgument } from "./macos-sandbox-wrap.js";
@@ -312,6 +313,7 @@ interface SeatbeltProfileInput {
   readonly lookups: PosixPolicyLookups;
   readonly unixSocketRoots: readonly string[];
   readonly routingPins?: readonly string[];
+  readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly enclosingRepository?: EnclosingRepositoryGrant;
 }
 
@@ -417,7 +419,9 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
 
   forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
   // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
-  const routingPins = [...(input.routingPins ?? []), ...(input.enclosingRepository?.movementPins ?? [])];
+  const closedGitContainers = input.closedGitContainers ?? [];
+  const routingPins = [...(input.routingPins ?? []), ...closedGitContainers.flatMap(({ openStores }) => openStores),
+    ...(input.enclosingRepository?.movementPins ?? [])];
   for (const path of routingPins) {
     if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", "Container routing pin must be absolute");
   }
@@ -447,6 +451,8 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     addDeny(forms, operations, [...patterns.values()].filter(group => group.operations === operations)
       .flatMap(({ prefix, bodies, suffix }) => groupedRegexFilters(prefix, bodies, suffix)));
   }
+  addDeny(forms, FILE_WRITE_DENY, closedGitContainers.map(({ path, openStores }) => openStores.length === 0 ? subpath(path)
+    : `(require-all ${[subpath(path), ...openStores.map(store => `(require-not ${subpath(store)})`)].join(" ")})`));
   const enclosing = input.enclosingRepository;
   if (enclosing !== undefined) {
     const spellings = (path: string) => [...new Set([path, canonicalPath(path, true, lookups)])];

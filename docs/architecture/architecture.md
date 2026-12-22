@@ -3783,8 +3783,7 @@ stashes. macOS blocks new `.git` entries and requires the existing approved
 host route. Linux deny-mounts existing Git controls only, preserving missing
 routing records as absent, and reads the write root's own controls before each
 command. After confirmed exit it atomically quarantines newly appeared controls,
-new or replaced marker entries, a newly created `modules` or `worktrees` folder
-or entry in one of the write root's own repository, newly materialized pre-resolved stores and
+new or replaced marker entries, newly materialized pre-resolved stores and
 reserved bare-layout entries within the final effective write grants. Inaccessible control
 subtrees are excluded; a whole-entry move that would include protected state
 fails visibly instead. New routing or directory links cannot authorize cleanup
