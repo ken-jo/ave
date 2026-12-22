@@ -1,4 +1,5 @@
 import type { SessionRepository } from "../memory/session-repository.js";
+import { InvalidSessionFilenameError, isSessionIoError } from "../memory/session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
 import type { ModelUsageSegment } from "../shared/model-pricing.js";
 import { localDateKey, localMonthStartKey, localMondayWeekStartKey, shiftLocalDateKey } from "../shared/local-date.js";
@@ -403,14 +404,17 @@ export interface UsageRangeOptions {
   dateTo: string;
 }
 
-export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">;
+export type UsageSessionSource = Pick<SessionRepository, "listSessions" | "loadSession">
+  & Partial<Pick<SessionRepository, "loadSessionForUsage">>;
 
 interface SessionUsageRow {
-  key: string;
+  createdAt: number;
+  messageId?: string;
   entry: UsageTurnEntry;
 }
 
-const sessionUsageCache = new WeakMap<UsageSessionSource, Map<string, Array<SessionUsageRow | undefined>>>();
+type SessionUsageIndex = Map<string, { version: string; rows: SessionUsageRow[] }>;
+const sessionUsageCache = new WeakMap<UsageSessionSource, SessionUsageIndex>();
 
 function validTokens(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
@@ -449,47 +453,42 @@ function toUsageTurn(sessionId: string, timestamp: string, summary: Record<strin
   };
 }
 
-function usagePricingKey(value: unknown) {
-  if (value === undefined) return undefined;
-  const pricing = parseResolvedModelPricing(value);
-  // An absent segment price can inherit the primary price, while an invalid one cannot.
-  if (!pricing) return false;
-  return pricing.source === "unknown" ? [pricing.source, pricing.reason] : [pricing.source, pricing.rates];
-}
-
-function usageCacheKey(createdAt: number, summary: Record<string, unknown>): string | undefined {
+function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex, id: string): SessionUsageRow[] {
+  const cached = cache.get(id);
+  let loaded: ReturnType<SessionRepository["loadSessionForUsage"]>;
   try {
-    const segments = [];
-    for (const { vendorProvider, vendorModel, tokenUsage, pricing } of savedModelUsage(summary)) {
-      const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens } = tokenUsage;
-      if ([cacheReadTokens, cacheWriteTokens, reasoningTokens].some((value) => value != null && !Number.isFinite(value))) {
-        return undefined;
-      }
-      segments.push([vendorProvider, vendorModel, inputTokens, outputTokens, cacheReadTokens,
-        cacheWriteTokens, reasoningTokens, usagePricingKey(pricing)]);
+    if (sessions.loadSessionForUsage) {
+      loaded = sessions.loadSessionForUsage(id, cached?.version);
+    } else {
+      const messages = sessions.loadSession(id);
+      loaded = messages && { messages };
     }
-    const subscription = Array.isArray(summary.subscriptionUsage) ? summary.subscriptionUsage.map((raw) => {
-      const usage = normalizeSubscriptionUsageTelemetry(raw);
-      return usage && [usage.provider, usage.model, usage.source, usage.inputTokens, usage.outputTokens,
-        usage.totalTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.reasoningOutputTokens];
-    }) : undefined;
-    return JSON.stringify([
-      createdAt,
-      typeof summary.vendorProvider === "string" ? summary.vendorProvider : undefined,
-      typeof summary.vendorModel === "string" ? summary.vendorModel : undefined,
-      validTokens(summary.freshInputTokens) ? summary.freshInputTokens : undefined,
-      validTokens(summary.tokensOut) ? summary.tokensOut : undefined,
-      validTokens(summary.cacheReadTokens) ? summary.cacheReadTokens : undefined,
-      validTokens(summary.cacheWriteTokens) ? summary.cacheWriteTokens : undefined,
-      summary.usageReported === undefined ? undefined : summary.usageReported === true,
-      isRecord(summary.modelSettings) ? usagePricingKey(summary.modelSettings.pricing) : undefined,
-      segments,
-      subscription,
-    ]);
-  } catch {
-    // Cache failure must leave the saved-turn calculation available.
-    return undefined;
+  } catch (error) {
+    cache.delete(id);
+    if (!isSessionIoError(error)) throw error;
+    return [];
   }
+  if (loaded === "unchanged") {
+    if (!cached) throw new Error("Missing usage rows for unchanged session");
+    return cached.rows;
+  }
+  cache.delete(id);
+  if (loaded === null) return [];
+  const rows: SessionUsageRow[] = [];
+  for (const message of loaded.messages) {
+    if (!isRecord(message) || message.role !== "assistant" || !isRecord(message.meta)) continue;
+    const { createdAt, messageId, turnSummary } = message.meta;
+    if (!validTokens(createdAt) || !isRecord(turnSummary)) continue;
+    const ts = new Date(createdAt);
+    if (!Number.isFinite(ts.getTime())) continue;
+    rows.push({
+      createdAt,
+      messageId: typeof messageId === "string" ? messageId : undefined,
+      entry: toUsageTurn(id, ts.toISOString(), turnSummary),
+    });
+  }
+  if (loaded.version) cache.set(id, { version: loaded.version, rows });
+  return rows;
 }
 
 export async function getUsageRange(
@@ -504,42 +503,26 @@ export async function getUsageRange(
   let listed: ReturnType<UsageSessionSource["listSessions"]>;
   try {
     listed = sessions.listSessions({ kind: "all" });
-  } catch {
+  } catch (error) {
+    if (!(error instanceof InvalidSessionFilenameError) && !isSessionIoError(error)) throw error;
     return { ...computeUsageSummary(entries, now), ...incomplete };
   }
-  const cache = sessionUsageCache.get(sessions) ?? new Map();
+  const cache: SessionUsageIndex = sessionUsageCache.get(sessions) ?? new Map();
   sessionUsageCache.set(sessions, cache);
   const listedIds = new Set(listed.map(({ id }) => id));
   for (const id of cache.keys()) if (!listedIds.has(id)) cache.delete(id);
   for (const { id } of listed) {
     await new Promise<void>((resolve) => setImmediate(resolve));
-    let messages: unknown[] | null;
-    try {
-      messages = sessions.loadSession(id);
-    } catch {
-      continue;
-    }
-    const cached = cache.get(id);
-    const rows: Array<SessionUsageRow | undefined> = [];
-    for (const message of messages ?? []) {
-      if (!isRecord(message) || message.role !== "assistant" || !isRecord(message.meta)) continue;
-      const { createdAt, messageId, turnSummary } = message.meta;
-      if (!validTokens(createdAt) || !isRecord(turnSummary)) continue;
-      const ts = new Date(createdAt);
-      if (!Number.isFinite(ts.getTime())) continue;
-      const date = localDateKey(ts);
+    // Reapply local dates and cross-session deduplication in the current listing order.
+    for (const { createdAt, messageId, entry } of sessionUsageRows(sessions, cache, id)) {
+      const date = localDateKey(new Date(createdAt));
       if (date < opts.dateFrom || date > opts.dateTo) continue;
-      if (typeof messageId === "string" && messageId.length > 0) {
+      if (messageId) {
         if (counted.has(messageId)) continue;
         counted.add(messageId);
       }
-      const key = usageCacheKey(createdAt, turnSummary);
-      const previous = cached?.[rows.length];
-      const entry = previous && previous.key === key ? previous.entry : toUsageTurn(id, ts.toISOString(), turnSummary);
-      rows.push(key === undefined ? undefined : { key, entry });
       entries.push(entry);
     }
-    cache.set(id, rows);
   }
   return { ...computeUsageSummary(entries, now), ...incomplete };
 }

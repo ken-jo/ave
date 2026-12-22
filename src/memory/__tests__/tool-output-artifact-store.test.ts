@@ -119,6 +119,152 @@ describe("session tool output artifacts", () => {
     expect(store.read(SESSION_ID, "limit", info)?.length).toBe(MAX_TOOL_RESULT_ARTIFACT_BYTES);
   });
 
+  it("writes ready chunks in order without merging or waiting for more", async () => {
+    const lengths: number[] = [];
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      lengths.push(length);
+      return writeSync(fd, bytes, offset, length, position);
+    };
+    const capture = store.start(SESSION_ID, "burst");
+    capture.append(Buffer.from("first"));
+    await Promise.resolve();
+    const firstWrite = lengths.slice();
+    const text = `first${"a".repeat(65_535)}😀\r\n`;
+    const bytes = Buffer.from(text);
+    for (let offset = 5; offset < bytes.length; offset += 1024) {
+      capture.append(bytes.subarray(offset, offset + 1024));
+    }
+    const info = await capture.finish();
+    expect(firstWrite).toEqual([5]);
+    expect(lengths).toEqual([5, ...Array(64).fill(1024), 5]);
+    expect(info).toMatchObject({
+      status: "complete", capturedBytes: bytes.length, observedBytes: bytes.length,
+      capturedChars: text.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    expect(readFileSync(onlyFile(".bin")).equals(bytes)).toBe(true);
+    expect(store.read(SESSION_ID, "burst", info)).toBe(text);
+  });
+
+  it.each([3, 32_768])("checks the staging path again after writing %i bytes of a burst", async (limit) => {
+    const lengths: number[] = [];
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      lengths.push(length);
+      const written = writeSync(fd, bytes, offset, Math.min(limit, length), position);
+      if (lengths.length === 1) {
+        const path = onlyFile(".part");
+        renameSync(path, `${path}.moved`);
+        writeFileSync(path, "replacement", { mode: 0o600 });
+      }
+      return written;
+    };
+    const capture = store.start(SESSION_ID, "changed");
+    capture.append(Buffer.alloc(32_768, 97));
+    capture.append(Buffer.alloc(32_768, 98));
+    capture.append(Buffer.from("tail"));
+    expect(await capture.finish()).toMatchObject({ status: "unavailable", reason: "write-failed" });
+    expect(lengths).toEqual([32_768]);
+    expect(readFileSync(onlyFile(".moved")).length).toBe(limit);
+    expect(readFileSync(onlyFile(".part"), "utf8")).toBe("replacement");
+  });
+
+  it.each([4096, 4095])("returns queue credit only for whole chunks after writing %i bytes", async (firstWrite) => {
+    let entered!: (position: number) => void;
+    let release!: () => void;
+    const blocked = new Promise<number>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      if (position === 0) return writeSync(fd, bytes, offset, firstWrite, position);
+      if (position === firstWrite) {
+        entered(position);
+        await gate;
+      }
+      return writeSync(fd, bytes, offset, length, position);
+    };
+    const capture = store.start(SESSION_ID, "live-queue");
+    for (let i = 0; i < 63; i++) capture.append(Buffer.alloc(4096, 65));
+    const position = await blocked;
+    // Fits exactly if every written byte has been credited, even for a partial chunk.
+    const tail = Buffer.alloc(4096 + firstWrite, 66);
+    const ready = capture.append(tail);
+    release();
+    const info = await capture.finish();
+    expect(position).toBe(firstWrite);
+    const admitted = firstWrite === 4096;
+    expect(info).toMatchObject({
+      status: admitted ? "complete" : "partial", observedBytes: 258_048 + tail.length,
+      capturedBytes: admitted ? 266_240 : 258_048,
+    });
+    expect(info.reason).toBe(admitted ? undefined : "queue-limit");
+    expect(ready).toBe(!admitted);
+    expect(store.read(SESSION_ID, "live-queue", info)).toBe("A".repeat(258_048) + (admitted ? tail.toString() : ""));
+  });
+
+  it.each([0, 3, 5])("stops on a one-shot EIO after %i confirmed bytes with two chunks queued", async (prefix) => {
+    const failingAttempt = prefix === 0 ? 1 : 2;
+    let attempts = 0;
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      if (++attempts === failingAttempt) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+      if (attempts === 1 && prefix === 3) return writeSync(fd, bytes, offset, prefix, position);
+      return writeSync(fd, bytes, offset, length, position);
+    };
+    const capture = store.start(SESSION_ID, "one-shot");
+    capture.append(Buffer.from("first"));
+    capture.append(Buffer.from("second"));
+    const info = await capture.finish();
+    expect(info).toMatchObject({
+      status: prefix ? "partial" : "unavailable", reason: "write-failed",
+      capturedBytes: prefix, capturedChars: prefix, observedBytes: 11,
+    });
+    expect(attempts).toBe(failingAttempt);
+    expect(store.read(SESSION_ID, "one-shot", info)).toBe(prefix ? "first".slice(0, prefix) : null);
+  });
+
+  it("publishes the writable prefix when a queued write crosses a failing block", async () => {
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      if (position + length > 1024) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+      return writeSync(fd, bytes, offset, length, position);
+    };
+    const capture = store.start(SESSION_ID, "same-fault");
+    capture.append(Buffer.alloc(1024, 65));
+    capture.append(Buffer.alloc(1024, 66));
+    const info = await capture.finish();
+    expect(info).toMatchObject({
+      status: "partial", reason: "write-failed", capturedBytes: 1024, capturedChars: 1024, observedBytes: 2048,
+    });
+    expect(store.read(SESSION_ID, "same-fault", info)).toBe("A".repeat(1024));
+  });
+
+  it("resumes at the first unwritten byte when a short write precedes a disk error", async () => {
+    store._writeForTest = async (fd, bytes, offset, length, position) => {
+      if (position === 0) return writeSync(fd, bytes, offset, Math.min(3, length), position);
+      if (position + length > 7) throw Object.assign(new Error("I/O error"), { code: "EIO" });
+      return writeSync(fd, bytes, offset, length, position);
+    };
+    const capture = store.start(SESSION_ID, "short-write-prefix");
+    for (const text of ["abcde", "fg", "hij"]) capture.append(Buffer.from(text));
+    const info = await capture.finish();
+    expect(info).toMatchObject({ status: "partial", reason: "write-failed", capturedBytes: 7, observedBytes: 10 });
+    expect(store.read(SESSION_ID, "short-write-prefix", info)).toBe("abcdefg");
+  });
+
+  it("leaves a replacement staging file untouched after a failed write", async () => {
+    let attempts = 0;
+    store._writeForTest = async () => {
+      if (++attempts === 1) {
+        const path = onlyFile(".part");
+        renameSync(path, `${path}.moved`);
+        writeFileSync(path, "replacement", { mode: 0o600 });
+      }
+      throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    };
+    const capture = store.start(SESSION_ID, "replaced");
+    capture.append(Buffer.from("first"));
+    capture.append(Buffer.from("second"));
+    expect(await capture.finish()).toMatchObject({ status: "unavailable", reason: "write-failed" });
+    expect(attempts).toBe(1);
+    expect(readFileSync(onlyFile(".part"), "utf8")).toBe("replacement");
+  });
+
   it("backpressures accepted bytes and drains after a delayed write", async () => {
     let releaseWrite!: () => void;
     const gate = new Promise<void>((resolveGate) => { releaseWrite = resolveGate; });

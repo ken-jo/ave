@@ -1,9 +1,10 @@
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../marketplace-artifact-limits.js";
 import type { PluginRuntimeDependencyDeclaration } from "../../public-contract.js";
 import { selectDependencyArtifact, type SelectedDependencyArtifact } from "../declaration.js";
@@ -274,11 +275,54 @@ describe("PluginDependencyStore", () => {
     await expect(stat(store.stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.skipIf(process.platform === "win32")("rehashes sibling libraries even after a successful resolution", async () => {
+    const pin = selected(bytes);
+    await store.commit("demo", [await store.seal("demo", pin, async () => bytes)]);
+    const { root } = await store.resolveExecutable("demo", "tool", pin.sealKey, "tool");
+    const lib = join(root, "lib", "libtool.so");
+    await chmod(lib, 0o644);
+    await writeFile(lib, "swapped");
+    await chmod(lib, 0o444);
+    await expect(store.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+  });
+
+  it.each([
+    ["win32", "writable"], ["win32", "hard-linked"],
+    ["linux", "writable"], ["linux", "hard-linked"],
+  ] as const)("checks %s file protection for a %s sibling even when its bytes are unchanged", async (platform, change) => {
+    const pin = selected(bytes);
+    await store.commit("demo", [await store.seal("demo", pin, async () => bytes)]);
+    const resolve = () => store.resolveExecutable("demo", "tool", pin.sealKey, "tool");
+    const { root } = await resolve();
+    const sibling = join(root, "lib", "libtool.so");
+    if (change === "writable") await chmod(sibling, 0o644);
+    else await link(sibling, join(home, "alias"));
+    const host = process.platform;
+    try {
+      setProcessPlatform(platform);
+      const review = store.reviewExecutable("demo", "tool", pin.sealKey, "tool");
+      if (platform === "win32") {
+        await expect(review).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+      } else {
+        await expect(review).resolves.toMatchObject({ root });
+        await expect(resolve()).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+      }
+      expect(store.isMismatched("demo", "tool", pin.sealKey)).toBe(true);
+    } finally {
+      setProcessPlatform(host);
+    }
+  });
+
   it("resolves a committed executable and refuses a root changed since sealing", async () => {
     const pin = selected(bytes);
+    await store.announce("demo", [{ dependencyId: "tool", sealKey: pin.sealKey }]);
     const record = await store.seal("demo", pin, async () => bytes);
+    await store.recordSealed("demo", record);
+    await expect(store.reviewExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-not-ready" });
+    await expect(store.resolveExecutable("demo", "tool", pin.sealKey, "tool")).rejects.toMatchObject({ code: "dependency-not-ready" });
     await store.commit("demo", [record]);
     const fresh = new PluginDependencyStore({ runtimeRoot: runtime, limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS, allowSymlinks: true });
+    await expect(fresh.reviewExecutable("demo", "tool", pin.sealKey, "tool")).resolves.toMatchObject({ record });
     const resolved = await fresh.resolveExecutable("demo", "tool", pin.sealKey, "tool");
     expect(resolved.path).toBe(join(store.rootOf("demo", "tool", pin.sealKey), "bin", "tool"));
     await expect(fresh.resolveExecutable("demo", "tool", pin.sealKey, "missing")).rejects.toMatchObject({ code: "dependency-executable-unknown" });

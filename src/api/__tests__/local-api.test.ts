@@ -15,6 +15,7 @@ import {
   type ExternalMutationApprover,
 } from "../local-api.js";
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
+import type { UsageSessionSource } from "../../engine/usage-stats.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import {
   CHANNELS,
@@ -46,11 +47,6 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}): LocalApiDep
       getSessionId: () => "session-1",
       permissionManager: { getMode: () => "acceptEdits" },
     },
-    memoryManager: {
-      sessions: {
-        listSessionsPage: () => [],
-      },
-    },
     ...overrides,
   } as unknown as IpcDeps;
   return { ipc, conversationCommandPort };
@@ -68,11 +64,22 @@ describe("local-api dispatch — public read routing", () => {
   });
 
   it("serves external Usage from persisted session summaries", async () => {
-    const api = createChannelDispatchForTest(makeDeps());
+    const modifiedAt = new Date();
+    const sessions = {
+      listSessions: () => [{ id: "saved", modifiedAt, title: "Saved", preview: "", sessionKind: "main" }],
+      loadSession: (id) => id === "saved" ? [{
+        role: "assistant",
+        meta: { createdAt: modifiedAt.getTime(), turnSummary: { freshInputTokens: 100, tokensOut: 20 } },
+      }] : null,
+    } satisfies UsageSessionSource;
+    const api = createChannelDispatchForTest(makeDeps({ memoryManager: { sessions } }));
 
     const result = await api.dispatch({ channel: CHANNELS.usage.summary, origin: "local-api" });
 
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({
+      ok: true,
+      data: { topConversationsByTokens: [{ sessionId: "saved", turns: 1, totalTokens: 120 }] },
+    });
   });
 
   it("routes chat sessions (read) to its handler", async () => {
