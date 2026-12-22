@@ -19,6 +19,7 @@ export interface ProxyRoute {
 export interface PinnedFetchOptions {
   /** Synchronous authorization after connection and TLS, before any request bytes. */
   beforeRequest?: () => void;
+  checkBeforeRequest?: (signal?: AbortSignal) => Promise<void>;
   lookup?: (host: string, signal?: AbortSignal) => Promise<readonly string[]>;
   resolveProxy?: (url: string, signal?: AbortSignal) => Promise<string>;
   /** Trust uses bundled roots plus the OS certificate store unless explicitly supplied. */
@@ -322,6 +323,10 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
     try {
       if (https) socket = await tls(socket, url.hostname, trust(), signal);
       signal?.throwIfAborted();
+      if (options.checkBeforeRequest) {
+        await options.checkBeforeRequest(signal);
+        signal?.throwIfAborted();
+      }
       options.beforeRequest?.();
     } catch (error) {
       socket.destroy();

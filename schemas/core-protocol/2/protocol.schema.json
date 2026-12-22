@@ -197,85 +197,89 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "$ref": "#/$defs/types/JsonObject"
+                "enum": [
+                  "prepare",
+                  "snapshot",
+                  "readText",
+                  "screenshot",
+                  "capturePreview",
+                  "waitFor",
+                  "hover",
+                  "drag",
+                  "select",
+                  "scroll",
+                  "upload",
+                  "click",
+                  "clickAt",
+                  "type",
+                  "pressKey",
+                  "evalPage",
+                  "navigate",
+                  "fetchPage"
+                ],
+                "type": "string"
               },
               "deadlineMs": {
                 "type": "number"
               },
-              "lease": {
-                "type": "string"
+              "gated": {
+                "const": true,
+                "type": "boolean"
               },
-              "tabId": {
-                "type": "string"
+              "input": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "observed": {
+                "const": true,
+                "type": "boolean"
+              },
+              "target": {
+                "$ref": "#/$defs/types/BrowserActionTarget"
               }
             },
             "required": [
               "action",
               "deadlineMs",
-              "lease",
-              "tabId"
+              "input",
+              "target"
             ],
             "type": "object"
           },
           "result": {
             "anyOf": [
               {
-                "type": "null"
-              },
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "string"
-              },
-              {
-                "items": {
-                  "$ref": "#/$defs/types/JsonValue"
+                "additionalProperties": false,
+                "properties": {
+                  "done": {
+                    "$ref": "#/$defs/types/JsonObject"
+                  }
                 },
-                "type": "array"
+                "required": [
+                  "done"
+                ],
+                "type": "object"
               },
               {
-                "$ref": "#/$defs/types/JsonObject"
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "committed": {
+                    "type": "boolean"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "committed"
+                ],
+                "type": "object"
               }
             ]
-          }
-        },
-        "browser/capture": {
-          "description": "Captures a tab; the bytes come back as an artifact reference.",
-          "params": {
-            "additionalProperties": false,
-            "properties": {
-              "deadlineMs": {
-                "type": "number"
-              },
-              "request": {
-                "$ref": "#/$defs/types/JsonObject"
-              },
-              "tabId": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "deadlineMs",
-              "request",
-              "tabId"
-            ],
-            "type": "object"
-          },
-          "result": {
-            "additionalProperties": false,
-            "properties": {
-              "artifact": {
-                "$ref": "#/$defs/types/CoreArtifactRef"
-              }
-            },
-            "required": [
-              "artifact"
-            ],
-            "type": "object"
           }
         },
         "browser/code.call": {
@@ -322,60 +326,52 @@
             ]
           }
         },
-        "browser/tabs.close": {
-          "description": "Closes a browser tab.",
+        "browser/tabs.op": {
+          "description": "Opens, selects or closes a tab for one conversation.",
           "params": {
             "additionalProperties": false,
             "properties": {
               "deadlineMs": {
                 "type": "number"
               },
-              "tabId": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "deadlineMs",
-              "tabId"
-            ],
-            "type": "object"
-          },
-          "result": {
-            "type": "null"
-          }
-        },
-        "browser/tabs.open": {
-          "description": "Opens a browser tab.",
-          "params": {
-            "additionalProperties": false,
-            "properties": {
-              "deadlineMs": {
-                "type": "number"
-              },
-              "request": {
+              "op": {
                 "$ref": "#/$defs/types/JsonObject"
+              },
+              "windowId": {
+                "type": "number"
               }
             },
             "required": [
               "deadlineMs",
-              "request"
+              "op",
+              "windowId"
             ],
             "type": "object"
           },
           "result": {
-            "additionalProperties": false,
-            "properties": {
-              "tabs": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
                 "items": {
-                  "$ref": "#/$defs/types/JsonObject"
+                  "$ref": "#/$defs/types/JsonValue"
                 },
                 "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
               }
-            },
-            "required": [
-              "tabs"
-            ],
-            "type": "object"
+            ]
           }
         },
         "browser/tabs.query": {
@@ -815,16 +811,24 @@
           "params": {
             "additionalProperties": false,
             "properties": {
+              "blockId": {
+                "type": "number"
+              },
               "deadlineMs": {
                 "type": "number"
               },
-              "request": {
-                "$ref": "#/$defs/types/JsonObject"
+              "target": {
+                "$ref": "#/$defs/types/TerminalTarget"
+              },
+              "waitMs": {
+                "type": "number"
               }
             },
             "required": [
+              "blockId",
               "deadlineMs",
-              "request"
+              "target",
+              "waitMs"
             ],
             "type": "object"
           },
@@ -865,19 +869,48 @@
               "deadlineMs": {
                 "type": "number"
               },
-              "sessionId": {
-                "type": "string"
+              "rules": {
+                "items": {
+                  "$ref": "#/$defs/types/TerminalRuleVersion"
+                },
+                "type": "array"
+              },
+              "target": {
+                "$ref": "#/$defs/types/TerminalTypeTarget"
               }
             },
             "required": [
               "command",
               "deadlineMs",
-              "sessionId"
+              "rules",
+              "target"
             ],
             "type": "object"
           },
           "result": {
-            "type": "null"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
           }
         },
         "ui/alert.render": {
@@ -1584,6 +1617,28 @@
             "type": "object"
           }
         },
+        "browser/action.target": {
+          "description": "Names the element an input action is about to reach.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "downloadUrl": {
+                "type": "string"
+              },
+              "element": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "leaseId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "leaseId",
+              "element"
+            ],
+            "type": "object"
+          }
+        },
         "browser/handback": {
           "description": "Pushes pending browser handback notices into the core's local mirror.",
           "params": {
@@ -2101,6 +2156,22 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "question": {
+                "additionalProperties": false,
+                "properties": {
+                  "popup": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url"
+                ],
+                "type": "object"
+              },
               "requestId": {
                 "type": "number"
               }
@@ -2604,6 +2675,68 @@
       "description": "A non-empty string or a safe integer; never null."
     },
     "types": {
+      "BrowserActionTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "additionalProperties": false,
+            "properties": {
+              "directParentSessionId": {
+                "type": "string"
+              },
+              "sessionId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sessionId"
+            ],
+            "type": "object"
+          },
+          "approval": {
+            "additionalProperties": false,
+            "properties": {
+              "controlGeneration": {
+                "type": "number"
+              },
+              "documentId": {
+                "type": "number"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "tabId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tabId",
+              "origin",
+              "documentId",
+              "controlGeneration"
+            ],
+            "type": "object"
+          },
+          "guestId": {
+            "type": "number"
+          },
+          "leaseId": {
+            "type": "string"
+          },
+          "tabId": {
+            "type": "string"
+          },
+          "windowId": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "windowId",
+          "tabId",
+          "guestId"
+        ],
+        "type": "object"
+      },
       "CoreArtifactRef": {
         "additionalProperties": false,
         "properties": {
@@ -2928,6 +3061,113 @@
             "$ref": "#/$defs/types/JsonObject"
           }
         ]
+      },
+      "TerminalRuleVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "withheld": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "filePath",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "TerminalTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "tabId": {
+            "type": "string"
+          },
+          "terminalSessionId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          },
+          "windowId": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "windowId",
+          "tabId",
+          "terminalSessionId",
+          "sessionId",
+          "turnId"
+        ],
+        "type": "object"
+      },
+      "TerminalTypeTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "controlGeneration": {
+            "type": "number"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "cwdDevice": {
+            "type": "string"
+          },
+          "cwdInode": {
+            "type": "string"
+          },
+          "physicalCwd": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "shell": {
+            "enum": [
+              "zsh",
+              "bash"
+            ],
+            "type": "string"
+          },
+          "tabId": {
+            "type": "string"
+          },
+          "terminalSessionId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          },
+          "windowId": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "controlGeneration",
+          "cwd",
+          "cwdDevice",
+          "cwdInode",
+          "physicalCwd",
+          "sessionId",
+          "shell",
+          "tabId",
+          "terminalSessionId",
+          "turnId",
+          "windowId"
+        ],
+        "type": "object"
       },
       "TurnEventParams": {
         "additionalProperties": false,

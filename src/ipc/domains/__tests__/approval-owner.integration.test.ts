@@ -256,8 +256,6 @@ describe("live native approval ownership", () => {
         typeCommand: async (_ref, _window, request) => {
           const effect = await request.effectCheck();
           if (!effect.ok) return { ok: false, reason: "effect-refused", message: effect.message };
-          const refusal = request.writeFence?.();
-          if (refusal !== undefined) return { ok: false, reason: "effect-refused", message: refusal };
           write(request.line);
           return { ok: true, firstBlockId: 1 };
         },

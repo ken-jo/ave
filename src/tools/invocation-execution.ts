@@ -240,6 +240,7 @@ export interface ExecutionStageContext {
   finalizeExecutionRouteGrant?: () => Promise<ExecutionGrant | undefined>;
   hostTerminalRoute?: { recheck(): Promise<void>; decidedBackend: string; backendIdentity(): string | undefined; floorPlan?: HostShellExecutionPlan };
   checkCurrentPermission?: AuthorizedInvocation["checkCurrentPermission"];
+  hostTerminalRuleVersions?: () => readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined;
   checkCurrentHostTerminalPermission?: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   onHostTerminalWriteRefused?: (releasedGeneration: number, policyEpoch: string) => void;
   preparedShellInvocation?: import("./prepared-shell-invocation.js").PreparedShellInvocation;
@@ -1067,6 +1068,7 @@ export async function executeAuthorizedToolInvocation(
     ...(executionRouteGrant ? { executionRouteGrant } : {}),
     ...(hostTerminalRoute ? { hostTerminalRoute: {
       recheck: hostTerminalRoute.recheck,
+      ...(context.hostTerminalRuleVersions && { ruleVersions: context.hostTerminalRuleVersions }),
       refusal: () => {
         if (terminalWriteAuthority === undefined) return HOST_TERMINAL_PERMISSION_CHANGED;
         const refusal = terminalWriteAuthority.refusal();

@@ -277,29 +277,41 @@ export interface BrowserTabsResult {
   readonly tabs: JsonObject[];
 }
 
-export interface BrowserTabsOpenParams extends CoreRequestParams {
-  readonly request: JsonObject;
+export interface BrowserTabOpParams extends CoreRequestParams {
+  readonly windowId: number;
+  readonly op: JsonObject;
 }
 
-export interface BrowserTabsCloseParams extends CoreRequestParams {
+/** The exact page an action was approved for. Main finds it again and refuses any other. */
+export interface BrowserActionTarget {
+  readonly windowId: number;
   readonly tabId: string;
+  readonly guestId: number;
+  readonly actor?: { readonly sessionId: string; readonly directParentSessionId?: string };
+  readonly leaseId?: string;
+  readonly approval?: { readonly tabId: string; readonly origin: string; readonly documentId: number; readonly controlGeneration: number };
 }
 
 export interface BrowserActionParams extends CoreRequestParams {
-  readonly tabId: string;
-  /** Main re-checks guest liveness and this lease before acting. */
-  readonly lease: string;
-  /** One typed page action. */
-  readonly action: JsonObject;
+  readonly target: BrowserActionTarget;
+  readonly action: "prepare" | "snapshot" | "readText" | "screenshot" | "capturePreview" | "waitFor" | "hover" | "drag" | "select" | "scroll"
+    | "upload" | "click" | "clickAt" | "type" | "pressKey" | "evalPage" | "navigate" | "fetchPage";
+  /** `args`: the action's own arguments in order; an absent one is null. */
+  readonly input: JsonObject;
+  /** Main asks core before each page load and popup of this action. */
+  readonly gated?: true;
+  /** Main names the element it is about to reach with `browser/action.target`. */
+  readonly observed?: true;
 }
 
-export interface BrowserCaptureParams extends CoreRequestParams {
-  readonly tabId: string;
-  readonly request: JsonObject;
-}
+/** `done`: the action's `value`, and as `page` where an input action left the tab. */
+export type BrowserActionResult = { readonly done: JsonObject }
+  | { readonly code: string; readonly message: string; readonly committed: boolean };
 
-export interface BrowserCaptureResult {
-  readonly artifact: CoreArtifactRef;
+export interface BrowserObservedTargetParams {
+  readonly leaseId: string;
+  readonly element: JsonObject;
+  readonly downloadUrl?: string;
 }
 
 export interface BrowserSiteAuthorizeParams extends CoreRequestParams {
@@ -437,13 +449,41 @@ export interface McpServerDisconnectedParams {
   readonly serverId: string;
 }
 
-export interface TerminalTypeParams extends CoreRequestParams {
+export interface TerminalTarget {
+  readonly windowId: number;
+  readonly tabId: string;
+  readonly terminalSessionId: string;
   readonly sessionId: string;
+  readonly turnId: string;
+}
+
+export interface TerminalRuleVersion {
+  readonly filePath: string;
+  readonly digest: string | null;
+  readonly withheld?: true;
+}
+
+/** The shell, directory and control an approved command was sealed to. */
+export interface TerminalTypeTarget extends TerminalTarget {
+  readonly shell: "zsh" | "bash";
+  readonly cwd: string;
+  readonly physicalCwd: string;
+  readonly cwdDevice: string;
+  readonly cwdInode: string;
+  readonly controlGeneration: number;
+}
+
+export interface TerminalTypeParams extends CoreRequestParams {
+  readonly target: TerminalTypeTarget;
   readonly command: string;
+  /** Main refuses each write once one of these files changed. */
+  readonly rules: readonly TerminalRuleVersion[];
 }
 
 export interface TerminalDisclosureWaitParams extends CoreRequestParams {
-  readonly request: JsonObject;
+  readonly target: TerminalTarget;
+  readonly blockId: number;
+  readonly waitMs: number;
 }
 
 export interface TerminalBlocksParams {
@@ -498,6 +538,8 @@ export interface CardRetirementParams extends CoreRequestParams {
 
 export interface EffectCheckParams extends CoreRequestParams {
   readonly requestId: number;
+  /** A page the effect would load, or open as a popup. Absent, the request itself is checked again. */
+  readonly question?: { readonly url: string; readonly popup?: true };
 }
 
 export interface QuestionAnswerParams extends CoreRequestParams {

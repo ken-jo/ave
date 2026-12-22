@@ -61,7 +61,7 @@ class EvalCdp implements CdpSession {
 
 function makeTarget(
   cdp: EvalCdp,
-  options: { url?: string; title?: string; signal?: AbortSignal; assertGrantCurrent?: () => void } = {},
+  options: { url?: string; title?: string; signal?: AbortSignal; confirmGrant?: () => Promise<void> } = {},
 ): ActionTarget {
   const url = options.url ?? "https://a.example/page";
   return {
@@ -76,7 +76,7 @@ function makeTarget(
     releaseFocus: () => {},
     focusPage: async () => {},
     signal: options.signal ?? new AbortController().signal,
-    ...(options.assertGrantCurrent ? { assertGrantCurrent: options.assertGrantCurrent } : {}),
+    ...(options.confirmGrant ? { confirmGrant: options.confirmGrant } : {}),
   } as ActionTarget;
 }
 
@@ -181,7 +181,7 @@ describe("evaluateBrowserExpression", () => {
       }
     };
     const target = makeTarget(cdp, {
-      assertGrantCurrent: () => {
+      confirmGrant: async () => {
         if (!granted) throw new BrowserActionError("site-grant-revoked", "this-site grant was revoked");
       },
     });

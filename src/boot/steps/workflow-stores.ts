@@ -35,6 +35,8 @@ import {
   waitForHostTerminalDisclosure,
 } from "../../main/terminal/pty-manager.js";
 import { findSessionMainWindowContents, mainWindowForContents, sideChatOwnerWindow } from "../../main/app-state.js";
+import { desktopTerminalCommands } from "../desktop-terminal-commands.js";
+import { desktopBrowserActions, desktopBrowserTabOp } from "../desktop-browser-actions.js";
 import { browserOrigin } from "../../tools/browser-tools.js";
 import { createRootSessionResolver } from "../../permissions/root-session-resolver.js";
 import { setApprovalConversationRootResolver } from "../../permissions/user-approval-store.js";
@@ -216,6 +218,7 @@ export async function setupWorkflowStores(
         }));
         const boundSurface = (windowId: number, hostSessionId: string) =>
           browserTabRegistry.conversationSurface(windowId, hostSessionId);
+        const placement = (windowId: number, tabId: string) => browserTabRegistry.surfacePlacement(windowId, tabId);
         return {
           terminalRead: {
             windowIdForHostedSession,
@@ -229,12 +232,14 @@ export async function setupWorkflowStores(
             boundSurface,
             host: {
               session: hostTerminalSession,
-              placement: (windowId: number, tabId: string) => browserTabRegistry.surfacePlacement(windowId, tabId),
+              placement,
               shellName: hostTerminalShellName,
               control: hostTerminalControlState,
               verifyShell: verifyHostTerminalShell,
-              typeCommand: typeHostTerminalCommand,
-              waitDisclosure: waitForHostTerminalDisclosure,
+              ...desktopTerminalCommands({
+                boundSurface, placement, control: hostTerminalControlState, shellName: hostTerminalShellName,
+                typeCommand: typeHostTerminalCommand, waitDisclosure: waitForHostTerminalDisclosure,
+              }),
             },
             auditMismatch: (mismatch) => {
               logPermissionEvent("workflow_transcript_mismatch", { sessionId: permissionLogId(mismatch.sessionId ?? "unknown", "session") }, "warn");
@@ -244,13 +249,15 @@ export async function setupWorkflowStores(
             windowIdForHostedSession,
             liveOriginSessionId,
             tabs: browserTabRegistry,
-            pickUploadFiles: desktop.pickBrowserUploadFiles,
+            requestTabOp: desktopBrowserTabOp(browserTabRegistry),
             // Only a main chat view opens agent tabs; the side and pane chats act in their attached page.
             opensAgentTabs: (hostSessionId: string) => ctx.findLoopBySessionId(hostSessionId) !== undefined,
             // Load page actions lazily outside the initial bundle.
             loadActions: async () => {
               const { createBrowserPageActions } = await import("../../main/browser/browser-actions.js");
-              return createBrowserPageActions(browserTabRegistry, browserOrigin, desktop.browserGuestContentOrigin, desktop.browserAgentPreview, desktop.browserCapturePixelRatio);
+              return desktopBrowserActions(browserTabRegistry,
+                createBrowserPageActions(browserTabRegistry, browserOrigin, desktop.browserGuestContentOrigin, desktop.browserAgentPreview, desktop.browserCapturePixelRatio),
+                desktop.pickBrowserUploadFiles);
             },
           },
         };

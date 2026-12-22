@@ -9,7 +9,6 @@ import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
 import { observeAgentBrowserCommand } from "./agent-browser-observation.js";
 import type { BrowserObservationAction, BrowserObservationElement } from "../shared/agent-observation.js";
 import { toolSessionId } from "./base.js";
-import { BrowserCaptureTimeout } from "../main/browser/browser-capture-operation.js";
 import { markHostRefusal } from "./host-refusal.js";
 import { searchBrowserCodeCatalog } from "./browser-code-catalog.js";
 import type { BrowserCodeCallPayload } from "../main/browser/browser-code-sandbox-protocol.js";
@@ -33,17 +32,16 @@ import {
   type BrowserToolName,
 } from "../shared/browser-tools.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { BrowserActionError, DialogOpenError } from "../main/browser/browser-action-guard.js";
+import { BrowserActionError, DialogOpenError, throwIfAborted } from "../main/browser/browser-action-guard.js";
 import { browserControlLifecycle } from "../main/browser/browser-control-lifecycle.js";
 import { dismissedPageDialogs, withDismissedDialogs } from "../main/browser/browser-page-dialogs.js";
-import { awaitBrowserPopupNavigation } from "../main/browser/browser-popup-navigation.js";
 import type { BrowserGuest, BrowserTabRecord } from "../main/browser/browser-tab-registry.js";
 import {
   BROWSER_PRESSABLE_KEYS,
   BROWSER_TAB_ID_PATTERN,
   browserOrigin,
   type BrowserActionTab,
-  type BrowserPageActions,
+  type BrowserActionPort,
   type BrowserToolDeps,
   type BrowserToolInput,
   type BrowserToolPolicy,
@@ -162,7 +160,7 @@ export function fenceBrowserReadContent(header: Record<string, unknown>, body: s
   return render(low);
 }
 
-async function previewOf<G extends BrowserGuest>(actions: BrowserPageActions<G>, target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined> {
+async function previewOf<G extends BrowserGuest>(actions: BrowserActionPort<G>, target: BrowserActionTab<G>, png?: string): Promise<BrowserPreviewImage | undefined> {
   try { return await actions.capturePreview?.(target, png); } catch { return undefined; }
 }
 
@@ -336,7 +334,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     return fresh.ok ? { ...fresh, signal: AbortSignal.any([fresh.signal, target.signal]) } : fresh;
   };
 
-  const pageTarget = (ctx: ToolExecutionContext, target: Extract<ReturnType<typeof live>, { ok: true }>, leaseSignal?: AbortSignal): BrowserActionTab<G> => {
+  const pageTarget = (ctx: ToolExecutionContext, target: Extract<ReturnType<typeof live>, { ok: true }>, leaseSignal?: AbortSignal, grantSignal?: AbortSignal): BrowserActionTab<G> => {
+    const callers = [ctx.abortSignal, grantSignal].filter(signal => signal !== undefined);
     const popupSignal = leaseSignal ?? target.signal;
     const scope = authorizedApprovalMemoryScope(ctx);
     if (scope?.kind !== "browser-origin" || scope.tabId === undefined || scope.documentId === undefined) {
@@ -344,17 +343,13 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     }
     return {
       tab: target.resolved.tab,
+      actor: actorOf(ctx, deps),
       signal: target.signal,
       ...(target.resolved.opener === "agent" ? {
         authorizeSite: async (url: string, signal?: AbortSignal) => {
-          const tab = target.resolved.tab;
-          const guest = tab.guest;
-          const leaseId = tab.lease?.id;
-          if (!ctx.authorizeBrowserSite || !leaseId) throw new Error("Missing browser site authority");
+          if (!ctx.authorizeBrowserSite) throw new Error("Missing browser site authority");
           const authorizationSignal = leaseSignal ? AbortSignal.any([leaseSignal, ...(signal ? [signal] : [])]) : signal ?? target.signal;
           await ctx.authorizeBrowserSite(url, authorizationSignal);
-          if (tab.guest !== guest || guest?.isDestroyed() || tab.lease?.id !== leaseId || tab.controlMode === "human-paused" || ctx.abortSignal?.aborted) throw new Error("Browser site authority changed");
-          tab.agentOrigin = browserOrigin(url);
         },
         openSitePopup: async (url: string) => {
           const checked = validUrl(url);
@@ -367,7 +362,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           if (result.isError) throw new Error(result.output);
         },
       } : {}),
-      ...(ctx.abortSignal ? { callerSignal: ctx.abortSignal } : {}),
+      ...(callers.length > 0 ? { callerSignal: AbortSignal.any(callers) } : {}),
       approval: { tabId: scope.tabId, origin: scope.origin, documentId: scope.documentId, controlGeneration: scope.controlGeneration! },
       ...(target.resolved.tab.lease ? { leaseId: target.resolved.tab.lease.id } : {}),
     };
@@ -390,7 +385,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       return await work();
     } catch (err) {
       if (browserApprovalErrorOf(err)) throw err;
-      if (err instanceof BrowserCaptureTimeout && !await err.drained()) {
+      if (err instanceof BrowserActionError && err.code === "screenshot-pending") {
         return markHostRefusal(failure("Screenshot timed out and image readback is still pending. Stopped further captures."));
       }
       const error = err as { name?: string; message?: string };
@@ -401,12 +396,12 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
     }
   };
 
-  const run = (work: (actions: BrowserPageActions<G>) => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> =>
+  const run = (work: (actions: BrowserActionPort<G>) => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> =>
     safely(async () => work(await deps.loadActions()));
 
   const runMutation = (ctx: ToolExecutionContext, target: Extract<ReturnType<typeof live>, { ok: true }>,
     action: BrowserObservationAction,
-    work: (actions: BrowserPageActions<G>, onTarget: ((element: BrowserObservationElement, downloadUrl?: string) => void) | undefined, leaseSignal: AbortSignal) => Promise<ToolExecutionResult>,
+    work: (actions: BrowserActionPort<G>, onTarget: ((element: BrowserObservationElement, downloadUrl?: string) => void) | undefined, leaseSignal: AbortSignal) => Promise<ToolExecutionResult>,
     expectedDownloadUrl?: string) => safely(async () => {
     const tab = target.resolved.tab;
     const actor = actorOf(ctx, deps);
@@ -422,12 +417,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       lifecycle = browserControlLifecycle({ tab: target.resolved.tab, signal: target.signal, leaseId: lease.id, ...(ctx.abortSignal ? { callerSignal: ctx.abortSignal } : {}) }, guest);
       const leaseSignal = lifecycle.signal;
       return await observeAgentBrowserCommand(target.resolved.tab, action,
-      async (onTarget) => {
-        const result = await work(await deps.loadActions(), onTarget, leaseSignal);
-        const guest = target.resolved.tab.guest;
-        if (guest) await awaitBrowserPopupNavigation(guest, lease.id);
-        return result;
-      }, ctx.abortSignal, expectedDownloadUrl); }
+      async (onTarget) => work(await deps.loadActions(), onTarget, leaseSignal), ctx.abortSignal, expectedDownloadUrl); }
     finally { lifecycle?.cancel(); deps.tabs.releaseControl(target.resolved.tab.handle, lease.id); }
   });
 
@@ -458,7 +448,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       if (opening.inTabId !== undefined && deps.tabs.emptyBrowserPaneTab(scope.windowId, scope.hostSessionId) !== opening.inTabId) {
         return failure("this chat's browser pane is no longer empty; nothing was done");
       }
-      const outcome = await deps.tabs.requestTabOp(
+      const outcome = await deps.requestTabOp(
         scope.windowId,
         { op: "new", url: url.url, sessionId: scope.hostSessionId, ...(opening.inTabId === undefined ? {} : { inTabId: opening.inTabId }),
           actor: actorOf(ctx, deps), active: false },
@@ -488,8 +478,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const current = () => {
           if (fresh.guest !== guest || guest?.isDestroyed() || fresh.lease?.id !== lease.id || fresh.controlMode === "human-paused" || leaseSignal.aborted) throw new Error("Browser site authority changed");
         };
-        const loaded = await actions.navigate({ tab: fresh, signal, leaseId: lease.id,
-          authorizeSite: async (destination, lifecycleSignal) => { await authorizeSite(destination, AbortSignal.any([leaseSignal, ...(lifecycleSignal ? [lifecycleSignal] : [])])); current(); fresh.agentOrigin = browserOrigin(destination); },
+        const { page } = await actions.navigate({ tab: fresh, actor: actorOf(ctx, deps), signal, leaseId: lease.id,
+          authorizeSite: (destination, lifecycleSignal) => authorizeSite(destination, AbortSignal.any([leaseSignal, ...(lifecycleSignal ? [lifecycleSignal] : [])])),
           openSitePopup: async (destination) => {
             const next = validUrl(destination);
             if (!next.ok) throw new Error("Invalid browser popup destination");
@@ -497,9 +487,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             const result = await openAgentTab(next, ctx, current, leaseSignal);
             if (result.isError) throw new Error(result.output);
           },
-          ...(ctx.abortSignal ? { callerSignal: ctx.abortSignal } : {}) }, url.url, url.origin);
-        if (guest) await awaitBrowserPopupNavigation(guest, lease.id);
-        return fenced(withDismissedDialogs(tab.guest?.id, { tabId: outcome.tabId, ...loaded, title: tab.guest?.getTitle() ?? "", openedBy: "agent" }));
+          ...(openingSignal ? { callerSignal: openingSignal } : {}) }, url.url, url.origin);
+        return fenced(withDismissedDialogs(tab.guest?.id, { tabId: outcome.tabId, ...page, openedBy: "agent" }));
       }), ctx.abortSignal, url.url); } finally { lifecycle?.cancel(); deps.tabs.releaseControl(tab.handle, lease.id); }
   };
 
@@ -546,7 +535,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
   const pageAction = (
     name: keyof typeof PAGE_OBSERVATION_ACTIONS,
     validate: (input: BrowserToolInput) => string | null,
-    act: (actions: BrowserPageActions<G>, target: BrowserActionTab<G>, input: BrowserToolInput) => Promise<void>,
+    act: (actions: BrowserActionPort<G>, target: BrowserActionTab<G>, input: BrowserToolInput) => ReturnType<BrowserActionPort<G>["click"]>,
   ) => async (input: BrowserToolInput, ctx: ToolExecutionContext): Promise<ToolExecutionResult> => {
     const invalid = validate(input);
     if (invalid) return failure(invalid);
@@ -559,14 +548,13 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
       if (!fresh.ok) return fresh.result;
       const changed = unchangedSinceApproval(ctx, fresh.resolved);
       if (changed) return changed;
-      await act(actions, { ...pageTarget(ctx, fresh, leaseSignal), onObservationTarget: onTarget }, input);
-      const outcome = await actions.settle({ tab: fresh.resolved.tab, signal: ctx.abortSignal ?? new AbortController().signal });
+      const { page } = await act(actions, { ...pageTarget(ctx, fresh, leaseSignal), onObservationTarget: onTarget }, input);
       return fenced(withDismissedDialogs(target.resolved.tab.guest?.id, {
         tabId: target.resolved.tab.handle,
         done: name,
-        url: outcome.url,
-        origin: browserOrigin(outcome.url),
-        title: target.resolved.tab.guest?.getTitle() ?? "",
+        url: page.url,
+        origin: browserOrigin(page.url),
+        title: page.title,
       }));
     });
   };
@@ -586,7 +574,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         const selected = deps.tabs.liveTabInWindow(input.select, scope.windowId);
         if (!selected) return failure(`no browser tab ${JSON.stringify(input.select)}; call browser.tabs() to list this window's tabs`);
         const result = await observeAgentBrowserCommand(selected, "tab-switch", async () => {
-          const outcome = await deps.tabs.requestTabOp(scope.windowId, { op: "select", tabId: selected.handle, actor }, signalOptions(ctx));
+          const outcome = await deps.requestTabOp(scope.windowId, { op: "select", tabId: selected.handle, actor }, signalOptions(ctx));
           return outcome.ok ? fenced({ selected: selected.handle }) : failure(outcome.error === "no-such-tab"
             ? `no browser tab ${JSON.stringify(input.select)}; call browser.tabs() to list this window's tabs`
             : `could not show the tab (${outcome.error})`);
@@ -757,8 +745,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           if (changed) return changed;
         }
         ctx.browserActionActing?.();
-        const loaded = await actions.navigate(pageTarget(ctx, fresh, leaseSignal), url.url, url.origin);
-        return fenced(withDismissedDialogs(target.resolved.tab.guest?.id, { tabId: target.resolved.tab.handle, ...loaded, title: target.resolved.tab.guest?.getTitle() ?? "" }));
+        const { page } = await actions.navigate(pageTarget(ctx, fresh, leaseSignal), url.url, url.origin);
+        return fenced(withDismissedDialogs(target.resolved.tab.guest?.id, { tabId: target.resolved.tab.handle, ...page }));
       }, url.url);
     },
 
@@ -784,8 +772,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         if (!fresh.ok) return fresh.result;
         const changed = unchangedSinceApproval(ctx, fresh.resolved);
         if (changed) return changed;
-        const result = await actions.upload(pageTarget(ctx, fresh, leaseSignal), input.ref as string, { windowId: target.windowId, sessionId: actorOf(ctx, deps).sessionId, pickFiles: deps.pickUploadFiles });
-        return fenced({ tabId: target.resolved.tab.handle, ...result });
+        const { value } = await actions.upload(pageTarget(ctx, fresh, leaseSignal), input.ref as string);
+        return fenced({ tabId: target.resolved.tab.handle, ...value });
       });
     },
     [BROWSER_TOOL.click]: pageAction(
@@ -893,24 +881,23 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           };
           assertGrantCurrent();
           const evalTarget: BrowserActionTab<G> = {
-            ...pageTarget(ctx, fresh, evalSignal),
-            signal: AbortSignal.any([fresh.signal, evalSignal]),
-            assertGrantCurrent,
+            ...pageTarget(ctx, fresh, evalSignal, revokeController.signal),
+            confirmGrant: async () => assertGrantCurrent(),
           };
-          const evalResult = await actions.evalPage(
+          const { value: evalResult, page } = await actions.evalPage(
             evalTarget,
             input.expression as string,
             input.args as readonly unknown[] | undefined,
             TOOL_TIMEOUT_POLICY.browserEvalMs,
           );
           assertGrantCurrent();
-          const outcome = await actions.settle({ tab: fresh.resolved.tab, signal: evalSignal });
+          throwIfAborted(evalSignal);
           const header = withDismissedDialogs(fresh.resolved.tab.guest?.id, {
             tabId: target.resolved.tab.handle,
             done: BROWSER_TOOL.eval,
-            url: outcome.url,
-            origin: browserOrigin(outcome.url),
-            title: fresh.resolved.tab.guest?.getTitle() ?? evalResult.title,
+            url: page.url,
+            origin: browserOrigin(page.url),
+            title: page.title,
             ...(evalResult.truncated ? { truncated: true } : {}),
           });
           return {
@@ -1012,8 +999,8 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           };
           assertAuthorized();
           const fetchTarget: BrowserActionTab<G> = {
-            ...pageTarget(ctx, fresh, fetchSignal),
-            assertGrantCurrent: assertAuthorized,
+            ...pageTarget(ctx, fresh, fetchSignal, revokeController.signal),
+            confirmGrant: async () => assertAuthorized(),
           };
           const fetched = await actions.fetchPage(fetchTarget, {
             url: url.url,
@@ -1021,7 +1008,6 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
             ...(headers ? { headers } : {}),
             approvedOrigin: initialOrigin,
             timeoutMs: TOOL_TIMEOUT_POLICY.browserFetchMs,
-            assertAuthorized,
             authorizeHop: async (hopUrl, hopSignal) => {
               assertAuthorized();
               await ctx.checkBrowserFetchTarget?.(hopUrl, hopSignal);
@@ -1230,7 +1216,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
         return failure("the tab changed or the user took it over since approval; nothing was done. Call again to ask.");
       }
       return observeAgentBrowserCommand(target.resolved.tab, "tab-close", async () => {
-        const outcome = await deps.tabs.requestTabOp(target.windowId, { op: "close", tabId: target.resolved.tab.handle, actor: actorOf(ctx, deps) }, signalOptions(ctx));
+        const outcome = await deps.requestTabOp(target.windowId, { op: "close", tabId: target.resolved.tab.handle, actor: actorOf(ctx, deps) }, signalOptions(ctx));
         if (!outcome.ok) return failure(`could not close the tab (${outcome.error})`);
         return fenced(outcome.retained ? { released: target.resolved.tab.handle, retained: true } : { closed: target.resolved.tab.handle });
       }, ctx.abortSignal);

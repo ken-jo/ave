@@ -64,6 +64,8 @@ export interface MainToCoreNotifications {
   "surface/focused": M.SurfaceNoticeParams;
   /** Pushes pending browser handback notices into the core's local mirror. */
   "browser/handback": M.BrowserHandbackParams;
+  /** Names the element an input action is about to reach. */
+  "browser/action.target": M.BrowserObservedTargetParams;
   /** A toast the core showed was activated. */
   "notify/activated": M.NotifyActivatedParams;
   /** An OS power event. */
@@ -111,14 +113,10 @@ export interface CoreToMainRequests {
   "ui/audioCapture.stop": { params: M.CoreRequestParams; result: null };
   /** Queries browser tabs. */
   "browser/tabs.query": { params: M.BrowserTabsQueryParams; result: M.BrowserTabsResult };
-  /** Opens a browser tab. */
-  "browser/tabs.open": { params: M.BrowserTabsOpenParams; result: M.BrowserTabsResult };
-  /** Closes a browser tab. */
-  "browser/tabs.close": { params: M.BrowserTabsCloseParams; result: null };
+  /** Opens, selects or closes a tab for one conversation. */
+  "browser/tabs.op": { params: M.BrowserTabOpParams; result: JsonValue };
   /** Runs one typed page action in a tab. */
-  "browser/action": { params: M.BrowserActionParams; result: JsonValue };
-  /** Captures a tab; the bytes come back as an artifact reference. */
-  "browser/capture": { params: M.BrowserCaptureParams; result: M.BrowserCaptureResult };
+  "browser/action": { params: M.BrowserActionParams; result: M.BrowserActionResult };
   /** Calls back into a browser code-mode script. */
   "browser/code.call": { params: M.BrowserCodeCallParams; result: JsonValue };
   /** Shows a folder picker; fails `presentation-unavailable` when unattended or windowless. */
@@ -160,7 +158,7 @@ export interface CoreToMainRequests {
   /** Opens a URL in the OS browser. */
   "ui/openExternal": { params: M.UiOpenExternalParams; result: null };
   /** Types a command into a terminal session main owns. */
-  "terminal/type": { params: M.TerminalTypeParams; result: null };
+  "terminal/type": { params: M.TerminalTypeParams; result: JsonValue };
   /** Waits for a terminal disclosure. */
   "terminal/disclosure.wait": { params: M.TerminalDisclosureWaitParams; result: JsonValue };
   /** Relaunches the app, as plugin install flows require. */
@@ -225,6 +223,7 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
   "surface/responsive": true,
   "surface/focused": true,
   "browser/handback": true,
+  "browser/action.target": true,
   "notify/activated": true,
   "power/changed": true,
   "terminal/blocks": true,
@@ -249,10 +248,8 @@ const CORE_TO_MAIN_REQUESTS = {
   "ui/audioCapture.stop": true,
   "ui/partition.cookies": true,
   "browser/tabs.query": true,
-  "browser/tabs.open": true,
-  "browser/tabs.close": true,
+  "browser/tabs.op": true,
   "browser/action": true,
-  "browser/capture": true,
   "browser/code.call": true,
   "dialog/pickFolders": true,
   "dialog/pickFiles": true,
