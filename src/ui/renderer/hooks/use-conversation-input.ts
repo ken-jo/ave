@@ -411,38 +411,50 @@ export function useConversationInput({
       if (stateRef.current?.running && matchesShortcut("composer.stop", event)) {
         event.preventDefault();
         if (!isSubmitBlocked() || (isDepartureLocked?.() && stateRef.current?.held !== true)) void onAbort();
-      } else if (guide && !event.isComposing && matchesShortcut("composer.guide", event)) {
-        const draft = draftRef.current;
-        if (!draft.question.trim() || isSubmitBlocked()) return;
-        event.preventDefault();
-        if (submittedDrafts.current.has(draft)) return;
-        if (!fitsInText(draft.attachments)) {
-          setNotice({ draft, error: "attachment-while-running" });
-          return;
-        }
-        const input = composeOutgoingText(draft.question.trim(), draft.attachments);
-        submittedDrafts.current.add(draft);
-        setNotice(undefined);
-        const attachment = attachmentRef.current;
-        void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
-          .then(result => {
-            if (result.ok) clearSubmittedDraft(draft);
-            else {
-              submittedDrafts.current.delete(draft);
-              if (attachmentRef.current !== attachment) return;
-              if (result.error === "too-long") {
-                if (draftRef.current === draft) setNotice({ draft, mode: "steer" });
-              } else setNotice(queueRefusalMessage(result.error, "steer"));
-            }
-          }, () => {
-            submittedDrafts.current.delete(draft);
-            if (attachmentRef.current === attachment) setNotice(queueRefusalMessage(undefined, "steer"));
-          });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [composerRef, guide, isSubmitBlocked, isDepartureLocked, handleQueueShortcut, clearSubmittedDraft, onAbort]);
+  }, [composerRef, isSubmitBlocked, isDepartureLocked, handleQueueShortcut, onAbort]);
+
+  // While a turn runs, the command menu's key guides it with the draft. Taken before the app's own listener, which would open the menu
+  // as well and, by re-rendering, replace a later listener before it runs.
+  useEffect(() => {
+    if (!guide) return;
+    const handleGuideKey = (event: KeyboardEvent) => {
+      if (event.isComposing || !stateRef.current?.running || !matchesShortcut("composer.guide", event)) return;
+      if (composerRef.current?.textarea() !== event.target || blockingSurfaceCovers(event.target)) return;
+      const draft = draftRef.current;
+      if (!draft.question.trim() || isSubmitBlocked()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (submittedDrafts.current.has(draft)) return;
+      if (!fitsInText(draft.attachments)) {
+        setNotice({ draft, error: "attachment-while-running" });
+        return;
+      }
+      const input = composeOutgoingText(draft.question.trim(), draft.attachments);
+      submittedDrafts.current.add(draft);
+      setNotice(undefined);
+      const attachment = attachmentRef.current;
+      void guide.inject(input, draft.appSource === undefined ? captureComposerKeyboardIntent() : undefined, draft.appSource)
+        .then(result => {
+          if (result.ok) clearSubmittedDraft(draft);
+          else {
+            submittedDrafts.current.delete(draft);
+            if (attachmentRef.current !== attachment) return;
+            if (result.error === "too-long") {
+              if (draftRef.current === draft) setNotice({ draft, mode: "steer" });
+            } else setNotice(queueRefusalMessage(result.error, "steer"));
+          }
+        }, () => {
+          submittedDrafts.current.delete(draft);
+          if (attachmentRef.current === attachment) setNotice(queueRefusalMessage(undefined, "steer"));
+        });
+    };
+    window.addEventListener("keydown", handleGuideKey, true);
+    return () => window.removeEventListener("keydown", handleGuideKey, true);
+  }, [composerRef, guide, isSubmitBlocked, clearSubmittedDraft]);
 
   return {
     store,
