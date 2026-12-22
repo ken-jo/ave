@@ -51,8 +51,8 @@ function checkedTreeDigest(selected: SelectedDependencyArtifact, executable: str
     || Object.entries(artifact.executables).some(([key, path]) => record.executables[key] !== path)) {
     throw new DependencySealMismatchError();
   }
-  // A standalone artifact also pins the extracted tree directly.
-  if (artifact.archive === "file" && record.treeDigest !== treeDigest([
+  // POSIX review pins standalone artifacts before the launch gate reads the image.
+  if (process.platform !== "win32" && artifact.archive === "file" && record.treeDigest !== treeDigest([
     { path: artifact.executables[executable], executable: true, sha256: artifact.sha256 },
   ])) throw new DependencySealMismatchError();
   return record.treeDigest;
@@ -136,11 +136,11 @@ export class WindowsDependencyWorker {
     const root = win32.join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY, "plugin-deps", pluginId, id, sealKey);
     const image = win32.join(root, artifact.executables[executable]);
     const executables = Object.freeze(Object.values(artifact.executables));
-    // Refuse a redirected chain before reading the seal mirror.
+    // Refuse a redirected chain before asking the store to walk and hash the root.
     if (!ordinaryManagedRuntimePathFacts(image, false)) throw new MxcImagePathUnverifiedError();
     const { pluginDependencyStore } = await import("../plugins/dependencies/host.js");
-    const reviewed = await pluginDependencyStore().reviewExecutable(pluginId, id, sealKey, executable);
-    const digest = checkedTreeDigest(selection.selected, executable, root, image, reviewed);
+    const resolved = await pluginDependencyStore().resolveExecutable(pluginId, id, sealKey, executable);
+    const digest = checkedTreeDigest(selection.selected, executable, root, image, resolved);
     const pin = Object.freeze({ root, image, executables, treeDigest: digest });
     if (!isMxcSealedDependencyPin(pin, image)) throw new DependencySealMismatchError();
     return new WindowsDependencyWorker(pluginId, pin);

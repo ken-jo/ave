@@ -296,7 +296,7 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     if (!contained || !boundParent?.holder || managedPython) throw new MxcProcessContractError("Expected a confined dependency worker");
     dependency.assertBound(spec.pluginId, spec.command);
   }
-  const sealed = posixWorkerDependency.getStore();
+  const sealed = process.platform === "win32" ? undefined : posixWorkerDependency.getStore();
   if (sealed) {
     if (!contained) throw new MxcProcessContractError("Expected a confined dependency worker");
     sealed.assertBound(spec.pluginId, spec.command);
@@ -369,7 +369,7 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     directoryReadGrants?.assertCurrent();
     return await spawnContainedWorker(spec, { plugin: safePlugin, worker: safeWorker }, control, label, args, stateDir, parent,
       reserveWrappedWorker(safePlugin, safeWorker),
-      directoryReadGrants?.grants.filter(grant => approvedReads.includes(grant.canonicalPath)) ?? [], directoryReadGrants);
+      directoryReadGrants?.grants.filter(grant => approvedReads.includes(grant.canonicalPath)) ?? [], directoryReadGrants, sealed);
   }
 
   assertManagedChildProcessAdmissionOpen(`worker:${safePlugin}:${safeWorker}`);
@@ -414,10 +414,10 @@ async function spawnContainedWorker(
   releaseWorkerReservation: (keepReserved?: boolean) => void,
   approvedDirectoryReads: readonly PluginDirectoryReadGrant[],
   directoryReadGrants?: PluginDirectoryReadGrantSnapshot,
+  posixDependency?: PosixDependencyWorker,
 ): Promise<SpawnedWorker> {
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
-  const posixDependency = posixWorkerDependency.getStore();
   let holder: MxcBundledHolder;
   let released: Promise<void> | undefined;
   const { managedPython, dependency } = (process.platform === "win32" ? windowsWorkerParent.getStore() : undefined) ?? {};

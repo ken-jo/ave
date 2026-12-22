@@ -3205,11 +3205,14 @@ plugin's dependency receipt names the committed roots and the roots an install
 announced. Before promotion the complete pending set is bound to the registry
 manifest digest. Recovery compares that digest after artifact rollback or commit,
 even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
-lock. Staging under `runtime/.staging` is removed at boot. On macOS, Linux and
-Windows, review binds the declared executable to the calling plugin's committed
-receipt and matching seal mirror. A pending seal cannot authorize a launch.
-Immediately before launch the host checks file protection and recomputes the
-SHA-256 tree digest once, covering the executable and its sibling files. The
+lock. Staging under `runtime/.staging` is removed at boot. Review binds the
+declared executable to the calling plugin's committed receipt. A pending seal
+cannot authorize a launch. On macOS and Linux, review compares the seal mirror
+with the receipt. The launch gate reopens the receipt, checks for read-only
+files with a single link and hashes the tree once. On Windows the store checks
+the mirror's seal key, file protection, link counts and tree digest during
+review. The supervisor recomputes the SHA-256 tree digest immediately before
+launch. Both checks cover the executable and its sibling files. The
 confined worker runs the reviewed installed path with read-only access to its
 root. A mismatch refuses launch with `dependency-seal-mismatch` without exposing
 a host path. A same-user process can replace files between the check and

@@ -5,9 +5,10 @@ import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__
 import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
 import { pluginDependencyStore } from "../../plugins/dependencies/host.js";
 import { aveHome } from "../../shared/ave-home.js";
+import { bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 import { withWorkerCommand } from "../worker-spawn.js";
 
-it.runIf(process.platform === "win32")("reviews the committed executable without reading payload bytes and refuses a missing or foreign seal", async () => {
+it.runIf(process.platform === "win32")("reviews the exact sealed executable and refuses a missing, foreign or changed seal", async () => {
   protectAveHomeFixture(aveHome());
   await initializeAveHomeFixture(aveHome());
   const platform = currentDependencyPlatform();
@@ -31,12 +32,13 @@ it.runIf(process.platform === "win32")("reviews the committed executable without
   await store.commit("sample", [record]);
   await expect(resolve("peer")).rejects.toThrow(/not sealed/);
   const image = join(aveHome(), "runtime", "plugin-deps", "sample", "tool", record.sealKey, "bin", "program.exe");
-  const verify = vi.spyOn(store, "resolveExecutable");
-  try {
-    await expect(resolve("sample")).resolves.toBe(image);
-    expect(verify).not.toHaveBeenCalled();
-    expect(review).toHaveBeenCalledOnce();
-  } finally {
-    verify.mockRestore();
-  }
+  await expect(resolve("sample")).resolves.toBe(image);
+  const writer = bindAveHomeFilesSync(image);
+  writer.chmod(image, 0o700);
+  writer.write(image, "changed");
+  writer.chmod(image, 0o555);
+  await expect(resolve("sample")).rejects.toMatchObject({
+    code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
+  });
+  expect(review).toHaveBeenCalledOnce();
 });

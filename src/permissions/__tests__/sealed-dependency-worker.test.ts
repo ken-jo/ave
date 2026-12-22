@@ -1,6 +1,7 @@
 import { win32 } from "node:path";
 import type * as Ffi from "koffi";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { PluginDependencyError } from "../../plugins/dependencies/errors.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
@@ -10,26 +11,30 @@ import { resolveDependencyCommand, WindowsDependencyWorker } from "../sealed-dep
 
 const ordinary = vi.hoisted(() => vi.fn((): object | undefined => ({})));
 vi.mock("../managed-python-worker.js", () => ({ ordinaryManagedRuntimePathFacts: ordinary }));
-const reviewExecutable = vi.hoisted(() => vi.fn());
-vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ reviewExecutable }) }));
+const resolveExecutable = vi.hoisted(() => vi.fn());
+vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ resolveExecutable }) }));
 vi.mock("../../shared/ave-home.js", () => ({ aveHome: () => "C:\\home", AVE_HOME_RUNTIME_DIRECTORY: "runtime" }));
 const artifact = { archive: "zip" as const, url: "https://example.org/tool.zip", size: 4, sha256: "a".repeat(64),
   executables: { tool: "bin/tool.exe" } };
-const declaration = { id: "tool", license: "MIT", sourceUrl: artifact.url, artifacts: { "win32-x64": artifact } };
+const platform = `win32-${process.arch}`;
+const declaration = { id: "tool", license: "MIT", sourceUrl: artifact.url, artifacts: { [platform]: artifact } };
 const sealKey = dependencySealKey(artifact);
 const root = win32.join("C:\\home\\runtime\\plugin-deps\\sample\\tool", sealKey);
 const image = win32.join(root, "bin", "tool.exe");
 const dll = win32.join(root, "bin", "codec.DLL");
 const digest = treeDigest([{ path: "bin/tool.exe", executable: true, data: Buffer.from("image") },
   { path: "bin/codec.DLL", executable: false, data: Buffer.from("codec") }]);
-const record = { archiveSha256: artifact.sha256, dependencyId: "tool", sealKey, platform: "win32-x64", executables: artifact.executables, treeDigest: digest };
+const record = { archiveSha256: artifact.sha256, dependencyId: "tool", sealKey, platform, executables: artifact.executables, treeDigest: digest };
 
-describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed dependency worker", () => {
+describe.runIf(process.arch === "x64" || process.arch === "arm64")("sealed dependency worker", () => {
+  const host = process.platform;
+  beforeAll(() => setProcessPlatform("win32"));
+  afterAll(() => setProcessPlatform(host));
   const manifest = { runtimeDependencies: [declaration], requires: { minAppVersion: "0.17.0" } };
   const command = { dependency: "tool", executable: "tool" };
 
   it("selects the sealed command and carries its host binding", async () => {
-    reviewExecutable.mockResolvedValueOnce({ root, path: image, record });
+    resolveExecutable.mockResolvedValueOnce({ root, path: image, record });
     const selected = await resolveDependencyCommand("sample", manifest, command);
     expect(selected.pin.image).toBe(image);
     expect(selected).toBeInstanceOf(WindowsDependencyWorker);
@@ -41,18 +46,18 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
 
   it("rejects undeclared dependencies and propagates missing or invalid seals", async () => {
     await expect(resolveDependencyCommand("sample", manifest, { ...command, dependency: "other" })).rejects.toThrow(/Undeclared/);
-    reviewExecutable.mockRejectedValueOnce(new PluginDependencyError("dependency-not-ready", root));
+    resolveExecutable.mockRejectedValueOnce(new PluginDependencyError("dependency-not-ready", root));
     await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toThrow(/not sealed or could not be verified/);
-    reviewExecutable.mockRejectedValueOnce(new PluginDependencyError("dependency-seal-mismatch", image));
+    resolveExecutable.mockRejectedValueOnce(new PluginDependencyError("dependency-seal-mismatch", image));
     await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toMatchObject({
       code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
     });
   });
 
   it("binds the declared executable to the calling plugin and the verified receipt", async () => {
-    reviewExecutable.mockResolvedValueOnce({ root, path: image, record });
+    resolveExecutable.mockResolvedValueOnce({ root, path: image, record });
     const worker = await WindowsDependencyWorker.resolve("sample", declaration, "tool");
-    expect(reviewExecutable).toHaveBeenCalledWith("sample", "tool", sealKey, "tool");
+    expect(resolveExecutable).toHaveBeenCalledWith("sample", "tool", sealKey, "tool");
     expect(worker.pin).toEqual({ root, image, treeDigest: digest, executables: ["bin/tool.exe"] });
     expect(() => worker.assertBound("other", image)).toThrow();
     expect(() => worker.assertBound("sample", dll)).toThrow();
@@ -64,20 +69,20 @@ describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed d
 
   it.each([{ treeDigest: undefined }, { archiveSha256: "b".repeat(64) }, { executables: { tool: "other.exe" } }])(
     "refuses to bind a generation with an incomplete or mismatched receipt %j", async change => {
-      reviewExecutable.mockResolvedValueOnce({ root, path: image, record: { ...record, ...change } });
+      resolveExecutable.mockResolvedValueOnce({ root, path: image, record: { ...record, ...change } });
       await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
     });
 
   it("refuses a redirected image chain before reading the seal", async () => {
     ordinary.mockReturnValueOnce(undefined);
-    reviewExecutable.mockClear();
+    resolveExecutable.mockClear();
     await expect(WindowsDependencyWorker.resolve("sample", declaration, "tool")).rejects.toThrow();
-    expect(reviewExecutable).not.toHaveBeenCalled();
+    expect(resolveExecutable).not.toHaveBeenCalled();
   });
 
   it.each([root.replace("sample", "other"), root.replace("plugin-deps", ".staging"), win32.dirname(root)])(
     "refuses a root outside the exact seal at %s", async candidate => {
-      reviewExecutable.mockResolvedValueOnce({ root: candidate, path: image.replace(root, candidate), record });
+      resolveExecutable.mockResolvedValueOnce({ root: candidate, path: image.replace(root, candidate), record });
       await expect(WindowsDependencyWorker.resolve("sample", declaration, "tool")).rejects.toThrow();
     });
 });
@@ -94,8 +99,6 @@ describe("sealed dependency verification at launch", () => {
     { scenario: "writable image at inspection", weakAcl: "initial" },
     { scenario: "writable replacement", weakAcl: "final", replacement: "before", changed: image },
     { scenario: "missing image" },
-    { scenario: "writable sibling" },
-    { scenario: "linked sibling" },
     { scenario: "changed image", changed: image },
     { scenario: "changed sibling", changed: dll },
     { scenario: "replaced before verification", replacement: "before" },
@@ -131,12 +134,9 @@ describe("sealed dependency verification at launch", () => {
           out.writeUInt32LE(1);
           const replaced = replacement === "before" || (walking ? replacement === "during" : replacement === "transient");
           if (path === image && authorized && replaced) out.writeUInt32LE(2, 8);
-        } else if (kind === 1) {
-          out.writeUInt32LE(scenario === "linked sibling" && path === dll ? 2 : 1, 16);
         } else if (kind === 9) {
           const link = (scenario === "junction" && path === root) || (scenario === "symlink" && path === dll);
-          const fileFlags = scenario === "writable sibling" && path === dll ? 0x80 : 0x81;
-          out.writeUInt32LE((path === image || path === dll ? fileFlags : 0x10) | (link ? 0x400 : 0));
+          out.writeUInt32LE((path === image || path === dll ? 0x81 : 0x10) | (link ? 0x400 : 0));
         } else return 0;
         return 1;
       },
@@ -182,7 +182,7 @@ describe("sealed dependency verification at launch", () => {
       expect(verify).toThrow(expect.objectContaining({ code: "install-acl-weak" }));
       expect(authorized).toBe(weakAcl !== "initial");
       if (weakAcl !== "sibling") expect(read.size).toBe(0);
-    } else if (changed || scenario === "missing image" || scenario === "writable sibling" || scenario === "linked sibling") {
+    } else if (changed || scenario === "missing image") {
       if (changed && !replacement) verify();
       tampered = !!changed;
       expect(verify).toThrow(expect.objectContaining({

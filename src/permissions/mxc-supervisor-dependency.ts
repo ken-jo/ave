@@ -18,7 +18,6 @@ export function inspectMxcSealedDependency(
 ) {
   const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-  const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const { fileIdentity, ordinaryPath } = mxcImageFileQueries(kernel);
   const drive = win32.parse(pin.image).root;
   const openEntry = (path: string, directory: boolean): number | bigint => {
@@ -65,20 +64,12 @@ export function inspectMxcSealedDependency(
     // Keep both identity checks binding, but let a completed digest mismatch explain a content change.
     let identityChanged = measureChain(volume).some((entry, index) => entry.identity !== chain[index].identity);
     const files: { path: string; executable: boolean; sha256: string }[] = [];
-    // Preserve the store's read-only and single-link checks on the same handles used for hashing.
-    const tagInfo = Buffer.alloc(8);
-    const standardInfo = Buffer.alloc(24);
     const walk = (directory: string, prefix: string) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         const path = prefix + entry.name;
         const absolute = win32.join(directory, entry.name);
         inspect(volume, absolute, entry.isDirectory(), handle => {
-          if (entry.isDirectory()) return;
-          if (!attributes(handle, 9, tagInfo, tagInfo.length) || !attributes(handle, 1, standardInfo, standardInfo.length)) {
-            throw new MxcImagePathUnverifiedError();
-          }
-          if ((tagInfo.readUInt32LE() & 1) === 0 || standardInfo.readUInt32LE(16) !== 1) throw new DependencySealMismatchError();
-          if (path !== ".ave-seal.json") {
+          if (!entry.isDirectory() && path !== ".ave-seal.json") {
             if (absolute === pin.image && fileIdentity(handle).toString("hex") !== chain.at(-1)?.identity) {
               identityChanged = true;
             }

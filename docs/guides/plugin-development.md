@@ -277,7 +277,7 @@ Declare `encoder` in `runtimeDependencies` and map the key `split` to its relati
 path in the platform artifact. On macOS, Linux and Windows the host records the
 tree digest at install and resolves the command from your plugin's committed
 receipt. The confined worker gets read-only access to that sealed root. Immediately
-before launch the host rechecks the SHA-256 digest of the entire tree once,
+before launch the host rechecks the SHA-256 digest of the entire tree,
 including the executable and sibling files, then runs the reviewed path.
 A mismatch returns `dependency-seal-mismatch` without exposing a host path.
 Reinstall the plugin to recover. A missing seal or unknown key fails the call.
