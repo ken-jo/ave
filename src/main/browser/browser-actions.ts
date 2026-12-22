@@ -275,31 +275,22 @@ async function readSelectOptionsForNodes(
   frameId: string,
 ): Promise<Map<number, NativeOption[]>> {
   const nativeSelectOptions = new Map<number, NativeOption[]>();
-  const ids: number[] = [];
+  // Share only a valid world within this frame. Later controls may change
+  // while a read is pending, so resolve, read and release each one in order.
+  let executionContextId: number | undefined;
+  let remaining = 12;
   for (const node of nodes) {
     if (node.role?.value !== "combobox" || node.backendDOMNodeId === undefined) continue;
-    ids.push(node.backendDOMNodeId);
-    if (ids.length === 12) break;
-  }
-  if (!ids.length) return nativeSelectOptions;
-  throwIfAborted(signal);
-  const executionContextId = await resolveActionContextId(cdp, frameId);
-  throwIfAborted(signal);
-  // Each node owns its resolve/read/release sequence. Drain all releases before
-  // reporting errors or projecting results in the original accessibility order.
-  const reads = await Promise.allSettled(ids.map(async id => {
-    const { options } = await readNativeOptionsInContext(cdp, id, signal, executionContextId);
-    return { id, options };
-  }));
-  throwIfAborted(signal);
-  for (const read of reads) {
-    if (read.status === "rejected") {
-      const err: unknown = read.reason;
+    throwIfAborted(signal);
+    const id = node.backendDOMNodeId;
+    try {
+      executionContextId ??= await resolveActionContextId(cdp, frameId);
+      const { options } = await readNativeOptionsInContext(cdp, id, signal, executionContextId);
+      nativeSelectOptions.set(id, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
+    } catch (err) {
       if (!(err instanceof BrowserActionError) || !["not-native-select", "ambiguous-select", "wrong-input-target"].includes(err.code)) throw err;
-      continue;
     }
-    const { id, options } = read.value;
-    nativeSelectOptions.set(id, options.map(({ value, label, disabled }) => ({ value, label: label.slice(0, 200), disabled })));
+    if (--remaining === 0) break;
   }
   return nativeSelectOptions;
 }
@@ -2338,7 +2329,7 @@ function assertPageAuthority(live: LiveTab, guest: WebContents, input: boolean):
   }
 }
 
-async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget> {
+async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget & { releaseSnapshotObject(): Promise<void> }> {
   const guest = live.tab.guest;
   if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
   const approval = live.approval;
@@ -2400,6 +2391,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     assertCurrent(false);
   };
   const captureDocumentId = live.tab.documentId, captureControlGeneration = live.tab.controlGeneration;
+  let snapshotObjectId: string | undefined;
   const cdp: CdpSession = {
     captureKey: guest,
     fullPageTiling: live.tab.targetKind === "embedded",
@@ -2473,10 +2465,17 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
         }
         if (method === "Input.dispatchDragEvent" && params?.type === "drop" && nativeDrag) nativeDrag.dropSent = true;
         const sent = session.send(method, params);
+        if (method === "Runtime.releaseObject" && params?.objectId === snapshotObjectId) snapshotObjectId = undefined;
         if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") mouseRelease = sent;
         const result = pressDeadline !== null
           ? await within(sent, Math.min(INPUT_DISPATCH_MAX_MS, pressDeadline - Date.now()), live.callerSignal)
           : pointer ? await within(sent, INPUT_DISPATCH_MAX_MS) : await (live.waitForRead?.(sent) ?? sent);
+        // Cancellation can discard a resolve reply at the post-send check or
+        // prevent the reader's finally from dispatching its normal release.
+        if (!input && method === "DOM.resolveNode") {
+          const id = (result as { object?: { objectId?: unknown } })?.object?.objectId;
+          if (typeof id === "string") snapshotObjectId = id;
+        }
         if (method === "Input.cancelDragging" && nativeDrag) { nativeDrag.cancelled = true; mouseOpen = false; }
         if (method === "Input.setInterceptDrags" && params?.enabled === false && nativeDrag) {
           nativeDrag.enabled = false; nativeDrag.disabled = true; nativeDrag.stop();
@@ -2505,6 +2504,13 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     url: () => guest.getURL(),
     title: () => guest.getTitle(),
     cdp,
+    releaseSnapshotObject: async () => {
+      const objectId = snapshotObjectId;
+      snapshotObjectId = undefined;
+      if (!objectId || guest.isDestroyed() || live.tab.guest !== guest) return;
+      // Only the original debugger session can dispose of its own handle.
+      await session.send("Runtime.releaseObject", { objectId }).catch(() => {});
+    },
     injectInput: (inject) => attribution.withAgentInput(guest.id, inject),
     press: async (run) => {
       const host = hostContentOrigin(guest);
@@ -2893,7 +2899,7 @@ export function createBrowserPageActions(
         cdpFor(guest, live.signal, () => attribution.documentChanged(guest.id)),
       ]);
       const [shot, challenge] = await Promise.all([
-        snapshot(target, options),
+        snapshot(target, options).finally(target.releaseSnapshotObject),
         observeChallenge(live, guest, session, live.signal),
       ]);
       target.assertCurrent?.(false);

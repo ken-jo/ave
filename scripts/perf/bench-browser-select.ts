@@ -8,7 +8,8 @@ import { snapshot, type ActionTarget, type CdpSession } from "../../src/main/bro
 import { BrowserRefTable } from "../../src/main/browser/browser-snapshot.js";
 
 const COUNT = 12;
-const ITERATIONS = 11;
+const WARMUPS = 1;
+const ITERATIONS = 9;
 const LATENCY_MS = 2;
 // Fixed inputs with no random draws. Include disabled options and unique values to detect misbinding.
 const controls = Array.from({ length: COUNT }, (_, i) => ({
@@ -61,7 +62,7 @@ async function measure(send: CdpSession["send"]) {
   variants.set("current", snapshot);
   const rows = new Map<string, Array<{ ms: number; requests: number }>>();
   let expected: string | undefined;
-  for (let i = -2; i < ITERATIONS; i++) {
+  for (let i = -WARMUPS; i < ITERATIONS; i++) {
     const order = [...variants];
     if (i % 2) order.reverse();
     for (const [name, read] of order) {
@@ -83,7 +84,7 @@ async function measure(send: CdpSession["send"]) {
     return [name, { medianMs: sorted[Math.floor(ITERATIONS / 2)], p90Ms: sorted[Math.ceil(ITERATIONS * 0.9) - 1],
       selectRequests: requests, samplesMs: samples.map(s => s.ms) }];
   }));
-  console.log(JSON.stringify({ iterations: ITERATIONS, warmups: 2, bytes: Buffer.byteLength(expected),
+  console.log(JSON.stringify({ iterations: ITERATIONS, warmups: WARMUPS, bytes: Buffer.byteLength(expected),
     sha256: createHash("sha256").update(expected).digest("hex"), metrics }, null, process.argv.includes("--json") ? 0 : 2));
 }
 
