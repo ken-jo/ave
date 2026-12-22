@@ -100,6 +100,26 @@ describe("UnifiedSearchPanel", () => {
     expect(onPrevConversationMatch).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the masked hit during a partial scan and leaves composition keys to the input", () => {
+    const props = defaultProps({
+      query: "찾기", extended: true, onToggleExtended: vi.fn(), progress: 60,
+      entries: [{ kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+        tools: [{ name: "read", toolUseId: "t", displayOrder: 0, status: "done", result: `${"x".repeat(3000)}찾기 [masked]` }] }],
+      conversationMatches: [0],
+    });
+    render(<UnifiedSearchPanel {...props} />);
+    const input = screen.getByTestId("unified-search-input");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(props.onNextConversationMatch).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("progressbar").getAttribute("value")).toBe("60");
+    fireEvent.click(screen.getByText(/\[masked\]/));
+    expect(props.onJumpToConversationMatch).toHaveBeenCalledWith(0);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(props.onToggleExtended).toHaveBeenCalledOnce();
+  });
+
   it("shows a reasoning match and preserves its navigation position", () => {
     const onJumpToConversationMatch = vi.fn();
     render(

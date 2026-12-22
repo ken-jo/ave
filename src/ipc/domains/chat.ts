@@ -33,6 +33,7 @@ import { t } from "../../i18n/index.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 import { isTurnStartMessage, isUserTurnMessage, userContentText } from "../../engine/llm/types.js";
+import { isPiiRedactionEnabled, maskSensitiveData } from "../../shared/dlp.js";
 import { transcriptMarkdownLines } from "../../shared/chat-history.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
 import { normalizeToolPairInvariant } from "../../engine/conversation-history.js";
@@ -2674,7 +2675,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       : null;
     if (!artifact && msg.meta?.compactedAt === undefined && msg.meta?.truncated === undefined) return null;
     if (msg.meta?.serializedStub === true && isToolResultStubContent(content) && !artifact) return null;
-    const verbatim = artifact?.content ?? content;
+    const source = artifact?.content ?? content;
+    const verbatim = process.env.AVE_TRANSCRIPT_WINDOW === "1"
+      ? maskSensitiveData(source, { pii: isPiiRedactionEnabled() }).masked : source;
     let lineCount = 1;
     for (let i = 0; i < verbatim.length; i++) {
       if (verbatim.charCodeAt(i) === 10) lineCount++;
