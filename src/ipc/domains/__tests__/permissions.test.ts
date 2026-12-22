@@ -716,6 +716,12 @@ describe("permissions IPC handlers", () => {
     expect(result).toMatchObject({ ok: false, error: "user-keyboard-required" });
     expect(rerun).not.toHaveBeenCalled();
   });
+  it.each([true, false])("logs a rerun UUID only after a history match (ok=%s)", async (ok) => {
+    const id = "498de11f-b804-4018-9843-0371a35faec9";
+    const { events } = await setup({ queue: { rerun: async () => ok ? { ok } : { ok, error: "rerun-unavailable" } } });
+    await invoke(PERMISSIONS.recentlyDeniedRerun, { id, intent: USER_INTENT });
+    expect(events).toContainEqual({ event: "recently_denied_rerun", requestId: ok ? id : undefined });
+  });
   it("history reruns call only the registered executor closure", async () => {
     const rerun = vi.fn(async () => ({ ok: true }));
     await setup({ queue: { rerun } });

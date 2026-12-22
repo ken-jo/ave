@@ -999,7 +999,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     // The bound server must own the requested tool.
     const owner = backend.resolveToolOwner(name);
     if (owner !== serverId) {
-      logPermissionEvent("mcp_app_cross_server_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId) }, "warn");
+      logPermissionEvent("mcp_app_cross_server_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId, "token") }, "warn");
       return {
         ok: false,
         error: "cross-server-call-denied",
@@ -1033,7 +1033,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     } catch (err) {
       // Map visibility, permission, and execution failures to one error outcome for the app bridge.
       const message = errMessage(err);
-      logPermissionEvent("mcp_app_tool_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId) }, "warn");
+      logPermissionEvent("mcp_app_tool_denied", { sessionId: permissionLogId("mcp-app"), serverId: permissionLogId(serverId, "token") }, "warn");
       return { ok: false, error: "tool-call-failed", message } satisfies McpUiToolCallOutcome;
     }
   });

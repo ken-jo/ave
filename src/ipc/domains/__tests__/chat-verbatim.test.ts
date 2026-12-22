@@ -20,6 +20,7 @@ import { deferred } from "../../../__tests__/test-helpers.js";
 import type { IpcDeps } from "../../types.js";
 import { BRANCH_CONTINUATION_REFUSED, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
 import * as shellTasks from "../../../tools/shell-tools.js";
+import * as permissionLog from "../../../lib/permission-log.js";
 import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import {
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
@@ -231,6 +232,22 @@ class SessionMutationGate<T> {
 }
 
 describe("session command controls", () => {
+  it("only treats a stop target as a host session when its shell matches", async () => {
+    await setupHandlers(makeConversationLoop("commands-session", []));
+    const sessionId = "498de11f-b804-4018-9843-0371a35faec9";
+    const target = { sessionId, shellId: "owned-shell" };
+    const audit = vi.spyOn(permissionLog, "logPermissionEvent");
+    const control = vi.spyOn(shellTasks, "controlShellTask")
+      .mockReturnValueOnce({ ok: false, error: "shell-not-found" })
+      .mockReturnValueOnce({ ok: true, shellId: target.shellId });
+    try {
+      invokeRegisteredHandler(handlers, CHANNELS.chat.stopShellTasks, target);
+      expect(audit).toHaveBeenLastCalledWith("shell_task_control", { sessionId: undefined, action: "stop", ok: false });
+      invokeRegisteredHandler(handlers, CHANNELS.chat.stopShellTasks, target);
+      expect(audit).toHaveBeenLastCalledWith("shell_task_control", { sessionId, action: "stop", ok: true });
+    } finally { audit.mockRestore(); control.mockRestore(); }
+  });
+
   it("binds list and control to the active group session and refuses malformed input", async () => {
     const loop = makeConversationLoop("commands-session", []);
     await setupHandlers(loop);
