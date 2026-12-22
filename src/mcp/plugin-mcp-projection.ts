@@ -20,6 +20,8 @@ export interface PluginMcpOwner {
   activationId: string;
   generationId: string;
   localId: string;
+  /** Where the package was installed from. A stored access scope applies to one publisher only. */
+  publisher?: string;
   diagnosticSubject?: string;
   fingerprint: string;
 }
@@ -47,6 +49,10 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
   approve(projection: PreparedPluginMcpProjection, carriedFrom?: string): void {
     if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest, projection.declarationApprovalDigest ?? undefined);
     else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+  }
+
+  access(projection: PreparedPluginMcpProjection): string | undefined {
+    return this.isApproved(projection) ? this.store.mcpAccess(projection.owner) : undefined;
   }
 
   setAccess(projection: PreparedPluginMcpProjection, access: string): void {
@@ -236,6 +242,7 @@ export function preparePluginMcpGeneration(
   generation: ActivePluginGeneration,
   payloadRoot: string,
   approvalDigests: ReadonlyMap<string, string | null>,
+  publisher?: string,
 ): readonly PreparedPluginMcpProjection[] {
   const projections: PreparedPluginMcpProjection[] = [];
   for (const contribution of generation.contributions) {
@@ -276,6 +283,7 @@ export function preparePluginMcpGeneration(
       activationId: generation.generationId,
       generationId: generation.artifactGenerationId,
       localId: contribution.localId,
+      publisher,
       fingerprint,
     }, preparedConfig, approvalDigests.get(contribution.localId)!));
   }

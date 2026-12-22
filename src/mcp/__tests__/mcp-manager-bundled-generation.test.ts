@@ -23,6 +23,7 @@ const disconnect = vi.fn(async () => undefined);
 const beforeConnect = vi.fn<(config: { id: string }, admitStart?: () => void) => Promise<void>>();
 const constructedConfigs: Array<Record<string, unknown>> = [];
 const constructedFetches: unknown[] = [];
+let stdioAccess: { access?: { onBlocked(host: string): void } } | undefined;
 let discoveryReadOnlyHint = false;
 const oauth = vi.hoisted(() => ({ sessions: [] as Array<{ config: { id: string }; credentialKey: string; status: string; fetch: unknown; authenticate: () => Promise<void> }> }));
 const sandboxPreparation = vi.hoisted(() => ({ afterMkdir: undefined as ((path: string) => void) | undefined }));
@@ -84,7 +85,8 @@ vi.mock("../mcp-client.js", () => ({
       _inputResolver?: unknown,
       _language?: unknown,
       private readonly admitStart?: () => void,
-    ) { constructedConfigs.push(config); constructedFetches.push(networkFetch); }
+      ...rest: unknown[]
+    ) { constructedConfigs.push(config); constructedFetches.push(networkFetch); stdioAccess = rest[4] as typeof stdioAccess; }
     get isStdio() { return this.config.transport === "stdio"; }
     async connect() {
       await beforeConnect(this.config, this.admitStart);
@@ -1013,7 +1015,7 @@ it("binds browser automation access in Settings to its exact bundled projection 
   const declaration = { transport: "stdio", command: "fixture-browser", env: { PROFILE: "local" } } as const;
   const projection = prepareBundledMcpProjection({
     pluginId: owner.pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64),
-    activationId: owner.generationId, localId: "browser", fingerprint: "b".repeat(64),
+    activationId: owner.generationId, localId: "browser", fingerprint: "b".repeat(64), publisher: "source-a",
   }, declaration, "d".repeat(64));
   const trust = new PluginMcpTrustStore(trustPath);
   trust.approve(projection);
@@ -1034,7 +1036,30 @@ it("binds browser automation access in Settings to its exact bundled projection 
     expect(disconnect.mock.invocationCallOrder[0]).toBeLessThan(beforeConnect.mock.invocationCallOrder[1]);
     expect(constructedConfigs.at(-1)).toMatchObject({ sandboxEnabled: true });
     const reloaded = new PluginMcpTrustStore(trustPath);
-    expect(reloaded.record(projection)?.mcpAccess).toContain("assets.example.test");
-    expect(reloaded.record({ ...projection, owner: { ...projection.owner, generationId: "e".repeat(64) } })).toBeUndefined();
+    expect(reloaded.access(projection)).toContain("assets.example.test");
+    const sandboxRoot = constructedConfigs.at(-1)?.sandboxRoot;
+    expect(sandboxRoot).toEqual(expect.any(String));
+    for (const host of ["cdn.example.test", "fonts.example.test", "cdn.example.test"]) stdioAccess?.access?.onBlocked(host);
+    expect((await manager.getManagementState()).servers[projection.serverId].blockedSites).toEqual(["cdn.example.test", "fonts.example.test"]);
+    for (let i = 0; i < 40; i++) stdioAccess?.access?.onBlocked(`${i}.example.test`);
+    expect((await manager.getManagementState()).servers[projection.serverId].blockedSites).toHaveLength(16);
+
+    // An update with new bytes and a new definition keeps the scope and HOME once it is approved.
+    let running = owner.generationId;
+    const release = async (change: Partial<typeof projection.owner>, digest: string) => {
+      const next = prepareBundledMcpProjection({ ...projection.owner, ...change }, declaration, digest);
+      expect(reloaded.access(next)).toBeUndefined();
+      trust.approve(next);
+      manager.publishBundledGeneration(await manager.prepareBundledGeneration(
+        { ...owner, generationId: next.owner.activationId }, [next], trust));
+      await manager.disconnectBundledGeneration(owner.pluginId, running);
+      running = next.owner.activationId;
+      return (await manager.getManagementState()).servers[next.serverId].access;
+    };
+    expect(await release({ pluginVersion: "2.0.0", generationId: "e".repeat(64), activationId: "second", fingerprint: "f".repeat(64) }, "1".repeat(64)))
+      .toEqual(access);
+    expect(constructedConfigs.at(-1)).toMatchObject({ sandboxEnabled: true, sandboxRoot });
+    expect(await release({ generationId: "3".repeat(64), activationId: "third", publisher: "source-b" }, "d".repeat(64))).toBeUndefined();
+    expect(constructedConfigs.at(-1)?.sandboxRoot).not.toBe(sandboxRoot);
   } finally { await manager.disconnectAll(); }
 });

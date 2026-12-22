@@ -85,6 +85,11 @@ function bundledAccessFingerprint(projection: PreparedPluginMcpProjection): stri
   return sha256Hex(JSON.stringify([pluginId, generationId, localId, fingerprint, localExecution?.sourceId, projection.approvalDigest]));
 }
 
+/** What a stored scope and its HOME belong to: a package from one publisher and one server key, across updates. */
+function bundledAccessIdentity({ owner }: PreparedPluginMcpProjection): string {
+  return sha256Hex(JSON.stringify([owner.pluginId, owner.publisher, owner.localId, owner.localExecution?.sourceId]));
+}
+
 const MAX_BLOCKED_SITES = 16;
 
 interface BundledCredentialDeclaration {
@@ -1551,7 +1556,7 @@ export class McpManager {
         }
         if ("sandboxEnabled" in projection.config) throw new Error("invalid-mcp-route: Bundled servers cannot select a route");
         const stableId = bundledEntry && bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server);
-        const scopeRecord = projection.config.transport === "stdio" ? trust.record(inputProjection)?.mcpAccess : undefined;
+        const scopeRecord = projection.config.transport === "stdio" ? trust.access(inputProjection) : undefined;
         if (stableId && projection.config.transport === "stdio" && trust.isApproved(inputProjection)) {
           const prior = this.bundledAccessReviews.get(stableId);
           this.bundledAccessReviews.set(stableId, { projection: inputProjection, trust,
@@ -1617,7 +1622,7 @@ export class McpManager {
         }
 
         const candidateScope = readMcpAccess(scopeRecord ?? null);
-        const access = candidateScope?.trust === bundledAccessFingerprint(inputProjection)
+        const access = candidateScope?.trust === bundledAccessIdentity(inputProjection)
           ? await openMcpAccess(candidateScope, host => this.noteBlockedSite(stableId ?? projection.serverId, host)) : undefined;
         if (stableId) this.blockedSites.delete(stableId);
         const scopedGovernance = this.governance.scopedRuntimeApproval(projection.approval);
@@ -1652,7 +1657,7 @@ export class McpManager {
             this.processes.assertCurrent(client);
             admitStart?.();
             assertLaunchCurrent?.();
-            if (access && trust.record(inputProjection)?.mcpAccess !== scopeRecord) throw new Error("mcp-trust-stale: Bundled server access changed");
+            if (access && trust.access(inputProjection) !== scopeRecord) throw new Error("mcp-trust-stale: Bundled server access changed");
           } : assertLaunchCurrent ? () => { admitStart?.(); assertLaunchCurrent(); } : admitStart,
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
@@ -2497,14 +2502,14 @@ export class McpManager {
       const stableId = bundledConfigId(config.bundled, config.bundled.server);
       const review = this.bundledAccessReviews.get(stableId);
       if (!review || review.current?.() === false) continue;
-      const record = review.trust.record(review.projection);
-      if (!record) continue;
+      if (!review.trust.isApproved(review.projection)) continue;
+      const scope = review.trust.access(review.projection);
       const definition = review.projection.config;
       const fingerprint = bundledAccessFingerprint(review.projection);
-      const access = readMcpAccess(record.mcpAccess ?? null);
-      servers[config.id] = { fingerprint, trusted: true, accessRevision: sha256Hex(record.mcpAccess ?? ""),
+      const access = readMcpAccess(scope ?? null);
+      servers[config.id] = { fingerprint, trusted: true, accessRevision: sha256Hex(scope ?? ""),
         inheritedSites: workerEgressAllowedDomains(undefined), blockedSites: this.blockedSites.get(stableId),
-        ...(access?.trust === fingerprint ? { access: access.scope } : {}),
+        ...(access?.trust === bundledAccessIdentity(review.projection) ? { access: access.scope } : {}),
         arguments: (definition.args ?? []).map(argument => secrets.some(secret => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
         argumentCount: definition.args?.length ?? 0, environmentKeys: Object.keys(definition.env ?? {}) };
     }
@@ -2628,11 +2633,12 @@ export class McpManager {
         throw new Error("mcp-trust-stale: Bundled server definition changed");
       }
       const { trust, projection } = review;
-      const record = trust.record(projection);
-      if (!record || change.accessRevision !== sha256Hex(record.mcpAccess ?? "")) {
+      const previous = trust.access(projection);
+      if (!trust.isApproved(projection) || change.accessRevision !== sha256Hex(previous ?? "")) {
         throw new Error("mcp-trust-stale: Bundled server access changed");
       }
-      const access = prepareMcpAccess(change.access, fingerprint, fingerprint, projection.owner.generationId, readMcpAccess(record.mcpAccess ?? null));
+      const identity = bundledAccessIdentity(projection);
+      const access = prepareMcpAccess(change.access, identity, identity, "", readMcpAccess(previous ?? null));
       this.admitConfigEffect();
       trust.setAccess(projection, JSON.stringify(access));
       await this.disconnectBundledServer(projection.serverId);

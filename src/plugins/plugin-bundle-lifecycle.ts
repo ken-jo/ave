@@ -694,6 +694,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     const receiptRaw = receiptRawOverride
       ?? await readInstallReceiptText(this.deps.receiptCacheRoot, runtime.installId ?? pluginId);
     const artifactGenerationId = pluginArtifactGenerationId(manifestRaw, receiptRaw);
+    const receipt = JSON.parse(receiptRaw) as { installSource?: string; git?: { sourceId?: string }; folder?: { sourceId?: string } };
     const localCapture = runtime.localCapture?.capture;
     const generationId = localCapture?.generationId ?? createHash("sha256")
       .update(artifactGenerationId)
@@ -768,6 +769,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
               preparationView,
               payloadRoot,
               digestsOf("mcpServer"),
+              receipt.git?.sourceId ?? receipt.folder?.sourceId ?? receipt.installSource,
             ),
           }),
         };

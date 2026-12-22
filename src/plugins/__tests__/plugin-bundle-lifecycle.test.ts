@@ -1520,6 +1520,19 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
     return { ...base, lifecycle, release, row, owned };
   }
 
+  it("names the install source as the publisher of a bundled server", async () => {
+    const { lifecycle, cacheRoot } = await updatable();
+    await lifecycle.activate("sampleportal");
+    const prepare = vi.mocked((lifecycle as unknown as { deps: PluginBundleLifecycleDeps }).deps.mcpManager.prepareBundledGeneration);
+    const publisher = () => prepare.mock.lastCall?.[1][0]?.owner.publisher;
+    expect(publisher()).toBe("local-dev");
+    const receiptPath = join(cacheRoot, "sampleportal", "install-receipt.json");
+    const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+    await writeFile(receiptPath, JSON.stringify({ ...receipt, git: { sourceId: "source-a" } }), "utf8");
+    await lifecycle.activate("sampleportal");
+    expect(publisher()).toBe("source-a");
+  });
+
   it("carries an approval to a new version whose server and package bytes are unchanged, naming its source", async () => {
     const { lifecycle, release, row, owned } = await updatable();
     await lifecycle.activate("sampleportal");
