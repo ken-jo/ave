@@ -218,6 +218,7 @@ gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
 loopInternals.deps.approvalSurface = "interactive";
 loopInternals.sessionProjectRoot = project;
+const { receivedKeyboardIntent } = await import("../../src/__tests__/support/user-keyboard-turn.js");
 const keyboardSurface = attachApprovalSurface(renderer as unknown as import("electron").WebContents, renderer.id).surface;
 updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: keyboardSurface });
 
@@ -263,7 +264,7 @@ async function runOneTurn() {
   const result = await runStreamedTurn(loop, "Run the scripted steps.", event => { if (project({ conversationId: "bench", event })) frames += 1; }, {
     settingsService: services.settingsService,
     inputOrigin: "user-keyboard",
-    keyboard: { gesture: { inputOrigin: "user-keyboard", userActivation: true }, sessionId: loop.getSessionId(), surface: keyboardSurface },
+    keyboard: { intent: receivedKeyboardIntent(), sessionId: loop.getSessionId() },
   });
   const wallMs = performance.now() - started;
   const delay = trace.finish("scripted-turn");

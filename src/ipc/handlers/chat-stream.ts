@@ -4,12 +4,11 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { InputAttestationError, type ChatInputOrigin, type QueueDelivery, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { redactOutgoingContent } from "../../audit/outgoing-dlp.js";
-import { mintUserKeyboardIntent, receiveUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import { bindUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import type { SettingsService } from "../../data/settings-store.js";
-import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
 import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engine/suggested-replies.js";
@@ -94,8 +93,8 @@ function reportRedaction(sink: ConversationStreamEventSink, { totalCount, counts
 }
 
 /**
- * Start a turn for any surface. Outgoing DLP runs here, once, so no surface can start a turn without it. A keyboard claim
- * is bound to the redacted input before any event is sent or history changes; a claim that fails throws InputAttestationError.
+ * Start a turn for any surface. Outgoing DLP runs here, once, so no surface can start a turn without it. A keyboard proof the
+ * core received is bound to the redacted input before any event is sent or history changes; without one this throws InputAttestationError.
  */
 export async function runStreamedTurn(
   conversationLoop: ConversationLoop,
@@ -107,8 +106,8 @@ export async function runStreamedTurn(
     attachments?: UserContentPart[];
     thinkingOverride?: RunTurnOptions["thinkingOverride"];
     inputOrigin: ChatInputOrigin;
-    /** The consumed gesture and its surface; required for a user-keyboard turn and never defaulted. */
-    keyboard?: { gesture: unknown; sessionId: string; surface: SurfaceRef | null | undefined };
+    /** The received proof and the session it was for; required for a desktop user-keyboard turn and never defaulted. */
+    keyboard?: { intent: VerifiedUserKeyboardIntent | undefined; sessionId: string };
     /** DLP-before-send keyboard text used only to mint a host RequestAnchor. */
     requestAnchorRawIntent?: string;
     rolePrompt?: ActiveRolePrompt;
@@ -149,9 +148,8 @@ export async function runStreamedTurn(
   const { input, attachments } = redacted;
   let verifiedIntent: RunTurnOptions["userKeyboardIntent"];
   if (options.keyboard) {
-    const { gesture, sessionId, surface } = options.keyboard;
-    const record = mintUserKeyboardIntent(gesture, sessionId, input, surface);
-    verifiedIntent = receiveUserKeyboardIntent(record, conversationLoop.getSessionId(), input, surface);
+    if (options.keyboard.sessionId !== conversationLoop.getSessionId()) throw new InputAttestationError("keyboard-intent-mismatch");
+    verifiedIntent = bindUserKeyboardIntent(options.keyboard.intent);
   }
   const display = options.displayText === undefined ? undefined : redactOutgoingContent(settingsService, options.displayText, undefined);
   // A replay reports after it cuts history, or when it is refused or ends without cutting any.

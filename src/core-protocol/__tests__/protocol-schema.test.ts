@@ -110,7 +110,7 @@ describe("core protocol schema", () => {
       deadlineMs: 1000,
       loop: "pane:3",
       request: { kind: "edit", messageId: "m1", text: "hello" },
-      keyboard: { surfaceId: "s1", generation: 1 },
+      keyboard: { intent: { intentId: "i1", origin: "user-keyboard", textDigest: "d1" }, surface: { surfaceId: "s1", generation: 1 } },
     };
     expect(turnStart(params)).toBe(true);
     expect(turnStart({ ...params, loop: "elsewhere" })).toBe(false);

@@ -36,14 +36,14 @@ it("proves the keyboard on the redacted input, once", async () => {
   expect(kinds().filter(kind => kind === "privacy.redacted")).toHaveLength(1);
 });
 
-it.each(["surface", "session"])("sends nothing and keeps history when the keyboard's %s does not match", async (mismatch) => {
+it.each(["proof", "session"])("sends nothing and keeps history when the keyboard's %s does not match", async (mismatch) => {
   const { loop, runTurn } = makeLoop();
   const { events, sink } = record();
   const { keyboard } = streamedKeyboardTurn(loop);
   const accept = vi.fn();
   await expect(runStreamedTurn(loop, `Write to ${SECRET}`, sink, {
     settingsService, inputOrigin: "user-keyboard", replay: { from: 0, replacesMessageId: "row", accept },
-    keyboard: mismatch === "surface" ? { ...keyboard, surface: undefined } : { ...keyboard, sessionId: "other" },
+    keyboard: mismatch === "proof" ? { ...keyboard, intent: undefined } : { ...keyboard, sessionId: "other" },
   })).rejects.toBeInstanceOf(InputAttestationError);
   expect(events).toEqual([]);
   expect(accept).not.toHaveBeenCalled();

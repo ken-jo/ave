@@ -2815,9 +2815,9 @@ describe("keyboard attestation at chat IPC", () => {
           const keyboard = await import("../../../shared/keyboard-intent.js");
           const { testSurface } = await import("../../../__tests__/support/approval-surface.js");
           const other = testSurface({ isDestroyed: () => false });
-          const mint = keyboard.mintUserKeyboardIntent;
-          const issuance = vi.spyOn(keyboard, "mintUserKeyboardIntent").mockImplementationOnce((gesture, session, input) =>
-            mint(gesture, session, input, other));
+          const sendProof = keyboard.sendWithKeyboardProof;
+          const issuance = vi.spyOn(keyboard, "sendWithKeyboardProof").mockImplementationOnce((use, input, request) =>
+            sendProof(use, input, proof => request(proof && { ...proof, surface: other })));
           onTestFinished(() => issuance.mockRestore());
         }
       }

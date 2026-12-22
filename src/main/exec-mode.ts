@@ -451,6 +451,8 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
     const sink = (event: PlatformConversationEvent) => {
       if (request.output === "stream-json") {
         deps.stdout.write(`${JSON.stringify(event)}\n`);
+      } else if (event.kind === "privacy.redacted") {
+        deps.stderr.write(`exec: personal data redaction replaced ${event.count} item(s) in the prompt\n`);
       } else if (event.kind === "tool.completed" && event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
         deps.stderr.write(`${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}\n`);
       } else if (event.kind === "tool.completed" && event.hostDenial === "no-approver") {

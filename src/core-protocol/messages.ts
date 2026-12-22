@@ -140,30 +140,40 @@ export interface ThreadStartResult {
  */
 export type CoreTurnLoop = "main" | "side" | `pane:${string}` | `group:${string}`;
 
-/** A keyboard intent main verified; the core re-brands it on the authenticated channel and spends it once. */
+/** Main's single-use record that the user typed or clicked this. The core spends it on arrival, against the text it received. */
 export interface CoreKeyboardIntent {
   readonly intentId: string;
   readonly origin: "user-keyboard";
   readonly textDigest: string;
 }
 
-/**
- * A turn the window asks for. Main has checked the sender and the gesture; `keyboard` in the params names the surface it
- * came from. The core binds that surface to the redacted input itself.
- */
+export interface CoreKeyboardProof {
+  readonly intent: CoreKeyboardIntent;
+  /** The window surface the gesture came from. */
+  readonly surface: CoreSurfaceRef;
+}
+
+/** A turn the window asks for. Main has checked the sender; `keyboard` in the params proves the gesture. */
 export type CoreTurnRequest =
-  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt: boolean; readonly ownerInput: boolean }
+  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean }
   | { readonly kind: "routine"; readonly input: string }
   | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
-  | { readonly kind: "continue"; readonly threadId: string; readonly branchContinuation?: string }
+  | { readonly kind: "continue"; readonly threadId: string }
   /** A side chat send. The core picks the rail or the pane from the surface in the payload. */
   | { readonly kind: "side"; readonly windowId: number; readonly payload: JsonObject }
   | { readonly kind: "retry"; readonly enableThinking?: boolean; readonly thinkingBudgetTokens?: number };
 
+/** The attachments of a send, in order. The core resolves each reference once, for this sender and loop only. */
+export interface CoreTurnAttachments {
+  readonly senderId: number;
+  readonly refs: readonly CoreArtifactRef[];
+}
+
 export interface TurnStartParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
   readonly request: CoreTurnRequest;
-  readonly keyboard?: CoreSurfaceRef;
+  readonly attachments?: CoreTurnAttachments;
+  readonly keyboard?: CoreKeyboardProof;
 }
 
 /** Sent when the turn settles; its events arrive on the way as `turn/event`. A refusal is an outcome, not an error. */
@@ -174,8 +184,8 @@ export interface TurnStartResult {
 export interface TurnSteerParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
   readonly guidance: string;
-  /** Main consumed the composer gesture for this text: it is the user's own words. */
-  readonly keyboard: boolean;
+  /** Present when the text is the user's own words. */
+  readonly keyboard?: CoreKeyboardProof;
 }
 
 export interface TurnSteerResult {
@@ -198,7 +208,7 @@ export interface TurnInputParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
   readonly side?: CoreSideTurnOwner;
   readonly command: JsonValue;
-  readonly keyboard?: CoreSurfaceRef;
+  readonly keyboard?: CoreKeyboardProof;
 }
 
 export interface TurnInputResult {

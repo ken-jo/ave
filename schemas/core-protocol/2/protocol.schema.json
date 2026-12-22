@@ -2578,7 +2578,7 @@
                 "type": "number"
               },
               "keyboard": {
-                "$ref": "#/$defs/types/CoreSurfaceRef"
+                "$ref": "#/$defs/types/CoreKeyboardProof"
               },
               "loop": {
                 "$ref": "#/$defs/types/CoreTurnLoop"
@@ -2612,11 +2612,14 @@
           "params": {
             "additionalProperties": false,
             "properties": {
+              "attachments": {
+                "$ref": "#/$defs/types/CoreTurnAttachments"
+              },
               "deadlineMs": {
                 "type": "number"
               },
               "keyboard": {
-                "$ref": "#/$defs/types/CoreSurfaceRef"
+                "$ref": "#/$defs/types/CoreKeyboardProof"
               },
               "loop": {
                 "$ref": "#/$defs/types/CoreTurnLoop"
@@ -2657,7 +2660,7 @@
                 "type": "string"
               },
               "keyboard": {
-                "type": "boolean"
+                "$ref": "#/$defs/types/CoreKeyboardProof"
               },
               "loop": {
                 "$ref": "#/$defs/types/CoreTurnLoop"
@@ -2666,7 +2669,6 @@
             "required": [
               "deadlineMs",
               "guidance",
-              "keyboard",
               "loop"
             ],
             "type": "object"
@@ -2761,6 +2763,18 @@
           "windowId",
           "tabId",
           "guestId"
+        ],
+        "type": "object"
+      },
+      "CoreArtifactRef": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifactId"
         ],
         "type": "object"
       },
@@ -2880,6 +2894,43 @@
         ],
         "type": "object"
       },
+      "CoreKeyboardIntent": {
+        "additionalProperties": false,
+        "properties": {
+          "intentId": {
+            "type": "string"
+          },
+          "origin": {
+            "const": "user-keyboard",
+            "type": "string"
+          },
+          "textDigest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "intentId",
+          "origin",
+          "textDigest"
+        ],
+        "type": "object"
+      },
+      "CoreKeyboardProof": {
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "$ref": "#/$defs/types/CoreKeyboardIntent"
+          },
+          "surface": {
+            "$ref": "#/$defs/types/CoreSurfaceRef"
+          }
+        },
+        "required": [
+          "intent",
+          "surface"
+        ],
+        "type": "object"
+      },
       "CoreMainCapabilities": {
         "additionalProperties": false,
         "properties": {
@@ -2971,6 +3022,25 @@
         ],
         "type": "object"
       },
+      "CoreTurnAttachments": {
+        "additionalProperties": false,
+        "properties": {
+          "refs": {
+            "items": {
+              "$ref": "#/$defs/types/CoreArtifactRef"
+            },
+            "type": "array"
+          },
+          "senderId": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "senderId",
+          "refs"
+        ],
+        "type": "object"
+      },
       "CoreTurnLoop": {
         "pattern": "^(?:main|side|pane:.+|group:.+)$",
         "type": "string"
@@ -2981,7 +3051,11 @@
             "additionalProperties": false,
             "properties": {
               "interrupt": {
-                "type": "boolean"
+                "enum": [
+                  "check-session",
+                  "take-over"
+                ],
+                "type": "string"
               },
               "kind": {
                 "const": "send",
@@ -2997,7 +3071,6 @@
             "required": [
               "kind",
               "payload",
-              "interrupt",
               "ownerInput"
             ],
             "type": "object"
@@ -3043,9 +3116,6 @@
           {
             "additionalProperties": false,
             "properties": {
-              "branchContinuation": {
-                "type": "string"
-              },
               "kind": {
                 "const": "continue",
                 "type": "string"

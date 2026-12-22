@@ -743,6 +743,23 @@ describe("runExecTurn — headless approvals", () => {
     expect(harness.stderr.lines()).toEqual([t("be_executor.headlessShellNoApprover"), explicitAskNotice]);
   });
 
+  it.each(["json", "stream-json"] as const)("says on stderr or in the stream that the prompt was redacted (%s)", async (output) => {
+    const settingsService = {
+      get: (key: string) => key === "privacy" ? { piiRedactEnabled: true } : undefined,
+    } as unknown as SettingsService;
+    const harness = makeDeps();
+    await runExecTurn({ ...harness.deps, settingsService }, turnRequest({ output, prompt: "Draft a mail to person@example.com" }));
+
+    expect(harness.runTurn.mock.calls[0]?.[0]).not.toContain("person@example.com");
+    if (output === "stream-json") {
+      expect(harness.stdout.text()).toContain("\"privacy.redacted\"");
+      expect(harness.stderr.text()).toBe("");
+    } else {
+      expect(harness.stderr.lines()).toEqual(["exec: personal data redaction replaced 1 item(s) in the prompt"]);
+      expect(harness.stdout.text()).not.toContain("person@example.com");
+    }
+  });
+
   it("rejects a gate that was not constructed for headless execution", async () => {
     const harness = makeDeps({ approvalGate: new ApprovalGate(null) });
     expect(await runExecTurn(harness.deps, turnRequest())).toBe(1);

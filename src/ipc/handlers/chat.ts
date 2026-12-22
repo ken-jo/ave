@@ -4,6 +4,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
+import type { VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
   INPUT_ATTESTATION_REFUSED,
@@ -384,8 +385,8 @@ export async function markMainActiveAfterTurn(
 }
 
 export interface ChatSendContext {
-  /** Validated desktop sender, never read from the message body. */
-  keyboardSurface?: import("../../permissions/approval-surface-registry.js").SurfaceRef | null;
+  /** The proof the core received with this send, never read from the message body. */
+  keyboardIntent?: VerifiedUserKeyboardIntent;
   createStreamEventSink: (streamId: number, sendRequestId?: string) => ConversationStreamEventSink;
   allocateStreamId: () => number;
   trackStreamTurn: (factory: (signal?: AbortSignal) => Promise<ChatSendResult>) => Promise<ChatSendResult>;
@@ -487,7 +488,7 @@ export async function handleChatSend(
           attachments: validated,
           inputOrigin,
           ...(inputOrigin === "user-keyboard" ? {
-            keyboard: { gesture: { inputOrigin, userActivation }, sessionId: expectedSessionId, surface: ctx.keyboardSurface },
+            keyboard: { intent: ctx.keyboardIntent, sessionId: expectedSessionId },
           } : {}),
           ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
