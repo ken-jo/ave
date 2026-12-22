@@ -591,10 +591,14 @@ export function windowsDesktopPathFactsHome(): DesktopHomeSeal | undefined {
   return desktopRead ? desktopLease?.seal : undefined;
 }
 
+export function isWindowsDaclAccessFlag(flag: string | undefined): boolean {
+  return flag === "--access" || flag === "--access-no-account";
+}
+
 export function readWindowsDesktopPathFacts<T>(executable: string, args: readonly string[], maxBytes: number,
   decode: (bytes: Uint8Array) => T, identify?: () => string, pinDeadline?: number): T | undefined {
   const [verb, ...operands] = args;
-  const paths = verb === "--dacl" && operands[0] === "--access" ? operands.slice(1) : operands;
+  const paths = verb === "--dacl" && isWindowsDaclAccessFlag(operands[0]) ? operands.slice(1) : operands;
   if ((verb !== "--pin" && verb !== "--dacl") || !paths.length || paths.some(arg => arg.startsWith("--"))) {
     throw new Error("Unsupported Windows desktop path facts request");
   }
@@ -738,7 +742,7 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
 }
 
 function isHomeRootRead(args: readonly string[]): boolean {
-  return desktopRead !== undefined && args.length === 3 && args[0] === "--dacl" && args[1] === "--access";
+  return desktopRead !== undefined && args.length === 3 && args[0] === "--dacl" && isWindowsDaclAccessFlag(args[1]);
 }
 
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
@@ -751,7 +755,7 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   if (scope && !scope.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
-  if (verb !== "--pin" && !(verb === "--dacl" && operands.every(arg => arg === "--access" || !arg.startsWith("--")))) return undefined;
+  if (verb !== "--pin" && !(verb === "--dacl" && operands.every(arg => isWindowsDaclAccessFlag(arg) || !arg.startsWith("--")))) return undefined;
   // The one-shot spawn converts ill-formed argv to scalar values and owns its NUL refusal.
   if (operands.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
   if (runtime && !session?.active) {

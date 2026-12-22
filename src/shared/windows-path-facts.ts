@@ -6,7 +6,7 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { isWindowsHelperReplyOverflow } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -232,7 +232,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
   const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming, pinDeadline) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
-  if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
+  if (home && (flags.length === 0 || (flags.length === 1 && isWindowsDaclAccessFlag(flags[0])))) {
     const keys = paths.map(windowsPathKey);
     if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
       const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify, pinDeadline);
@@ -356,7 +356,7 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
       if (parent?.exists === true ? !isDescriptor(row.parent) : row.parent !== null) throw new Error("Invalid Windows parent DACL");
       if (row.parent && (row.parent.identity.volumeSerial !== parent?.volumeSerial || row.parent.identity.fileId !== parent.fileId)) throw new Error("Windows parent DACL identity mismatch");
     }
-    if (flags.includes("--access") && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {
+    if (flags.some(isWindowsDaclAccessFlag) && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {
       throw new Error("Invalid Windows access SACL");
     }
     if (flags.includes("--content") && row.contentHex !== null
@@ -678,11 +678,12 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
-  parent?: boolean; content?: boolean; access?: boolean; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  parent?: boolean; content?: boolean; access?: boolean | "sid-only"; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
-    ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
+    ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []),
+    ...(options.access ? [options.access === "sid-only" ? "--access-no-account" : "--access"] : []),
   ], options.batch, options.onSpawnTiming) as WindowsDaclFacts[];
 }
 

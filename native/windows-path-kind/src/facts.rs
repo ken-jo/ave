@@ -125,10 +125,11 @@ fn label_json(label: Option<security::IntegrityLabel>) -> String {
 
 /// A resolved account name is reused for its SID within one request; a failed lookup is tried again each time.
 fn cached_account(
-    cache: &mut BTreeMap<String, String>,
+    cache: Option<&mut BTreeMap<String, String>>,
     sid: &str,
     lookup: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
+    let cache = cache?;
     if let Some(account) = cache.get(sid) {
         return Some(account.clone());
     }
@@ -141,7 +142,7 @@ fn descriptor_json(
     handle: Raw,
     facts: &Facts,
     access: bool,
-    account_cache: &mut BTreeMap<String, String>,
+    mut account_cache: Option<&mut BTreeMap<String, String>>,
 ) -> Option<String> {
     let (security, sacl) = if access {
         let (descriptor, label, dynamic_access_control) = Descriptor::read_file_access(handle)?;
@@ -183,7 +184,7 @@ fn descriptor_json(
         let (sid, account) = if let Some(offset) = offset {
             let sid = ace.sid(offset)?;
             let sid_json = json(&security::sid_text(sid).ok()?);
-            let account_json = cached_account(account_cache, &sid_json, || {
+            let account_json = cached_account(account_cache.as_deref_mut(), &sid_json, || {
                 security::account_text(sid).map(|text| json(&text))
             });
             (sid_json, account_json)
@@ -332,6 +333,7 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
 
 fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String, u8> {
     let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
+    let mut account_names = true;
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
         if !flag.starts_with(&[45, 45]) {
@@ -341,8 +343,9 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
             parent = true;
         } else if dacl && eq(flag, "--content") {
             content = true;
-        } else if dacl && eq(flag, "--access") {
+        } else if dacl && (eq(flag, "--access") || eq(flag, "--access-no-account")) {
             access = true;
+            account_names &= !eq(flag, "--access-no-account");
         } else if dacl && !framed && eq(flag, "--stdin") {
             framed = true;
         } else {
@@ -370,7 +373,7 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
     };
     let mut output = String::from("[");
     // Account names are looked up once per SID within this request only; the cache ends with it.
-    let mut account_cache = BTreeMap::new();
+    let mut account_cache = account_names.then(BTreeMap::new);
     for (index, path) in paths.iter().enumerate() {
         let first = index == 0;
         let pin_path = if access { pin_local } else { pin };
@@ -395,7 +398,7 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
                 }
                 let file = pinned.handles.last().ok_or(4_u8)?.raw();
                 let descriptor =
-                    descriptor_json(file, facts, access, &mut account_cache).ok_or(4_u8)?;
+                    descriptor_json(file, facts, access, account_cache.as_mut()).ok_or(4_u8)?;
                 if content && facts.tag.attributes & REPARSE == 0 {
                     if facts.tag.attributes & DIRECTORY != 0 {
                         return Err(4);
@@ -416,7 +419,7 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
                             pinned.handles[last - 1].raw(),
                             &pinned.facts[last - 1],
                             access,
-                            &mut account_cache,
+                            account_cache.as_mut(),
                         )
                         .ok_or(4_u8)?,
                     );
@@ -506,7 +509,11 @@ pub fn serve_boot() -> u8 {
             Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false, &mut std::io::empty()),
             Some((verb, rest))
                 if eq(verb, "--dacl")
-                    && rest.iter().all(|arg| eq(arg, "--access") || !arg.starts_with(&[45, 45])) =>
+                    && rest.iter().all(|arg| {
+                        eq(arg, "--access")
+                            || eq(arg, "--access-no-account")
+                            || !arg.starts_with(&[45, 45])
+                    }) =>
             {
                 batch(rest, true, &mut std::io::empty())
             }
@@ -694,7 +701,7 @@ mod tests {
         let mut lookups = 0;
         let mut request = BTreeMap::new();
         let mut resolve = |cache: &mut BTreeMap<String, String>, sid: &str, name: Option<&str>| {
-            cached_account(cache, sid, || {
+            cached_account(Some(cache), sid, || {
                 lookups += 1;
                 name.map(str::to_owned)
             })
@@ -721,5 +728,13 @@ mod tests {
         );
         drop(resolve);
         assert_eq!(lookups, 4);
+    }
+
+    #[test]
+    fn sid_only_access_skips_the_lookup() {
+        assert_eq!(
+            cached_account(None, "S-1-5-18", || panic!("unexpected account lookup")),
+            None
+        );
     }
 }
