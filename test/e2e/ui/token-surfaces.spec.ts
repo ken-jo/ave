@@ -36,6 +36,7 @@ function turnSummary(opts: {
       {
         vendorProvider: "openai",
         vendorModel: "gpt-5.4-mini",
+        pricing: { source: "model-catalog", rates: { inputPer1M: 0.75, outputPer1M: 4.5 } },
         tokenUsage: {
           inputTokens: opts.freshInputTokens + (opts.cacheReadTokens ?? 0) + (opts.cacheWriteTokens ?? 0),
           outputTokens: opts.tokensOut,

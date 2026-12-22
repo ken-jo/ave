@@ -16,7 +16,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { applyScheme, buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron, type SeededElectronContext } from "./seeded-electron.js";
+import { applyScheme, buildLlmSettings, launchSeededElectron, settleSurfaceGuides, setWindowSize, teardownSeededElectron, type SeededElectronContext } from "./seeded-electron.js";
 import { sendRendererEvent } from "./renderer-events.js";
 
 const SESSION_ID = "e4000000-dd33-4ee4-8ff5-aaaaaaaaaaaa";
@@ -185,6 +185,7 @@ async function launchBoard(): Promise<SeededElectronContext> {
       { index: 1, role: "assistant", content: "The board has it.", createdAt: now - 3000 },
     ],
     prepareHome: (home) => {
+        settleSurfaceGuides(home, "work-board-v1");
       mkdirSync(join(home, "work-board"), { recursive: true });
       writeFileSync(join(home, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 5, items: [
         { id: 1, title: "Outline export checklist", status: "planned", priority: "medium", created_at: at, updated_at: at },

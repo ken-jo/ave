@@ -279,7 +279,7 @@ test('sidebar app messages fill the composer without sending a turn', async ({ a
   } finally { await quitElectron(app); }
 });
 
-test('an app draft queued during streaming starts its next turn with app provenance', async ({ app: originalApp, mainWindow, aveHome, userDataDir, tempHome }, testInfo) => {
+test('an app draft sent during streaming reaches the model with app provenance', async ({ app: originalApp, mainWindow, aveHome, userDataDir, tempHome }, testInfo) => {
   test.setTimeout(120_000);
   let finishInitial: (() => void) | undefined;
   const requestTexts: unknown[] = [];
@@ -328,8 +328,8 @@ test('an app draft queued during streaming starts its next turn with app provena
     await expect(page.getByTestId('message-queue-row-text')).toHaveText('Review the selected fixture item');
     await page.screenshot({ path: testInfo.outputPath('app-draft-queued.png') });
     finishInitial!();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __appDraftEvents: Array<{ origin?: string }> }).__appDraftEvents
-      .some((event) => event.origin === 'app-emitted'))).toBe(true);
+    // Sent while a turn runs, the draft steers that turn; the host wraps it in the app's own source.
+    await expect.poll(() => requestTexts.at(-1)).toContain('<app-message source="app:viewfixture">\nReview the selected fixture item\n</app-message>');
     const events = await page.evaluate(() => (window as unknown as { __appDraftEvents: unknown[] }).__appDraftEvents);
     await expect(page.getByText('app:viewfixture', { exact: true }).first()).toBeVisible();
     const evidencePath = testInfo.outputPath('host-resolved-origins.json');

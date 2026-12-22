@@ -160,6 +160,6 @@ test.describe("release check — docked approval card", () => {
       .not.toBe(firstTarget);
 
     const afterArrow = ((await target.textContent()) ?? "").trim();
-    expect(afterArrow, "allow-always must name the parent folder").toContain("C:/ProgramData/ave");
+    expect(afterArrow, "allow-always must name the parent folder").toContain("C:\\ProgramData\\ave");
   });
 });
