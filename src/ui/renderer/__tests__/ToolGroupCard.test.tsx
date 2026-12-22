@@ -2,7 +2,7 @@ import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, fireEvent, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { ToolGroupCard } from "../components/ToolGroupCard.js";
+import { ToolGroupWithView as ToolGroupCard } from "../../../__tests__/support/transcript-controls.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { t } from "../../../i18n/runtime.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";

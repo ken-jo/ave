@@ -3,7 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
-import { ToolGroupCard } from "../ToolGroupCard.js";
+import { ToolGroupWithView as ToolGroupCard } from "../../../../__tests__/support/transcript-controls.js";
 import { ScheduleToolResultLine } from "../schedule/ScheduleChatChip.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";

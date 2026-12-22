@@ -254,6 +254,36 @@ describe("chat-stream-state", () => {
     });
   });
 
+  it("preserves distinct verdicts and adjacent calls that reuse an id across groups", () => {
+    const first = { toolUseId: "same", groupId: "a", toolName: "read_file" };
+    const second = { ...first, groupId: "b" };
+    let entries = upsertPermissionReview([], { ...first, status: "reviewing" });
+    entries = upsertPermissionReview(entries, { ...second, status: "failed" });
+    entries = upsertPermissionReview(entries, { ...first, status: "auto_approved" });
+    entries = applyToolStart(entries, { ...first, name: first.toolName });
+    entries = applyToolStart(entries, { ...second, name: second.toolName });
+    expect(entries).toMatchObject([
+      { kind: "permission_review", groupId: "a", status: "auto_approved" },
+      { kind: "permission_review", groupId: "b", status: "failed" },
+      { kind: "tool_group", groupId: "a" },
+      { kind: "tool_group", groupId: "b" },
+    ]);
+  });
+
+  it("keeps both calls when a sibling reuses an id after two groups merged", () => {
+    const first = { groupId: "a", toolUseId: "same", name: "first" };
+    const second = { groupId: "b", toolUseId: "other", name: "second" };
+    const third = { groupId: "b", toolUseId: "same", name: "third" };
+    let entries = applyToolStart(applyToolStart([], first), second);
+    expect(entries).toHaveLength(1);
+    entries = applyToolStart(entries, third);
+    entries = applyToolEnd(entries, { ...third, result: "finished" });
+    expect(entries).toMatchObject([
+      { groupId: "a", tools: [{ name: "first", status: "running" }] },
+      { groupId: "b", tools: [{ name: "second" }, { name: "third", result: "finished" }] },
+    ]);
+  });
+
   it("keeps one verdict per tool call when sibling tools share a group", () => {
     let entries: ChatEntry[] = appendUserEntry([], "여러 도구");
     entries = upsertPermissionReview(entries, {

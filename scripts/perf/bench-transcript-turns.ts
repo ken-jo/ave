@@ -1,6 +1,5 @@
 // bun scripts/perf/bench-transcript-turns.ts --json
 import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { GenericMessage } from "../../src/engine/llm/types.js";
 import type { ChatEntry } from "../../src/lib/chat-stream-state.js";
@@ -14,25 +13,12 @@ if (process.versions.bun) {
   process.exit(child.status ?? 1);
 }
 
-const { JSDOM } = createRequire(import.meta.url)("jsdom");
-const { window } = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true, url: "https://fixture.invalid" });
-for (const key of ["window", "document", "HTMLElement", "SVGElement", "Element", "Node", "NodeFilter", "CustomEvent",
-  "MutationObserver", "Event", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "localStorage",
-  "DocumentFragment", "HTMLInputElement", "HTMLTextAreaElement"]) {
-  Object.defineProperty(globalThis, key, { value: window[key], configurable: true });
-}
-class Observer {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
-Object.assign(window, { ResizeObserver: Observer, IntersectionObserver: Observer,
-  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
-Object.assign(globalThis, { ResizeObserver: Observer, IntersectionObserver: Observer });
+const { window } = await import("./transcript-scale/dom.js");
 const React = await import("react");
 Object.assign(globalThis, { React });
 const { createRoot } = await import("react-dom/client");
 const { flushSync } = await import("react-dom");
+const { TranscriptView } = await import("../../src/ui/renderer/state/transcript-view.js");
 const { TranscriptRenderer } = await import("../../src/ui/renderer/components/TranscriptRenderer.js");
 const { TooltipProvider } = await import("../../src/components/ui/tooltip.js");
 const { historyToEntries } = await import("../../src/ui/renderer/utils/history.js");
@@ -57,9 +43,10 @@ for (const [i, entry] of base.entries()) if (entry.kind === "user") entry.messag
 base.push({ kind: "user", text: "Review module changes", createdAt: 1_700_000_000_000 });
 let completedRenders = 0;
 const countTurn = () => { completedRenders++; return null; };
+const view = new TranscriptView(document, { tile: "main", scope: "main", lineage: "s1" });
 const root = createRoot(window.document.getElementById("root"), { onUncaughtError(error) { throw error; } });
 const render = (entries: ChatEntry[]) => flushSync(() => root.render(React.createElement(TooltipProvider, null,
-  React.createElement(TranscriptRenderer, { entries, streaming: true, currentSessionId: "s1", renderAfterUserMessage: countTurn }))));
+  React.createElement(TranscriptRenderer, { view, entries, streaming: true, currentSessionId: "s1", renderAfterUserMessage: countTurn }))));
 render(base);
 if (completedRenders !== 500) throw new Error("Expected 500 completed turns at mount");
 const warmup = 3;
@@ -90,6 +77,7 @@ const text = measure(upsertStreamingAssistant);
 render(base);
 const reasoning = measure(applyReasoningDelta);
 root.unmount();
+view.release();
 window.close();
 const result = { host: [process.platform, process.arch, process.version], seed, messages: rows.length, warmup, iterations, text, reasoning };
 console.log(JSON.stringify(result, null, process.argv.includes("--json") ? undefined : 2));

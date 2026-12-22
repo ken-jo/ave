@@ -480,6 +480,28 @@ describe("SideChatView — New button gating during streaming", () => {
 });
 
 describe("SideChatView — processing detail parity", () => {
+  it("restores the focused side tool when its work group reopens", async () => {
+    const { api, emit, acceptTurn } = makeApi();
+    renderView(api, { processingDisplayLevel: "tools" });
+    await startTurn("inspect");
+    await acceptTurn(1);
+    const tool = { groupId: "group", toolUseId: "inspect", name: "inspect", displayOrder: 0, streamId: 1 };
+    emit({ ...tool, type: "tool_start" });
+    emit({ ...tool, type: "tool_end", result: "ok" });
+    emit({ type: "assistant_round", text: "answer", stopReason: "end_turn", hasToolCalls: false, streamId: 1 });
+    emit({ type: "done", streamId: 1 });
+    const work = within(await screen.findByTestId("work-group"));
+    const toggle = work.getByRole("button");
+    fireEvent.click(toggle);
+    const button = () => within(work.getByTestId("tool-row-header")).getByRole("button");
+    const before = button();
+    before.focus();
+    fireEvent.click(toggle);
+    expect(before.isConnected).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(button()).toHaveFocus());
+  });
+
   it("uses the shared tools-only policy without hiding the final answer", async () => {
     const { api, emit, acceptTurn } = makeApi();
     renderView(api, { processingDisplayLevel: "tools" });

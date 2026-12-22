@@ -10,6 +10,7 @@ import { MAX_FREE_TEXT_LENGTH } from "../../../shared/ask-user-question-limits.j
 import { useTranslation } from "../../../i18n/react.js";
 import { t } from "../../../i18n/runtime.js";
 import { blockingSurfaceCovers, focusIsFreeFor } from "./permissions/ApprovalDock.js";
+import { createPendingActions, usePending } from "../state/pending-actions.js";
 import type { AveApi } from "../types.js";
 
 interface AskUserQuestionItem {
@@ -118,6 +119,8 @@ function altIndices(item: AskUserQuestionItem): Set<number> {
   return out;
 }
 
+const responses = createPendingActions();
+
 export function AskUserQuestionCard({
   api,
   request,
@@ -131,7 +134,7 @@ export function AskUserQuestionCard({
   const [drafts, setDrafts] = useState<DraftAnswer[]>(
     () => request.questions.map(() => ({})),
   );
-  const [submitting, setSubmitting] = useState(false);
+  const submitting = usePending(responses).has(request.id);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const questionFormRef = useRef<QuestionFormHandle | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -190,19 +193,13 @@ export function AskUserQuestionCard({
       | { answers: DraftAnswer[] }
       | { dismissed: true },
   ) => {
-    if (submitting) return;
-    setSubmitting(true);
-    try {
+    await responses.run(request.id, async () => {
       const result = await api.respondAskUserQuestion({
         requestId: request.id,
         ...body,
-      });
-      if (result.ok) {
-        onResolved(request.id);
-      }
-    } finally {
-      setSubmitting(false);
-    }
+      }).catch(() => undefined);
+      if (result?.ok) onResolved(request.id);
+    });
   };
 
   const submitAll = () =>

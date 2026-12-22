@@ -1,5 +1,6 @@
 // The chat header chip for the schedule items connected to this chat (routine case 15). Every action is the user's own and applies
 // at once; 삭제 is undone from the chip's own notice, not confirmed.
+import { useRunNow } from "./run-now.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AlarmClock, AlertCircle, CalendarDays, ChevronDown, CircleDot, Pause, Pencil, Play, Trash2, Unlink } from "lucide-react";
@@ -139,9 +140,11 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
     setNotice("");
   }, [api, sessionId]);
 
-  const runAction = async (action: () => Promise<{ ok: boolean; error?: string }>) => {
+  const runNow = useRunNow();
+  const runAction = async (action: () => Promise<{ ok: boolean; error?: string } | undefined>) => {
     setNotice("");
     const result = await action();
+    if (!result) return;
     await refresh();
     if (!result.ok) {
       setNotice(result.error === "paused" ? t("schedulePanel.errorPaused")
@@ -213,6 +216,9 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
         <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-80 overflow-y-auto" data-testid="schedule-chat-chip-menu">
           {shown.map((routine, index) => {
             const runningAt = running.get(routine.id);
+            const runDisabled = Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)
+              || runNow.pending.has(routine.id);
+            const handleRun = () => void runAction(() => runNow.run(routine.id, () => api.triggerRoutineNow(routine.id, sessionId ?? undefined)));
             const runs = [...(routine.runs ?? [])].reverse();
             return (
               <Fragment key={routine.id}>
@@ -234,7 +240,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                   {routine.prePrompt ? <p className="line-clamp-2 text-micro text-foreground">{routine.prePrompt}</p> : null}
                 </div>
                 <ScheduleLastResult routine={routine} last={runs[0]} runningAt={runningAt}
-                  onRun={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}
+                  runDisabled={runDisabled} onRun={handleRun}
                   onDismiss={(firedAt) => void runAction(() => api.acknowledgeRoutineFailure(routine.id, firedAt))}
                   onReveal={(firedAt) => requestAnimationFrame(() => {
                     document.getElementById(scheduleRunKey(routine.id, firedAt))?.scrollIntoView?.({ block: "center" });
@@ -251,7 +257,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                 <DropdownMenuItem onSelect={() => onOpenRoutine(routine.id)}>
                   <CalendarDays className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipOpenInSchedule")}
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}>
+                <DropdownMenuItem disabled={runDisabled} onSelect={handleRun}>
                   <Play className="mr-2 h-4 w-4" aria-hidden />
                   <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-micro text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
                 </DropdownMenuItem>
@@ -281,10 +287,11 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
   );
 }
 
-function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReveal }: {
+function ScheduleLastResult({ routine, last, runningAt, runDisabled, onRun, onDismiss, onReveal }: {
   routine: RoutineRecord;
   last?: RoutineRun;
   runningAt?: string;
+  runDisabled: boolean;
   onRun: () => void;
   onDismiss: (firedAt: string) => void;
   onReveal: (firedAt: string) => void;
@@ -337,7 +344,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
       )}
       {failure && (
         <div className="flex gap-2">
-          <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
+          <DropdownMenuItem disabled={runDisabled} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onDismiss(failure.firedAt)}>{t("schedulePanel.dismissFailure")}</DropdownMenuItem>
         </div>
       )}

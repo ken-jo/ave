@@ -132,6 +132,8 @@ export type ChatStreamEvent = {
 
 export type ToolEntryItem = {
   toolUseId: string;
+  /** Original address when the display coalesces adjacent groups. */
+  sourceGroupId?: string;
   name: string;
   displayOrder: number;
   /** Cancelled is distinct from error so user stops cannot inherit failure styling or group error state. */
@@ -812,6 +814,7 @@ export function upsertPermissionReview(
     next,
     (candidate): candidate is PermissionReviewEntry =>
       candidate.kind === "permission_review" &&
+      candidate.groupId === payload.groupId &&
       candidate.toolUseId === payload.toolUseId,
   );
   const previous = idx >= 0 ? next[idx] : undefined;
@@ -876,6 +879,20 @@ export function applyToolStart(
   if (groupIdx >= 0) {
     const group = next[groupIdx] as ToolGroupEntry;
     const toolIdx = group.tools.findIndex((entry: ToolEntryItem) => entry.toolUseId === payload.toolUseId);
+    if (group.groupIds.length > 1) tool.sourceGroupId = payload.groupId;
+    const previous = group.tools[toolIdx];
+    if (previous?.sourceGroupId && previous.sourceGroupId !== payload.groupId) {
+      // A later sibling reused an id after the groups coalesced. Separate
+      // their rows before updating either call by its local id.
+      const rows = group.groupIds.map((groupId): ToolGroupEntry => {
+        const tools = group.tools.filter(item => (item.sourceGroupId ?? group.groupId) === groupId);
+        if (groupId === payload.groupId) tools.push(tool);
+        return { kind: "tool_group", groupId, groupIds: [groupId], tools,
+          status: tools.some(item => item.status === "running") ? "running" : "done" };
+      });
+      next.splice(groupIdx, 1, ...rows);
+      return next;
+    }
     const tools =
       toolIdx >= 0
         ? group.tools.map((entry: ToolEntryItem, index: number) => (index === toolIdx ? tool : entry))
@@ -885,8 +902,10 @@ export function applyToolStart(
     return next;
   }
 
-  if (adjacentGroupIdx >= 0) {
-    const group = next[adjacentGroupIdx] as ToolGroupEntry;
+  // A display row addresses each call by its local id. Keep collisions separate.
+  const adjacent = next[adjacentGroupIdx];
+  if (adjacent?.kind === "tool_group" && !adjacent.tools.some(item => item.toolUseId === payload.toolUseId)) {
+    const group = adjacent;
     const groupIds = group.groupIds.includes(payload.groupId)
       ? group.groupIds
       : [...group.groupIds, payload.groupId];
@@ -894,7 +913,10 @@ export function applyToolStart(
       ...group,
       groupIds,
       status: "running",
-      tools: [...group.tools, tool],
+      tools: [
+        ...group.tools.map(item => item.sourceGroupId ? item : { ...item, sourceGroupId: group.groupId }),
+        { ...tool, sourceGroupId: payload.groupId },
+      ],
     };
     return next;
   }
