@@ -37,6 +37,8 @@ it.runIf(process.platform === "win32")("reviews the exact sealed executable and 
   writer.chmod(image, 0o700);
   writer.write(image, "changed");
   writer.chmod(image, 0o555);
-  await expect(resolve("sample")).rejects.toThrow(/could not be verified/);
+  await expect(resolve("sample")).rejects.toMatchObject({
+    code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
+  });
   expect(review).toHaveBeenCalledOnce();
 });

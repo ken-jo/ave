@@ -79,6 +79,7 @@ type LaunchBoundary = "before-registration" | "registration-written" | "acknowle
 interface GatedLaunchOptions {
   label: string;
   onSpawn: (child: ChildProcess) => void;
+  readonly verifyBeforeLaunch?: () => Promise<void>;
   assertStillValid: () => void;
 }
 
@@ -110,7 +111,7 @@ async function spawnGatedProcess(
   command: string,
   args: readonly string[],
   spawnOptions: SpawnOptions,
-  { label, onSpawn, assertStillValid }: GatedLaunchOptions,
+  { label, onSpawn, verifyBeforeLaunch, assertStillValid }: GatedLaunchOptions,
   hooks?: LaunchBoundaryTestHooks,
 ): Promise<ChildProcess> {
   if (process.platform === "win32") throw new Error("Process group launch gates require POSIX");
@@ -145,6 +146,8 @@ async function spawnGatedProcess(
     );
     if (!acknowledgment.ok) throw acknowledgment.error;
     if (hooks) await hooks.onBoundary("acknowledged", pgid);
+    // Keep the group behind the gate during the hash, then recheck all synchronous authority before release.
+    if (verifyBeforeLaunch) await verifyBeforeLaunch();
     assertManagedChildProcessAdmissionOpen(label);
     assertStillValid();
     acknowledgment.value();

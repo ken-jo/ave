@@ -10,7 +10,7 @@ import {
   type MxcExtensionAdmission,
 } from "../mxc-extension-admission.js";
 import { invalidateWindowsBackendEvidence } from "../windows-confinement-evidence.js";
-import { MxcCapabilityUnavailableError } from "../mxc-extension-errors.js";
+import { DependencySealMismatchError, MxcCapabilityUnavailableError } from "../mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -144,10 +144,12 @@ describe("per-start admission (fields 1-5) on the holder's own start", () => {
     expect(() => consumeMxcExtensionAdmission(receipt, captured)).toThrow(/does not match/);
   });
 
-  it("refuses with the start's own capability failure, not an ancestor or deadline reason", async () => {
+  it.each([
+    new MxcCapabilityUnavailableError("Required native containment is unavailable"),
+    new DependencySealMismatchError(),
+  ])("preserves the start refusal %s through readiness", async failure => {
     const captured = identity();
     const receipt = createMxcExtensionAdmission(captured);
-    const failure = new MxcCapabilityUnavailableError("Required native containment is unavailable");
     await expect(admitMxcExtensionStart(receipt, { ...captured, start: async () => { throw failure; } })).rejects.toBe(failure);
     expect(() => consumeMxcExtensionAdmission(receipt, captured)).toThrow(/does not match/);
   });

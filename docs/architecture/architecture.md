@@ -3205,10 +3205,18 @@ plugin's dependency receipt names the committed roots and the roots an install
 announced. Before promotion the complete pending set is bound to the registry
 manifest digest. Recovery compares that digest after artifact rollback or commit,
 even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
-lock. Staging under `runtime/.staging` is removed at boot. The first resolution
-of a root in each boot recomputes its tree digest. On Windows each resolution
-rechecks file protection and the digest because files can be replaced. A mismatch is
-`dependency-seal-mismatch`. Uninstall removes the roots and the receipt and keeps
+lock. Staging under `runtime/.staging` is removed at boot. Review binds the
+declared executable to the calling plugin's committed receipt. A pending seal
+cannot authorize a launch. On macOS and Linux, review compares the seal mirror
+with the receipt. The launch gate reopens the receipt, checks for read-only
+files with a single link and hashes the tree once. On Windows the store checks
+the mirror's seal key, file protection, link counts and tree digest during
+review. The supervisor recomputes the SHA-256 tree digest immediately before
+launch. Both checks cover the executable and its sibling files. The
+confined worker runs the reviewed installed path with read-only access to its
+root. A mismatch refuses launch with `dependency-seal-mismatch` without exposing
+a host path. A same-user process can replace files between the check and
+execution or a later library load. Uninstall removes the roots and the receipt and keeps
 the plugin's `data/`.
 
 An unattended update seals only from download hosts that the committed
@@ -4082,7 +4090,7 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 
 **Windows container runtime root.** Sandbox start-up establishes the private root at `<local application data>\<app id>\mxc-runtime` before the first wrap. If start-up cannot prove the root is private, every container start is refused until the next sandbox start-up. The Windows shell policy's sole read and write exception inside the root is the invocation's own live `HOME`, a direct child of `<root>\homes`. It refuses a working directory inside the root. A container holder gets only its own `<root>\staging\<opaque-id>` staging tree. The former Ave-home child `mxc-staging` has no read re-allow and is denied like any unlisted child. The [runtime root contract](../design/windows-extension-policy-contract.md#runtime-root) specifies how Windows proves the root's ownership, privacy and identity.
 
-**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed interpreter and sealed dependency exceptions for the inner worker image. For a sealed dependency the supervisor checks the image chain and hashes the tree through held handles. It keeps those handles until termination so sibling libraries stay protected during delayed loads.
+**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed interpreter and sealed dependency exceptions for the inner worker image. For a sealed dependency the supervisor checks the fixed volume, ordinary paths, file identities and trusted writers. After authorization it recomputes the sealed tree digest from each file's SHA-256, relative path and declared mode, closing each file after reading it. MXC runs the installed executable with the sealed root granted read-only. The same user can replace files between verification and execution or before a later library load.
 
 **Windows development holder.** A development build started by the development launcher runs its holders from a copy staged under `AVE_HOME\runtime\mxc-dev-holder` (`src/permissions/mxc-dev-holder.ts`). The build writes `dist/src/main/mxc-dev-holder-pins.json` with the SHA-256 of each staged file. Boot checks the ACL of the checkout's watched and staged roots, stages the files (the supervisor and container child code under `resources\app.asar.unpacked\app-<digest>` with a pinned `package.json`, and the packages they load by name under `resources\app.asar.unpacked\node_modules`), verifies each through a held handle that denies writes and deletes, removes unpinned entries (an earlier `app-*` supervisor folder still in use is left in place; nothing loads from it), and keeps the handles until exit. The runtime folder is held with write sharing so other runtimes can still install into it by rename. `mxcHolderExecutable()` then names the staged Electron image for the supervisor and for holder workloads that would run Ave's own image, and `mxcHolderAppEntry()` names the staged entry for each container child of Ave's own code (plugin child runtime, memory map inference child, browser code sandbox), whose read roots then lie inside the staged copy. Boot also creates the `runtime\uv` folder a plugin's runtime read grant names. The supervisor holds images from that copy in the development hold mode, only when its own image resolves to that copy under the Ave home main passes it (`src/permissions/mxc-dev-staged-image.ts`, its only caller). A release build compiles the route out, and `scripts/electron-before-pack.cjs` refuses a payload that carries it. The same-user known limit is in the [permission decision tree](permission-decision-tree.md).
 

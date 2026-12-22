@@ -272,12 +272,16 @@ const status = await worker.request("index_status", { scope: "all" });
 ```
 
 For a string `command`, use an absolute path or a program name on `PATH`.
-On Windows a confined worker can also set `command` to `{ dependency: "encoder", executable: "split" }`.
+A confined worker can also set `command` to `{ dependency: "encoder", executable: "split" }`.
 Declare `encoder` in `runtimeDependencies` and map the key `split` to its relative executable
-path in the platform artifact. The host verifies the plugin's own seal and grants read access
-to that root. An unavailable seal or unknown key fails the call without a program lookup.
-On Linux and macOS the host rejects declared dependency commands before launch with
-`dependency-launch-unsupported`. It never retries by pathname.
+path in the platform artifact. On macOS, Linux and Windows the host records the
+tree digest at install and resolves the command from your plugin's committed
+receipt. The confined worker gets read-only access to that sealed root. Immediately
+before launch the host rechecks the SHA-256 digest of the entire tree,
+including the executable and sibling files, then runs the reviewed path.
+A mismatch returns `dependency-seal-mismatch` without exposing a host path. Tell the user to reinstall the extension.
+Reinstall the plugin to recover. A missing seal or unknown key fails the call.
+The host never searches for a substitute program or retries outside confinement.
 
 To collect a finished output, request `stateDirectory: true` and have the worker write a single
 regular file directly there. After the worker closes it, call
