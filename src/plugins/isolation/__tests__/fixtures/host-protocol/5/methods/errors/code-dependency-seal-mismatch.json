@@ -24,7 +24,7 @@
         "code": "dependency-seal-mismatch",
         "name": "DependencySealMismatchError"
       },
-      "message": "The installed worker dependency does not match its seal."
+      "message": "The installed worker dependency does not match its seal. Reinstall the extension."
     },
     "id": 1,
     "jsonrpc": "2.0"

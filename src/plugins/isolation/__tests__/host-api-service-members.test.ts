@@ -1204,7 +1204,7 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
         command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
       })).rejects.toMatchObject({
         code: "dependency-seal-mismatch",
-        message: "The installed worker dependency does not match its seal.",
+        message: "The installed worker dependency does not match its seal. Reinstall the extension.",
       });
       expect(start).not.toHaveBeenCalled();
     } finally {
