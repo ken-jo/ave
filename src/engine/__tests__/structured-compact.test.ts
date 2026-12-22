@@ -931,7 +931,10 @@ describe("compactWithBoundary — recap reviewer integration", () => {
 
       expect(r.status).toBe("reduced_insufficient_forced");
       expect(r.boundary).not.toBeNull();
-      expect(r.removedCount).toBeGreaterThan(0);
+      const checkpoint = r.newHistory[0]?.meta?.checkpointMeta;
+      const summarized = r.summaryInput?.digestRows.length ?? 0;
+      expect(checkpoint?.summaryCounts).toEqual({ summarized, dropped: messages.length - r.newHistory.length + 1 - summarized });
+      expect(checkpoint?.removedMessages).toBe(r.removedCount);
     } finally {
       if (previousHome === undefined) delete process.env.AVE_HOME;
       else process.env.AVE_HOME = previousHome;

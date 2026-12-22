@@ -1481,8 +1481,8 @@ describe("TranscriptRenderer checkpoint divider", () => {
   });
 
   it.each([
-    ["en", "The oldest 3 messages were too long to include in this summary. The agent no longer sees them."],
-    ["ko", "가장 오래된 메시지 3개는 너무 길어 요약에 포함하지 못했습니다. 에이전트는 더 이상 이 메시지를 볼 수 없습니다."],
+    ["en", "Messages left out of this summary: 3"],
+    ["ko", "요약에서 빠진 메시지 3개"],
   ])("shows the summarized count and omission notice in %s", (locale, notice) => {
     const previous = getLocale();
     setLocale(locale);
@@ -1494,7 +1494,7 @@ describe("TranscriptRenderer checkpoint divider", () => {
         },
       }, 0)]);
       const { container } = renderCore(<TranscriptRenderer entries={row} streaming={false} currentSessionId="s1" />);
-      expect(container.textContent).toContain(translate("checkpointDivider.messageCount", { count: 4 }));
+      expect(container.textContent).toContain(translate("checkpointDivider.summarizedMessages", { count: 4 }));
       expect(container.textContent).toContain(notice);
     } finally {
       setLocale(previous);

@@ -286,7 +286,9 @@ export interface CompactWithBoundaryArgs {
   /** The digest budget and tokenizer belong to the summarizer. Fit and preservation use the chat route. */
   summaryInputTokens?: number;
   summaryWireRoute?: WireEstimateRoute;
-  summaryInputAllowed?: (row: GenericMessage) => boolean;
+  requireStructuredSummary?: boolean;
+  /** Keep the accepted question and its following guidance in the current turn. */
+  preserveFromMessageId?: string;
   abortSignal?: AbortSignal;
   // Fence compact focus as data; it cannot change which messages are selected.
   focus?: string;
@@ -318,7 +320,6 @@ export interface CompactWithBoundaryResult {
   truncatedCount: number;
   /** Set when a summary was written: how its request covered the summarized rows. */
   summaryInput?: CompactSummaryInput;
-  summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
 }
 
 async function truncateOversizeMessages(
@@ -478,6 +479,7 @@ export async function compactWithBoundary(
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
     prefixCheckedThinking,
+    preserveFromMessageId,
   } = args;
 
   const { messages: workingMessages, truncatedCount, truncatedDir: perMessageTruncDir } =
@@ -489,6 +491,7 @@ export async function compactWithBoundary(
     preserveRecentTurns,
     preserveUnit,
     wireRoute,
+    preserveFromMessageId,
   );
   const { protectedPreserveCount } = split;
   let { toCompact, toPreserve } = split;
@@ -514,9 +517,6 @@ export async function compactWithBoundary(
   // The toCompact projection carries every run its boundary does not cover, including those recorded after its last row.
   const projected = buildProviderMessages(toCompact).filter(({ meta }) =>
     meta?.scheduleRunId === undefined || compactableRuns.has(meta.scheduleRunId));
-  if (args.summaryInputAllowed && !projected.every(args.summaryInputAllowed)) {
-    throw new Error("Previous model did not receive the summary input");
-  }
 
   if (projected.length === 0) {
     if (truncatedCount > 0) {
@@ -587,7 +587,9 @@ export async function compactWithBoundary(
   const summaryBudget = summaryInputTokens !== undefined && summaryInputTokens > 0
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
-  const llmInputBudget = Math.max(1, summaryInputTokens !== undefined ? summaryBudget : preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity);
+  const llmInputBudget = Math.max(1, summaryInputTokens === undefined
+    ? preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity
+    : summaryBudget);
   const reverseBudgetResult = summary
     ? { messages: projected, droppedCount: 0, clippedCount: 0, truncatedDir: "" }
     : await dropOldestUntilUnderBudget(
@@ -605,7 +607,8 @@ export async function compactWithBoundary(
   if (!summary) {
     const conversationText = renderConversation(reverseBudgetResult.messages);
     lastRawText = "";
-    for (let attempt = 0; attempt <= MAX_PARSE_RETRY; attempt++) {
+    const parseRetries = args.requireStructuredSummary ? 0 : MAX_PARSE_RETRY;
+    for (let attempt = 0; attempt <= parseRetries; attempt++) {
       const text = await callSummaryLLM({
         memoryReviewer,
         conversationText,
@@ -616,7 +619,7 @@ export async function compactWithBoundary(
       });
       lastRawText = text;
       const parsed = parseSummary(text);
-      if (!parsed.raw) {
+      if (args.requireStructuredSummary ? parsed.raw === undefined : !parsed.raw) {
         summary = parsed;
         break;
       }
@@ -624,6 +627,7 @@ export async function compactWithBoundary(
     summaryInput = { mode: "digest", prefixRows: [], digestRows: reverseBudgetResult.messages };
   }
   if (!summary) {
+    if (args.requireStructuredSummary) throw new Error("Compaction response is missing required sections");
     summary = { templateVersion: 1, sections: {}, raw: lastRawText };
   }
 
@@ -660,7 +664,7 @@ export async function compactWithBoundary(
   for (const { meta } of projected) {
     if (meta?.scheduleRunId !== undefined) compactedScheduleRunIds.add(meta.scheduleRunId);
   }
-  const stubMessage: GenericMessage = {
+  const stubMessage = {
     role: "user",
     content: boundaryContent,
     meta: {
@@ -684,7 +688,7 @@ export async function compactWithBoundary(
         ...(summary.raw ? { summary: summary.raw.slice(0, 200) } : {}),
       },
     },
-  };
+  } satisfies GenericMessage;
   // Signed reasoning on retained rows was produced with the pre-summary history
   // as its prefix, so it no longer matches the conversation it would be replayed
   // in. Text and tool calls stay; only an open tool round on an extended-thinking route keeps its reasoning.
@@ -712,7 +716,10 @@ export async function compactWithBoundary(
       estimatedAfter = estimateMessagesTokens(newHistory, wireRoute);
       const finalTruncDir = forcedArchiveDir || reverseBudgetDir || perMessageTruncDir || "";
       const finalTruncCount = totalTruncatedCount + dropCount;
-      const forcedRemoved = finalToCompact.length + reverseBudgetResult.droppedCount + dropCount;
+      const forcedRemoved = stubRemovedMessages + dropCount;
+      summaryCounts.dropped += dropCount;
+      stubMessage.meta.removedCount = forcedRemoved;
+      stubMessage.meta.checkpointMeta.removedMessages = forcedRemoved;
       log.warn(`compact: status=reduced_insufficient_forced removed=${forcedRemoved} truncated=${finalTruncCount} estimatedAfter=${estimatedAfter} preflight=${preflightTokens} compactNum=${compactNum}`);
       return {
         status: CompressionStatus.REDUCED_INSUFFICIENT_FORCED,
@@ -723,25 +730,22 @@ export async function compactWithBoundary(
         truncatedCount: finalTruncCount,
         ...(finalTruncDir !== "" ? { truncatedDir: finalTruncDir } : {}),
         summaryInput,
-        summaryCounts,
       };
     }
     log.warn(`compact: forced-drop skipped to preserve last ${preserveRecentTurns} turn(s) and latest user message (estimatedAfter=${estimatedAfter} preflight=${preflightTokens} compactNum=${compactNum})`);
   }
 
   const summarizedTruncDir = reverseBudgetDir || perMessageTruncDir || "";
-  const summarizedRemoved = finalToCompact.length + reverseBudgetResult.droppedCount;
-  log.info(`compact: status=summarized removed=${summarizedRemoved} truncated=${totalTruncatedCount} estimatedAfter=${estimatedAfter} compactNum=${compactNum}`);
+  log.info(`compact: status=summarized removed=${stubRemovedMessages} truncated=${totalTruncatedCount} estimatedAfter=${estimatedAfter} compactNum=${compactNum}`);
   return {
     status: CompressionStatus.SUMMARIZED,
     boundary,
     newHistory,
-    removedCount: summarizedRemoved,
+    removedCount: stubRemovedMessages,
     estimatedAfter,
     truncatedCount: totalTruncatedCount,
     ...(summarizedTruncDir !== "" ? { truncatedDir: summarizedTruncDir } : {}),
     summaryInput,
-    summaryCounts,
   };
 }
 
@@ -813,13 +817,18 @@ function splitForBoundary(
   preserveRecentTurns = DEFAULT_PRESERVE_RECENT_TURNS,
   preserveUnit: PreserveUnit,
   wireRoute: WireEstimateRoute,
+  preserveFromMessageId?: string,
 ): { toCompact: GenericMessage[]; toPreserve: GenericMessage[]; protectedPreserveCount: number } {
   if (messages.length === 0) {
     return { toCompact: [], toPreserve: [], protectedPreserveCount: 0 };
   }
-  const turnPreserveStart = preserveUnit === "tool-rounds"
+  let turnPreserveStart = preserveUnit === "tool-rounds"
     ? findRecentToolRoundPreserveStart(messages, preserveRecentTurns)
     : findRecentTurnPreserveStart(messages, preserveRecentTurns);
+  if (preserveFromMessageId !== undefined) {
+    const acceptedInput = messages.findIndex((message) => message.meta?.messageId === preserveFromMessageId);
+    if (acceptedInput >= 0) turnPreserveStart = Math.min(turnPreserveStart, acceptedInput);
+  }
   const protectedPreserveCount =
     turnPreserveStart < messages.length ? messages.length - turnPreserveStart : 0;
   if (preserveRecentTokens <= 0 && turnPreserveStart >= messages.length) {

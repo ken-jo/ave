@@ -640,11 +640,6 @@ export class SubscriptionLlmProvider implements LLMProvider {
 export function createSubscriptionLlmProvider(
   options: SubscriptionLlmProviderOptions,
 ): SubscriptionLlmProvider | OpenAiProvider {
-  const captureCredentialBinding = async () => {
-    if (!options.openAuthorizationUrl) throw new Error("subscription-runtime-opener-missing");
-    const service = await getSubscriptionRuntimeService(options.openAuthorizationUrl, options.runtimeServiceOptions);
-    return service.captureCredentialBinding(options.selection.provider);
-  };
   const loginType = openAiLoginTypeOfRuntime(options.selection.provider);
   switch (loginType) {
     case "chatgpt-plan": {
@@ -652,7 +647,7 @@ export function createSubscriptionLlmProvider(
       // There is no runtime default model; a selection without one is not configured, and nothing falls back to an API key.
       if (!options.selection.model) throw new Error("subscription-chat-unavailable");
       const selection = { ...immutableSelection(options.selection), provider: "chatgpt-plan" as const };
-      return Object.assign(createOpenAiProvider({
+      return createOpenAiProvider({
         kind: "chatgpt-plan",
         selection,
         transport: new ChatGptPlanTransport(selection, async () => {
@@ -664,18 +659,18 @@ export function createSubscriptionLlmProvider(
           if (!service?.requireChatGptPlan) throw new Error("subscription-runtime-opener-missing");
           return service.requireChatGptPlan();
         }),
-      }), { captureCredentialBinding });
+      });
     }
     case "codex-cli": {
       const transport = new SubscriptionLlmProvider(options);
-      return Object.assign(createOpenAiProvider({
+      return createOpenAiProvider({
         kind: "codex-subscription",
         selection: { ...transport.subscriptionRuntime, provider: "codex" },
         transport,
-      }), { captureCredentialBinding });
+      });
     }
     case null:
-      return Object.assign(new SubscriptionLlmProvider(options), { captureCredentialBinding });
+      return new SubscriptionLlmProvider(options);
     default: {
       const unhandled: never = loginType;
       throw new Error(`unhandled OpenAI login type: ${String(unhandled)}`);

@@ -794,7 +794,6 @@ export interface StructuredOutputRequest {
 }
 
 export interface LLMProvider {
-  captureCredentialBinding?(): Promise<() => Promise<boolean>>;
   readonly vendor: LLMVendor;
   /**
    * Host-owned marker for a subscription-authenticated runtime.

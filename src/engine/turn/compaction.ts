@@ -5,9 +5,10 @@ import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-ca
 import { compactionModelSelection } from "../../shared/compaction-model.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import type { LLMSettings } from "../../data/settings-store.js";
-import { generateTextForRoute, providerMatchesActiveChatRuntime } from "./provider.js";
+import { buildProvider, generateTextForRoute, providerMatchesActiveChatRuntime } from "./provider.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
-import type { GenericMessage, LLMProvider, MessageMeta } from "../llm/types.js";
+import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
+import type { GenericMessage, LLMVendor, MessageMeta } from "../llm/types.js";
 import type {
   CachedChatRequest,
   CompactTriggerSource,
@@ -20,7 +21,6 @@ import {
   compactWithBoundary,
   DEFAULT_PRESERVE_RECENT_TURNS,
   renderBoundaryAsPreamble,
-  summaryInputKey,
   type CompactWithBoundaryArgs,
   type CompactWithBoundaryResult,
   type CompactionCachedPrefix,
@@ -55,7 +55,6 @@ import {
   type LlmRouteProviderPreset,
   type LlmRouteSettings,
 } from "../../shared/context-budget.js";
-import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
@@ -238,7 +237,6 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
           ? "reported-context-window"
           : getModelPreflightThresholdSource("openai", model),
         contextWindowSource: reportedIsTighter ? "provider-reported" : catalogWindow.source,
-        contextWindow: catalogWindow.contextWindow,
         ...(catalogWindow.catalogEntry !== undefined ? { catalogEntry: catalogWindow.catalogEntry } : {}),
         ...(catalogWindow.inputLimit !== undefined ? { inputLimit: catalogWindow.inputLimit, inputLimitSource: catalogWindow.inputLimitSource } : {}),
       };
@@ -295,12 +293,10 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
 }
 
 export interface PreviousCompactionTurn {
-  provider: LLMProvider;
   llmSettings: LLMSettings;
-  budget: RuntimeContextBudget;
-  coveredKeys: ReadonlySet<string>;
-  stubbedResultKeys: ReadonlySet<string>;
-  credentialsMatch: () => Promise<boolean>;
+  modelOverride: string | undefined;
+  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute">;
+  vendor: LLMVendor;
 }
 
 const MAX_FORCE_RECOVER_PER_SESSION = 3;
@@ -322,14 +318,12 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
         ...rest,
         recapCaller: async (text, generation) => {
           if (previous) {
-            if (!await previous.credentialsMatch()) throw new Error("Previous model credentials are unavailable");
-            const subscription = previous.provider.subscriptionRuntime;
-            const provider = subscription
-              ? self.deps.subscriptionProviderFactory?.(subscription) ?? null
-              : previous.provider;
-            return generateTextForRoute(provider, previous.llmSettings, text, generation.systemPrompt, generation.signal, {
+            const { llmSettings, modelOverride } = previous;
+            const built = await buildProvider({ ...self.deps, modelOverride }, { fallbackEnabled: false, llmSettings });
+            const provider = built instanceof FallbackProvider ? built.primaryRoute() : built;
+            return generateTextForRoute(provider, llmSettings, text, generation.systemPrompt, generation.signal, {
               functionId: MODEL_CALL_FUNCTION_IDS.compaction,
-              modelOverride: previous.budget.model,
+              modelOverride,
               outputTokenLimit: generation.maxTokens,
             });
           }
@@ -389,7 +383,7 @@ function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudge
     thresholdSource: getModelPreflightThresholdSource(model.vendor, model.model, route.contextWindow, route.inputLimit),
   };
   return {
-    summaryInputTokens: route.contextWindow > (chat.contextWindow ?? chat.usableContext)
+    summaryInputTokens: summaryRouteInputLimit(capacity) > summaryRouteInputLimit(chat)
       ? summaryRouteInputLimit(capacity)
       : Math.min(chat.preflight, capacity.preflight),
     summaryWireRoute: { vendor: model.vendor, imageRoute: route.imageTokenRoute },
@@ -409,37 +403,26 @@ async function compactAfterModelSwitch(
   chat: RuntimeContextBudget,
   previous: PreviousCompactionTurn | undefined,
 ): Promise<CompactWithBoundaryResult> {
-  const llm = self.deps.settingsService.get("llm");
-  const selection = compactionModelSelection(llm, self.deps.settingsService.get("marketplace").installedProviderPresets);
-  if (!previous || selection.model || selection.unavailableLabel || previous.budget.identity === chat.identity
-      || (previous.budget.contextWindow ?? previous.budget.usableContext) <= (chat.contextWindow ?? chat.usableContext)) {
+  if (!previous || summaryRouteInputLimit(previous.budget) <= summaryRouteInputLimit(chat)) {
     return compactWithBoundary(args);
   }
-  const seen = (row: GenericMessage) => {
-    const key = summaryInputKey(row);
-    return key !== undefined && previous.coveredKeys.has(key);
-  };
-  const reviewer = compactionReviewer(self, previous);
-  if (!reviewer || estimateMessagesTokens(args.buildProviderMessages(args.messages).filter(seen), args.wireRoute) < args.preflightTokens) {
-    return compactWithBoundary(args);
-  }
+  const selection = compactionModelSelection(
+    self.deps.settingsService.get("llm"),
+    self.deps.settingsService.get("marketplace").installedProviderPresets,
+  );
+  if (selection.model || selection.unavailableLabel) return compactWithBoundary(args);
+  const memoryReviewer = compactionReviewer(self, previous);
+  if (!memoryReviewer) return compactWithBoundary(args);
+  self.lastCompactionTurn = undefined;
   try {
-    const result = await compactWithBoundary({
+    return await compactWithBoundary({
       ...args,
-      memoryReviewer: reviewer,
+      memoryReviewer,
       cachedPrefix: undefined,
       summaryInputTokens: summaryRouteInputLimit(previous.budget),
-      summaryWireRoute: { vendor: previous.provider.vendor, imageRoute: previous.budget.imageTokenRoute },
-      buildProviderMessages: (rows) => {
-        const projected = args.buildProviderMessages(rows).filter((row) => row.meta?.scheduleRunId === undefined || seen(row));
-        if (previous.stubbedResultKeys.size === 0) return projected;
-        const onWire = prepareMarkedToolResultsForWire(projected);
-        // A digest can normally read cleared tool text. The previous route may only have seen its stub.
-        return onWire.map((row, index) => previous.stubbedResultKeys.has(summaryInputKey(row) ?? "") ? row : projected[index] ?? row);
-      },
-      summaryInputAllowed: seen,
+      summaryWireRoute: { vendor: previous.vendor, imageRoute: previous.budget.imageTokenRoute },
+      requireStructuredSummary: true,
     });
-    if (result.boundary && result.boundary.structuredSummary.raw === undefined) return result;
   } catch {
     args.abortSignal?.throwIfAborted();
     log.debug("Previous model compaction was unavailable; using the active compaction route");
@@ -519,7 +502,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       const messagesBeforeCount = messagesBefore.length;
       const tokensBefore = requestProjection.totalTokens;
       const compactNum = self.compactNum + 1;
-      const result = await compactWithBoundary({
+      const result = await compactAfterModelSwitch(self, {
         messages: messagesBefore,
         buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId, { hostParts: false }),
         memoryReviewer,
@@ -534,7 +517,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         prefixCheckedThinking: routePrefixChecksThinking(self),
         abortSignal,
         ...(callbacks?.focus !== undefined ? { focus: callbacks.focus } : {}),
-      });
+      }, runtimeBudget, tokensBefore >= preflight ? self.lastCompactionTurn : undefined);
       abortSignal.throwIfAborted();
       if (self.sessionEpoch !== sessionEpoch) throw new Error("session changed");
 
@@ -588,7 +571,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
         ? t("be_conversationLoop.manualCompactSummaryTruncated", { count: result.removedCount })
         : result.status === CompressionStatus.REDUCED_INSUFFICIENT_FORCED
         ? t("be_conversationLoop.manualCompactSummaryForced", { count: result.removedCount, num: compactNum })
-        : t("be_conversationLoop.manualCompactSummarySummarized", { count: result.summaryCounts?.summarized ?? result.removedCount, num: compactNum });
+        : t("be_conversationLoop.manualCompactSummarySummarized", { count: result.newHistory[0]?.meta?.checkpointMeta?.summaryCounts?.summarized ?? result.removedCount, num: compactNum });
       return {
         compacted: true,
         compactedAt,
@@ -784,6 +767,7 @@ export async function applyBoundaryToSession(
     }
 
     if (abortSignal?.aborted) return;
+    const summaryCounts = result.newHistory[0]?.meta?.checkpointMeta?.summaryCounts;
     callbacks?.onCompactOccurred?.({
       removedMessages: result.removedCount,
       freedTokens: Math.max(0, estimatedBefore - contextTokensAfter),
@@ -792,7 +776,7 @@ export async function applyBoundaryToSession(
       summary: preamble,
       compactNum: self.compactNum,
       compactStatus: result.status,
-      ...(result.summaryCounts !== undefined ? { summaryCounts: result.summaryCounts } : {}),
+      ...(summaryCounts !== undefined ? { summaryCounts } : {}),
       ...(result.truncatedDir !== undefined ? { truncatedDir: result.truncatedDir } : {}),
     });
   }
@@ -1023,7 +1007,8 @@ export async function runPreflightGuard(
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),
         ...(abortSignal !== undefined && { abortSignal }),
-      }, runtimeBudget, forceRecover || forceRateLimit || forceImageCount || options?.intraTurn ? undefined : options?.previousTurn);
+        preserveFromMessageId: options?.turnStartMessageId,
+      }, runtimeBudget, !forceRecover && options?.turnStartMessageId !== undefined ? self.lastCompactionTurn : undefined);
 
       if (compactResult.status === CompressionStatus.NOOP) {
         self.lastContextInputTokens = contextTokensIn;
