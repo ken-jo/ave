@@ -48,14 +48,17 @@ export class LocalTranscriptRange {
     else this.triggers.delete(first.sessionId);
   }
 
-  update(turns: TranscriptTurn[], records: readonly ScheduleRunRecord[] | undefined, dirty: (index: number) => void) {
+  update(turns: TranscriptTurn[], records: readonly ScheduleRunRecord[] | undefined, replaced: (index: number) => void) {
     if (turns === this.turns && records === this.records) return;
     let changed = records !== this.records;
     for (let i = 0; i < Math.max(turns.length, this.turns.length); i++) {
-      if (turns[i] !== this.turns[i]) {
-        if (this.turns[i]) this.adjust(this.turns[i], -1);
+      const prior = this.turns[i];
+      if (turns[i] !== prior) {
+        if (prior) this.adjust(prior, -1);
         if (turns[i]) this.adjust(turns[i], 1);
-        dirty(i);
+        // A turn that only grew keeps its measured height. Falling back to the estimate on every streamed frame would mount
+        // the turns before it again. Message keys restart with the renderer, so the identity has to match too.
+        if (turns[i]?.messageKey !== prior?.messageKey || turns[i]?.identity !== prior?.identity) replaced(i);
         changed = true;
       }
       if (changed && turns[i] && records?.length) {

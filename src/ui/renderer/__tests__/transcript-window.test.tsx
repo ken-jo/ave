@@ -90,6 +90,26 @@ describe("transcript window", () => {
     expect(locateTurn(turns, 4)).toBe(1);
   });
 
+  it("reports a height as stale only where another turn takes the place", () => {
+    const row = (id: string): ChatEntry => ({ kind: "user", text: id, messageId: id });
+    const turn = (index: number, id: string, key = id) => ({ ...makeTurn(index, [row(id)]), identity: id, messageKey: key });
+    const range = new LocalTranscriptRange();
+    const replaced = (turns: TranscriptTurn[]) => {
+      const indices: number[] = [];
+      range.update(turns, undefined, index => indices.push(index));
+      return indices;
+    };
+    expect(replaced([turn(0, "a"), turn(1, "b")])).toEqual([0, 1]);
+    // The last turn grew, or its answer was regenerated.
+    expect(replaced([turn(0, "a"), turn(1, "b")])).toEqual([]);
+    // Older history arrived above.
+    expect(replaced([turn(0, "z"), turn(1, "a"), turn(2, "b")])).toEqual([0, 1, 2]);
+    // The conversation was cut back.
+    expect(replaced([turn(0, "z")])).toEqual([1, 2]);
+    // Another conversation whose message keys start over.
+    expect(replaced([turn(0, "other", "z")])).toEqual([0]);
+  });
+
   it("withholds ambiguous trigger cohorts until their original key context is unique again", () => {
     const trigger: ChatEntry = { kind: "imported_trigger", sessionId: "same", source: "overlay:notes",
       prompt: "note", summary: "from notes", toolCallCount: 0, importedAt: "2026-05-20T00:00:00.000Z" };
@@ -588,6 +608,49 @@ describe("transcript window", () => {
       expect(firstVisible()?.getAttribute("data-chat-entry-index")).toBe(String(index + 1));
       expect(Math.abs((firstVisible()?.getBoundingClientRect().top ?? 0) - y)).toBeLessThanOrEqual(2);
     } finally {
+      mounted.unmount();
+      measure.mockRestore();
+      host.remove();
+    }
+  });
+
+  it("leaves the previous turn unmounted while a tall last answer grows at the bottom", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    let top = 0;
+    // One pixel per character makes the streamed answer the tall row.
+    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : el.textContent?.length ?? 0;
+    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
+    Object.defineProperties(host, {
+      clientHeight: { value: 640 }, clientWidth: { value: 700 }, scrollHeight: { get: total },
+      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+    });
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      if (this === host) return new DOMRect(0, 0, 700, 640);
+      let y = -top;
+      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
+      return new DOMRect(0, y, 700, height(this));
+    });
+    const viewport = { current: host };
+    const before: ChatEntry[] = [{ kind: "user", text: "first", messageId: "u1" },
+      { kind: "assistant", text: "word ".repeat(1000), messageId: "a1" }, { kind: "user", text: "second", messageId: "u2" }];
+    const draw = (words: number) => <TooltipProvider><TranscriptRenderer currentSessionId="s" streaming
+      entries={[...before, { kind: "assistant", text: "word ".repeat(words), messageId: "a2", streaming: true }]}
+      windowing={{ viewport, hidden: false }} /></TooltipProvider>;
+    const mounted = render(draw(800), { container: host });
+    const observer = new MutationObserver(() => {});
+    try {
+      expect(host.querySelector('[data-chat-entry-index="2"]')).toBeTruthy();
+      expect(host.querySelector('[data-chat-entry-index="1"]')).toBeNull();
+      observer.observe(host, { childList: true, subtree: true });
+      for (const words of [801, 850, 900]) mounted.rerender(draw(words));
+      expect(host.querySelector('[data-chat-entry-index="3"]')?.textContent?.length).toBeGreaterThan(4400);
+      const rows = observer.takeRecords().flatMap(record => [...record.addedNodes])
+        .filter((node): node is HTMLElement => node instanceof HTMLElement)
+        .flatMap(node => [node, ...node.querySelectorAll<HTMLElement>("[data-chat-entry-index]")]);
+      expect(rows.map(row => row.dataset.chatEntryIndex).filter(index => index === "0" || index === "1")).toEqual([]);
+    } finally {
+      observer.disconnect();
       mounted.unmount();
       measure.mockRestore();
       host.remove();
