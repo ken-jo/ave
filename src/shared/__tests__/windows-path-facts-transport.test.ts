@@ -179,6 +179,16 @@ class BootChild {
 
   respond = (frame: Buffer): void => this.send(frame);
 
+  sendOversized(frame: Buffer, { stale = false, status = "0", tail = [" "] }: {
+    stale?: boolean; status?: string; tail?: string[];
+  } = {}): void {
+    const id = frame.readUInt32LE(4) - (stale ? 1 : 0);
+    this.chunks.push(Buffer.from(id.toString(16).padStart(8, "0")));
+    if (!status) return;
+    const padding = 8 * 1024 * 1024 + 1 - tail.join("").length;
+    this.chunks.push(Buffer.from(status), Buffer.alloc(padding, " "), ...tail.map(part => Buffer.from(part)));
+  }
+
   send(frame: Buffer, split = false): void {
     const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
     const [mode, ...args] = frame.subarray(8).toString("utf16le").split("\0");
@@ -330,6 +340,136 @@ describe("Windows path facts transport", () => {
     const id = frame.readUInt32LE(4).toString(16).padStart(8, "0");
     child.chunks.push(Buffer.from(`${id}${status}${output}\r\n`));
   }
+
+  it.each(["boot", "scoped", "runtime"])("reopens the %s transport for both halves of an overflowing pin", async transport => {
+    const first = new BootChild();
+    const next = new BootChild();
+    first.respond = frame => first.sendOversized(frame);
+    startChild(first);
+    startChild(next);
+    const paths = [resolve("left"), resolve("right")];
+    const check = () => expect(pinWindowsPaths(paths, { batch: true })).toEqual([MISSING, MISSING]);
+    if (transport === "boot") await runBoot(check);
+    else if (transport === "scoped") {
+      const scope = createPinScope();
+      try { scope.run(check); } finally { await scope.close(); }
+    } else {
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      try { withWindowsRuntimePathFacts(check, import.meta.filename); } finally {
+        vi.unstubAllGlobals();
+        await _retireWindowsRuntimePathFactsForTest(new AbortController().signal);
+      }
+    }
+    expect(first.closed).toBe(true);
+    expect(first.write).toHaveBeenCalledOnce();
+    expect(next.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+      .toEqual(paths.map(path => ["--pin", path]));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "stale ID", reply: { stale: true }, split: false },
+    { name: "failure status", reply: { status: "4" }, split: false },
+    { name: "unknown status", reply: { status: "?" }, split: false },
+    { name: "incomplete header", reply: { status: "" }, split: false },
+    { name: "early LF", reply: { tail: ["\nxx"] }, split: false },
+    { name: "early CRLF with trailing bytes", reply: { tail: ["\r\nxx"] }, split: false },
+    { name: "two CRLF endings", reply: { tail: ["\r\n\r\n"] }, split: false },
+    { name: "early split CRLF with trailing bytes", reply: { tail: ["\r", "\nxx"] }, split: false },
+    { name: "bare final LF", reply: { tail: ["x\n"] }, split: false },
+    { name: "bare final LF in a new chunk", reply: { tail: ["x", "\n"] }, split: false },
+    { name: "complete CRLF", reply: { tail: ["\r\n"] }, split: true },
+    { name: "complete split CRLF", reply: { tail: ["\r", "\n"] }, split: true },
+    { name: "incomplete reply", reply: { tail: ["x"] }, split: true },
+    { name: "pending LF", reply: { tail: ["\r"] }, split: true },
+  ])("classifies a session pin reply with $name (split=$split)", async ({ reply, split }) => {
+    const child = new BootChild();
+    child.respond = frame => child.sendOversized(frame, reply);
+    startChild(child);
+    const next = new BootChild();
+    startChild(next);
+    const paths = [resolve("left"), resolve("right")];
+    await runBoot(() => {
+      const read = () => pinWindowsPaths(paths, { batch: true });
+      if (split) expect(read()).toEqual([MISSING, MISSING]);
+      else expect(read).toThrow("Invalid Windows path facts response");
+    });
+    expect(startProcess).toHaveBeenCalledTimes(split ? 2 : 1);
+    expect(next.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+      .toEqual(split ? paths.map(path => ["--pin", path]) : []);
+    expect(child.write).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("bounds stalled child teardown by the split pin deadline and refuses reuse", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = new BootChild();
+    first.respond = frame => first.sendOversized(frame);
+    const stalled = new BootChild();
+    stalled.respond = frame => {
+      if (stalled.write.mock.calls.length === 1) stalled.send(frame);
+      else now = 300;
+    };
+    stalled.exited.mockImplementation((deadline = 0) => {
+      now = Math.max(now, deadline);
+      return false;
+    });
+    startChild(first);
+    startChild(stalled);
+    const scope = createPinScope();
+    const read = () => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true });
+    try {
+      scope.run(() => {
+        expect(thrown(read).code).toBe("ETIMEDOUT");
+        expect(now).toBe(300);
+        expect(stalled.write).toHaveBeenCalledTimes(2);
+        expect(stalled.signalStop).toHaveBeenCalledOnce();
+        expect(stalled.exited).toHaveBeenLastCalledWith(0);
+        expect(read).toThrow("helper teardown could not be confirmed");
+      });
+      await expect(scope.close()).rejects.toThrow("helper teardown could not be confirmed");
+      stalled.exited.mockReturnValue(true);
+      vi.advanceTimersToNextTimer();
+      expect(stalled.closed).toBe(true);
+      expect(startProcess).toHaveBeenCalledTimes(2);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      warning.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it("charges all split pin reads to the original deadline", () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    execute.mockImplementationOnce(() => {
+      now = 200;
+      throw Object.assign(new Error("Reply too large"), { code: "ENOBUFS", stdout: Buffer.alloc(8 * 1024 * 1024 + 1) });
+    }).mockImplementationOnce(() => {
+      now = 300;
+      return Buffer.from(JSON.stringify([MISSING]));
+    });
+    try {
+      expect(thrown(() => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true })).code).toBe("ETIMEDOUT");
+      expect(execute.mock.calls.map(([, , options]) => options.timeout)).toEqual([300, 100]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["timeout", "launch", "refusal", "malformed"])("does not split a pin batch on %s", failure => {
+    execute.mockImplementationOnce(() => {
+      if (failure === "malformed") return Buffer.from("[]");
+      if (failure === "refusal") throw Object.assign(new Error("Refused"), { status: 4 });
+      throw Object.assign(new Error("Spawn failed"), { syscall: "spawnSync", code: failure === "timeout" ? "ETIMEDOUT" : "ENOBUFS" });
+    });
+    expect(() => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true })).toThrow();
+    expect(execute).toHaveBeenCalledOnce();
+  });
 
   it("admits a new runtime fixture after an abnormal worker exit and failed retirement", async () => {
     const path = resolve("holder path");
@@ -1196,7 +1336,7 @@ describe("Windows path facts transport", () => {
     const framing = new BootChild();
     framing.respond = () => { framing.chunks.push(Buffer.from("garbled\r\n")); };
     const overrun = new BootChild();
-    overrun.respond = () => { overrun.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
+    overrun.respond = frame => overrun.sendOversized(frame);
     const crashed = new BootChild();
     crashed.respond = () => {};
     crashed.exitStatus = () => 0xc0000005;
@@ -1584,6 +1724,25 @@ describe("Windows desktop facts lease", () => {
     expect(() => facts.readWindowsDesktopPathFacts(helper, ["--dacl", "--parent", DIRECTORY.canonical], 1024, Buffer.from))
       .toThrow("Unsupported Windows desktop path facts request");
     facts.retireWindowsDesktopPathFacts();
+  });
+
+  it("retires an overflowing desktop transport and reads only the halves with the remaining budget", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { facts, child, pinWindowsPaths } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    child.respond = frame => {
+      now = 10;
+      child.sendOversized(frame);
+    };
+    const paths = ["left", "right"].map(name => resolve(DIRECTORY.canonical, name));
+    try {
+      expect(facts.withWindowsDesktopPathFacts(() => pinWindowsPaths(paths, { batch: true }))).toEqual([MISSING, MISSING]);
+      expect(execute.mock.calls.map(([, args, options]) => [args, options.timeout])).toEqual(paths.map(path => [["--pin", path], 290]));
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+    expect(child.closed).toBe(true);
   });
 
   it.each(["framing", "helper exit", "timeout", "pipe error"])(

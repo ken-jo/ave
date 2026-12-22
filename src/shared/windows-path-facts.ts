@@ -8,6 +8,7 @@ import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withW
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
 import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "./windows-native-host.js";
+import { isWindowsHelperReplyOverflow } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 /** Match native ledger output to requests; this spelling key is never object identity. */
@@ -172,27 +173,45 @@ function helperLaunchFailureCode(error: unknown): string | undefined {
   return typeof code === "string" && /^E[A-Z0-9]{1,31}$/u.test(code) && code !== "ENOBUFS" ? code : undefined;
 }
 
-function windowsPathBatches(helper: string, prefix: readonly string[], paths: readonly string[]): string[][] {
-  const fixed = windowsCommandLineLength(helper, prefix);
-  const batches: string[][] = [];
-  let batch: string[] = [];
+interface WindowsPathBatch {
+  operands: readonly string[];
+  positions?: readonly number[];
+}
+
+function windowsPathBatches(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[]): WindowsPathBatch[] {
+  const fixed = windowsCommandLineLength(helper, [mode, ...flags]);
+  const batches: WindowsPathBatch[] = [];
+  let operands: string[] = [];
+  let positions: number[] = [];
+  const pins = new Map<string, number>();
   let units = fixed;
   for (const path of paths) {
+    // Share only exact spellings in this read. Each grant still checks its own history.
+    const previous = pins.get(path);
+    if (previous !== undefined) {
+      positions.push(previous);
+      continue;
+    }
     const cost = windowsCommandLineLength(path, []);
-    if (batch.length && units + cost > WINDOWS_COMMAND_LINE_LIMIT) {
-      batches.push(batch);
-      batch = [];
+    if (operands.length && units + cost > WINDOWS_COMMAND_LINE_LIMIT) {
+      batches.push({ operands, positions });
+      operands = [];
+      positions = [];
+      pins.clear();
       units = fixed;
     }
-    batch.push(path);
+    if (mode === "--pin") pins.set(path, operands.length);
+    positions.push(operands.length);
+    operands.push(path);
     units += cost;
   }
-  if (batch.length) batches.push(batch);
+  if (operands.length) batches.push({ operands, positions });
   return batches;
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void,
+  pinDeadline?: number): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
@@ -216,17 +235,17 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     }
     return decodeReply(reply);
   };
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming, pinDeadline) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
   if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
     const keys = paths.map(windowsPathKey);
     if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
-      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
+      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify, pinDeadline);
       if (desktop !== undefined && desktop !== null) return desktop;
     }
   }
-  return boot ?? oneShot();
+  return boot ?? oneShot(pinDeadline);
 }
 
 function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: string, identify?: () => string) => T): T {
@@ -258,13 +277,32 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const home = windowsDesktopPathFactsHome()?.home;
   try {
     return withPathFactsHelper(flags, (helper, identify) => {
-      const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
-      return batches.flatMap(operands => {
-        const rows = requestNative(helper, mode, flags, operands,
-          output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
+      const pinDeadline = batch && mode === "--pin" ? performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : undefined;
+      const batches: WindowsPathBatch[] = batch && !framed ? windowsPathBatches(helper, mode, flags, paths) : [{ operands: paths }];
+      const read = (operands: readonly string[]): WindowsPathFacts[] => {
+        let rows: WindowsPathFacts[];
+        try {
+          rows = requestNative(helper, mode, flags, operands,
+            output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming, pinDeadline);
+        } catch (error) {
+          // Canonical prefixes can be much longer than the operands. Discard the
+          // whole overrun and observe each half under the original deadline.
+          if (pinDeadline === undefined || operands.length < 2 || !isWindowsHelperReplyOverflow(error, MAX_PATH_FACTS_OUTPUT_BYTES)) throw error;
+          const middle = Math.floor(operands.length / 2);
+          return read(operands.slice(0, middle)).concat(read(operands.slice(middle)));
+        }
         const seal = windowsDesktopPathFactsHome();
         if (seal) observeDesktopHome(seal, operands, rows);
         return rows;
+      };
+      return batches.flatMap(({ operands, positions }) => {
+        const rows = read(operands);
+        if (!positions || positions.length === rows.length) return rows;
+        return positions.map(index => {
+          const row = rows[index];
+          if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+          return row;
+        });
       });
     });
   } catch (error) {

@@ -414,6 +414,57 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it("rechecks the original cwd spelling after filesystem validation before supervisor startup", async () => {
+    const cwd = "D:\\work\\project";
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      state.validate.mockImplementationOnce(() => { state.junctions.set(cwd, "D:\\work\\other"); });
+      options.beforeSupervisor();
+      throw new Error("Supervisor preparation accepted the redirected working directory");
+    });
+    await expect(spawnMxcConfinedChild({ ...spec(), cwd })).rejects.toMatchObject({
+      name: "MxcProcessContractError", message: "Container working directory admission changed or could not be held",
+    });
+    expect(state.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("reports a revoked directory read grant before a malformed supervisor path pin reply", async () => {
+    const facts = await import("../../shared/windows-path-facts.js");
+    const refusal = new PluginDirectoryReadGrantError("plugin-read-root-changed");
+    const assertDirectoryReadAuthorityCurrent = vi.fn();
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      assertDirectoryReadAuthorityCurrent.mockImplementationOnce(() => { throw refusal; });
+      const pin = vi.spyOn(facts, "pinWindowsPaths").mockImplementation(() => { throw new Error("Invalid Windows path pin"); });
+      try {
+        options.beforeSupervisor();
+      } finally { pin.mockRestore(); }
+    });
+    await expect(spawnMxcConfinedChild({ ...spec(), assertDirectoryReadAuthorityCurrent })).rejects.toBe(refusal);
+  });
+
+  it("refuses a final write grant redirected above a deny between supervisor preparation and creation", async () => {
+    const input = spec();
+    const grant = "D:\\writable";
+    const allowWrite = [input.cwd, grant];
+    const allowRead = [...(input.allowRead ?? []), "D:\\read"];
+    const denied = "D:\\read\\nested\\private";
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead, allowWrite, denyRead: [denied], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const nativeCreate = vi.fn();
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      options.beforeSupervisor();
+      await Promise.resolve();
+      expect(request.filesystem.readwritePaths.at(-1)).toBe(grant);
+      state.junctions.set(grant, "D:\\read");
+      options.beforeSpawn();
+      nativeCreate();
+    });
+    const start = spawnMxcConfinedChild({ ...input, allowRead, allowWrite,
+      filesystemOwnership: { ...input.filesystemOwnership, writeRoots: allowWrite } });
+    await expect(start).rejects.toMatchObject({ code: "writable-deny-ancestor", denied, grant });
+    expect(nativeCreate).not.toHaveBeenCalled();
+  });
+
   it("passes the measured inner image identity and grants only the helper leaf", async () => {
     const input = spec();
     const holder = await spawnMxcConfinedChild(input);

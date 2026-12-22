@@ -67,13 +67,11 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
   });
 
   it("connects, calls a tool in the holder, is refused the Ave home's secrets, and ends with the disconnect", async () => {
-    const script = join(root, "server.pl");
-    writeFileSync(script, SERVER);
     const secret = join(root, "ave-home", "secrets", "token");
     writeFileSync(secret, "host-only");
     const sandboxRoot = join(root, "sandbox");
     mkdirSync(sandboxRoot);
-    const config = { id: "perl", transport: "stdio" as const, command: PERL, args: [script], sandboxRoot, env: { PROBE_SECRET: secret } };
+    const config = { id: "perl", transport: "stdio" as const, command: PERL, args: ["-e", SERVER], sandboxRoot, env: { PROBE_SECRET: secret } };
     const mcp = new McpClient(config, governanceWithPolicy(buildPolicy([stdioApproval(config.id, config.command)])), new ToolRegistry(), unusedNetworkFetch);
     await mcp.connect();
     expect(isMcpServerWrapped("perl")).toBe(true);
@@ -83,7 +81,8 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
     expect(pid).toBeGreaterThan(0);
     // Control: the host reads the same file.
     expect((await import("node:fs")).readFileSync(secret, "utf8")).toBe("host-only");
-    await mcp.disconnect();
+    await mcp.disconnect(true);
+    expect(mcp.getState().containedQuarantined).toBeUndefined();
     expect(isMcpServerWrapped("perl")).toBe(false);
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
   }, 60_000);

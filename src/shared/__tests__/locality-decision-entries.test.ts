@@ -14,7 +14,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
     "isGrantPathWithin(root, path)",
     "admitFilesystemPolicy(trustedSettings)",
     "inAveHomeBoundarySnapshot(undefined, () => admitMxcExtensionFilesystemInSnapshot(...args))",
-    "assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot)",
+    "assertWriteGrantsOutsideConfinementState(admitted.allowWrite, declaredConfinementStatePaths(), stagingRoot)",
   ],
   "src/permissions/sandbox-write-policy.ts": ["canonicalize(root)", "canonicalize(path)"],
   "src/sandbox/path-validator.ts": ["validateInDecision(path, cwd", "admitWindowsLookupPaths([path], \"preview\""],
