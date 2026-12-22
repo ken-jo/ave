@@ -2013,6 +2013,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (!keyboard) return INPUT_ATTESTATION_REFUSED;
       if (request.kind === "edit") return resendEdited(group, request, keyboard);
       if (request.kind === "retry") return retryTurn(group, request, keyboard);
+      if (request.kind === "side") throw new Error("A side chat turn has its own core side");
       return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
         kind: "message.send",
         keyboardSurface: keyboard,

@@ -2551,6 +2551,9 @@
               },
               "loop": {
                 "$ref": "#/$defs/types/CoreTurnLoop"
+              },
+              "side": {
+                "$ref": "#/$defs/types/CoreSideTurnOwner"
               }
             },
             "required": [
@@ -2579,6 +2582,9 @@
               },
               "loop": {
                 "$ref": "#/$defs/types/CoreTurnLoop"
+              },
+              "side": {
+                "$ref": "#/$defs/types/CoreSideTurnOwner"
               }
             },
             "required": [
@@ -2931,6 +2937,24 @@
         ],
         "type": "object"
       },
+      "CoreSideTurnOwner": {
+        "additionalProperties": false,
+        "properties": {
+          "sendRequestId": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "windowId": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "windowId"
+        ],
+        "type": "object"
+      },
       "CoreSurfaceRef": {
         "additionalProperties": false,
         "properties": {
@@ -3033,6 +3057,27 @@
             "required": [
               "kind",
               "threadId"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "side",
+                "type": "string"
+              },
+              "payload": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "windowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "windowId",
+              "payload"
             ],
             "type": "object"
           },

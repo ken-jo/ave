@@ -9,7 +9,7 @@ import type { MainWindow } from "../../main/main-window-host.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { sendToWebContents } from "../safe-send.js";
-import { mainWindowForContents, setSideChatOwnerContents } from "../../main/app-state.js";
+import { getMainWindows, mainWindowForContents, setSideChatOwnerContents } from "../../main/app-state.js";
 import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import { parseActiveSurface } from "./browser.js";
@@ -20,6 +20,8 @@ import {
   createPlatformConversationEventSink, createPlatformConversationTimeline, createPlatformTurnId,
   type PlatformConversationTimeline,
 } from "../../engine/conversation-platform-protocol.js";
+import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { loopbackRequest } from "../../core-protocol/loopback-method.js";
 import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-stream.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 import type { ConversationLoop, TurnResult } from "../../engine/conversation-loop.js";
@@ -30,9 +32,10 @@ import {
   type ConversationStreamEventSink,
 } from "../handlers/chat-stream.js";
 import { isValidSessionId } from "../../shared/session-id.js";
+import type { JsonObject } from "../../core-protocol/json.js";
 import type { CoreTurnLoop } from "../../core-protocol/messages.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
-import { captureKeyboardGesture, INPUT_ATTESTATION_REFUSED, InputAttestationError, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, InputAttestationError, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
 import { redactOutgoingDisplayText, sanitizeOutgoingInput, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
@@ -42,6 +45,7 @@ import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
 import { type ConversationInputAdmission, ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 
 const MAX_PANE_TAB_ID_LENGTH = 256;
+const DEADLINE_MS = Number.MAX_SAFE_INTEGER;
 const log = createLogger("sidechat");
 
 export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js").PaneAdmission | undefined {
@@ -173,7 +177,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
   interface SideTurnOwner {
     promise: Promise<TurnResult>;
     requestId: string | null;
-    senderId: number;
+    windowId: number;
     sessionEpoch: number;
     sink: ConversationStreamEventSink;
   }
@@ -193,7 +197,17 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
   }
   const turnsByLoop = new WeakMap<ConversationLoop, LoopTurns>();
   const inputQueueByLoop = new WeakMap<ConversationLoop, ConversationInputBinding>();
-  ipcMain.handle(CHANNELS.sidechat.queueInput, (event, command: unknown, expectedSessionId: unknown, keyboard?: unknown) => {
+  // Requests name their window by id. A window that closed on the way has nobody left to answer.
+  const windowAt = (windowId: number): MainWindow => {
+    const window = getMainWindows().find(({ id }) => id === windowId);
+    if (!window || window.isDestroyed()) throw new Error("window-closed");
+    return window;
+  };
+  const commandInput = desktopCalls.request("main", "turn/input", ({ side, command, keyboard }) => {
+    if (side?.threadId === undefined) throw new Error("Missing side chat session");
+    return { reply: wireObject(commandSideQueue(windowAt(side.windowId), side.threadId, command, keyboard)) };
+  });
+  ipcMain.handle(CHANNELS.sidechat.queueInput, async (event, command: unknown, expectedSessionId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.sidechat.queueInput)) return UNAUTHORIZED_FRAME;
     const keyboardSurface = keyboard === true ? captureKeyboardSurface(event.sender) : undefined;
     if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
@@ -202,19 +216,25 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) {
       return { ok: false, error: "invalid-session-id" };
     }
+    return (await commandInput({
+      deadlineMs: DEADLINE_MS, loop: "side", side: { windowId: window.id, threadId: expectedSessionId }, command: wireObject(command as object),
+      ...(keyboardSurface && { keyboard: keyboardSurface }),
+    })).reply;
+  });
+  const commandSideQueue = (window: MainWindow, expectedSessionId: string, command: unknown, keyboardSurface: SurfaceRef | undefined) => {
     const pane = panes.holding(expectedSessionId);
     const loop = pane && pane.windowId === window.id ? pane.loop
-      : turnsOf(railLoop).queueTarget?.window.webContents === event.sender ? railLoop : null;
+      : turnsOf(railLoop).queueTarget?.window.webContents === window.webContents ? railLoop : null;
     if (!loop || loop.getSessionId() !== expectedSessionId) return { ok: false, error: "session-changed" };
     const target = turnsOf(loop).queueTarget;
-    if (!target || target.window.webContents !== event.sender || target.window.id !== window.id) return { ok: false, error: "session-changed" };
+    if (!target || target.window.webContents !== window.webContents || target.window.id !== window.id) return { ok: false, error: "session-changed" };
     let inputQueue = inputQueueByLoop.get(loop);
     if (!inputQueue) {
       inputQueue = bindQueue(loop, target);
       inputQueueByLoop.set(loop, inputQueue);
     }
     return inputQueue.command(command, false, keyboardSurface);
-  });
+  };
   const turnsOf = (loop: ConversationLoop): LoopTurns => {
     let turns = turnsByLoop.get(loop);
     if (!turns) {
@@ -385,7 +405,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     senderWindow: MainWindow,
     payload: unknown,
     queueAdmission?: ConversationInputAdmission,
-    queuedSurface?: SurfaceRef,
+    keyboardSurface?: SurfaceRef,
   ) => {
     const sender = senderWindow.webContents;
     const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown };
@@ -399,8 +419,6 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     const inputOrigin = p.inputOrigin === "user-keyboard" ? "user-keyboard" as const : "queue-auto" as const;
     const userKeyboardIntent = inputOrigin === "user-keyboard" ? captureKeyboardGesture(p) : undefined;
     if (inputOrigin === "user-keyboard" && userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
-    const keyboardSurface = queueAdmission ? queuedSurface : userKeyboardIntent ? captureKeyboardSurface(sender) : undefined;
-    if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
     if (p.sessionId !== undefined && !isValidSessionId(p.sessionId)) {
       return { ok: false as const, error: "invalid-session-id" };
     }
@@ -550,7 +568,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     const turnOwner: SideTurnOwner = {
       promise: turnPromise,
       requestId: typeof p.sendRequestId === "string" ? p.sendRequestId : null,
-      senderId: sender.id,
+      windowId: senderWindow.id,
       sessionEpoch,
       sink,
     };
@@ -587,7 +605,16 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
     const window = approvalOwnerWindow(e);
     if (!window) { auditUnauthorized(CHANNELS.sidechat.send); return UNAUTHORIZED_FRAME; }
-    return sendSideTurn(window, payload);
+    const keyboard = hasUserKeyboardIntent(payload) ? captureKeyboardSurface(e.sender) : undefined;
+    if (keyboard === null) return INPUT_ATTESTATION_REFUSED;
+    return (await startTurn({
+      deadlineMs: DEADLINE_MS, loop: "side", request: { kind: "side", windowId: window.id, payload: wireObject((payload ?? {}) as object) },
+      ...(keyboard && { keyboard }),
+    })).outcome;
+  });
+  const startTurn = loopbackRequest("main", "turn/start", async ({ request, keyboard }) => {
+    if (request.kind !== "side") throw new Error("Not a side chat turn");
+    return { outcome: wireObject(await sendSideTurn(windowAt(request.windowId), request.payload, undefined, keyboard)) };
   });
 
   const paneTabId = (payload: unknown): string | undefined => {
@@ -610,16 +637,19 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     const senderWindow = mainWindowForContents(e.sender);
     if (tabId === undefined || !senderWindow) return { ok: false as const, error: "invalid-surface" };
     if (heldByAnotherWindow(senderWindow.id, tabId)) return { ok: false as const, error: "invalid-surface" };
-    const loop = panes.get(senderWindow.id, tabId);
+    return sideSession("sidechat.paneHistory", senderWindow, { tabId });
+  });
+  const readPaneHistory = (windowId: number, tabId: string) => {
+    const loop = panes.get(windowId, tabId);
     if (loop && turnsOf(loop).restored) {
       const messages = loop.getHistory().getMessages() as GenericMessage[];
       return { ok: true as const, sessionId: loop.getSessionId(), messages: messages.map(serializeHistoryMessage) };
     }
-    const sessionId = storedPaneSession(senderWindow.id, tabId);
+    const sessionId = storedPaneSession(windowId, tabId);
     if (sessionId === undefined) return { ok: true as const, sessionId: null, messages: [] };
     const messages = (store?.sessions.loadSession(sessionId) ?? []) as GenericMessage[];
     return { ok: true as const, sessionId, messages: messages.map(serializeHistoryMessage) };
-  });
+  };
 
   ipcMain.handle(CHANNELS.sidechat.endPaneChat, async (e, payload: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.sidechat.endPaneChat)) return UNAUTHORIZED_FRAME;
@@ -630,6 +660,9 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     if (tabId === undefined || !senderWindow) return { ok: false as const, error: "invalid-surface" };
     if (heldByAnotherWindow(senderWindow.id, tabId)) return { ok: false as const, error: "invalid-surface" };
     if (reason !== "new" && reason !== "closed") return { ok: false as const, error: "invalid-input" };
+    return sideSession("sidechat.endPaneChat", senderWindow, { tabId, reason });
+  });
+  const endPaneChat = async (senderWindow: MainWindow, tabId: string, reason: string) => {
     const windowId = senderWindow.id;
     const loop = panes.get(windowId, tabId);
     if (reason === "closed") {
@@ -658,12 +691,15 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     browserTabRegistry.releasePaneConversation(windowId, tabId);
     if (previous !== undefined) await recordSideChatRow(store, previous, undefined, null);
     return { ok: true as const, sessionId: previous ?? null };
-  });
+  };
 
   ipcMain.handle(CHANNELS.sidechat.new, async (e) => {
     if (!admitHostRendererSender(e, CHANNELS.sidechat.new)) return UNAUTHORIZED_FRAME;
     const senderWindow = approvalOwnerWindow(e);
     if (!senderWindow) { auditUnauthorized(CHANNELS.sidechat.new); return UNAUTHORIZED_FRAME; }
+    return sideSession("sidechat.new", senderWindow);
+  });
+  const startSideChat = async (senderWindow: MainWindow) => {
     if (railLoop.isSessionTransitioning()) return { ok: false as const, error: "streaming-active" };
     return railLoop.runSessionTransition("sidechat-new", async (lease) => {
       await abortTurnOf(railLoop);
@@ -673,7 +709,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       rememberQueueTarget(railLoop, senderWindow);
       return { ok: true as const, sessionId: railLoop.getSessionId() };
     });
-  });
+  };
 
   ipcMain.handle(CHANNELS.sidechat.load, async (e, sessionId: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.sidechat.load)) return { ok: false as const, error: "unauthorized-frame", messages: [] };
@@ -682,6 +718,9 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     if (!isValidSessionId(sessionId)) {
       return { ok: false as const, error: "invalid-session-id", messages: [] };
     }
+    return sideSession("sidechat.load", senderWindow, { sessionId });
+  });
+  const loadSideChat = async (senderWindow: MainWindow, sessionId: string) => {
     if (railLoop.isSessionTransitioning()) return { ok: false as const, error: "streaming-active", messages: [] };
     const refusal = paneOwnershipRefusal(sessionId, senderWindow.id) ?? recordedPaneRefusal(sessionId, senderWindow.id);
     if (refusal) return { ...refusal, messages: [] };
@@ -702,7 +741,24 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
         messages: messages.map(serializeHistoryMessage),
       };
     });
+  };
+
+  const invokeSide = loopbackRequest("main", "app/invoke", async ({ commandId, args }) => {
+    const { windowId, tabId, sessionId, reason } = args as { windowId: number; tabId: string; sessionId: string; reason: string };
+    const window = windowAt(windowId);
+    const run = () => {
+      switch (commandId) {
+        case "sidechat.new": return startSideChat(window);
+        case "sidechat.load": return loadSideChat(window, sessionId);
+        case "sidechat.paneHistory": return readPaneHistory(windowId, tabId);
+        case "sidechat.endPaneChat": return endPaneChat(window, tabId, reason);
+        default: throw new Error("Unknown side chat command");
+      }
+    };
+    return wireObject(await run());
   });
+  const sideSession = (commandId: string, window: MainWindow, args: JsonObject = {}) =>
+    invokeSide({ deadlineMs: DEADLINE_MS, commandId, args: { ...args, windowId: window.id } });
 
   ipcMain.handle(CHANNELS.sidechat.abort, async (e, payload: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.sidechat.abort)) return UNAUTHORIZED_FRAME;
@@ -712,11 +768,17 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     if (!isChatSendRequestId(sendRequestId)) {
       return { ok: false as const, error: "invalid-send-request-id" };
     }
+    const window = mainWindowForContents(e.sender);
+    if (window) await cancelTurn({ deadlineMs: DEADLINE_MS, loop: "side", side: { windowId: window.id, sendRequestId } });
+    return { ok: true as const };
+  });
+  const cancelTurn = desktopCalls.request("main", "turn/cancel", async ({ side }) => {
+    if (!side) throw new Error("Missing side chat owner");
     // Neither another renderer nor an unaccepted or finished request owns a turn.
     for (const loop of [railLoop, ...panes.all()]) {
       const turns = turnsOf(loop);
-      const matches = (owner: SideTurnOwner) => owner.requestId === sendRequestId
-        && owner.senderId === e.sender.id && owner.sessionEpoch === loop.getSessionEpoch();
+      const matches = (owner: SideTurnOwner) => owner.requestId === side.sendRequestId
+        && owner.windowId === side.windowId && owner.sessionEpoch === loop.getSessionEpoch();
       const active = turns.active !== null && matches(turns.active);
       if (!active && ![...turns.settling].some(matches)) continue;
       const paneOfLoop = loop === railLoop ? undefined : panes.holding(loop.getSessionId());
@@ -727,7 +789,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       if (active) await abortTurnOf(loop);
       break;
     }
-    return { ok: true as const };
+    return null;
   });
 
   return (windowId, tabId, sessionId) => {

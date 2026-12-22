@@ -156,6 +156,8 @@ export type CoreTurnRequest =
   | { readonly kind: "routine"; readonly input: string }
   | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
   | { readonly kind: "continue"; readonly threadId: string; readonly branchContinuation?: string }
+  /** A side chat send. The core picks the rail or the pane from the surface in the payload. */
+  | { readonly kind: "side"; readonly windowId: number; readonly payload: JsonObject }
   | { readonly kind: "retry"; readonly enableThinking?: boolean; readonly thinkingBudgetTokens?: number };
 
 export interface TurnStartParams extends CoreRequestParams {
@@ -180,12 +182,21 @@ export interface TurnSteerResult {
   readonly outcome: string;
 }
 
+/** The side chat is shared by windows, so its callers say which window asks and what they mean. */
+export interface CoreSideTurnOwner {
+  readonly windowId: number;
+  readonly threadId?: string;
+  readonly sendRequestId?: string;
+}
+
 export interface TurnCancelParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
+  readonly side?: CoreSideTurnOwner;
 }
 
 export interface TurnInputParams extends CoreRequestParams {
   readonly loop: CoreTurnLoop;
+  readonly side?: CoreSideTurnOwner;
   readonly command: JsonValue;
   readonly keyboard?: CoreSurfaceRef;
 }
