@@ -32,6 +32,12 @@ vi.mock("../mcp-governance.js", () => ({
 }));
 vi.mock("../../permissions/os-sandbox.js", async (original) => ({ ...await original<typeof import("../../permissions/os-sandbox.js")>(), probeExtensionStart: () => probe.now }));
 
+vi.mock("../../marketplace/app/mcp-installer.js", async (original) => {
+  const actual = await original<typeof import("../../marketplace/app/mcp-installer.js")>();
+  return { ...actual, verifyInstalledMcpFiles: vi.fn(actual.verifyInstalledMcpFiles) };
+});
+
+import { verifyInstalledMcpFiles } from "../../marketplace/app/mcp-installer.js";
 import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
@@ -363,5 +369,51 @@ describe("an MCP server start that nothing confines", () => {
     mockConnect.mockRejectedValue(new Error("connection refused"));
     await expect(manager.connectServer(SERVER)).rejects.toThrow("connection refused");
     expect(listPendingExtensionStarts()).toEqual([]);
+  });
+
+  it("shows no error on a connected row when an overlapping earlier start fails", async () => {
+    const platform = process.platform;
+    setProcessPlatform("win32");
+    try {
+      const manager = await makeManager();
+      const [first, second] = [deferred<void>(), deferred<void>()];
+      mockConnect.mockReturnValueOnce(first.promise.then(() => { throw new Error("no answer"); })).mockReturnValueOnce(second.promise);
+      const slow = expect(manager.connectServer(SERVER)).rejects.toThrow("no answer");
+      await vi.waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(1));
+      const retry = manager.connectServer(SERVER);
+      await vi.waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(2));
+      first.resolve();
+      await slow;
+      expect(manager.listServers()).toEqual([{ id: "files", status: "error", registeredTools: [], lastError: "no answer" }]);
+      second.resolve();
+      await retry;
+      expect(manager.listServers()).toEqual([{ id: "files", status: "connected", registeredTools: [] }]);
+    } finally { setProcessPlatform(platform); }
+  });
+
+  it("keeps the reason when the installed files are refused before the server starts", async () => {
+    const manager = await makeManager();
+    const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+    const refused = new Error("its files changed after install; reinstall it");
+    vi.mocked(verifyInstalledMcpFiles).mockRejectedValueOnce(refused);
+    await expect(manager.connectServer(config)).rejects.toBe(refused);
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(manager.listServers()).toEqual([{ id: "files", status: "error", registeredTools: [], lastError: refused.message }]);
+  });
+
+  it("keeps the reason of a failed start on the server's row until the next start or stop", async () => {
+    const manager = await makeManager();
+    mockConnect.mockRejectedValueOnce(new Error("connection refused"));
+    await expect(manager.connectServer(SERVER)).rejects.toThrow("connection refused");
+    expect(manager.listServers()).toEqual([{ id: "files", status: "error", registeredTools: [], lastError: "connection refused" }]);
+
+    mockConnect.mockResolvedValueOnce(undefined);
+    await manager.connectServer(SERVER);
+    expect(manager.listServers()).toEqual([{ id: "files", status: "connected", registeredTools: [] }]);
+
+    mockConnect.mockRejectedValueOnce(new Error("connection refused"));
+    await expect(manager.connectServer(SERVER, { force: true })).rejects.toThrow("connection refused");
+    await manager.killSwitch("files");
+    expect(manager.listServers()).toEqual([]);
   });
 });

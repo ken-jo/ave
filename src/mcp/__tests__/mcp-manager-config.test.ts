@@ -692,7 +692,7 @@ describe("McpManager — addConfig()", () => {
       mgr.addConfig({ id: "warn-srv", transport: "stdio", command: "npx tool" }),
     ).resolves.toEqual({ connected: false, warning: "connect boom" });
 
-    expect(mgr.listServers()).toEqual([]);
+    expect(mgr.listServers()).toEqual([{ id: "warn-srv", status: "error", registeredTools: [], lastError: "connect boom" }]);
   });
 
   it("saveConfigs persists through the shared atomic-write authority — fsynced, no .tmp/.bak/.old debris", async () => {

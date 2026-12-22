@@ -2,11 +2,14 @@
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
 
-/** External legacy negotiation uses only implemented transport revisions; plugin hosts never negotiate it. */
-export const MCP_LEGACY_PROTOCOL_VERSION = "2025-03-26";
+/** The revision offered to an external older server; plugin hosts never negotiate it. 2025-11-25 is accepted but not offered:
+ * its servers may close a response stream and expect the client to resume it, which this client does not do. */
+export const MCP_LEGACY_PROTOCOL_VERSION = "2025-06-18";
 
 /** Reject negotiated legacy revisions outside the implemented set. */
 export const MCP_SUPPORTED_LEGACY_VERSIONS: readonly string[] = [
+  "2025-11-25",
+  "2025-06-18",
   "2025-03-26",
   "2024-11-05",
 ];
