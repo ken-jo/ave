@@ -112,3 +112,17 @@ describe("a command line that may only read", () => {
     expect(await dispatch(undefined)).toEqual({ rawArgs: "", mayChange: false });
   });
 });
+
+describe("every registrar of core channels", () => {
+  // Read from the helper itself, so a registrar added later is held to this too.
+  it.each(Object.keys(createCoreChannels()))("%s refuses a foreign sender before anything is sent, whatever the caller's own check says", async (name) => {
+    const onWire = vi.fn((params: AppInvokeParams) => params);
+    const body = vi.fn();
+    const { channels } = setup(onWire);
+    const register = channels[name as keyof typeof channels] as (channel: string, ...rest: unknown[]) => void;
+    register("ave:test:foreign", body, () => true);
+    expect(await invoke("ave:test:foreign", { pattern: "x", intent }, untrustedEvent())).toMatchObject({ error: "unauthorized-frame" });
+    expect(onWire).not.toHaveBeenCalled();
+    expect(body).not.toHaveBeenCalled();
+  });
+});
