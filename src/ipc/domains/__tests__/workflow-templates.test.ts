@@ -170,7 +170,7 @@ it("shows the model a short schema that still names every field, choice and limi
     expect(schema.required).toEqual(["name", "scope", "stages", "edges"]);
     expect(stage.required).toEqual(["id", "name", "goal", "inputs", "toolScope", "allowSubAgents", "gate"]);
     expect(envelope.required).toEqual(Object.keys(envelope.properties));
-    for (const field of ["tools", "network", "mcpGenerationTools", "pluginGenerationTools"]) expect(envelope.properties[field], field).toEqual({ type: "array", maxItems: 0 });
+    for (const field of ["tools", "network", "mcpGenerationTools", "pluginGenerationTools"]) expect(envelope.properties[field], field).toEqual({ type: "array", maxItems: 0, items: { type: "string" } });
     expect([schema.properties.name.maxLength, stage.properties.name.maxLength, stage.properties.goal.maxLength, schema.properties.stages.maxItems]).toEqual([60, 40, 400, 12]);
     const accepts = new Ajv2020Module.Ajv2020({ strict: false }).compile(schema);
     for (const draft of [reportDraft, reportWithEnvelope, shortsDraft]) {
@@ -187,7 +187,7 @@ it("still refuses at run time what the short schema no longer spells out, and na
       [{ ...reportDraft, name: "  " }, "name"],
       [withStage({ name: "\t" }), "stages.0.name"],
       [{ ...reportDraft, description: "x".repeat(8193) }, "description"],
-      [withStage({ agentName: "x".repeat(129) }), "stages.0.agentName"],
+      [withStage({ inputFiles: Array.from({ length: 65 }, () => ({ from: "project", paths: ["notes/**"] })) }), "stages.0.inputFiles"],
       [withStage({ outputs: Array.from({ length: 33 }, (_, i) => `out-${i}`) }), "stages.0.outputs"],
     ] as const) {
       const result = await propose(draft);

@@ -76,13 +76,13 @@ const draftSchema = z.strictObject({
 /**
  * The schema as the model sees it. draftSchema above stays the only judge of a draft; here its text gets shorter, because every request
  * carries it. Fields, choices and small limits stay. The "not blank" pattern on each string, sizes no first draft reaches, and the
- * item shape of lists that must be empty go: a draft that breaks one of those is refused with the field's name.
+ * item shape of lists that must be empty go (their items become plain strings): a draft that breaks one of those is refused with the field's name.
  */
 function modelSchema(): object {
   return z.toJSONSchema(draftSchema, {
     override: ({ jsonSchema }) => {
       delete jsonSchema.pattern;
-      if (jsonSchema.maxItems === 0) delete jsonSchema.items;
+      if (jsonSchema.maxItems === 0) jsonSchema.items = { type: "string" }; // OpenAI and Gemini refuse a request with an array that has no items
       else if ((jsonSchema.maxItems ?? 0) > 12) delete jsonSchema.maxItems;
       if ((jsonSchema.maxLength ?? 0) > 400) delete jsonSchema.maxLength;
       if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
