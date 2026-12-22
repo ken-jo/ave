@@ -1014,7 +1014,7 @@ export class McpManager {
   private oauthDependencies(): McpOAuthDependencies {
     if (!this.oauthPresentation) throw new Error("MCP authorization is unavailable");
     return { ...this.oauthPresentation, networkFetch: this.networkFetch,
-      ...(process.platform === "win32" ? { admitEffect: this.admitConfigEffect } : {}) };
+      ...(process.platform === "win32" ? { admitEffect: this.admitConfigEffect, presentationConfigPath: this.configPath } : {}) };
   }
 
   /** Create one session synchronously per id so concurrent callers cannot spend a refresh token twice. */

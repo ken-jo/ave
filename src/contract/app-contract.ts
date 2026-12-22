@@ -534,8 +534,6 @@ export const CHANNELS = {
   },
   /** Host-owned floating dock window channels. */
   dock: {
-    /** Replace the host's activity line. `null` clears it. */
-    activity: "ave:dock:activity",
     /** Add a plugin card to a slot. */
     mount: "ave:dock:mount",
     /** Change one card's height. */

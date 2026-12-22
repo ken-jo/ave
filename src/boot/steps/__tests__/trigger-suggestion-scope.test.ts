@@ -62,7 +62,7 @@ describe("triggerConversation suggestion scoping", () => {
   it("refuses an undeclared source with source_not_declared and charges no window", async () => {
     const ledger = await loadedLedger();
     const rateLimiter = new TriggerConversationRateLimiter(60_000, 1);
-    const outcome = evaluate({ source: "overlay:fixturemail-other", declared: [DECLARED], ledger, rateLimiter });
+    const outcome = await evaluate({ source: "overlay:fixturemail-other", declared: [DECLARED], ledger, rateLimiter });
     expect(outcome).toMatchObject({ kind: "deny", result: { accepted: false, reason: "source_not_declared" } });
     expect(rateLimiter.isOverCap("fixturemail", NOW)).toBe(false);
     expect(ledger.isLimited("fixturemail", "overlay:fixturemail-other", NOW)).toBe(false);
@@ -70,31 +70,31 @@ describe("triggerConversation suggestion scoping", () => {
 
   it("accepts a declared source once, then refuses it with suggestion_limit for 30 days", async () => {
     const ledger = await loadedLedger();
-    expect(evaluate({ source: DECLARED, declared: [DECLARED], ledger }).kind).toBe("allow");
+    expect((await evaluate({ source: DECLARED, declared: [DECLARED], ledger })).kind).toBe("allow");
 
     const rateLimiter = new TriggerConversationRateLimiter(60_000, 1);
-    const again = evaluate({ source: DECLARED, declared: [DECLARED], ledger, rateLimiter, now: NOW + 29 * DAY });
+    const again = await evaluate({ source: DECLARED, declared: [DECLARED], ledger, rateLimiter, now: NOW + 29 * DAY });
     expect(again).toMatchObject({ kind: "deny", result: { accepted: false, reason: "suggestion_limit", source: DECLARED } });
     expect(rateLimiter.isOverCap("fixturemail", NOW + 29 * DAY)).toBe(false);
 
-    expect(evaluate({ source: DECLARED, declared: [DECLARED], ledger, now: NOW + 30 * DAY }).kind).toBe("allow");
+    expect((await evaluate({ source: DECLARED, declared: [DECLARED], ledger, now: NOW + 30 * DAY })).kind).toBe("allow");
   });
 
   it("keeps the limit across a restart", async () => {
     const before = await loadedLedger();
-    expect(evaluate({ source: DECLARED, declared: [DECLARED], ledger: before }).kind).toBe("allow");
+    expect((await evaluate({ source: DECLARED, declared: [DECLARED], ledger: before })).kind).toBe("allow");
     await before.flush();
 
     const after = await loadedLedger();
-    expect(evaluate({ source: DECLARED, declared: [DECLARED], ledger: after, now: NOW + DAY }))
+    expect(await evaluate({ source: DECLARED, declared: [DECLARED], ledger: after, now: NOW + DAY }))
       .toMatchObject({ kind: "deny", result: { reason: "suggestion_limit" } });
   });
 
   it("counts each declared source separately", async () => {
     const ledger = await loadedLedger();
     const declared = [DECLARED, "overlay:fixturemail-rescan"];
-    expect(evaluate({ source: DECLARED, declared, ledger }).kind).toBe("allow");
-    expect(evaluate({ source: "overlay:fixturemail-rescan", declared, ledger }).kind).toBe("allow");
+    expect((await evaluate({ source: DECLARED, declared, ledger })).kind).toBe("allow");
+    expect((await evaluate({ source: "overlay:fixturemail-rescan", declared, ledger })).kind).toBe("allow");
   });
 
   it("treats a refused alerts block as declared, with no source granted", async () => {
@@ -103,15 +103,15 @@ describe("triggerConversation suggestion scoping", () => {
     const declared = getDeclaredSuggestionSources(refused, "fixturemail");
     expect(declared).toEqual([]);
     const ledger = await loadedLedger();
-    expect(evaluate({ source: DECLARED, declared, ledger }))
+    expect(await evaluate({ source: DECLARED, declared, ledger }))
       .toMatchObject({ kind: "deny", result: { reason: "source_not_declared" } });
   });
 
-  it("does not limit a plugin without an alerts block", () => {
+  it("does not limit a plugin without an alerts block", async () => {
     const declared = getDeclaredSuggestionSources({}, "fixturemail");
     expect(declared).toBeNull();
     for (let i = 0; i < 3; i += 1) {
-      expect(evaluate({ source: DECLARED, declared, dedupeKey: `obs-${i}` }).kind).toBe("allow");
+      expect((await evaluate({ source: DECLARED, declared, dedupeKey: `obs-${i}` })).kind).toBe("allow");
     }
   });
 });

@@ -14,8 +14,6 @@ function subscribe<T>(channel: string, handler: (payload: T) => void): () => voi
 const mountedAuthTools = new Map<string, string>();
 
 const dockBridge = {
-  onActivity: (handler: (activity: unknown) => void) =>
-    subscribe(CHANNELS.dock.activity, handler),
   onMount: (handler: (slot: unknown) => void) => subscribe(CHANNELS.dock.mount, (slot) => {
     const mount = slot as { panelId: string; authStatusTool?: string };
     mountedAuthTools.delete(mount.panelId);

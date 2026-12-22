@@ -55,7 +55,8 @@ function auditedRowApi(callback: ts.Expression): string | undefined {
 
   const audited = expression.text === "pinWindowsPaths"
     ? option.name.text === "batch" && option.initializer.kind === ts.SyntaxKind.FalseKeyword
-    : option.name.text === "access" && option.initializer.kind === ts.SyntaxKind.TrueKeyword;
+    : option.name.text === "access" && (option.initializer.kind === ts.SyntaxKind.TrueKeyword
+      || (ts.isStringLiteral(option.initializer) && option.initializer.text === "sid-only"));
   if (audited) return expression.text;
 }
 

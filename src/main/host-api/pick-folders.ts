@@ -16,6 +16,7 @@ export interface PickFoldersResult {
 // What the picker needs from the host it runs in.
 export interface PickFoldersDeps {
   // The window the sheet attaches to, or `null` for an unparented dialog.
+  readonly check?: () => Promise<void>;
   readonly parentWindow: () => BaseWindow | null;
 }
 
@@ -48,6 +49,7 @@ export async function pickFoldersForPlugin(
   try {
     // Attribute the picker to the validated unique plugin ID, never the freely authored display name.
     const title = t("mainDialog.pluginPickFolderTitle", { plugin: pluginId });
+    if (deps.check) await deps.check();
     const parent = deps.parentWindow();
     // Parented where there is a window so the sheet belongs to it, unparented otherwise — an unparented chooser still works, and refusing to ask because no
     // window happens to be up would turn a UX detail into a failure.

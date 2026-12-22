@@ -73,8 +73,6 @@ function fixture(options: { dpop?: boolean; challenge?: "use_dpop_nonce" | "inva
       getEncryptedSecret: async (key: string) => secrets.get(key) ?? null,
       setSecret: async (key: string, value: string) => { secrets.set(key, value); }, deleteSecret: async (key: string) => { secrets.delete(key); } },
     pluginRuntimeAuditLog: () => {}, networkFetch: transport, mainWindow: {},
-    openAuthWindowService: async () => [], openLinkWindowService: async () => {}, openAuthPartitionViewerService: async () => {},
-    clearAuthPartitionService: async () => {}, shellOpenExternal: async () => {},
     approvalGate: { requestAndWait: async () => { throw new Error("Unexpected approval fallback"); } }, permissionManager,
     routinesStore: {}, getAlertsService: () => undefined,
   } as never);

@@ -3,7 +3,6 @@ import { AlertsService } from "../../alerts/service.js";
 import { predecessorBlocks } from "../../alerts/gate.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
-import { ALERTS, OVERLAY_V1 } from "../../shared/ipc-channels.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { getLocale } from "../../i18n/index.js";
 import { emitEvent, onEvent } from "../types.js";
@@ -35,10 +34,6 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
     }).catch((err: unknown) => log.warn(`alert config migration failed: ${errorMessage(err)}`))
       .finally(() => pendingConfigRetries.delete(pluginId));
   });
-  const liveWindow = () => {
-    const win = ctx.getMainWindow();
-    return win && !win.isDestroyed() ? win : null;
-  };
   // Capture host context outside lifecycle hooks so config-migration restarts queue behind startup.
   const restartMigratedPlugin = AsyncResource.bind((pluginId: string) => {
     if (!shouldRestartAfterPluginConfigWrite({ mutatedCleartextConfig: true, restartUnsafe: false })) return;
@@ -102,18 +97,16 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
       // Create the Suggestions conversation before sending its alert card.
       show: (card) => {
         stageInSuggestionsSession(ctx.memoryManager);
-        liveWindow()?.webContents.send(OVERLAY_V1.show, card);
+        void ctx.host.desktop?.pluginWindows.alert({ card }).catch(() => log.warn("Alert delivery failed"));
       },
-      dismiss: (cardId) => liveWindow()?.webContents.send(OVERLAY_V1.dismiss, cardId),
+      dismiss: (cardId) => {
+        void ctx.host.desktop?.pluginWindows.alert({ dismiss: cardId }).catch(() => log.warn("Alert dismissal failed"));
+      },
     },
     notifications: notificationService,
     emit: emitEvent,
     kindsChanged: () => {
-      try {
-        liveWindow()?.webContents.send(ALERTS.kindsChanged);
-      } catch (err) {
-        log.warn(`alert settings notification failed: ${errorMessage(err)}`);
-      }
+      void ctx.host.desktop?.pluginWindows.alert({ kindsChanged: true }).catch(() => log.warn("Alert settings notification failed"));
     },
   });
   await service.load();

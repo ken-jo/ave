@@ -169,10 +169,7 @@ export const triggerDenyAuditThrottle = new TriggerDenyAuditThrottle();
 
 /** Returns a normalized allow or denial and writes its audit row; callers must not duplicate bookkeeping. */
 export interface EvaluateTriggerSpecInput {
-  /** Host delivery precondition, checked after input validation and before state changes. */
-  assertDeliveryAvailable?: () => void;
-  /** Synchronously stage delivery before any acceptance budget is charged. */
-  stageDelivery?: (source: string) => void;
+  stageDelivery?: (source: string) => Promise<unknown>;
   spec: ConversationTriggerSpec | undefined | null;
   pluginId: string;
   capabilities: readonly string[];
@@ -197,9 +194,9 @@ export type EvaluateTriggerSpecOutcome =
       priority: "low" | "normal" | "high";
     };
 
-export function evaluateTriggerSpec(
+export async function evaluateTriggerSpec(
   input: EvaluateTriggerSpecInput,
-): EvaluateTriggerSpecOutcome {
+): Promise<EvaluateTriggerSpecOutcome> {
   const {
     spec,
     pluginId,
@@ -265,7 +262,6 @@ export function evaluateTriggerSpec(
       result: { accepted: false, reason: "invalid_source", source },
     };
   }
-  input.assertDeliveryAvailable?.();
   if (rateLimiter.isOverCap(pluginId, now())) {
     auditDeny("reason=rate_limited");
     return {
@@ -288,7 +284,7 @@ export function evaluateTriggerSpec(
     };
   }
 
-  input.stageDelivery?.(source);
+  await input.stageDelivery?.(source);
 
   // Advance dedupe and rate state before returning acceptance.
   if (dedupeKey) dedupe.record(pluginId, dedupeKey);

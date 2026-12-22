@@ -6,7 +6,7 @@ import { CoreProtocolError } from "./errors.js";
  * Main and core ship in one bundle, so both ends require an exact match.
  * Additive changes go through capabilities; a breaking change bumps this.
  */
-export const CORE_PROTOCOL_VERSION = "1";
+export const CORE_PROTOCOL_VERSION = "2";
 
 /**
  * Refuse any version but {@link CORE_PROTOCOL_VERSION}, including the number

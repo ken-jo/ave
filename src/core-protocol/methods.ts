@@ -33,7 +33,11 @@ export interface MainToCoreRequests {
   /** Cancels a turn the caller owns. */
   "turn/cancel": { params: M.TurnCancelParams; result: null };
   /** Answers a presented approval card; the decision is made in the core. */
-  "approval/answer": { params: M.ApprovalAnswerParams; result: null };
+  "approval/answer": { params: M.ApprovalAnswerParams; result: boolean };
+  /** Rechecks the core authority of a pending private presentation. */
+  "effect/check": { params: M.EffectCheckParams; result: null };
+  /** Submits the current renderer's answer to a question. */
+  "question/answer": { params: M.QuestionAnswerParams; result: boolean };
   /** Asks the core to authorize a site for a browser tab; this is a permission decision, so the core makes it. */
   "browser/site.authorize": { params: M.BrowserSiteAuthorizeParams; result: JsonValue };
   /** Reads the settings snapshot the core owns. */
@@ -72,6 +76,12 @@ export interface MainToCoreNotifications {
   "$/ack": M.AckParams;
   /** Cancels a request main sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
+  /** Delivers an event from a main-owned capture. */
+  "ui/audioCapture.event": M.AudioCaptureEventParams;
+  /** Reports a slot height or retirement from the desktop owner. */
+  "ui/dock.changed": M.DockSlotUpdate;
+  /** The local device-code prompt is visible. */
+  "ui/deviceCode.ready": Record<string, never>;
   /** One fragment on a dedicated loopback call. */
   "$/chunk": M.LoopbackChunkParams;
 }
@@ -81,7 +91,24 @@ export interface CoreToMainRequests {
   /** Liveness probe; three missed probes mean the peer is lost. */
   "core/ping": { params: M.CorePingParams; result: null };
   /** Puts an approval card on a surface; fails `no-surface` when none is live. */
-  "approval/present": { params: M.ApprovalPresentParams; result: M.ApprovalPresentResult };
+  /** Delivers a card to its current renderer generation. */
+  "card/show": { params: M.CardPresentationParams; result: null };
+  /** Retires a copy of a settled or rerouted card. */
+  "card/retire": { params: M.CardRetirementParams; result: null };
+  /** Delivers an overlay and returns only after the renderer send. */
+  "ui/overlay.deliver": { params: M.PluginWindowParams; result: null };
+  /** Reads cookies for the exact URL from a host-owned plugin partition. */
+  "ui/partition.cookies": { params: M.PartitionCookiesParams; result: JsonValue };
+  /** Waits until the target renderer recovers or is replaced. */
+  "surface/waitResponsive": { params: M.SurfaceRecoveryParams; result: boolean };
+  /** Shows or dismisses a staged alert on the current desktop. */
+  "ui/alert.render": { params: M.PluginWindowParams; result: null };
+  /** Lists main-owned audio inputs. */
+  "ui/audioCapture.list": { params: M.CoreRequestParams; result: JsonValue };
+  /** Starts audio capture and returns the sources actually opened. */
+  "ui/audioCapture.start": { params: M.PluginWindowParams; result: M.AudioCaptureStartResult };
+  /** Stops the capture bound to this call. */
+  "ui/audioCapture.stop": { params: M.CoreRequestParams; result: null };
   /** Queries browser tabs. */
   "browser/tabs.query": { params: M.BrowserTabsQueryParams; result: M.BrowserTabsResult };
   /** Opens a browser tab. */
@@ -115,17 +142,21 @@ export interface CoreToMainRequests {
   /** Reads the OS idle time. */
   "power/idleTime": { params: M.CoreRequestParams; result: M.PowerIdleTimeResult };
   /** Opens a plugin auth window. */
-  "ui/authWindow.open": { params: M.UiRequestParams; result: M.UiWindowResult };
+  "ui/authWindow.open": { params: M.PluginWindowParams; result: JsonValue };
   /** Opens a plugin link window. */
-  "ui/linkWindow.open": { params: M.UiRequestParams; result: M.UiWindowResult };
+  "ui/linkWindow.open": { params: M.PluginWindowParams; result: null };
   /** Opens a partition viewer window. */
-  "ui/partitionViewer.open": { params: M.UiRequestParams; result: M.UiWindowResult };
+  "ui/partitionViewer.open": { params: M.PluginWindowParams; result: null };
+  /** Updates a main-owned floating dock slot or its appearance. */
+  "ui/dock": { params: M.DockCommandParams; result: M.DockCommandResult };
   /** Clears a session partition's storage. */
   "ui/partition.clear": { params: M.UiPartitionClearParams; result: null };
   /** Opens an OAuth window. */
-  "ui/oauth.open": { params: M.UiRequestParams; result: M.UiWindowResult };
+  "ui/oauth.open": { params: M.OAuthPresentationParams; result: "window-closed" | "timeout" | "crashed" | "browser-unavailable" | "load-failed" | "failed" | null };
   /** Shows a device-code prompt. */
-  "ui/deviceCode.show": { params: M.UiRequestParams; result: M.UiWindowResult };
+  "ui/deviceCode.show": { params: M.PluginWindowParams; result: null };
+  /** Reports whether the current desktop can display a device code. */
+  "ui/deviceCode.available": { params: M.CoreRequestParams; result: boolean };
   /** Opens a URL in the OS browser. */
   "ui/openExternal": { params: M.UiOpenExternalParams; result: null };
   /** Types a command into a terminal session main owns. */
@@ -146,12 +177,8 @@ export interface CoreToMainNotifications {
   "turn/event": M.TurnEventParams;
   /** A turn settled. */
   "turn/completed": M.TurnCompletedParams;
-  /** A presented card is no longer pending on its surface. */
-  "approval/retire": M.ApprovalRetireParams;
   /** The settings the core owns changed. */
   "settings/changed": M.SettingsChangedParams;
-  /** A message for a plugin overlay window. */
-  "ui/overlay.send": M.UiOverlaySendParams;
   /** An MCP server disconnected. */
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
   /** Cancels a request the core sent earlier. */
@@ -182,6 +209,8 @@ const MAIN_TO_CORE_REQUESTS = {
   "turn/steer": true,
   "turn/cancel": true,
   "approval/answer": true,
+  "effect/check": true,
+  "question/answer": true,
   "browser/site.authorize": true,
   "settings/get": true,
   "settings/patch": true,
@@ -203,11 +232,22 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
   "$/ack": true,
   "$/cancelRequest": true,
   "$/chunk": true,
+  "ui/deviceCode.ready": true,
+  "ui/audioCapture.event": true,
+  "ui/dock.changed": true,
 } as const satisfies NameTable<MainToCoreNotifications>;
 
 const CORE_TO_MAIN_REQUESTS = {
   "core/ping": true,
-  "approval/present": true,
+  "card/show": true,
+  "card/retire": true,
+  "surface/waitResponsive": true,
+  "ui/overlay.deliver": true,
+  "ui/alert.render": true,
+  "ui/audioCapture.list": true,
+  "ui/audioCapture.start": true,
+  "ui/audioCapture.stop": true,
+  "ui/partition.cookies": true,
   "browser/tabs.query": true,
   "browser/tabs.open": true,
   "browser/tabs.close": true,
@@ -227,9 +267,11 @@ const CORE_TO_MAIN_REQUESTS = {
   "ui/authWindow.open": true,
   "ui/linkWindow.open": true,
   "ui/partitionViewer.open": true,
+  "ui/dock": true,
   "ui/partition.clear": true,
   "ui/oauth.open": true,
   "ui/deviceCode.show": true,
+  "ui/deviceCode.available": true,
   "ui/openExternal": true,
   "terminal/type": true,
   "terminal/disclosure.wait": true,
@@ -241,9 +283,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "core/bootStatus": true,
   "turn/event": true,
   "turn/completed": true,
-  "approval/retire": true,
   "settings/changed": true,
-  "ui/overlay.send": true,
   "mcp/serverDisconnected": true,
   "$/cancelRequest": true,
   "$/chunk": true,

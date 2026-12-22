@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { createPluginWindowsFixture } from "../../__tests__/support/host-runtime.js";
 import { EventEmitter } from "node:events";
 import { nativeTheme, type BrowserWindow } from "electron";
 import { TITLEBAR_COLORS } from "../window-titlebar-shell.js";
@@ -48,6 +49,26 @@ function cookie(overrides: Partial<Cookie>): Cookie {
     ...overrides,
   } as Cookie;
 }
+
+it.each([false, true])("delivers session cookies through the login encoder (vault: %s)", async (vault) => {
+  const finalUrl = "https://example.com/complete";
+  const session = cookie({ session: true, name: "sid" });
+  const persistent = cookie({ name: "remember", expirationDate: 2000000000 });
+  const windows = createPluginWindowsFixture({
+    mainWindow: () => ({ isDestroyed: () => false }) as never,
+    auth: async (_parent, options) => buildAuthResult(
+      filterCookiesByHost([session, persistent], ["example.com"]), finalUrl, options.returnFinalUrl ?? false, vault,
+    ),
+  });
+  const options = { url: finalUrl, cookieHosts: ["example.com"], completionUrlPatterns: ["/complete"] };
+  const signal = new AbortController().signal;
+  const expected = [
+    { name: "sid", value: vault ? "" : "y", domain: ".example.com", path: "/", secure: false, httpOnly: false },
+    { name: "remember", value: vault ? "" : "y", domain: ".example.com", path: "/", secure: false, httpOnly: false, expirationDate: 2000000000 },
+  ];
+  await expect(windows.auth(options, signal)).resolves.toStrictEqual(expected);
+  await expect(windows.auth({ ...options, returnFinalUrl: true }, signal)).resolves.toStrictEqual({ cookies: expected, finalUrl });
+});
 
 describe("filterCookiesByHost", () => {
   it("허용된 호스트의 쿠키만 통과시킨다", () => {

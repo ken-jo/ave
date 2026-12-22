@@ -36,44 +36,44 @@ afterEach(() => {
 });
 
 describe("evaluateTriggerSpec deny branches", () => {
-  it("denies a source that does not match the overlay-trigger pattern", () => {
-    const outcome = evaluate({ spec: { source: "plugin:bad", prompt: "hi" } });
+  it("denies a source that does not match the overlay-trigger pattern", async () => {
+    const outcome = await evaluate({ spec: { source: "plugin:bad", prompt: "hi" } });
     expect(outcome.kind).toBe("deny");
     if (outcome.kind !== "deny") throw new Error("unreachable");
     expect(outcome.result.reason).toBe("invalid_source");
     expect(outcome.result.source).toContain("plugin:bad");
   });
 
-  it("denies a source containing -- for every plugin: that spelling is minted by the alert pipeline only", () => {
+  it("denies a source containing -- for every plugin: that spelling is minted by the alert pipeline only", async () => {
     for (const source of ["overlay:host--due-soon", "overlay:plugin-a--reply", "overlay:a--"]) {
-      const outcome = evaluate({ spec: { source, prompt: "hi" } });
+      const outcome = await evaluate({ spec: { source, prompt: "hi" } });
       expect(outcome.kind).toBe("deny");
       if (outcome.kind !== "deny") throw new Error("unreachable");
       expect(outcome.result.reason).toBe("invalid_source");
     }
-    expect(evaluate({ spec: { source: "overlay:plugin-a-reply", prompt: "hi" } }).kind).toBe("allow");
+    expect((await evaluate({ spec: { source: "overlay:plugin-a-reply", prompt: "hi" } })).kind).toBe("allow");
   });
 
-  it("denies an empty prompt with a valid source", () => {
-    const outcome = evaluate({ spec: { source: "overlay:test", prompt: "   " } });
+  it("denies an empty prompt with a valid source", async () => {
+    const outcome = await evaluate({ spec: { source: "overlay:test", prompt: "   " } });
     expect(outcome.kind).toBe("deny");
     if (outcome.kind !== "deny") throw new Error("unreachable");
     expect(outcome.result.reason).toBe("invalid_source");
   });
 
-  it("denies when the rate limiter is already over cap", () => {
+  it("denies when the rate limiter is already over cap", async () => {
     const rateLimiter = new TriggerConversationRateLimiter(60_000, 1);
     rateLimiter.record("plugin-a", NOW);
-    const outcome = evaluate({ rateLimiter });
+    const outcome = await evaluate({ rateLimiter });
     expect(outcome.kind).toBe("deny");
     if (outcome.kind !== "deny") throw new Error("unreachable");
     expect(outcome.result.reason).toBe("rate_limited");
   });
 
-  it("denies a duplicate dedupeKey already recorded", () => {
+  it("denies a duplicate dedupeKey already recorded", async () => {
     const dedupe = new TriggerConversationDedupe();
     dedupe.record("plugin-a", "obs-1");
-    const outcome = evaluate({
+    const outcome = await evaluate({
       spec: { source: "overlay:test", prompt: "hi", dedupeKey: "obs-1" },
       dedupe,
     });
@@ -84,10 +84,10 @@ describe("evaluateTriggerSpec deny branches", () => {
 });
 
 describe("evaluateTriggerSpec allow path bookkeeping", () => {
-  it("accepts a valid spec and records both the dedupe key and the rate window", () => {
+  it("accepts a valid spec and records both the dedupe key and the rate window", async () => {
     const dedupe = new TriggerConversationDedupe();
     const rateLimiter = new TriggerConversationRateLimiter(60_000, 1);
-    const outcome = evaluate({
+    const outcome = await evaluate({
       spec: { source: "overlay:test", prompt: "검토가 필요합니다.", dedupeKey: "obs-42" },
       dedupe,
       rateLimiter,
@@ -103,7 +103,7 @@ describe("evaluateTriggerSpec allow path bookkeeping", () => {
 });
 
 describe("TriggerConversationRateLimiter", () => {
-  it("allows up to maxCalls in a window, then reports over-cap; the window slides", () => {
+  it("allows up to maxCalls in a window, then reports over-cap; the window slides", async () => {
     const rl = new TriggerConversationRateLimiter(1_000, 2);
     expect(rl.isOverCap("p", 0)).toBe(false);
     rl.record("p", 0);
@@ -115,14 +115,14 @@ describe("TriggerConversationRateLimiter", () => {
 });
 
 describe("TriggerConversationDedupe", () => {
-  it("has() is false for an unseen key and true after record()", () => {
+  it("has() is false for an unseen key and true after record()", async () => {
     const d = new TriggerConversationDedupe();
     expect(d.has("p", "k")).toBe(false);
     d.record("p", "k");
     expect(d.has("p", "k")).toBe(true);
   });
 
-  it("expires a recorded key after the TTL", () => {
+  it("expires a recorded key after the TTL", async () => {
     const t0 = 5_000_000;
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(t0);
     const d = new TriggerConversationDedupe();
@@ -134,7 +134,7 @@ describe("TriggerConversationDedupe", () => {
 });
 
 describe("TriggerDenyAuditThrottle", () => {
-  it("emits the first denial, suppresses within-window repeats, and drains the suppressed count", () => {
+  it("emits the first denial, suppresses within-window repeats, and drains the suppressed count", async () => {
     const throttle = new TriggerDenyAuditThrottle(60_000);
     expect(throttle.shouldEmit("p", "reason", 0)).toBe(true);
     expect(throttle.shouldEmit("p", "reason", 10)).toBe(false);
@@ -144,7 +144,7 @@ describe("TriggerDenyAuditThrottle", () => {
     expect(throttle.shouldEmit("p", "reason", 60_001)).toBe(true);
   });
 
-  it("tracks (pluginId, reason) pairs independently", () => {
+  it("tracks (pluginId, reason) pairs independently", async () => {
     const throttle = new TriggerDenyAuditThrottle(60_000);
     expect(throttle.shouldEmit("p", "reason-a", 0)).toBe(true);
     expect(throttle.shouldEmit("p", "reason-b", 0)).toBe(true);
@@ -154,7 +154,7 @@ describe("TriggerDenyAuditThrottle", () => {
 
 describe("the user-initiated MCP bucket", () => {
   // Network request rate and context attachment budgets are separate bounds; changes require reviewing both.
-  it("leaves room for several full-attachment turns inside one window", () => {
+  it("leaves room for several full-attachment turns inside one window", async () => {
     // Allow several turns of attachment reads while still stopping renderer request loops.
     expect(USER_PROMPT_RATE_LIMIT_MAX_CALLS).toBeGreaterThanOrEqual(
       MCP_RESOURCE_ATTACHMENTS_PER_TURN * 3,
