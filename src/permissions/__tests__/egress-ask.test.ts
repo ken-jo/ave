@@ -1538,3 +1538,21 @@ describe("egress ask callback — host rules", () => {
     expect(audit.map((row) => [row.decision, row.basis])).toEqual([["deny", "policy"]]);
   });
 });
+
+it("lets the MCP issue server reach only its approved public API and reports the off-list name", async () => {
+  const blocked = vi.fn();
+  owners.set(WORKER_TOKEN, {
+    kind: "worker", role: "mcp-server", pluginId: undefined,
+    mcpAccess: { sites: ["api.github.com"], deniedSites: [], onBlocked: blocked },
+  });
+  const ask = callback();
+  const allowed = { host: "api.github.com", port: 443 };
+  expect(await ask(allowed, listener(WORKER_TOKEN, ["140.82.112.3"]))).toBe(true);
+  expect(await ask(allowed, listener(WORKER_TOKEN, ["140.82.112.3", "127.0.0.1"]))).toMatchObject({ allow: false });
+  expect(await ask(allowed, listener(WORKER_TOKEN, [], "upstream"))).toMatchObject({ allow: false });
+  networkRule = async () => ({ decision: "deny", pattern: "Network(api.github.com)", scope: "user" });
+  expect(await ask(allowed, listener(WORKER_TOKEN, ["140.82.112.3"]))).toMatchObject({ allow: false });
+  expect(await ask({ host: "off-list.example", port: 443 }, listener(WORKER_TOKEN, ["8.8.8.8"]))).toMatchObject({ allow: false });
+  expect(blocked).toHaveBeenLastCalledWith("off-list.example");
+  expect(asked).toEqual([]);
+});

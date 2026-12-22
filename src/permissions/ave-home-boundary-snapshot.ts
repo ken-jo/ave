@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export class AveHomeBoundarySnapshot {
   // The session this composition confines a process for. Beneath `worktrees` only that session's own stage workspace is re-opened; with
   // none, nothing is.
-  constructor(readonly sessionId?: string) {}
+  constructor(readonly sessionId?: string, readonly mcpHome?: string) {}
 
   // Run a synchronous or asynchronous composition step against this snapshot.
   run<T>(fn: () => T): T {
@@ -14,8 +14,8 @@ export class AveHomeBoundarySnapshot {
 
 const boundarySnapshotScope = new AsyncLocalStorage<AveHomeBoundarySnapshot>();
 
-export function createAveHomeBoundarySnapshot(sessionId?: string): AveHomeBoundarySnapshot {
-  return new AveHomeBoundarySnapshot(sessionId);
+export function createAveHomeBoundarySnapshot(sessionId?: string, mcpHome?: string): AveHomeBoundarySnapshot {
+  return new AveHomeBoundarySnapshot(sessionId, mcpHome);
 }
 
 export function currentAveHomeBoundarySnapshot(): AveHomeBoundarySnapshot | undefined {

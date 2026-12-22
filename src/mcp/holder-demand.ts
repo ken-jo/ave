@@ -1,3 +1,6 @@
+import { agentPluginContributionTrustFile, pluginMcpContributionTrustFile, PluginContributionTrustStore } from "../plugins/plugin-contribution-trust.js";
+import { resolvePluginPaths } from "../plugins/plugin-paths.js";
+import { mcpTrustValue } from "./stdio-access.js";
 import { aveHome } from "../shared/ave-home.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { McpGovernance } from "./mcp-governance.js";
@@ -7,6 +10,10 @@ import { mcpSelectedCredentialKey, mcpSelectionPath, parseMcpSelection, selected
 
 /** Boot reads demand only. Migration, secret updates and server registration belong to the manager. */
 export async function hasMcpHolderDemand(readSecret: (key: string) => Promise<string | null>, path = mcpSelectionPath(aveHome())): Promise<boolean> {
+  // A stored contribution scope requests backend detection only; projection admission still checks the current generation.
+  if ([pluginMcpContributionTrustFile(resolvePluginPaths().cacheRoot),
+    agentPluginContributionTrustFile("mcpServer"), agentPluginContributionTrustFile("mcpServer", true)]
+    .some(file => new PluginContributionTrustStore("mcpServer", file).hasMcpAccess())) return true;
   const input = await readAveHomeInput(path);
   if (input.status !== "trusted") return false;
   const document = JSON.parse(input.bytes.toString("utf8"));
@@ -19,7 +26,7 @@ export async function hasMcpHolderDemand(readSecret: (key: string) => Promise<st
     const key = userServerTrustSecretId(server.id);
     const revision = selection?.credentials[key];
     if (selection && !revision) continue;
-    if (await readSecret(revision ? mcpSelectedCredentialKey(key, revision) : key) === userServerFingerprint(server)) return true;
+    if (mcpTrustValue(await readSecret(revision ? mcpSelectedCredentialKey(key, revision) : key)) === userServerFingerprint(server)) return true;
   }
   return false;
 }

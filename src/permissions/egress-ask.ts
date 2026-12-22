@@ -107,6 +107,7 @@ export interface EgressAskDeps {
   // The hosts a worker may reach: its extension's declared domains plus the model endpoints the host configured, as sandbox-style patterns (`d`, `*.d`, optionally `:port`). `undefined` pluginId is a worker no extension owns.
   readonly workerAllowedDomains: (pluginId: string | undefined) => readonly string[];
   readonly grants: EgressGrantStore;
+  readonly mcpNetworkRule?: import("./permission-manager.js").PermissionManager["networkRuleDecision"];
   // Every actual shell connection re-enters the common pipeline before any standing host grant can authorize it.
   readonly evaluateShellPermission: ShellNetworkPermissionEvaluator;
   // Human-card availability; agent shells still apply rules, grants and automatic review before a no-approver fallback.
@@ -461,10 +462,23 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     const pass = (decision: Decision): Decision =>
       resolvedPhase || !decision.allow ? decision : provisional(decision.basis, decision.scope);
     switch (owner.kind) {
-      case "worker":
-        return egressAllowlistMatches(deps.workerAllowedDomains(owner.pluginId), destination)
-          ? pass(allow("extension-allowlist", null))
-          : deny("policy", EGRESS_DENY_REASONS.workerOffList);
+      case "worker": {
+        const inherited = egressAllowlistMatches(deps.workerAllowedDomains(owner.pluginId), destination);
+        if (owner.mcpAccess) {
+          if (!deps.mcpNetworkRule) return deny("policy", EGRESS_DENY_REASONS.failed);
+          const rule = await deps.mcpNetworkRule(destination);
+          const retired = invocationRefusal(verified);
+          if (retired) return retired;
+          if (rule?.decision === "deny") return deny("rule", `${EGRESS_DENY_REASONS.denyRule} ${rule.pattern}`);
+          const { sites, deniedSites } = owner.mcpAccess;
+          if (deniedSites.includes(canonicalHost) || network !== "public"
+            || (!inherited && (!sites.includes(canonicalHost) || (context?.phase === "resolved" && context.addresses.length === 0)))) {
+            return deny("policy", EGRESS_DENY_REASONS.workerOffList);
+          }
+          return pass(allow("extension-allowlist", null));
+        }
+        return inherited ? pass(allow("extension-allowlist", null)) : deny("policy", EGRESS_DENY_REASONS.workerOffList);
+      }
       case "shell": {
         const subject = grantSubject(token, owner);
         const grantDestination = { ...destination, network };
@@ -572,7 +586,11 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     // A name-phase allow is not a decision yet: the resolved phase gives it.
     if (decision.provisional === true) return true;
     // The proxy logs this refusal; the deny monitor must not write a second decision row for it.
-    if (!decision.allow) noteCallbackDecision(key, host, port);
+    if (!decision.allow) {
+      noteCallbackDecision(key, host, port);
+      const canonical = canonicalEgressHost(host);
+      if (canonical && owner?.kind === "worker" && owner.role === "mcp-server") owner.mcpAccess?.onBlocked(canonical);
+    }
     observeAgentTerminalEgressDecision(key, {
       host: String(host), port: isValidEgressPort(port) ? port : null, decision: decision.allow ? "allow" : "deny",
       basis: decision.basis, scope: decision.scope, reason: decision.reason,

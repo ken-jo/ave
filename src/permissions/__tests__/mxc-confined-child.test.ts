@@ -551,6 +551,18 @@ describe("native confined holder admission", () => {
     }
   });
 
+  it("uses the owner-approved bootstrap route for a local MCP image outside the protected installation", async () => {
+    const input = spec();
+    const holder = await spawnMxcConfinedChild({ ...input, ownerApprovedMcp: true,
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined } });
+    try {
+      const request = state.spawn.mock.calls[0]?.[0];
+      expect(parseMxcHolderCommand(request.command)).toMatchObject({
+        ownerApprovedMcp: true, imageIdentity: mxcFixtureImageIdentity(input.command),
+      });
+    } finally { await holder.release(); }
+  });
+
   it.each(["desktop", "headless", "line break"] as const)("orders the system node.exe image refusal for %s", async mode => {
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const resources = getConfiguredHostResources();

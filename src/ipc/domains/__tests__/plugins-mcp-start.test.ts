@@ -55,6 +55,20 @@ describe("MCP server start authority", () => {
     expect(permissionEvents().filter((entry) => entry.event === "mcp_server_start_refused")).toHaveLength(2);
   });
 
+  it("forwards a scoped review only from a native Settings confirmation", async () => {
+    const { contents, event } = await register();
+    const start = getHandler(CHANNELS.mcp.startServer);
+    const access = { sites: ["registry.example.test"], deniedSites: [], folders: ["/fixtures/data"] };
+    const change = { mode: "on", access, accessRevision: "b".repeat(64) };
+    const fingerprint = "a".repeat(64);
+    await expect(start(event, "notes", fingerprint, activeIntent, change)).rejects.toThrow("user-keyboard-required");
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await expect(start(event, "notes", fingerprint, activeIntent, { ...change, access: { ...access, profileKey: "client" } }))
+      .rejects.toThrow("invalid-mcp-route");
+    await expect(start(event, "notes", fingerprint, activeIntent, change)).resolves.toEqual({ connected: true });
+    expect(startServer).toHaveBeenCalledExactlyOnceWith("notes", fingerprint, change, expect.any(Function));
+  });
+
   it("refuses a focused click with no issued Off review", async () => {
     const { contents, event } = await register();
     contents.emit("before-mouse-event", {}, { type: "mouseUp" });

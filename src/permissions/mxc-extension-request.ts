@@ -21,7 +21,9 @@ export function requireMxcHolderRequest(request: ContainerRequest) {
     || [launch.bootstrap, launch.originalImage].some(image =>
       [...readwritePaths, ...deniedPaths].some(path => isWindowsPathAtOrUnder(image, path)))
     || !readonlyPaths.some(path => isWindowsPathAtOrUnder(launch.originalImage, path))
-    || winPath.basename(home) !== "home" || temp !== winPath.join(winPath.dirname(home), "temp")
+    || winPath.basename(home) !== "home" || (temp !== winPath.join(winPath.dirname(home), "temp")
+      && (!launch.mcpProfile || !/\\mcp-profiles\\[a-f0-9]{32}\\home$/u.test(home)
+        || !/\\staging\\[a-f0-9]{32}\\temp$/u.test(temp)))
     || env.TEMP !== temp || env.TMP !== temp || env.LOCALAPPDATA !== home
     || ![home, temp].every(directory => readwritePaths.some(path => isWindowsPathAtOrUnder(directory, path))
       && !deniedPaths.some(path => isWindowsPathAtOrUnder(directory, path)))) throw fail();

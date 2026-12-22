@@ -142,7 +142,7 @@ fn set_environment(key: &str, value: &[u16]) -> bool {
     unsafe { win32::SetEnvironmentVariableW(key.as_ptr(), value.as_ptr()) != 0 }
 }
 
-pub fn run() -> u32 {
+pub fn run(holder_mode: &str) -> u32 {
     let stderr = win32::std_handle(win32::STD_ERROR_HANDLE);
     panic_state::HOLDER_STDERR.store(stderr, Ordering::SeqCst);
     let fail_start = |error: u32| -> u32 {
@@ -158,8 +158,7 @@ pub fn run() -> u32 {
         return fail_start(win32::ERROR_ACCESS_DENIED);
     }
     let command = cmdline::command_line();
-    const MODE: &str = " --mxc-holder --image-id ";
-    let mode: Vec<u16> = MODE.encode_utf16().collect();
+    let mode: Vec<u16> = format!(" {holder_mode} --image-id ").encode_utf16().collect();
     let prefix = token_end(command, 0);
     let Some(prefix) = prefix.filter(|&prefix| command[prefix..].starts_with(&mode))
     else {
@@ -184,7 +183,13 @@ pub fn run() -> u32 {
     let leaf = home.iter().rposition(|&unit| unit == u16::from(b'\\')).map_or(0, |index| index + 1);
     let mut expected_temp = home[..leaf].to_vec();
     expected_temp.extend("temp".encode_utf16());
-    if home.is_empty() || temp.is_empty() || !cmdline::equals(&home[leaf..], "home") || temp != expected_temp {
+    let temp_leaf = temp.iter().rposition(|&unit| unit == u16::from(b'\\')).map_or(0, |index| index + 1);
+    let matching_temp = if holder_mode == "--mxc-holder" {
+        temp == expected_temp
+    } else {
+        cmdline::equals(&temp[temp_leaf..], "temp")
+    };
+    if home.is_empty() || !cmdline::equals(&home[leaf..], "home") || !matching_temp {
         return fail_start(win32::ERROR_INVALID_ENVIRONMENT);
     }
     for key in ["TEMP", "TMP", "TMPDIR"] {

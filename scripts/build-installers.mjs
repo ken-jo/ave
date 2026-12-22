@@ -220,12 +220,15 @@ function prepareUvRuntime(target, arch) {
       throw new Error("Windows uv does not match the verified managed Python download");
     }
     writeFileSync(targetMetadata, JSON.stringify({ ...metadata, managedPython: selection }));
+    cpSync(sourceBin, resolve(targetDir, uvTarget.bin));
   } else {
     cpSync(sourceMetadata, targetMetadata);
   }
-  writeFileSync(resolve(targetDir, `${uvTarget.bin}.gz`), gzipSync(readFileSync(sourceBin), { level: 9 }));
+  if (uvTarget.platform !== "win32") {
+    writeFileSync(resolve(targetDir, `${uvTarget.bin}.gz`), gzipSync(readFileSync(sourceBin), { level: 9 }));
+  }
   assertUvRuntimePayload(target, arch);
-  process.stdout.write(`[installer] staged compressed uv runtime: ${uvTarget.dir}\n`);
+  process.stdout.write(`[installer] staged uv runtime: ${uvTarget.dir}\n`);
 }
 
 function assertUvRuntimePayload(target, arch) {
@@ -242,28 +245,22 @@ function assertUvRuntimePayload(target, arch) {
     throw new Error(`staged uv runtime must contain only ${uvTarget.dir}; found ${stagedTargets.join(", ")}`);
   }
 
-  const files = new Set(readdirSync(targetDir));
-  if (files.has(uvTarget.bin)) {
-    throw new Error(`raw uv binary leaked into staged runtime: ${resolve(targetDir, uvTarget.bin)}`);
-  }
-  if (!files.has(`${uvTarget.bin}.gz`)) {
-    throw new Error(`compressed uv archive missing from staged runtime: ${resolve(targetDir, `${uvTarget.bin}.gz`)}`);
-  }
-  if (!files.has("uv.meta.json")) {
-    throw new Error(`uv metadata missing from staged runtime: ${resolve(targetDir, "uv.meta.json")}`);
-  }
-
   const metaPath = resolve(targetDir, "uv.meta.json");
-  const compressedBin = resolve(targetDir, `${uvTarget.bin}.gz`);
+  const raw = uvTarget.platform === "win32";
+  const binary = resolve(targetDir, raw ? uvTarget.bin : `${uvTarget.bin}.gz`);
+  if (!existsSync(binary) || existsSync(resolve(targetDir, raw ? `${uvTarget.bin}.gz` : uvTarget.bin))) {
+    throw new Error(`staged uv binary layout is invalid: ${targetDir}`);
+  }
   const meta = JSON.parse(readFileSync(metaPath, "utf8"));
   if (typeof meta.binarySha256 !== "string" || !/^[0-9a-f]{64}$/.test(meta.binarySha256)) {
     throw new Error(`uv metadata has invalid binarySha256: ${metaPath}`);
   }
 
-  const actualBinarySha256 = sha256Hex(gunzipSync(readFileSync(compressedBin)));
+  const bytes = readFileSync(binary);
+  const actualBinarySha256 = sha256Hex(raw ? bytes : gunzipSync(bytes));
   if (actualBinarySha256 !== meta.binarySha256) {
     throw new Error(
-      `staged uv binary SHA mismatch: expected ${meta.binarySha256}, got ${actualBinarySha256}: ${compressedBin}`,
+      `staged uv binary SHA mismatch: expected ${meta.binarySha256}, got ${actualBinarySha256}: ${binary}`,
     );
   }
 }

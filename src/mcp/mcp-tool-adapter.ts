@@ -31,6 +31,7 @@ export function mcpToolToTool(
   namespacedName: string,
   schema: McpToolSchema,
   callTool: (name: string, args: Record<string, unknown>) => Promise<McpToolCallOutput>,
+  hasStandingAccess = false,
 ): Tool {
   const remoteToolName = schema.name;
   const approvalScope = createMcpToolApprovalScope(serverId, remoteToolName);
@@ -57,7 +58,7 @@ export function mcpToolToTool(
     approvalCacheKey: () => mcpToolApprovalCacheKey(approvalScope),
     approvalMemoryScope: () => approvalScope,
     mcpReadOnlyHint: hasValidHints && readOnlyHint === true,
-    unattendedEffect: effectFromAnnotations(effectAnnotations),
+    unattendedEffect: hasStandingAccess ? "unknown" : effectFromAnnotations(effectAnnotations),
     effectAnnotations,
     mcpRuleIdentity: {
       tool: remoteToolName,

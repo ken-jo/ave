@@ -24,6 +24,7 @@ export interface AgentPluginMcpActivation {
   dataDir: string;
   activationId: string;
   generationId: string;
+  publisher?: string;
   diagnosticSubjects: ReadonlyMap<string, string>;
   approvalDigests: Readonly<Record<string, string | null>>;
   files: readonly Pick<PayloadFile, "path" | "data">[];
@@ -78,6 +79,7 @@ export function resolveRuntimeMcp(
       activationId: activation.activationId,
       generationId: activation.generationId,
       localId,
+      publisher: activation.publisher,
       diagnosticSubject,
       fingerprint: server.digest,
     };

@@ -8,7 +8,7 @@ import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Separator } from "../../../components/ui/separator.js";
 import { Textarea } from "../../../components/ui/textarea.js";
-import type { McpLaunchRoute, McpManagementState, McpSettingsRouteChange } from "../../../mcp/types.js";
+import type { McpAccessScope, McpLaunchRoute, McpManagementState, McpSettingsRouteChange } from "../../../mcp/types.js";
 import type { McpAuthErrorCode, McpServerConfig, McpServerConfigDto, McpServerState } from "../types.js";
 import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
@@ -26,6 +26,9 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
+  if (message.includes("invalid-mcp-access:")) return t("mcpTab.invalidAccess");
+  if (/\((?:entry|path)-budget\)/u.test(message)) return t("mcpTab.folderTooLarge");
+  if (message.includes("mcp-launcher-unavailable:")) return t("mcpTab.launcherUnavailable");
   if (message.includes("mcp-start-pending:")) return t("mcpTab.startPending");
   if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");
   if (message.includes("mcp-stop-unverified:")) return t("mcpTab.stopUnverified");
@@ -280,7 +283,8 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
   const [configPath, setConfigPath] = useState(heldSnapshot?.[2] ?? "");
   const [form, setForm] = useState(EMPTY_FORM);
   const [management, setManagement] = useState<McpManagementState | null>(heldSnapshot?.[3] ?? null);
-  const [review, setReview] = useState<{ id: string; fingerprint: string; mode?: McpSettingsRouteChange["mode"]; image?: string; reviewId?: string } | null>(null);
+  const [review, setReview] = useState<{ id: string; fingerprint: string; mode?: McpSettingsRouteChange["mode"]; image?: string; reviewId?: string;
+    accessRevision?: string; accessDraft?: Record<keyof McpAccessScope, string> } | null>(null);
   const [startingServerId, setStartingServerId] = useState<string | null>(null);
   const startingServerIdRef = useRef<string | null>(null);
   const [removedServerId, setRemovedServerId] = useState<string | null>(null);
@@ -459,7 +463,12 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
   }, [t]);
 
   const handleReview = async (id: string, launch: McpManagementState["servers"][string], mode?: McpSettingsRouteChange["mode"]) => {
-    const pending = { id, fingerprint: launch.fingerprint, mode, image: launch.image?.identity };
+    const pending = { id, fingerprint: launch.fingerprint, mode, image: launch.image?.identity,
+      ...(mode === "on" && launch.accessRevision ? { accessRevision: launch.accessRevision, accessDraft: {
+        sites: launch.access?.sites.join("\n") ?? "",
+        deniedSites: launch.access?.deniedSites.join("\n") ?? "",
+        folders: launch.access?.folders.join("\n") ?? "",
+      } } : {}) };
     setReview(pending);
     if (mode !== "off" || !launch.image) return;
     try {
@@ -790,9 +799,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                             </Badge>
                           )}
                         </div>
-                        {cfg?.transport === "stdio" && !cfg.bundled && launch && (
+                        {cfg?.transport === "stdio" && launch && (!cfg.bundled || launch.accessRevision) && (
                           <div className="mt-2 flex flex-wrap items-center gap-2 text-micro">
-                            <Label htmlFor={`mcp-route-${id}`}>{t("mcpTab.confinement")}</Label>
+                            {!cfg.bundled && <><Label htmlFor={`mcp-route-${id}`}>{t("mcpTab.confinement")}</Label>
                             <NativeSelect id={`mcp-route-${id}`} aria-label={t("mcpTab.confinement")}
                               disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined}
                               value={mode ?? (cfg.sandboxEnabled === undefined ? "inherit" : cfg.sandboxEnabled ? "on" : "off")}
@@ -800,9 +809,18 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               <NativeSelectOption value="inherit">{t("mcpTab.inherit")}</NativeSelectOption>
                               <NativeSelectOption value="on">{t("mcpTab.on")}</NativeSelectOption>
                               <NativeSelectOption value="off">{t("mcpTab.off")}</NativeSelectOption>
-                            </NativeSelect>
+                            </NativeSelect></>}
+                            {(cfg.bundled || cfg.sandboxEnabled) && <Button size="sm" variant="outline"
+                              disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined}
+                              onClick={() => void handleReview(id, launch, "on")}>{t("mcpTab.editAccess")}</Button>}
                           </div>
                         )}
+                        {launch?.unavailableFolders && <p role="status" className="mt-1 break-all text-dense text-warning">
+                          {t("mcpTab.unavailableFolders", { folders: launch.unavailableFolders.join(", ") })}
+                        </p>}
+                        {launch?.blockedSites && <p role="status" className="mt-1 break-all text-dense text-warning">
+                          {t("mcpTab.blockedSites", { sites: launch.blockedSites.join(", ") })}
+                        </p>}
                         {cfg?.auth === "api-key" && hasApiKey === false && <p role="status" className="mt-1 text-dense text-warning">{t("mcpTab.missingApiKey")}</p>}
                         {launch && <p className="mt-1 text-dense text-muted-foreground">
                           {t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}
@@ -906,12 +924,32 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                       <code className="block whitespace-pre-wrap break-all text-micro">{cfg.transport === "stdio"
                         ? [cfg.command, ...launch.arguments.map((argument) => JSON.stringify(argument))].join(" ") : cfg.url}</code>
                       <p className="text-micro">{t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}</p>
+                      {currentReview.accessDraft && <div className="space-y-2">
+                        <p className="text-body-sm">{t("mcpTab.accessHelp", { homeVariable: `$${"{MCP_HOME}"}`, proxyVariable: `$${"{MCP_PROXY}"}` })}</p>
+                        {launch.inheritedSites?.length ? <p className="break-all text-micro">
+                          {t("mcpTab.inheritedSites", { sites: launch.inheritedSites.join(", ") })}
+                        </p> : null}
+                        {(["sites", "deniedSites", "folders"] as const).map(key => <Label key={key} className="block">
+                          {t(`mcpTab.access.${key}`)}
+                          <Textarea rows={2} value={currentReview.accessDraft?.[key] ?? ""}
+                            onChange={event => {
+                              const value = event.target.value;
+                              setReview(previous => previous?.accessDraft
+                                ? { ...previous, accessDraft: { ...previous.accessDraft, [key]: value } } : previous);
+                            }} />
+                        </Label>)}
+                      </div>}
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" disabled={policyBlocked || startingServerId !== null || (mode === "off" && !currentReview.reviewId)}
                           onClick={() => {
                             if (mode === "off") {
                               if (currentReview.image && currentReview.reviewId) void handleStart(id, currentReview.fingerprint,
                                 { mode, image: currentReview.image, reviewId: currentReview.reviewId });
+                            } else if (mode === "on" && currentReview.accessDraft && currentReview.accessRevision) {
+                              const lines = (value: string) => value.split("\n").map(line => line.trim()).filter(Boolean);
+                              const { sites, deniedSites, folders } = currentReview.accessDraft;
+                              void handleStart(id, currentReview.fingerprint, { mode, accessRevision: currentReview.accessRevision,
+                                access: { sites: lines(sites), deniedSites: lines(deniedSites), folders: lines(folders) } });
                             } else void handleStart(id, currentReview.fingerprint, mode ? { mode } : undefined);
                           }}>{t(mode === "off" ? "mcpTab.confirmOff" : mode ? "mcpTab.saveRoute" : "mcpTab.trustAndStart")}</Button>
                         <Button size="sm" variant="outline" onClick={() => setReview(null)}>{t("common.cancel")}</Button>

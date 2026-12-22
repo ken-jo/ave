@@ -25,7 +25,7 @@ const workflow = parse(readFileSync(resolve(root, ".github/workflows/ci.yml"), "
 describe("Vitest tier selection", () => {
   it("names only collected native suites", () => {
     const collected = new Set(collectedVitestFiles(root));
-    expect(NATIVE_TIER_TESTS).toHaveLength(20);
+    expect(NATIVE_TIER_TESTS).toHaveLength(21);
     expect(NATIVE_TIER_TESTS).toContain("src/permissions/__tests__/sealed-dependency-worker.native.test.ts");
     expect(NATIVE_TIER_TESTS).toContain("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
     for (const test of NATIVE_TIER_TESTS) expect(collected.has(test), test).toBe(true);

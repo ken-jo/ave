@@ -10,6 +10,7 @@ import { MAC_HOLDER_ROUTE, provenMacHolderRoute, type ProvenMacHolderRoute } fro
 vi.mock("../../main/default-workspace-root.js", async (actual) =>
   (await import("../../__tests__/support/holder-test-workspace.js")).holderTestWorkspaceRoot(await actual()));
 
+const { openMcpAccess, prepareMcpAccess } = await import("../stdio-access.js");
 const { reviewedHostImage } = await import("../stdio-route.js");
 const { McpClient } = await import("../mcp-client.js");
 const { ToolRegistry } = await import("../../tools/registry.js");
@@ -31,7 +32,9 @@ while (my $line = <STDIN>) {
   elsif ($method eq "tools/list") { $result = '{"tools":[{"name":"probe","description":"probe","inputSchema":{"type":"object"}}]}'; }
   elsif ($method eq "tools/call") {
     my $secret = open(my $fh, "<", $ENV{PROBE_SECRET}) ? "secret-read" : "secret-denied:" . ($!+0);
-    $result = '{"content":[{"type":"text","text":"pid=' . $$ . ' ' . $secret . '"}]}';
+    my $marker = !$ENV{PROBE_MARKER} ? "" : (open(my $m, "+<", $ENV{PROBE_MARKER}) ? " marker-open" : " marker:" . ($!+0))
+      . (unlink($ENV{PROBE_MARKER}) ? " unlinked" : " kept") . (open(my $n, ">", "$ENV{HOME}/.git") ? " created" : " refused");
+    $result = '{"content":[{"type":"text","text":"pid=' . $$ . ' ' . $secret . $marker . '"}]}';
   }
   if (defined $result) { print '{"jsonrpc":"2.0","id":' . $id . ',"result":' . $result . "}\n"; }
   else { print '{"jsonrpc":"2.0","id":' . $id . ',"error":{"code":-32601,"message":"Method not found"}}' . "\n"; }
@@ -103,6 +106,33 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
         try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ }
       }
       throw error;
+    }
+  }, 60_000);
+
+  it("starts twice with a large approved project and the cache marker uv opens, which it can neither write nor replace", async () => {
+    setPluginWorkerConfinementRequestedAtBoot(false);
+    setMacExtensionPlan({ platform: "darwin", requestedBackend: "none", selectedBackend: "none", readiness: "off",
+      reason: "not-requested", egressIdentity: "shared" });
+    setActiveSandboxCapability(posixContainerOnlyCapability("darwin"));
+    const project = join(root, "project");
+    const dependencies = join(project, "node_modules");
+    mkdirSync(dependencies, { recursive: true });
+    for (let i = 0; i < 17_000; i++) writeFileSync(join(dependencies, String(i)), "");
+    const receipt = prepareMcpAccess({ sites: [], deniedSites: [], folders: [project] }, "a", "a", "");
+    const access = await openMcpAccess(receipt, () => {});
+    const marker = join(access.home, ".cache", "uv", "sdists-v11", ".git");
+    const secret = join(root, "ave-home", "secrets", "token");
+    writeFileSync(secret, "host-only");
+    const config = { id: "perl-uv", transport: "stdio" as const, command: PERL, args: ["-e", SERVER], sandboxRoot: access.home,
+      env: { PROBE_SECRET: secret, PROBE_MARKER: marker }, sandboxEnabled: true };
+    for (const start of [1, 2]) {
+      const mcp = new McpClient(config, governanceWithPolicy(buildPolicy([stdioApproval(config.id, config.command)])), new ToolRegistry(), unusedNetworkFetch,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { access, ownerApprovedMcp: true });
+      try {
+        await mcp.connect();
+        // EROFS (30) is the only refusal uv accepts for a marker it cannot lock.
+        expect(JSON.stringify(await mcp.callTool("probe", {})), `start ${start}`).toContain("marker:30 kept refused");
+      } finally { await mcp.disconnect(true); }
     }
   }, 60_000);
 });

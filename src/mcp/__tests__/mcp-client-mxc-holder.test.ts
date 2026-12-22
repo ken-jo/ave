@@ -150,14 +150,15 @@ function enterMockHost(attempt: WindowsExtensionAttempt): void {
   attempt.enterHost();
 }
 
-function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>, marketplacePackage?: ConstructorParameters<typeof McpClient>[9]) {
+function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>, marketplacePackage?: ConstructorParameters<typeof McpClient>[9],
+  stdioAccess?: ConstructorParameters<typeof McpClient>[12]) {
   const config = {
     id: "fs", transport: "stdio" as const, command: "ave-mcp-fs", args: ["--root", "C:\\data"],
     sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox", env: { FS_MODE: "ro" }, apiKey: "k-123", apiKeyEnv: "FS_TOKEN", ...overrides,
   };
   const approval = stdioApproval(config.id, config.command, { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" });
   return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
-    undefined, undefined, undefined, undefined, undefined, marketplacePackage, retire ? { retire } : undefined);
+    undefined, undefined, undefined, undefined, undefined, marketplacePackage, retire ? { retire } : undefined, undefined, stdioAccess);
 }
 
 beforeEach(() => {
@@ -918,6 +919,35 @@ describe("contained MCP stdio server", () => {
     expect(isMcpServerWrapped("fs")).toBe(true);
     await mcp.disconnect();
     await connecting;
+  });
+
+  it.each([[false, true], [true, undefined]] as const)("keeps the image location question unless Settings approved the server (%s)", async (ownerApprovedMcp, forwarded) => {
+    const server = containedServer(LEGACY_HANDSHAKE);
+    state.holderSpawn.mockResolvedValue(server.holder);
+    state.selected = false;
+    state.startTrusted.mockImplementation(async (_input: unknown, mxc: (admission: object) => Promise<unknown>) =>
+      ({ route: "mxc", process: await mxc({ allowExternalImageLimitation: true }) }));
+    const mcp = client({ command: "C:\\tools\\server.exe" }, undefined, undefined, { ownerApprovedMcp });
+    await mcp.connect();
+    expect(state.holderSpawn.mock.calls[0]?.[0].allowExternalImageLimitation).toBe(forwarded);
+    await mcp.disconnect();
+  });
+
+  it("offers the image location question to an attended plugin MCP start and not to a plugin child", async () => {
+    const launch = await import("../../permissions/windows-extension-launch.js");
+    launch.configureWindowsExtensionDesktop({ secrets: async () => { throw new Error("unused"); },
+      surface: () => ({ kind: "main" }) as never, policyEpoch: () => "fixture" });
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ windowsBuild: null, shellRequested: false, workerRequested: true, mcpRequested: true,
+      mxc: { state: "checking" }, extensionMxc: { state: "available" } }, "proxy-only"), undefined, undefined, undefined, true);
+    const offered = async (kind: "mcp-stdio" | "plugin-child") => {
+      const mxc = vi.fn(async (_admission: object) => { throw new Error("stop"); });
+      await launch.runWithWindowsExtensionDesktopOwner("fixture", undefined, () => launch.startWindowsExtension({ kind } as never, {
+        mxcSelected: () => true, ordinary: vi.fn(), managed: start => start({ mxc, readDefinition: vi.fn() }),
+      })).catch(() => undefined);
+      return mxc.mock.calls[0]?.[0];
+    };
+    expect(await offered("mcp-stdio")).toMatchObject({ allowExternalImageLimitation: true });
+    expect(await offered("plugin-child")).not.toHaveProperty("allowExternalImageLimitation");
   });
 
   it("passes a configured cwd and plugin roots to the holder without widening them", async () => {

@@ -16,6 +16,14 @@ describe("MCP management preload intent", () => {
     await mcpApiSurface.startServer("notes", "a".repeat(64), change);
     expect(ipcRenderer.invoke).toHaveBeenCalledWith(CHANNELS.mcp.startServer, "notes", "a".repeat(64), intent, change);
   });
+  it("sends the reviewed scope and revision with the current native intent", async () => {
+    vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+    const change = { mode: "on" as const, accessRevision: "b".repeat(64),
+      access: { sites: ["registry.example.test"], deniedSites: [], folders: ["/fixtures/data"] } };
+    await mcpApiSurface.startServer("notes", "a".repeat(64), change);
+    expect(ipcRenderer.invoke).toHaveBeenCalledWith(CHANNELS.mcp.startServer, "notes", "a".repeat(64),
+      { inputOrigin: "user-keyboard", userActivation: true }, change);
+  });
   it.each([true, false])("derives current activation (%s) for start, undo and credential clear in isolated preload", async (isActive) => {
     vi.stubGlobal("navigator", { userActivation: { isActive } });
     await mcpApiSurface.startServer("local-notes", "a".repeat(64));
