@@ -703,9 +703,11 @@ fn remove_download(args: &[Arg]) -> Outcome<u8> {
 
 fn stamp_name(args: &[Arg]) -> Outcome<u8> {
     let name = &args[3];
+    let written = args.len() == 5;
     if !plain_name(name) || record_name(name) {
         return Err(2);
     }
+    Options::parse(&args[4..], &[], &["--written"]).ok_or(2_u8)?;
     let directory = hold(args, "from")?;
     if !proceed("ready") {
         return Ok(done("cancelled"));
@@ -724,6 +726,9 @@ fn stamp_name(args: &[Arg]) -> Outcome<u8> {
     };
     if !ordinary(entry.raw()) {
         return Err(refused("source"));
+    }
+    if written && crate::windows::size(entry.raw()).map_err(failed)? == 0 {
+        return Ok(done("absent"));
     }
     let stamp = stamp(entry.raw()).ok_or_else(|| refused("source"))?;
     Ok(done(&format!(
@@ -1037,7 +1042,7 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         "--dir-rename" if count >= 8 => rename_download(args),
         "--dir-copy" if count == 10 => copy(args),
         "--dir-remove" if count >= 4 => remove_download(args),
-        "--dir-stamp" if count == 4 => stamp_name(args),
+        "--dir-stamp" if count == 4 || count == 5 => stamp_name(args),
         "--dir-sweep" if count >= 3 => sweep(args),
         "--dir-capture-stat" if count >= 1 => capture_stat(args, false),
         "--dir-capture-hold" if count >= 1 => capture_stat(args, true),
