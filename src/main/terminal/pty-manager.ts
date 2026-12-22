@@ -1,5 +1,3 @@
-import type { TerminalTypeParams } from "../../core-protocol/messages.js";
-import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
@@ -620,18 +618,6 @@ export function waitForHostTerminalDisclosure(
     const unsubscribe = control.onChange(() => { if (read()?.state !== "running") finish(); });
     signal?.addEventListener("abort", finish, { once: true });
   });
-}
-
-/** Check the sealed directory against the shell's latest marker and the physical directory. */
-export function terminalDirectoryChange(target: Pick<TerminalTypeParams["target"],
-  "tabId" | "cwd" | "physicalCwd" | "cwdDevice" | "cwdInode">, reportedCwd: string | null | undefined): string | undefined {
-  if (reportedCwd !== target.cwd) return `terminal ${target.tabId} moved to another directory`;
-  const identity = captureShellWorkingDirectoryIdentity(target.physicalCwd);
-  if (!identity || canonicalizePathForMatch(identity.realpath) !== target.physicalCwd
-    || identity.dev.toString() !== target.cwdDevice || identity.ino.toString() !== target.cwdInode) {
-    return `terminal ${target.tabId}'s directory was replaced on disk`;
-  }
-  return undefined;
 }
 
 /** Type one approved command into a workspace host terminal for the conversation bound to it. Acquire the lease first; every byte the

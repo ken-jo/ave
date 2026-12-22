@@ -32,6 +32,25 @@ describe("private loopback calls", () => {
     expect(receive).not.toHaveBeenCalled();
   });
 
+  it("lets the receiver settle a call stopped before, during or after its delivery", async () => {
+    const receive = vi.fn(async (_params: unknown, signal: AbortSignal) => {
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      return { seconds: 7 };
+    });
+    const read = loopbackRequest("core", "power/idleTime", receive, { settleAfterCancel: true });
+    const params = { deadlineMs: 1000 };
+    await expect(read(params, AbortSignal.abort())).resolves.toEqual({ seconds: 7 });
+    const during = new AbortController();
+    const delivered = read(params, during.signal);
+    during.abort();
+    await expect(delivered).resolves.toEqual({ seconds: 7 });
+    const after = new AbortController();
+    const running = read(params, after.signal);
+    await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(3));
+    after.abort();
+    await expect(running).resolves.toEqual({ seconds: 7 });
+  });
+
   it("does not dispatch a duplicate frame and assigns different ids to separate calls", async () => {
     const send = LoopbackTransport.prototype.send;
     const ids: number[] = [];

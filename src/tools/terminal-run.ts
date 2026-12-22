@@ -26,11 +26,11 @@ import { t } from "../i18n/index.js";
 import { authorizedApprovalMemoryScope } from "./approval-memory-context.js";
 import { resolveSessionWindow, resolveSessionWindowId, type SessionWindowScopeDeps } from "./session-window-scope.js";
 import { fenceTerminalData, hostSpanResult, terminalToolFailure } from "./terminal-read.js";
-import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
+import { captureShellWorkingDirectoryIdentity, terminalDirectoryChange } from "../permissions/shell-working-directory-identity.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import type { HostTerminalControlState, TerminalLane } from "../shared/terminal-session.js";
 import type { HostTerminalDisclosure } from "../main/terminal/host-terminal-control.js";
-import { terminalDirectoryChange, type typeHostTerminalCommand } from "../main/terminal/pty-manager.js";
+import type { typeHostTerminalCommand } from "../main/terminal/pty-manager.js";
 import { currentHostTerminalTurn } from "./host-terminal-turn.js";
 import { errorMessage } from "../shared/error-message.js";
 

@@ -6,11 +6,13 @@ const stores = source("../steps/workflow-stores.ts");
 
 describe("desktop tool effects", () => {
   it("types and waits for terminal disclosure through the desktop protocol", () => {
-    expect(stores).toContain("desktopTerminalCommands(");
     expect(stores).toContain("...desktopTerminalCommands(");
   });
 
-  it("routes the native browser fetch through the desktop protocol", () => {
-    expect(stores).toContain("desktopBrowserFetch(");
+  it("routes page actions, tab operations and the upload picker through the desktop protocol", () => {
+    expect(stores).toContain("return desktopBrowserActions(browserTabRegistry,");
+    expect(stores).toContain("requestTabOp: desktopBrowserTabOp(browserTabRegistry)");
+    const tools = source("../../tools/browser-tools-execute.ts");
+    expect(tools).not.toMatch(/\.settle\(|pickFiles|awaitBrowserPopupNavigation|deps\.tabs\.requestTabOp/);
   });
 });

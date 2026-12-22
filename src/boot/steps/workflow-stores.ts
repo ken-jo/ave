@@ -36,7 +36,7 @@ import {
 } from "../../main/terminal/pty-manager.js";
 import { findSessionMainWindowContents, mainWindowForContents, sideChatOwnerWindow } from "../../main/app-state.js";
 import { desktopTerminalCommands } from "../desktop-terminal-commands.js";
-import { desktopBrowserFetch } from "../desktop-browser-fetch.js";
+import { desktopBrowserActions, desktopBrowserTabOp } from "../desktop-browser-actions.js";
 import { browserOrigin } from "../../tools/browser-tools.js";
 import { createRootSessionResolver } from "../../permissions/root-session-resolver.js";
 import { setApprovalConversationRootResolver } from "../../permissions/user-approval-store.js";
@@ -249,14 +249,15 @@ export async function setupWorkflowStores(
             windowIdForHostedSession,
             liveOriginSessionId,
             tabs: browserTabRegistry,
-            pickUploadFiles: desktop.pickBrowserUploadFiles,
+            requestTabOp: desktopBrowserTabOp(browserTabRegistry),
             // Only a main chat view opens agent tabs; the side and pane chats act in their attached page.
             opensAgentTabs: (hostSessionId: string) => ctx.findLoopBySessionId(hostSessionId) !== undefined,
             // Load page actions lazily outside the initial bundle.
             loadActions: async () => {
               const { createBrowserPageActions } = await import("../../main/browser/browser-actions.js");
-              const { fetchPage, ...actions } = createBrowserPageActions(browserTabRegistry, browserOrigin, desktop.browserGuestContentOrigin, desktop.browserAgentPreview, desktop.browserCapturePixelRatio);
-              return { ...actions, fetchPage: desktopBrowserFetch(browserTabRegistry, fetchPage) };
+              return desktopBrowserActions(browserTabRegistry,
+                createBrowserPageActions(browserTabRegistry, browserOrigin, desktop.browserGuestContentOrigin, desktop.browserAgentPreview, desktop.browserCapturePixelRatio),
+                desktop.pickBrowserUploadFiles);
             },
           },
         };

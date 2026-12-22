@@ -1,12 +1,15 @@
-import type { TerminalTarget, TerminalTypeParams } from "../core-protocol/messages.js";
+import type { TerminalTarget, TerminalTypeTarget } from "../core-protocol/messages.js";
 import { getWindowTerminalBlockTracker } from "../main/terminal/terminal-blocks.js";
-import { terminalDirectoryChange, type typeHostTerminalCommand, type waitForHostTerminalDisclosure } from "../main/terminal/pty-manager.js";
+import type { typeHostTerminalCommand, waitForHostTerminalDisclosure } from "../main/terminal/pty-manager.js";
 import { isPersistedPolicyVersionCurrent } from "../permissions/persisted-policy-version.js";
+import { terminalDirectoryChange } from "../permissions/shell-working-directory-identity.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { TerminalSessionRef } from "../shared/terminal-session.js";
 import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
 import type { HostTerminalDeps } from "../tools/terminal-run.js";
 import { desktopCalls, wireObject } from "./desktop-loopback.js";
+
+const RULES_CHANGED = "Permission rules changed before typing.";
 
 export function desktopTerminalCommands(
   host: Pick<HostTerminalDeps, "control" | "shellName" | "placement"> & {
@@ -32,7 +35,7 @@ export function desktopTerminalCommands(
       return { ok: false, reason: "no-terminal", message: "The approved terminal or its control has changed." };
     }
     const writeFence = () => terminalDirectoryChange(target, tracker.currentCwd())
-      ?? (rules.every(isPersistedPolicyVersionCurrent) ? undefined : "Permission rules changed before typing.");
+      ?? (rules.every(isPersistedPolicyVersionCurrent) ? undefined : RULES_CHANGED);
     return wireObject(await host.typeCommand(ref, windowId, {
       requestingSessionId: sessionId, turn, line: command, expectedCwd: cwd, bound: () => bound(target), writeFence,
       effectCheck: async () => {
@@ -54,9 +57,9 @@ export function desktopTerminalCommands(
   const deadlineMs = Number.MAX_SAFE_INTEGER;
   return {
     async typeCommand(_ref, windowId, request, signal, scope, versions) {
-      if (!versions?.length) throw new Error("Missing terminal rule versions");
+      if (!versions) return { ok: false, reason: "effect-refused", message: RULES_CHANGED };
       const { tabId, terminalSessionId, sessionId, turnId, shell, cwd, physicalCwd, cwdDevice, cwdInode, controlGeneration } = scope;
-      const target: TerminalTypeParams["target"] = {
+      const target: TerminalTypeTarget = {
         windowId, tabId, terminalSessionId, sessionId, turnId, shell, cwd, physicalCwd, cwdDevice, cwdInode, controlGeneration,
       };
       const rules = versions.map(({ filePath, digest, withheld }) => ({ filePath, digest, ...(withheld && { withheld }) }));
