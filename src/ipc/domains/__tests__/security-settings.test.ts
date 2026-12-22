@@ -1,3 +1,5 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
+import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { EventEmitter } from 'node:events';
@@ -21,11 +23,12 @@ function setup() {
   const events = vi.fn();
   watchPermissionEvents(events);
   registerPermissionsHandlers({ conversationLoop: {}, settingsService, getMainWindow: () => window, getAppWindows: () => [window] } as never);
+  const surface = testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   const event = { sender: contents, senderFrame: frame };
   const call = (patch: unknown, intent = { inputOrigin: 'user-keyboard', userActivation: true }, senderEvent = event) =>
     requiredFixture(handlers.get(PERMISSIONS.updateSecuritySettings))(senderEvent, { patch, intent });
-  return { contents, event, settingsService, events, call };
+  return { contents, surface, event, settingsService, events, call };
 }
 
 beforeEach(() => handlers.clear());
@@ -36,6 +39,19 @@ describe('security settings user consent boundary', () => {
     expect(await f.call({ features: { osToolSandbox: false } })).toMatchObject({ ok: false, error: 'user-keyboard-required' });
     expect(f.settingsService.patch).not.toHaveBeenCalled();
     expect(f.events).toHaveBeenCalledWith(expect.objectContaining({ event: 'security_settings_refused' }));
+  });
+  it("refuses an offline registration and spends the rejected click even after recovery", async () => {
+    const f = setup();
+    const patch = { features: { osToolSandbox: false } };
+    f.contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    updateApprovalSurface({ kind: "surface/process", surface: f.surface, state: "offline" });
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    updateApprovalSurface({ kind: "surface/process", surface: f.surface, state: "running" });
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    expect(f.settingsService.patch).not.toHaveBeenCalled();
+    f.contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await f.call(patch);
+    expect(f.settingsService.patch).toHaveBeenCalledExactlyOnceWith(patch);
   });
   it('consumes the native gesture once and logs the committed change', async () => {
     const f = setup();

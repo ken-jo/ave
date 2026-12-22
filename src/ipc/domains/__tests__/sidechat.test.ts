@@ -1,3 +1,4 @@
+import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -90,10 +91,10 @@ function makeSideLoop() {
   const loop = {
     getSessionEpoch: () => 1,
     hasProvider: vi.fn(() => true),
-    runTurn: vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
+    runTurn: withTurnAdmission(vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
       callbacks.onTextDelta?.("hi");
       return { route: "chat" };
-    }),
+    })),
     newConversation: vi.fn(),
     loadSession: vi.fn((_sessionId: string, _lease?: object): boolean | Promise<boolean> => true),
     getSessionId: vi.fn(() => "34fd6270-309d-4e47-878b-75c0742a6ac2"),
@@ -574,7 +575,7 @@ describe("side-chat IPC domain", () => {
     let releaseTurn!: () => void;
     const order: string[] = [];
     const side = makeSideLoop();
-    side.runTurn = vi.fn(
+    side.runTurn.mockImplementation(
       () =>
         new Promise((resolve) => {
           releaseTurn = () => {
@@ -609,7 +610,7 @@ describe("side-chat IPC domain", () => {
     let releaseTurn!: () => void;
     const order: string[] = [];
     const side = makeSideLoop();
-    side.runTurn = vi.fn(
+    side.runTurn.mockImplementation(
       () =>
         new Promise((resolve) => {
           releaseTurn = () => {
@@ -684,7 +685,7 @@ describe("side-chat IPC domain", () => {
   it("refuses a second send while a side turn is still streaming", async () => {
     let releaseTurn!: () => void;
     const side = makeSideLoop();
-    side.runTurn = vi.fn(
+    side.runTurn.mockImplementation(
       () => new Promise((resolve) => { releaseTurn = () => resolve({ route: "chat" }); }),
     );
     register(side, makeMainLoop());
@@ -702,7 +703,7 @@ describe("side-chat IPC domain", () => {
     await first;
 
     const settledTurn = vi.fn(async () => ({ route: "chat" }));
-    side.runTurn = settledTurn;
+    side.runTurn.mockImplementation(settledTurn);
     const third = await handler(ev("file:///index.html"), { input: "third", sendRequestId: "third-request" });
     expect(third).toMatchObject({ ok: true });
     expect(settledTurn).toHaveBeenCalledTimes(1);

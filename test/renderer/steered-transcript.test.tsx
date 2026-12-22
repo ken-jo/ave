@@ -264,6 +264,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
   const secondSteer = "Include examples";
   const steers = [STEER, secondSteer];
   const resumed = vi.fn(async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
+    callbacks.onTurnAdmitted?.();
     round(callbacks, NEXT, "resumed-row");
     return { text: input, toolCalls: [], route: "chat", stopReason: "end_turn" };
   });
@@ -276,6 +277,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
       return "queued" as const;
     },
     async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+      callbacks.onTurnAdmitted?.();
       round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
       entered.resolve();
       await heldTurn.promise;
@@ -552,6 +554,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     await act(async () => {
       await view.send("Start", async () => {
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+          callbacks.onTurnAdmitted?.();
           if (reason === "step-limit") callbacks.onError?.("Response step limit reached");
           callbacks.onGuidanceDropped?.(STEER, reason);
           return { text: "", toolCalls: [], route: "chat", stopReason };
@@ -575,6 +578,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       pending = view.send("Start", () => {
         const sink = view.sink(10);
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+          callbacks.onTurnAdmitted?.();
           round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
           callbacks.onTextDelta?.(NEXT);
           deliver(callbacks);
@@ -621,6 +625,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       const entered = deferred<void>();
       let nextStreamId = 10;
       const runTurn = async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
+        callbacks.onTurnAdmitted?.();
         if (input === "After failure") {
           round(callbacks, NEXT, "after-failure-row");
           return { text: NEXT, toolCalls: [], route: "chat", stopReason: "end_turn" };
@@ -657,6 +662,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             const completion = deferTurnCompletion(sink);
             completion.publishAfterTurnSettles(activity.onTurnSettled);
             const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
+              callbacks.onTurnAdmitted?.();
               round(callbacks, FIRST, "first-row");
               await previous.promise;
               return { text: FIRST, toolCalls: [], route: "chat", stopReason: "end_turn" };
@@ -728,6 +734,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         entered.resolve();
         const completion = deferTurnCompletion(dispatch);
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks, signal: AbortSignal): Promise<TurnResult> {
+          callbacks.onTurnAdmitted?.();
           if (scenario.toolFirst) {
             callbacks.onTextDelta?.("Tool narration");
             commit(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });

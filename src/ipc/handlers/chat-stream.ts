@@ -122,7 +122,7 @@ export async function runStreamedTurn(
     maxRounds?: number;
     /** The main composer input before file mentions expand it into model context. */
     suggestionInput?: string;
-    /** Commit replay history only after the final input and keyboard record pass admission. */
+    /** Commit replay history only after the turn has spent its input proof. */
     onAdmitted?: () => void;
     afterCompletion?: (callback: () => void) => void;
   },
@@ -158,22 +158,24 @@ export async function runStreamedTurn(
   let turnFailed = false;
   // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
   let endedOnToolError = false;
-  options.onAdmitted?.();
-  send({ kind: "turn.started" });
-  // Announce input once after turn.started with host-resolved origin for every surface.
-  send({
-    kind: "user.message",
-    origin: inputOrigin,
-    ownerDetail: {
-      text: options.displayText ?? input,
-      messageId: userMessageId,
-      ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
-      ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
-    },
-  });
   const result = await conversationLoop.runTurn(
     input,
     {
+      onTurnAdmitted: () => {
+        options.onAdmitted?.();
+        send({ kind: "turn.started" });
+        // Announce input once after turn.started with host-resolved origin for every surface.
+        send({
+          kind: "user.message",
+          origin: inputOrigin,
+          ownerDetail: {
+            text: options.displayText ?? input,
+            messageId: userMessageId,
+            ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
+            ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
+          },
+        });
+      },
       onReasoningDelta: (text) => send({
         kind: "assistant.reasoning.delta",
         ownerDetail: { text },

@@ -1,3 +1,4 @@
+import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { vi } from "vitest";
 import type { ConversationLoop, TurnResult } from "../../../engine/conversation-loop.js";
 
@@ -9,7 +10,7 @@ const completedTurn: TurnResult = {
 };
 
 export function makeLoop() {
-  const runTurn = vi.fn(async (..._args: unknown[]): Promise<TurnResult> => completedTurn);
+  const runTurn = withTurnAdmission(vi.fn(async (..._args: unknown[]): Promise<TurnResult> => completedTurn));
   const loop = { runTurn, getSessionId: () => "session" } as unknown as ConversationLoop;
   return { loop, runTurn };
 }

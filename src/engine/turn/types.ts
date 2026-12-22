@@ -95,6 +95,8 @@ export interface TurnDecisionEvent {
 }
 
 export interface TurnCallbacks {
+  /** Runs synchronously after turn provenance checks and before reading or changing history. */
+  onTurnAdmitted?: () => void;
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
   onTextReplaced?: (text: string) => void;

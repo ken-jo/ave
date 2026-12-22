@@ -1,3 +1,4 @@
+import { withTurnAdmission } from "../../__tests__/support/turn-admission.js";
 import { keyboardSurface } from "../../__tests__/support/user-keyboard-turn.js";
 import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { describe, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ const completedTurn = {
 function makeFixture(
   runTurnOverride?: (...args: unknown[]) => Promise<typeof completedTurn>,
 ) {
-  const runTurn = vi.fn(runTurnOverride ?? (async () => completedTurn));
+  const runTurn = withTurnAdmission(vi.fn(runTurnOverride ?? (async () => completedTurn)));
   const markMainActiveFresh = vi.fn(async () => {});
   const deps = {
     conversationLoop: {

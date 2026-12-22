@@ -95,7 +95,7 @@ function createSecuritySettingsGestureTracker() {
       const receipt = latest?.get(contents);
       if (!receipt || receipt.spent || (requiredKind !== undefined && receipt.kind !== requiredKind)) return null;
       receipt.spent = true;
-      if (!isFresh(receipt.receivedAt)) return null;
+      if (!isFresh(receipt.receivedAt) || !registeredSurface(surfaceForContents(contents), true)) return null;
       receipt.proof = Object.freeze({ sequence: receipt.sequence, receivedAt: receipt.receivedAt,
         channel: operation.channel, payloadDigest: payloadDigest(operation.payload), kind: receipt.kind });
       return receipt.proof;

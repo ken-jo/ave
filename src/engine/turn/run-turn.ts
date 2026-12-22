@@ -179,6 +179,7 @@ async function runTurnInSpan(
     if (isUserKeyboardOrigin(inputOrigin) && !userKeyboardVerified && options.unattendedAuthority === undefined) {
       throw new Error("ConversationLoop.runTurn: inputOrigin user-keyboard requires a verified keyboard intent");
     }
+    callbacks?.onTurnAdmitted?.();
     let turnInput = isUserKeyboardOrigin(inputOrigin) ? input : stripLeadingSlash(input);
     let customCommandDisplayText: string | undefined;
     const attachmentParts = options.attachments ?? [];

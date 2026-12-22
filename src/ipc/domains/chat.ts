@@ -68,7 +68,7 @@ import {
   createPlatformConversationLegacyStreamAdapter,
   createPlatformTurnId,
 } from "../../api/platform-conversation-legacy-adapter.js";
-import { createPlatformConversationEventSink } from "../../engine/conversation-platform-protocol.js";
+import { createPlatformConversationEventSink, type PlatformConversationEvent } from "../../engine/conversation-platform-protocol.js";
 import {
   createConversationCommandPort,
   DESKTOP_CONVERSATION_ACTOR,
@@ -594,16 +594,22 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     ) => {
       // Replay and edit/resend need the same input DLP boundary as ordinary sends.
       const replayStagedInputOrigin = parseStagedEnvelope(input)?.kind.inputOrigin;
-      const sanitized = sanitizeOutgoingTurnContent(settingsService, sink, input, attachments);
+      // Redact before minting, but hold notices until the keyboard proof is spent. Staged inputs have no such proof.
+      const notices: PlatformConversationEvent[] = [];
+      const collectNotice: ConversationStreamEventSink = replayStagedInputOrigin ? sink : event => notices.push(event);
+      const sanitized = sanitizeOutgoingTurnContent(settingsService, collectNotice, input, attachments);
       const safeDisplayText = displayText === undefined ? undefined
-        : sanitizeOutgoingInput(settingsService, sink, displayText);
+        : sanitizeOutgoingInput(settingsService, collectNotice, displayText);
       const result = await runStreamedTurn(
         loop,
         sanitized.input,
         sink,
         {
           ...(abortSignal ? { abortSignal } : {}),
-          onAdmitted,
+          onAdmitted: () => {
+            onAdmitted?.();
+            for (const notice of notices) sink(notice);
+          },
           ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : {
             inputOrigin: "user-keyboard" as const, keyboardSurface,
             userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, loop.getSessionId(), sanitized.input, keyboardSurface),
@@ -726,7 +732,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         );
         return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
       } catch (err) {
-        if (replayEntered && (opts.restoreOnFailure || err instanceof InputAttestationError)) {
+        if (replayEntered && opts.restoreOnFailure) {
           loop.getHistory().restore(messages);
         }
         throw err;
@@ -1712,7 +1718,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (historyIndex < 0) return { ok: false, error: "message-not-found" };
       const personaPromptId = personaPromptIdFromUserMessage(history[historyIndex]);
       if (!personaPromptId.ok) return { ok: false, error: personaPromptId.error };
-      const messages = [...history];
       let replayEntered = false;
       try {
         transport.abortSignal?.throwIfAborted();
@@ -1733,9 +1738,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         if (!replayEntered && transport.abortSignal?.aborted) {
           transport.sink({ kind: "turn.completed" });
           return { ok: true, result: { text: "", toolCalls: [], route: "default", stopReason: "interrupted" } };
-        }
-        if (replayEntered && err instanceof InputAttestationError) {
-          conversationLoop.getHistory().restore(messages);
         }
         throw err;
       }
