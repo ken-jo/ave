@@ -53,6 +53,18 @@ created by a gesture that means "put a conversation here" (a split, an edge
 drop, the sidebar's new-pane gesture), and `conversationIds` is the set that
 records it.
 
+Each mounted transcript view owns its scroll position, expansion choices,
+inline edit and caret, and pending routine results. A view is bound to its
+document, tile or tab, storage scope and session. Hiding the tile or replacing
+a row keeps that state. Closing or rebinding the view releases it. A new view
+opens at the latest message, even when another tile shows the same session.
+
+The view keeps this state in memory for its lifetime. Expansion flags grow
+on demand without a capacity limit, waiting or disk storage. Live work
+collapses once when it settles. A forced display leaves the user's expansion
+choice intact. A returning row can show a pending action without sending it
+again. Live approvals and questions take focus priority.
+
 On top is its **location** — a `ViewLocation`, the same union the window's
 location has always used, held per pane in `contentById`. `{view:"home"}` means
 "draw this pane's own conversation"; every other value is a feature panel,

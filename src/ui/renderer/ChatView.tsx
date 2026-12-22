@@ -66,6 +66,7 @@ import { CHAT_THUMBNAIL_WIDTH, chatColumnsLayout, type ChatColumnsVisibility } f
 import { ChatThumbnailColumn } from "./components/chat-thumbnail-column.js";
 import { SIDE_PANEL_MIN_RESERVE } from "../../shared/side-panel.js";
 import type { TranscriptView } from "./state/transcript-view.js";
+import { useTranscriptInteractions } from "./hooks/use-transcript-interactions.js";
 import { useChatScroll, type ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { useCheckpointView } from "./hooks/use-checkpoint-view.js";
 import type { ComposerSendOptions } from "./hooks/use-send-message.js";
@@ -685,6 +686,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     revealMessage,
     onMessageRevealHandled,
   });
+
+  useTranscriptInteractions(transcriptView, scrollViewportRef,
+    hidden || !!viewMode || pendingApprovals.length > 0 || hasAskQuestions || sessionChangePending === true);
 
   const { forkToast, handleEnterView, handleExitView, handleBranchFrom } = useCheckpointView({
     api,
