@@ -98,6 +98,8 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
     expect(definitions.map((tool) => tool.name)).toEqual(["bash", "meeting_start", "meeting_stop"]);
     for (const { description } of definitions) expect(prompt).not.toContain(description);
     expect(prompt).not.toContain("### builtin");
+    // The prompt is not rebuilt when a tool loads mid-turn, so it must not say what an unlisted tool is.
+    expect(prompt).not.toContain("나머지 로드된 도구");
   });
 
   it("omits the tool section when only builtins without shared guidance are loaded", () => {

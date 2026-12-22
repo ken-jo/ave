@@ -746,8 +746,8 @@ export class SystemPromptBuilder {
       name: "Tool Schemas",
       refresh: "per-turn",
       build: () => {
-        // The listing follows the tool scope, which the tools array the request carries follows as well: a scope change
-        // rewrites the cached tools block (first in the provider's order) whatever this section says.
+        // The browser guidance and extension tool sources follow the tool scope, as the request's tools array does: a scope
+        // change rewrites the cached tools block (first in the provider's order) whatever this section says.
         const schemas = this.scopedToolSchemas();
         const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
         const isolationGuidance = schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
