@@ -14,6 +14,7 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { formatAppMessageEnvelope } from "../../../shared/mcp-app-message-source.js";
 import { formatQueueDisplay } from "../../../shared/conversation-input-grouping.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../shared/conversation-input-limits.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
 import type { ConversationInputCommand, ConversationInputReply } from "../../../shared/conversation-input-command.js";
@@ -3474,6 +3475,42 @@ describe("host input queue through the main chat adapter", () => {
     await previous;
     expect((await f.readQueue()).snapshot.rows).toEqual([]);
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a pasted steer the running turn refuses as too long, and sends it whole after the turn", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    f.guide.mockImplementation(text => text.length > 8_000 ? "too-long" : "queued");
+    const first = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    const pasted = `Read this\n\n----- Pasted text #1 (1500 lines) -----\n${"붙여 넣은 줄\n".repeat(1_500)}----- end Pasted text #1 -----`;
+    expect(await f.add(pasted, "steer")).toMatchObject({
+      ok: true, snapshot: { rows: [{ text: pasted, delivery: { state: "pending", steerRefusal: "too-long" } }] },
+    });
+    await f.add("short steer", "steer");
+    expect(f.guide.mock.lastCall?.[0]).toBe("short steer");
+    f.guide.mock.lastCall?.[1].onInjected();
+    running.resolve(clean);
+    await first;
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["original", pasted]));
+    await vi.waitFor(async () => expect((await f.readQueue()).snapshot.rows).toEqual([]));
+  });
+
+  it("refuses the row that would make the queue too large to send to the window, and keeps the rest usable", async () => {
+    const f = await fixture();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const first = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    const largest = "가".repeat(CONVERSATION_INPUT_MAX_CHARS);
+    let reply = await f.add(largest);
+    for (let row = 1; reply.ok && row < CONVERSATION_INPUT_MAX_ROWS; row += 1) reply = await f.add(largest);
+    expect(reply).toEqual({ ok: false, error: "queue-full" });
+    expect((await f.readQueue()).snapshot.rows.map(row => row.text === largest)).toEqual([true, true, true, true]);
+    await f.invoke({ kind: "clear", generation: f.generation });
+    running.resolve(clean);
+    await first;
   });
 
   it("admits an after-turn row once after the active main turn completes", async () => {

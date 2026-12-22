@@ -29,6 +29,11 @@ describe("collectPromptHistory", () => {
     expect(collectPromptHistory(entries)).toEqual(["first", "look here", "last"]);
   });
 
+  it("recalls a pasted text with its spaces, tabs and line breaks", () => {
+    const paste = "----- Pasted text #1 (2 lines) -----\ndef f(x):\n    if x:  \treturn 1\n----- end Pasted text #1 -----";
+    expect(collectPromptHistory([user(`Why? [Image #2] now\n\n${paste}`)])).toEqual([`Why? now\n\n${paste}`]);
+  });
+
   it("caps the history at the newest PROMPT_HISTORY_LIMIT prompts", () => {
     const entries = Array.from({ length: PROMPT_HISTORY_LIMIT + 5 }, (_, i) => user(`p${i}`));
     const history = collectPromptHistory(entries);

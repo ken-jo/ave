@@ -27,6 +27,7 @@ import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
+import { SentMessageBody, sentMessageControls } from "./SentMessageBody.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
@@ -567,6 +568,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           : entry.injectHint === "queue" || entry.origin === "queue-auto" ? "chatView.sentAfterResponse" : undefined;
         const origin = !entry.origin?.startsWith("queue-") ? entry.origin : undefined;
         const sentAtLabel = formatHhMm(entry.createdAt, locale);
+        const sentControls = sentMessageControls({ view, key: identity }, entry.text);
+        controls.push(...sentControls);
         rendered.push(
           <div
             key={turn.messageKey}
@@ -605,9 +608,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 </div>
               ) : null}
               {failedTurnMark}
-              <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
-              </div>
+              <SentMessageBody text={entry.text} controls={sentControls} reveal={currentMatch === idx} searchHighlight={searchHighlight}
+                renderText={typed => renderUserMessageText(typed, searchHighlight, onPreviewTarget)} />
             </div>
             {/* Keep a fixed footer slot outside the bubble. The send time holds
                 the row open, so revealing the controls changes only opacity and

@@ -5,8 +5,7 @@ export interface MessageQueueItem {
   appSource?: string;
   selected: boolean;
   createdAt: number;
-
-  expiresAt: number;
+  expiresAt?: number;
   /** "steer" reaches the running turn at a safe point; "queue" waits for the turn to end. */
   mode?: "steer" | "queue";
   paused?: boolean;
