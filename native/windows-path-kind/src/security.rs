@@ -143,8 +143,21 @@ impl Descriptor {
     }
 
     pub(crate) fn raw_dacl(&self) -> Option<&[u8]> {
-        let size = self.checked_acl_size(self.acl)?;
-        Some(unsafe { std::slice::from_raw_parts(self.acl.cast(), size) })
+        self.raw_acl(self.acl)
+    }
+
+    fn raw_acl(&self, acl: *const Acl) -> Option<&[u8]> {
+        let size = self.checked_acl_size(acl)?;
+        Some(unsafe { std::slice::from_raw_parts(acl.cast(), size) })
+    }
+
+    pub(crate) fn raw_access_sacl(&self) -> Option<Option<&[u8]>> {
+        let acl = self.check_sacl()?;
+        if acl.is_null() {
+            Some(None)
+        } else {
+            Some(Some(self.raw_acl(acl)?))
+        }
     }
 
     pub fn owner_text(&self) -> Option<Vec<u16>> {

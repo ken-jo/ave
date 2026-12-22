@@ -61,7 +61,7 @@ function verifyWriteBoundary(home: string, path: string): void {
   if (process.platform === "win32") {
     try { windowsReadBoundary(resolveConfigurationFile(join(home, "settings.json")), { present: false }).handles?.close(); }
     catch (error) {
-      if (!refused) assertAveHomeRootWritable(home, path);
+      if (!refused) assertAveHomeRootWritable(home, path, undefined, true);
       if (error instanceof AveHomeConfigurationUntrustedError) throw error;
       throw new AveHomeConfigurationUntrustedError(home, (error as Error).message);
     }

@@ -50,7 +50,11 @@ function auditedRowApi(callback: ts.Expression): string | undefined {
   if (!options) return expression.text;
   if (!ts.isObjectLiteralExpression(options)) return;
   if (options.properties.length === 0) return expression.text;
-  const [option] = options.properties;
+  const [option, root] = options.properties;
+  if (expression.text === "readWindowsDacls" && options.properties.length === 2 && option && root
+    && ts.isPropertyAssignment(option) && option.name.getText() === "access" && option.initializer.kind === ts.SyntaxKind.TrueKeyword
+    && ts.isPropertyAssignment(root) && root.name.getText() === "root" && root.initializer.getText() === "observation"
+    && enclosingFunction(callback) === "assertAveHomeRootWritable") return expression.text;
   if (options.properties.length !== 1 || !ts.isPropertyAssignment(option) || !ts.isIdentifier(option.name)) return;
 
   const audited = expression.text === "pinWindowsPaths"
@@ -137,7 +141,7 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
   expect(leaseAccesses, AUDIT).toEqual([
     "stopped", "activateWindowsDesktopPathFacts", "activateWindowsDesktopPathFacts", "retireWindowsDesktopPathFacts",
     "retireWindowsDesktopPathFacts", BOUNDARY, "windowsDesktopPathFactsHome", TRANSPORT, "withWindowsBootPathFacts",
-    "withWindowsBootPathFacts", "withWindowsBootPathFacts",
+    "withWindowsBootPathFacts", "withWindowsBootPathFacts", "readWindowsBootPathFacts",
   ].map(name => `${BOOT}:${name}`));
   expect(borrowingCalls.sort(), AUDIT).toEqual([
     `${HOME}:assertAveHomeRootWritable -> readWindowsDacls`,

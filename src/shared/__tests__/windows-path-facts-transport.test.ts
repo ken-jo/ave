@@ -1385,7 +1385,7 @@ describe("Windows desktop facts lease", () => {
     };
   }
 
-  async function setup(handoff = true) {
+  async function setup(handoff = true, sealHome = false) {
     vi.doUnmock("../windows-boot-path-facts.js");
     vi.resetModules();
     vi.stubEnv("SystemRoot", "C:\\Windows");
@@ -1404,6 +1404,8 @@ describe("Windows desktop facts lease", () => {
     startChild(child);
     const pin = () => pinWindowsPaths([DIRECTORY.canonical]);
     const read = () => facts.withWindowsDesktopPathFacts(pin);
+    if (sealHome) home.setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: DIRECTORY.canonical,
+      sid: DIRECTORY.currentUserSid, rootIdentity: `${DIRECTORY.volumeSerial}:${DIRECTORY.fileId}` });
     await facts.withWindowsBootPathFacts(import.meta.filename, async () => pin(),
       handoff ? () => ({ home: DIRECTORY.canonical, rootIdentity: `${DIRECTORY.volumeSerial}:${DIRECTORY.fileId}` }) : undefined);
     // The fixture ships a missing row by default. Return the sealed object for healthy lease reads.
@@ -1500,13 +1502,188 @@ describe("Windows desktop facts lease", () => {
       expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
       expect(startProcess).toHaveBeenCalledOnce();
       expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
-        .toEqual(Array(5).fill(["--dacl", "--access", root]));
+        .toEqual(["-", expect.stringMatching(/^[0-9a-f]{32}$/), "-", "-", "-"].map(accepted =>
+          ["--home-root", accepted, expect.stringMatching(/^[0-9a-f]{32}$/), root]));
       expect(execute).not.toHaveBeenCalled();
     } finally {
       home._resetAveHomePrivacyForTest();
       await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     }
     expect(child.closed).toBe(true);
+  });
+
+  function serveHome(child: BootChild) {
+    const { canonical: root, currentUserSid: sid, volumeSerial, fileId } = DIRECTORY;
+    const owner = { type: 0, flags: 3, mask: 0x1f01ff, sid };
+    const allowed = {
+      ...DIRECTORY, identity: { volumeSerial, fileId }, owner: sid, protected: true, nullDacl: false,
+      aces: [owner], sacl: { integrityLabel: null, dynamicAccessControl: false },
+      rootSecurity: "10040000000000000000",
+    };
+    let full = 0;
+    let compact = 0;
+    let record: string | undefined;
+    const state = { widened: false, stale: false };
+    child.respond = frame => {
+      const [verb, ...args] = frame.subarray(8).toString("utf16le").split("\0");
+      const [accepted, request, path] = args;
+      let payload: string;
+      if (verb === "--home-root") {
+        expect(path).toBe(root);
+        if (state.widened) expect(accepted).toBe(record);
+        if (accepted === record && !state.widened) {
+          compact++;
+          payload = `=${accepted}:${state.stale ? accepted : request}`;
+        } else {
+          full++;
+          record = request;
+          const foreign = { ...owner, sid: "S-1-5-11" };
+          payload = JSON.stringify([state.widened ? { ...allowed, aces: [...allowed.aces, foreign] } : allowed]);
+        }
+      } else {
+        expect(verb).toBe("--dacl");
+        payload = JSON.stringify(args.filter(arg => arg !== "--access").map(() => allowed));
+      }
+      child.chunks.push(Buffer.from(`${frame.readUInt32LE(4).toString(16).padStart(8, "0")}0${payload}\r\n`));
+    };
+    return { root, allowed, state, reads: () => [full, compact], forget: () => { record = undefined; } };
+  }
+
+  it("uses runtime for sealed root checks before activation and borrows the boot connection only after activation", async () => {
+    const { facts, home, child } = await setup(true, true);
+    const { readWindowsDacls } = await import("../windows-path-facts.js");
+    const runtime = new BootChild();
+    startChild(runtime);
+    const { root, reads } = serveHome(runtime);
+    const desktop = serveHome(child);
+    try {
+      const bootWrites = child.write.mock.calls.length;
+      home.assertAveHomeRootWritable(root);
+      home.assertAveHomeRootWritable(root);
+      facts.withWindowsDesktopPathFacts(() => readWindowsDacls([root], { access: true }));
+      expect(reads()).toEqual([1, 1]);
+      expect(runtime.write).toHaveBeenCalledTimes(3);
+      expect(child.write).toHaveBeenCalledTimes(bootWrites);
+      facts.activateWindowsDesktopPathFacts();
+      home.assertAveHomeRootWritable(root);
+      home.assertAveHomeRootWritable(root);
+      expect(desktop.reads()).toEqual([1, 1]);
+      expect(runtime.write).toHaveBeenCalledTimes(3);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
+  async function prepareSettingsSave() {
+    const { facts, home } = await setup(false);
+    const authority = await import("../ave-home-authority.js");
+    const atomic = await import("../../lib/atomic-file.js");
+    const paths = await import("../windows-path-facts.js");
+    const evaluate = vi.spyOn(paths, "isStrictWindowsHomeRoot");
+    const child = new BootChild();
+    startChild(child);
+    const { root, allowed, state, reads, forget } = serveHome(child);
+    vi.stubEnv("AVE_HOME", root);
+    const prepare = () => {
+      const privacy = home.ensureAveHomePrivate(root, {
+        platform: "win32",
+        readDacls: targets => home.readWindowsDirectoryDacls(targets, true, undefined, true, undefined,
+          entries => entries.map(path => ({ path, rootIdentity: paths.windowsObjectKey(allowed) }))),
+      });
+      expect(privacy.enforcement).toBe("win32-dacl");
+      home.setAveHomePrivacyAtBoot(privacy);
+      const target = resolve(root, "config", "settings.json");
+      const admit = authority.bindAveHomeAuthority(target, root);
+      const counts = () => [evaluate.mock.calls.length, ...reads()];
+      const save = (afterAdmission?: () => void, mutate: (phase: string) => void = () => {}) =>
+        atomic.withBoundAtomicWrite(target, admit, () => atomic.guardAtomicWrite(target, "{}", () => {
+          afterAdmission?.();
+          for (const phase of ["mkdir", "open", "write", "rename"]) atomic.guardAtomicWritePhase(target, () => mutate(phase));
+        }));
+      return { authority, atomic, evaluate, home, privacy, target, admit, counts, save, allowed, state, forget };
+    };
+    return async (check: (context: ReturnType<typeof prepare>) => void | Promise<void>) => {
+      try {
+        await facts.withWindowsBootPathFacts(import.meta.filename, async () => check(prepare()));
+      } finally {
+        home._resetAveHomePrivacyForTest();
+      }
+    };
+  }
+
+  it.runIf(process.platform === "win32")("observes every settings, install and worker admission and reuses only the verified boot grant", async () => {
+    const run = await prepareSettingsSave();
+    await run(async ({ authority, atomic, evaluate, home, privacy, target, admit, counts, save, allowed, state, forget }) => {
+      expect(counts()).toEqual([1, 1, 0]);
+      save();
+      expect(counts()).toEqual([1, 1, 6]);
+      home.assertAveHomeAcceptsInstalls();
+      authority.publishAveHomeAuthority(admit, () => {});
+      expect(counts()).toEqual([1, 1, 8]);
+      for (const worker of ["disable", "enable"]) authority.publishAveHomeAuthority(admit, () => worker);
+      expect(counts()).toEqual([1, 1, 10]);
+      const failure = new Error("write failed");
+      expect(() => atomic.guardAtomicWrite(target, "", () => { throw failure; })).toThrow(failure);
+      admit();
+      expect(counts()).toEqual([2, 2, 10]);
+      await expect(authority.publishAveHomeAuthority(admit, () => Promise.reject(failure))).rejects.toBe(failure);
+      admit();
+      expect(counts()).toEqual([3, 3, 11]);
+      forget();
+      admit();
+      expect(counts()).toEqual([3, 4, 11]);
+      const ticket = { committed: vi.fn(), failed: vi.fn() };
+      atomic.setAtomicWriteGuard(() => ticket);
+      try {
+        const committed = atomic.committedDirectorySyncError(failure);
+        await expect(atomic.guardAtomicWrite(target, "", () => Promise.reject(committed))).rejects.toBe(committed);
+        expect(ticket.committed).toHaveBeenCalledOnce();
+        expect(ticket.failed).not.toHaveBeenCalled();
+      } finally {
+        atomic.setAtomicWriteGuard(undefined);
+      }
+      admit();
+      expect(counts()).toEqual([4, 5, 11]);
+      allowed.aces.unshift({ type: 1, flags: 0, mask: 2, sid: "S-1-5-11" });
+      forget();
+      admit();
+      admit();
+      expect(counts()).toEqual([5, 6, 12]);
+      const late = deferred<void>();
+      const pending = authority.publishAveHomeAuthority(admit, () => late.promise.then(() => { throw failure; }));
+      home.setAveHomePrivacyAtBoot(privacy);
+      admit();
+      late.resolve();
+      await expect(pending).rejects.toBe(failure);
+      const evaluations = evaluate.mock.calls.length;
+      admit();
+      expect(evaluate).toHaveBeenCalledTimes(evaluations);
+      state.widened = true;
+      expect(admit).toThrow(expect.objectContaining({ reason: "permissions", path: target }));
+      expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("extra-principals");
+      expect(evaluate).toHaveBeenCalledTimes(evaluations + 1);
+      state.widened = false;
+      admit();
+      state.stale = true;
+      expect(admit).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+      expect(execute).not.toHaveBeenCalled();
+    });
+  });
+
+  it.runIf(process.platform === "win32")("a DACL widened by another process between two guarded ops in one action is refused at the next op", async () => {
+    const run = await prepareSettingsSave();
+    await run(({ counts, save, home, state, target }) => {
+      const mutate = vi.fn();
+      expect(() => save(() => {
+        expect(counts()).toEqual([1, 1, 2]);
+        state.widened = true;
+      }, mutate)).toThrow(expect.objectContaining({ reason: "permissions", path: target }));
+      expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("extra-principals");
+      expect(counts()).toEqual([2, 2, 2]);
+      expect(mutate).not.toHaveBeenCalled();
+    });
   });
 
   it("rejects an unsupported verb routed to the lease", async () => {

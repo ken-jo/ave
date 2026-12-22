@@ -127,7 +127,7 @@ pub fn diagnose(text: &str) {
     let _ = exchange(|r| r.reply("err", format!("{text}\r\n").as_bytes()));
 }
 
-fn dispatch(bytes: &[u8]) -> io::Result<u8> {
+fn dispatch(bytes: &[u8], root: &mut facts::HomeRoot) -> io::Result<u8> {
     let (len, body) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
     let size = u32::from_le_bytes(*len) as usize;
     if !size.is_multiple_of(2) || size > 65534 {
@@ -148,6 +148,7 @@ fn dispatch(bytes: &[u8]) -> io::Result<u8> {
     // This allowlist is independent of the standalone executable dispatcher. Never
     // accept an arbitrary executable, command line, policy server or fixture role.
     Ok(match mode.as_str() {
+        "--home-root" => root.request(rest),
         "--pin" | "--dacl" => facts::request(rest, mode == "--dacl", &mut input),
         "--deny-acls" => facts::deny(rest),
         "--system-directory" if rest.is_empty() => queries::print_system(),
@@ -195,6 +196,7 @@ fn dispatch(bytes: &[u8]) -> io::Result<u8> {
 }
 
 pub fn run(key: [u8; 32]) -> io::Result<()> {
+    let mut root = facts::HomeRoot::default();
     for id in 2u64.. {
         let text = line(MAX_REQUEST)?;
         let numbered = |s: &str| s.replacen("\"id\":2", &format!("\"id\":{id}"), 1);
@@ -208,7 +210,7 @@ pub fn run(key: [u8; 32]) -> io::Result<()> {
             seq: 0,
             failed: false,
         }));
-        let status = dispatch(&bytes)?;
+        let status = dispatch(&bytes, &mut root)?;
         exchange(|r| r.reply("exit", &[status])).map_err(|_| invalid())?;
         ACTIVE.set(None);
     }
@@ -241,7 +243,13 @@ mod tests {
             "--dir-unrecognized",
         ] {
             let bytes: Vec<_> = mode.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            assert!(dispatch(&[&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat()).is_err());
+            assert!(
+                dispatch(
+                    &[&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat(),
+                    &mut facts::HomeRoot::default()
+                )
+                .is_err()
+            );
         }
     }
 }

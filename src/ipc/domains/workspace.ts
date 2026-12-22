@@ -88,7 +88,7 @@ function isWindowsHomePermissionsRefusal(error: unknown): boolean {
   if (process.platform !== "win32") return false;
   if (error instanceof AveHomeConfigurationUntrustedError) {
     try {
-      assertAveHomeRootWritable(aveHome(), error.path);
+      assertAveHomeRootWritable(aveHome(), error.path, undefined, true);
     } catch (rootError) {
       return rootError instanceof WindowsAveHomeDaclRefusedError;
     }

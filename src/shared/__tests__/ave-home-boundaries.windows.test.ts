@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useScratchLinks, useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
+import { writeAveHomeAuthorityFile } from "../ave-home-authority.js";
 import { repairWindowsItemAccess } from "../ave-home.js";
 import { assertAveHomeAcceptsInstalls, createAveHomeIfAbsent, ensureAveHomePrivate, getAveHomePrivacyDiagnostic, getAveHomePrivacyFailure, readWindowsDirectoryDacls, win32SystemBinary, setAveHomePrivacyAtBoot, assertAveHomePrivacyForConfinement, _resetAveHomePrivacyForTest } from "../ave-home.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
@@ -241,6 +242,29 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(ensureAveHomePrivate(dir, windowsHomeFixtureRuntime(helper, 0, "unlanded-root-write")))
       .toMatchObject({ enforcement: "none", category: "read-back-failed" });
     expect(readWindowsDirectoryDacls([dir])[0]?.rules).toEqual(expect.arrayContaining([expect.objectContaining({ sid: "S-1-1-0" })]));
+  });
+
+  it("refuses the next atomic write when a foreign Allow widens the sealed root", () => {
+    const dir = home();
+    explicitParent(dirname(dir));
+    vi.stubEnv("AVE_HOME", dir);
+    const privacy = ensureAveHomePrivate(dir);
+    expect(privacy).toMatchObject({ enforcement: "win32-dacl", rootIdentity: expect.any(String) });
+    setAveHomePrivacyAtBoot(privacy);
+    const target = join(dir, "guarded.json");
+    const before = readdirSync(dir).sort();
+    try {
+      grant(dir, "RX");
+      expect(() => writeAveHomeAuthorityFile(target, "{}")).toThrow(expect.objectContaining({ reason: "permissions", path: target }));
+      expect(getAveHomePrivacyDiagnostic()).toMatchObject({
+        failedPath: dir, category: "extra-principals", extraPrincipals: [expect.objectContaining({ sid: "S-1-1-0", explicit: true })],
+      });
+      expect(existsSync(target)).toBe(false);
+      expect(readdirSync(dir).sort()).toEqual(before);
+    } finally {
+      execFileSync(win32SystemBinary("icacls"), [dir, "/remove:g", "*S-1-1-0", "/q"], { windowsHide: true, stdio: "pipe" });
+    }
+    expectBoundary(dir);
   });
 
   it("refuses trusted writes after a root-only grant appears on the boot object", async () => {

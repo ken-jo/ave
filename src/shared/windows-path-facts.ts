@@ -1,3 +1,4 @@
+import { bindWindowsRootRequest, recordWindowsRootReply, conflictsWithWindowsHomeProof, invalidateWindowsHomeProof, windowsHomeProofSeal, type WindowsHomeObservation } from "./windows-home-proof.js";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute, win32 } from "node:path";
@@ -192,19 +193,24 @@ function windowsPathBatches(helper: string, prefix: readonly string[], paths: re
 }
 
 function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[],
-  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T {
+  decode: (output: string) => T, input?: Buffer, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void, root?: WindowsHomeObservation): T {
   const args = [mode, ...flags, ...(input === undefined ? paths : ["--stdin"])];
   if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
     throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
   }
+  const conditional = root?.args();
+  const sessionArgs = conditional && windowsCommandLineLength(helper, conditional) <= WINDOWS_COMMAND_LINE_LIMIT ? conditional : args;
   const decodeReply = (output: Uint8Array) => decode(decodeWindowsNativeReply(output));
   const oneShot = (deadline?: number): T => {
     const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
-    const read = windowsHelper?.read(timeout);
-    const native = read?.sync(args, MAX_PATH_FACTS_OUTPUT_BYTES, input);
+    const daemon = windowsHelper;
+    const read = daemon?.read(timeout);
+    const bound = daemon ? bindWindowsRootRequest(daemon, sessionArgs) : args;
+    const native = read?.sync(bound, MAX_PATH_FACTS_OUTPUT_BYTES, input);
     if (native) {
       if (native.status !== 0) throw Object.assign(new Error("Windows path facts helper failed"), { status: native.status });
+      if (daemon) recordWindowsRootReply(daemon, bound, native.stdout);
       return decodeReply(native.stdout);
     }
     const started = onSpawnTiming ? performance.now() : undefined;
@@ -214,15 +220,16 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
     } finally {
       if (started !== undefined) onSpawnTiming?.("spawn-path-kind", performance.now() - started);
     }
+    if (root && reply[0] === "=".charCodeAt(0)) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
     return decodeReply(reply);
   };
-  const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
+  const boot = input === undefined ? readWindowsBootPathFacts(helper, sessionArgs, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
   if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
     const keys = paths.map(windowsPathKey);
     if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
-      const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
+      const desktop = readWindowsDesktopPathFacts(helper, sessionArgs, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify);
       if (desktop !== undefined && desktop !== null) return desktop;
     }
   }
@@ -250,19 +257,22 @@ function withPathFactsHelper<T>(flags: readonly string[], launch: (helper: strin
 }
 
 function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: readonly string[] = [], batch = false,
-  onSpawnTiming?: (step: string, durationMs: number) => void): WindowsPathFacts[] {
+  onSpawnTiming?: (step: string, durationMs: number) => void, root?: WindowsHomeObservation): WindowsPathFacts[] {
   if (paths.length === 0) return [];
   const framed = mode === "--dacl" && flags.includes("--parent") && !flags.includes("--content");
   if (!framed && paths.some(path => !isAbsolute(path))) throw new Error("Windows path facts require absolute paths");
   const input = framed ? encodeParentDaclFrame(paths) : undefined;
-  const home = windowsDesktopPathFactsHome()?.home;
+  const home = windowsDesktopPathFactsHome()?.home ?? windowsHomeProofSeal()?.home;
   try {
     return withPathFactsHelper(flags, (helper, identify) => {
       const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
       return batches.flatMap(operands => {
         const rows = requestNative(helper, mode, flags, operands,
-          output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
-        const seal = windowsDesktopPathFactsHome();
+          output => {
+            const unchanged = root?.unchanged(output);
+            return unchanged ? [unchanged] : decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined);
+          }, input, identify, onSpawnTiming, root);
+        const seal = windowsDesktopPathFactsHome() ?? windowsHomeProofSeal();
         if (seal) observeDesktopHome(seal, operands, rows);
         return rows;
       });
@@ -270,7 +280,10 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   } catch (error) {
     if (home) {
       const prefix = `${windowsPathKey(home)}\\`;
-      if (paths.some(path => windowsPathKey(path).startsWith(prefix))) retireWindowsDesktopPathFacts();
+      if (paths.some(path => windowsPathKey(path) === windowsPathKey(home) || windowsPathKey(path).startsWith(prefix))) {
+        invalidateWindowsHomeProof();
+        retireWindowsDesktopPathFacts();
+      }
     }
     throw error;
   }
@@ -284,13 +297,16 @@ function observeDesktopHome(seal: { home: string; rootIdentity: string }, paths:
     if (!row) continue;
     const key = windowsPathKey(path);
     if (key === home) {
-      if (!matchesIdentity(row) || ("dacl" in row && (row as WindowsDaclFacts).dacl?.protected !== true)) {
+      if (!matchesIdentity(row) || !row.directory || !admitWindowsReparse(row)
+        || ("dacl" in row && ((row as WindowsDaclFacts).dacl?.protected !== true || conflictsWithWindowsHomeProof(row as WindowsDaclFacts)))) {
+        invalidateWindowsHomeProof();
         retireWindowsDesktopPathFacts();
         return;
       }
     }
     const ancestor = row.ancestors.find(component => component.canonical && windowsPathKey(component.canonical) === home);
     if (ancestor ? !matchesIdentity(ancestor) : key.startsWith(`${home}\\`)) {
+      invalidateWindowsHomeProof();
       retireWindowsDesktopPathFacts();
       return;
     }
@@ -646,12 +662,13 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
-  parent?: boolean; content?: boolean; access?: boolean; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  root?: WindowsHomeObservation; parent?: boolean; content?: boolean; access?: boolean; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
     ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
-  ], options.batch, options.onSpawnTiming) as WindowsDaclFacts[];
+  ], options.batch, options.onSpawnTiming, options.access && !options.parent && !options.content && paths.length === 1
+    && paths[0] === options.root?.home ? options.root : undefined) as WindowsDaclFacts[];
 }
 
 /**
@@ -865,6 +882,19 @@ export function admitWindowsReparse(facts: WindowsPathFacts, use: "grant" | "evi
     follow = true;
   }
   return follow ? "resolve" : true;
+}
+
+export function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
+  if (!root.exists || !root.directory || admitWindowsReparse(root, "evidence") !== true) return false;
+  const dacl = root.dacl;
+  if (!dacl?.protected || dacl.nullDacl || dacl.owner !== root.currentUserSid) return false;
+  const allows = dacl.aces.filter(ace => ace.type === 0);
+  const own = allows.filter(ace => ace.sid === root.currentUserSid);
+  const others = allows.filter(ace => ace.sid !== root.currentUserSid);
+  const [mine] = own;
+  return own.length === 1 && mine !== undefined && mine.flags === 3 && mine.mask === 0x1f01ff
+    && others.length <= 1 && others.every(ace => ace.sid === WINDOWS_SYSTEM_SID && ace.flags === 3 && ace.mask === 0x1f01ff)
+    && dacl.aces.every(ace => (ace.type === 0 || ace.type === 1) && ace.sid !== null && (ace.flags & ~0x1f) === 0);
 }
 
 export const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";

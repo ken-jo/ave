@@ -1,3 +1,4 @@
+import { guardWindowsHomeEffect } from "./windows-home-proof.js";
 import { chmodSync, constants, copyFileSync, createReadStream, fchmodSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, open, opendir, rename, rm, rmdir, statfs, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -28,7 +29,7 @@ export function publishAveHomeAuthority<T>(admit: AveHomeAuthorityEffect, publis
   if (previous === undefined || previous !== admit[EFFECT_ROOT]) admit();
   publicationRoot = admit[EFFECT_ROOT];
   try {
-    return publish();
+    return guardWindowsHomeEffect(publish);
   } finally {
     publicationRoot = previous;
   }
@@ -99,45 +100,45 @@ export function bindAveHomeFiles(destination: string, home?: string) {
   return {
     mkdir: (path: string, options?: Parameters<typeof mkdir>[1]) => {
       admit();
-      return mkdir(path, options);
+      return guardWindowsHomeEffect(() => mkdir(path, options));
     },
     mkdtemp: (prefix: string) => {
       admit();
-      return mkdtemp(prefix);
+      return guardWindowsHomeEffect(() => mkdtemp(prefix));
     },
     remove: (path: string, options: Parameters<typeof rm>[1]) => {
       admit();
-      return rm(path, options);
+      return guardWindowsHomeEffect(() => rm(path, options));
     },
     chmod: (path: string, mode: number) => {
       admit();
-      return chmod(path, mode);
+      return guardWindowsHomeEffect(() => chmod(path, mode));
     },
     copyFile: (...args: Parameters<typeof copyFile>) => {
       admit();
-      return copyFile(...args);
+      return guardWindowsHomeEffect(() => copyFile(...args));
     },
     utimes: (...args: Parameters<typeof utimes>) => {
       admit();
-      return utimes(...args);
+      return guardWindowsHomeEffect(() => utimes(...args));
     },
     rmdir: (path: string) => {
       admit();
-      return rmdir(path);
+      return guardWindowsHomeEffect(() => rmdir(path));
     },
     unlink: (path: string) => {
       admit();
-      return unlink(path);
+      return guardWindowsHomeEffect(() => unlink(path));
     },
     symlink: (target: string, path: string) => {
       admit();
-      return symlink(target, path);
+      return guardWindowsHomeEffect(() => symlink(target, path));
     },
     createExclusive: async (path: string, mode: number) => {
       admit();
-      const handle = await open(path, "wx", mode);
+      const handle = await guardWindowsHomeEffect(() => open(path, "wx", mode));
       return {
-        stat: () => handle.stat({ bigint: true }),
+        stat: () => guardWindowsHomeEffect(() => handle.stat({ bigint: true })),
         write: async (bytes: Uint8Array) => {
           // Admit each bounded submission, including short-write retries; oversized buffers stay within the write length limit.
           const size = bytes.byteLength;
@@ -145,31 +146,34 @@ export function bindAveHomeFiles(destination: string, home?: string) {
           let offset = 0;
           while (offset < size) {
             admit();
-            const { bytesWritten } = await handle.write(bytes, offset, Math.min(MAX_WRITE_SUBMISSION_BYTES, size - offset));
-            if (bytesWritten === 0) throw new Error("File write made no progress");
+            const { bytesWritten } = await guardWindowsHomeEffect(async () => {
+              const result = await handle.write(bytes, offset, Math.min(MAX_WRITE_SUBMISSION_BYTES, size - offset));
+              if (result.bytesWritten === 0) throw new Error("File write made no progress");
+              return result;
+            });
             offset += bytesWritten;
           }
         },
-        close: () => handle.close(),
+        close: () => guardWindowsHomeEffect(() => handle.close()),
       };
     },
     write: (path: string, bytes: Uint8Array, options?: Parameters<typeof writeFile>[2]) => {
       admit();
-      return writeFile(path, bytes, options);
+      return guardWindowsHomeEffect(() => writeFile(path, bytes, options));
     },
     writeUtf8: async (path: string, content: string, mode: number): Promise<void> => {
       admit();
-      const handle = await open(path, "w", mode);
+      const handle = await guardWindowsHomeEffect(() => open(path, "w", mode));
       try {
         admit();
-        await handle.writeFile(content, "utf-8");
+        await guardWindowsHomeEffect(() => handle.writeFile(content, "utf-8"));
       } finally {
-        await handle.close();
+        await guardWindowsHomeEffect(() => handle.close());
       }
     },
     rename: (from: string, to: string, move: typeof rename = rename, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();
-      return move(from, to);
+      return guardWindowsHomeEffect(() => move(from, to));
     },
   };
 }
@@ -178,7 +182,7 @@ export function retryAveHomeRename(from: string, to: string, move: typeof rename
   const admit = bindAveHomeMove(from, to, roots);
   return retryOnTransientFsLock(() => {
     admit();
-    return move(from, to);
+    return guardWindowsHomeEffect(() => move(from, to));
   }, retry);
 }
 
@@ -191,15 +195,15 @@ export function bindAveHomeFilesSync(destination: string) {
   return {
     mkdir: (path: string, options: Parameters<typeof mkdirSync>[1]) => {
       admit();
-      return mkdirSync(path, options);
+      return guardWindowsHomeEffect(() => mkdirSync(path, options));
     },
     chmod: (path: string, mode: number) => {
       admit();
-      chmodSync(path, mode);
+      guardWindowsHomeEffect(() => chmodSync(path, mode));
     },
     chmodDescriptor: (fd: number, mode: number) => {
       admit();
-      fchmodSync(fd, mode);
+      guardWindowsHomeEffect(() => fchmodSync(fd, mode));
     },
     // Publish relative to a held directory even if a child replaces its name during the copy.
     renameIntoDirectory: (from: string, to: string, directory: number) => {
@@ -213,32 +217,32 @@ export function bindAveHomeFilesSync(destination: string) {
     },
     rename: (from: string, to: string, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();
-      renameFileOnceSync(from, to);
+      guardWindowsHomeEffect(() => renameFileOnceSync(from, to));
     },
     remove: (path: string, options: Parameters<typeof rmSync>[1]) => {
       admit();
-      rmSync(path, options);
+      guardWindowsHomeEffect(() => rmSync(path, options));
     },
     unlink: (path: string) => {
       admit();
-      unlinkSync(path);
+      guardWindowsHomeEffect(() => unlinkSync(path));
     },
     write: (path: string, content: string | Uint8Array, options?: Parameters<typeof writeFileSync>[2]) => {
       admit();
-      writeFileSync(path, content, options);
+      guardWindowsHomeEffect(() => writeFileSync(path, content, options));
     },
     /** Never replaces an existing target. */
     copy: (source: string, target: string) => {
       admit();
-      copyFileSync(source, target, constants.COPYFILE_EXCL);
+      guardWindowsHomeEffect(() => copyFileSync(source, target, constants.COPYFILE_EXCL));
     },
   };
 }
 
 export function withAveHomeAuthorityLock<T>(path: string, work: () => Promise<T>, options?: Omit<FileLockOptions, "beforeCoordination">): Promise<T> {
-  return withFileLock(path, work, process.platform === "win32"
+  return guardWindowsHomeEffect(() => withFileLock(path, work, process.platform === "win32"
     ? { ...options, createTarget: false, beforeCoordination: bindAveHomeAuthority(path) }
-    : options);
+    : options));
 }
 
 /** Preserve eager directory creation on POSIX. Windows prepares it at the admitted write. */

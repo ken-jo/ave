@@ -1,3 +1,4 @@
+import { captureWindowsHomeFailure } from "../shared/windows-home-proof.js";
 import { renameSync as fsRenameSync } from "node:fs";
 import { rename as fsRename } from "node:fs/promises";
 import { sleep } from "../shared/abortable-deadline.js";
@@ -46,11 +47,13 @@ export async function renameDirectory(
   beforeRename?: (path: string) => void,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
+    const failed = beforeRename && captureWindowsHomeFailure();
     beforeRename?.(to);
     try {
       await fsRename(from, to);
       return;
     } catch (error) {
+      failed?.();
       const code = (error as NodeJS.ErrnoException).code;
       const retryable = process.platform === "win32" && code !== undefined && DIRECTORY_OP_LOCK_CODES.has(code) && attempt < BACKGROUND_ATTEMPTS;
       if (!retryable) throw error;

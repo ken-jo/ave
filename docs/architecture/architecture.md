@@ -5343,10 +5343,14 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   protected and checked on every boot by Repair and OwnerOnly. The one
   exception is `workspace`: the cwd, the default workspace root and the
   in-project auto-write scope.
-  Ave checks the root identity and descriptor again after a repair. A clean
-  root takes the inspection-only path. Trusted writes recheck the boot object's
-  strict root grant shape and refuse if the evidence changed or is unavailable.
-  An external DACL restamp can still occur within one admitted syscall or synchronous commit turn, and the next turn checks the root again.
+  Ave checks the root identity and descriptor again after a repair. A clean root takes
+  the inspection-only path. Boot records the verified root identity and strict grant
+  evidence for this process. Each trusted write checks that the named root remains the
+  boot object and that its security evidence is unchanged. Changed evidence or a failed
+  guarded operation requires fresh verification before the next effect. Missing or
+  unverifiable evidence refuses the write. An external DACL restamp can still occur
+  within one admitted syscall or synchronous commit turn. The next admission observes
+  the root again.
   Marketplace content prepares and verifies immutable payloads before selection.
   The ledger selects passive and agent content together with its prepared projections.
   The saved settings file selects provider and messaging revisions together with their

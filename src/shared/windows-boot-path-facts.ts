@@ -1,3 +1,4 @@
+import { bindWindowsRootRequest, recordWindowsRootReply, replaceWindowsHomeProof } from "./windows-home-proof.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getRuntimePaths } from "../main/runtime-paths.js";
@@ -237,12 +238,6 @@ class WindowsBootPathFactsSession {
       this.assertCurrent?.();
       return result;
     };
-    const argv = Buffer.from(args.join("\0"), "utf16le");
-    const frame = Buffer.allocUnsafe(8 + argv.length);
-    const id = ++this.nextId;
-    frame.writeUInt32LE(argv.length);
-    frame.writeUInt32LE(id, 4);
-    argv.copy(frame, 8);
     let transportFault: unknown;
     const failTransport = (error: Error): never => {
       transportFault = error;
@@ -279,6 +274,21 @@ class WindowsBootPathFactsSession {
         if (this.runtime) return failTransport(requestFailure({ kind: "startup" }));
         return recover();
       }
+      if (isRootObservation(args) && !this.ownsHelper) {
+        const image = identify?.();
+        if (this.identity !== undefined && (this.identity !== image || this.executable !== executable)) {
+          return failTransport(windowsPathKindHelperUnavailable("Windows path facts helper identity changed"));
+        }
+        this.identity = image;
+        this.executable = executable;
+      }
+      const bound = bindWindowsRootRequest(connection, args);
+      const argv = Buffer.from(bound.join("\0"), "utf16le");
+      const frame = Buffer.allocUnsafe(8 + argv.length);
+      const id = ++this.nextId;
+      frame.writeUInt32LE(argv.length);
+      frame.writeUInt32LE(id, 4);
+      argv.copy(frame, 8);
       const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, failTransport);
       const { state } = connection;
       const { replied } = WindowsBootPathFactsState;
@@ -297,6 +307,7 @@ class WindowsBootPathFactsSession {
       }
       completeRuntimeReply = this.runtime;
       if (reply.kind === "native-refusal") throw requestFailure(reply);
+      recordWindowsRootReply(connection, bound, reply.bytes);
       const result = decode(reply.bytes);
       this.assertCurrent?.();
       return result;
@@ -403,7 +414,8 @@ class WindowsBootPathFactsSession {
     if (!connection || this.executable !== executable || this.identity !== desktopImageIdentity(identify)
       || this.connection !== connection || this.nextId >= 0xffffffff
       || Atomics.load(connection.state, 0) !== WindowsBootPathFactsState.replied) return undefined;
-    const argv = Buffer.from(args.join("\0"), "utf16le");
+    const bound = bindWindowsRootRequest(connection, args);
+    const argv = Buffer.from(bound.join("\0"), "utf16le");
     const frame = Buffer.allocUnsafe(8 + argv.length);
     const id = ++this.nextId;
     frame.writeUInt32LE(argv.length);
@@ -413,6 +425,7 @@ class WindowsBootPathFactsSession {
       const deadline = Math.min(expiry, performance.now() + WINDOWS_DESKTOP_EXCHANGE_MS);
       const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, error => { throw error; }, true);
       if (this.connection !== connection) return undefined;
+      if (reply.kind === "facts") recordWindowsRootReply(connection, bound, reply.bytes);
       return reply.kind === "facts" || reply.kind === "native-refusal" ? reply : undefined;
     } catch {
       return undefined;
@@ -525,6 +538,7 @@ interface DesktopHomeSeal {
 }
 
 interface DesktopPathFactsLease {
+  readonly entry: string;
   readonly session: WindowsBootPathFactsSession;
   readonly seal: DesktopHomeSeal;
   readonly expiry: number;
@@ -577,11 +591,17 @@ export function windowsDesktopPathFactsHome(): DesktopHomeSeal | undefined {
   return desktopRead ? desktopLease?.seal : undefined;
 }
 
+function isRootObservation(args: readonly string[]): boolean {
+  const [verb, accepted = "", request = "", home = ""] = args;
+  return args.length === 4 && verb === "--home-root" && /^(?:-|[a-f0-9]{32})$/.test(accepted)
+    && /^[a-f0-9]{32}$/.test(request) && home.length > 0 && !home.startsWith("--");
+}
+
 export function readWindowsDesktopPathFacts<T>(executable: string, args: readonly string[], maxBytes: number,
   decode: (bytes: Uint8Array) => T, identify?: () => string): T | undefined {
   const [verb, ...operands] = args;
   const paths = verb === "--dacl" && operands[0] === "--access" ? operands.slice(1) : operands;
-  if ((verb !== "--pin" && verb !== "--dacl") || !paths.length || paths.some(arg => arg.startsWith("--"))) {
+  if ((!isRootObservation(args) && verb !== "--pin" && verb !== "--dacl") || !paths.length || paths.some(arg => arg.startsWith("--"))) {
     throw new Error("Unsupported Windows desktop path facts request");
   }
   const lease = desktopLease;
@@ -635,6 +655,7 @@ export async function _retireWindowsRuntimePathFactsForTest(signal: AbortSignal)
 
 export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
   runtimePathFactsClosed = true;
+  replaceWindowsHomeProof();
   retireWindowsDesktopPathFacts();
   const results = await Promise.allSettled([runtimePathFacts?.close(signal), stopWindowsDriveSession(signal),
     desktopRetirement && raceWithAbort(desktopRetirement.session.drainDesktop(desktopRetirement.released), signal)]);
@@ -707,7 +728,7 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
         const timer = setTimeout(() => {
           if (desktopLease?.session === session) retireWindowsDesktopPathFacts();
         }, WINDOWS_DESKTOP_LEASE_MS).unref();
-        desktopLease = { session, seal, expiry, timer, active: false };
+        desktopLease = { entry, session, seal, expiry, timer, active: false };
         transferred = true;
       }
     }
@@ -727,21 +748,25 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   if (scope && !scope.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
-  if (verb !== "--pin" && !(verb === "--dacl" && operands.every(arg => arg === "--access" || !arg.startsWith("--")))) return undefined;
+  const conditional = isRootObservation(args);
+  if (!conditional && verb !== "--pin" && !(verb === "--dacl" && operands.every(arg => arg === "--access" || !arg.startsWith("--")))) return undefined;
   // The one-shot spawn converts ill-formed argv to scalar values and owns its NUL refusal.
   if (operands.some(arg => arg.includes("\0") || toUSVString(arg) !== arg)) return undefined;
   if (runtime && !session?.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
   if (!session?.active) {
-    // Outside boot and the desktop lease, successive writes check the same home root.
-    // Share the process only. A short write or a changed DACL can change the very next admission.
-    if (desktopRead && verb === "--dacl" && operands[0] === "--access" && operands.length === 2
-      && !windowsDesktopPathFactsHome() && !runtimePathFactsClosed && process.platform === "win32") {
-      const entry = getWindowsPathFactsWorkerEntry();
-      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming);
-    }
-    return undefined;
+    if (!desktopRead || runtimePathFactsClosed || process.platform !== "win32") return undefined;
+    const access = verb === "--dacl" && operands[0] === "--access" && operands.length === 2;
+    if (!conditional && !access) return undefined;
+    const target = conditional ? operands[2] : operands[1];
+    // The handoff already knows the worker entry even when discovery is unavailable.
+    // Use a separate runtime connection until the desktop can lend its boot connection.
+    const lease = desktopLease;
+    if (lease && (lease.active || target !== lease.seal.home)) return undefined;
+    const entry = lease?.entry ?? getWindowsPathFactsWorkerEntry();
+    if (entry === undefined) return undefined;
+    return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming);
   }
   // Runtime reads use the same decoder as the one-shot request.
   return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify, onSpawnTiming);

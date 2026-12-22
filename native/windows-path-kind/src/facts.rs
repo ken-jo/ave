@@ -155,6 +155,16 @@ fn descriptor_json(
     } else {
         (Descriptor::read(handle)?, None)
     };
+    render_descriptor(handle, facts, &security, sacl, account_cache)
+}
+
+fn render_descriptor(
+    handle: Raw,
+    facts: &Facts,
+    security: &Descriptor,
+    sacl: Option<String>,
+    account_cache: &mut BTreeMap<String, String>,
+) -> Option<String> {
     let owner = json(&security.owner_text()?);
     let mut output = format!(r#"{{"identity":{{{}}},"owner":{owner}"#, identity(facts.id));
     if security.has_group() {
@@ -456,6 +466,10 @@ pub fn request(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> u8 {
         Some((flag, paths)) if dacl && eq(flag, "--file-access") => file_access(paths),
         _ => batch(args, dacl, input),
     };
+    publish(result)
+}
+
+fn publish(result: Result<String, u8>) -> u8 {
     match result {
         Ok(output) => {
             if emit(&output).is_ok() {
@@ -468,6 +482,136 @@ pub fn request(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> u8 {
     }
 }
 
+// Only a live connection can acknowledge a previously returned full observation.
+#[derive(PartialEq, Eq)]
+struct RootEvidence {
+    path: Vec<u16>,
+    chain: Vec<(Option<bool>, FileId, Tag, Vec<u16>, Vec<u16>)>,
+    token: String,
+    owner: Option<Vec<u8>>,
+    group: Option<Vec<u8>>,
+    control: u16,
+    acl: Option<Vec<u8>>,
+    access_acl: Option<Vec<u8>>,
+    sacl: String,
+}
+
+#[derive(Default)]
+pub struct HomeRoot(Option<(String, RootEvidence)>);
+
+impl HomeRoot {
+    #[allow(dead_code)] // Used by the authenticated dispatcher.
+    pub fn request(&mut self, args: &[Vec<u16>]) -> u8 {
+        publish(self.observe(args))
+    }
+
+    fn observe(&mut self, args: &[Vec<u16>]) -> Result<String, u8> {
+        let previous = self.0.take();
+        let [accepted, request, path] = args else {
+            return Err(2);
+        };
+        let identifier = |units: &[u16]| {
+            let value = String::from_utf16(units).ok()?;
+            (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
+        };
+        let request = identifier(request).ok_or(2_u8)?;
+        let accepted = if eq(accepted, "-") {
+            None
+        } else {
+            Some(identifier(accepted).ok_or(2_u8)?)
+        };
+        if path.is_empty() || path.starts_with(&[45, 45]) || accepted.as_ref() == Some(&request) {
+            return Err(2);
+        }
+        let token = token_json().ok_or(4_u8)?;
+        let pinned = pin_local(path, false).ok_or(4_u8)?;
+        let facts = pinned.facts.last().ok_or(4_u8)?;
+        if facts.exists != Some(true) {
+            let row = path_row(&pinned.facts, |_| true).ok_or(4_u8)?;
+            if !verify(&pinned) {
+                return Err(4);
+            }
+            return Ok(format!(r#"[{row}{token},"identity":null}}]"#));
+        }
+        if facts.tag.attributes & (DIRECTORY | REPARSE) == 0 && facts.legacy.links != 1 {
+            return Err(4);
+        }
+        let file = pinned.handles.last().ok_or(4_u8)?.raw();
+        let (descriptor, label, dynamic) = Descriptor::read_file_access(file).ok_or(4_u8)?;
+        let label = label_json(label);
+        let (owner, group) = descriptor.sids().ok_or(4_u8)?;
+        let evidence = RootEvidence {
+            path: path.clone(),
+            chain: pinned
+                .facts
+                .iter()
+                .map(|item| {
+                    (
+                        item.exists,
+                        item.id,
+                        item.tag,
+                        item.canonical.clone(),
+                        item.target.clone(),
+                    )
+                })
+                .collect(),
+            token,
+            owner,
+            group,
+            control: descriptor.control,
+            acl: if descriptor.null_dacl() {
+                None
+            } else {
+                Some(descriptor.raw_dacl().ok_or(4_u8)?.to_vec())
+            },
+            access_acl: descriptor
+                .raw_access_sacl()
+                .ok_or(4_u8)?
+                .map(<[u8]>::to_vec),
+            sacl: format!(
+                r#","sacl":{{"integrityLabel":{label},"dynamicAccessControl":{dynamic}}}"#
+            ),
+        };
+        // ChangeTime guards this observation only. Directory activity between reads is immaterial.
+        if let Some((id, prior)) = previous {
+            if accepted.as_ref() == Some(&id) && evidence == prior {
+                if basic(file).map_err(|_| 4_u8)?.change != facts.change || !verify(&pinned) {
+                    return Err(4);
+                }
+                self.0 = Some((id.clone(), prior));
+                return Ok(format!("={id}:{request}"));
+            }
+        }
+        let row = path_row(&pinned.facts, |_| true).ok_or(4_u8)?;
+        let rendered = render_descriptor(
+            file,
+            facts,
+            &descriptor,
+            Some(evidence.sacl.clone()),
+            &mut BTreeMap::new(),
+        )
+        .ok_or(4_u8)?;
+        if !verify(&pinned) {
+            return Err(4);
+        }
+        // Carry unrendered control and ACL bytes for equality across helper turnover.
+        let raw = hex(evidence
+            .acl
+            .iter()
+            .chain(&evidence.access_acl)
+            .flatten()
+            .copied());
+        let output = format!(
+            r#"[{row}{},"rootSecurity":"{:04x}{raw}",{}]"#,
+            evidence.token,
+            evidence.control,
+            &rendered[1..]
+        );
+        self.0 = Some((request, evidence));
+        Ok(output)
+    }
+}
+
 // A private stdio session for the desktop boot. Each request runs the same
 // handle walk and releases all observations before accepting another request.
 pub fn serve_boot() -> u8 {
@@ -477,6 +621,7 @@ pub fn serve_boot() -> u8 {
     }
     let mut input = std::io::stdin().lock();
     let mut previous_id = 0;
+    let mut root = HomeRoot::default();
     loop {
         match input.fill_buf() {
             Ok([]) => return 0,
@@ -503,6 +648,7 @@ pub fn serve_boot() -> u8 {
             .collect();
         let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
         let result = match args.split_first() {
+            Some((verb, rest)) if eq(verb, "--home-root") => root.observe(rest),
             Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false, &mut std::io::empty()),
             Some((verb, rest))
                 if eq(verb, "--dacl")
@@ -601,6 +747,40 @@ pub fn deny(args: &[Vec<u16>]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_comparison_requires_a_matching_connection_path_and_observation() {
+        let fixture = std::env::temp_dir().join(format!("root-observation-{}", std::process::id()));
+        std::fs::create_dir(&fixture).unwrap();
+        let path = fixture.to_string_lossy().encode_utf16().collect::<Vec<_>>();
+        let first = "a".repeat(32);
+        let second = "b".repeat(32);
+        let mut root = HomeRoot::default();
+        let initial = [ascii("-"), ascii(&first), path.clone()];
+        let next = [ascii(&first), ascii(&second), path];
+        assert!(root.observe(&initial).unwrap().starts_with("[{"));
+        assert_eq!(root.observe(&next).unwrap(), format!("={first}:{second}"));
+        assert!(
+            HomeRoot::default()
+                .observe(&next)
+                .unwrap()
+                .starts_with("[{")
+        );
+        root.0.as_mut().unwrap().1.acl = Some(vec![0; 8]);
+        assert!(root.observe(&next).unwrap().starts_with("[{"));
+        let next = [ascii(&second), ascii(&first), next[2].clone()];
+        root.0.as_mut().unwrap().1.control ^= 1;
+        assert!(root.observe(&next).unwrap().starts_with("[{"));
+        let next = [ascii(&first), ascii(&second), next[2].clone()];
+        root.0.as_mut().unwrap().1.access_acl = Some(vec![0; 8]);
+        assert!(root.observe(&next).unwrap().starts_with("[{"));
+        std::fs::remove_dir(fixture).unwrap();
+        assert_eq!(root.observe(&next[..2]), Err(2));
+        assert_eq!(
+            root.observe(&[ascii("-"), ascii("bad"), ascii("path")]),
+            Err(2)
+        );
+    }
 
     fn frame(path: &[u8]) -> Vec<u8> {
         let length = path.len() as u32;
