@@ -55,52 +55,41 @@ describe("transcript file locations", () => {
   const reference = { path: "src/example.ts", startLine: 3, endLine: 5, turnId: "source-turn", hunkId: "change" };
   const text = `Please inspect ${formatFileMentionReference(1, reference)} next.`;
 
-  it("keeps the focused file location when the host acknowledges the prompt", () => {
-    const pending = appendUserEntry([], text);
-    const show = (entries: ChatEntry[]) => <TooltipProvider>
-      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
-    </TooltipProvider>;
-    const view = render(show(pending));
-    const button = view.getByRole("button", { name: "src/example.ts:3-5" });
-    button.focus();
-    expect(button).toHaveFocus();
-    view.rerender(show(applyUserMessageFrame(pending, { text, messageId: "saved" })));
-    expect(button).toHaveFocus();
-    expect(view.getByRole("button", { name: "src/example.ts:3-5" })).toBe(button);
-  });
+  const show = (entries: ChatEntry[]) => <TooltipProvider>
+    <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
+  </TooltipProvider>;
+  const pending = appendUserEntry([], text);
+  const saved = applyUserMessageFrame(pending, { text, messageId: "saved" });
+  const earlier = [userEntry("Earlier"), assistant("Reply")];
+  const append = (rows: ChatEntry[], copy = rows) => [...rows, assistant("Reply"), ...structuredClone(copy)];
 
-  it.each(["pending", "saved"])("keeps focus on the first %s prompt when an identical copy is appended", state => {
-    const pending = appendUserEntry([], text);
-    const rows = state === "pending" ? pending : applyUserMessageFrame(pending, { text, messageId: "saved" });
-    const show = (entries: ChatEntry[]) => <TooltipProvider>
-      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
-    </TooltipProvider>;
-    const view = render(show(rows));
-    const first = view.getByRole("button", { name: "src/example.ts:3-5" });
+  it.each([
+    { change: "acknowledgement", before: pending, steps: [saved] },
+    { change: "pending append", before: pending, steps: [append(pending)] },
+    { change: "saved append", before: saved, steps: [append(saved)] },
+    { change: "acknowledgement and pending append", before: pending, steps: [append(saved, pending)] },
+    { change: "acknowledgement and prepend", before: pending,
+      steps: [[...earlier, ...saved], [...earlier, ...append(structuredClone(saved))]] },
+  ])("keeps the same focused file location through $change", ({ before, steps }) => {
+    const view = render(show(before));
+    const location = { name: "src/example.ts:3-5" };
+    const first = view.getByRole("button", location);
     first.focus();
-    view.rerender(show([...rows, assistant("Reply"), ...structuredClone(rows)]));
-    const locations = view.getAllByRole("button", { name: "src/example.ts:3-5" });
-    expect(locations).toHaveLength(2);
-    expect(locations[0]).toBe(first);
-    expect(first).toHaveFocus();
+    for (const rows of steps) {
+      view.rerender(show(rows));
+      const locations = view.getAllByRole("button", location);
+      expect(locations).toHaveLength(rows.filter(row => row.kind === "user" && row.text === text).length);
+      expect(locations[0]).toBe(first);
+      expect(first).toHaveFocus();
+    }
   });
 
-  it("keeps a focused location when acknowledgement and older history arrive together", () => {
-    const pending = appendUserEntry([], text);
-    const show = (entries: ChatEntry[]) => <TooltipProvider>
-      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
-    </TooltipProvider>;
-    const view = render(show(pending));
-    const button = view.getByRole("button", { name: "src/example.ts:3-5" });
-    button.focus();
-    const saved = applyUserMessageFrame(pending, { text, messageId: "saved" });
-    const moved: ChatEntry[] = [{ kind: "user", text: "Earlier", messageId: "before" }, assistant("Reply"), ...saved];
-    view.rerender(show(moved));
-    expect(view.getByRole("button", { name: "src/example.ts:3-5" })).toBe(button);
-    expect(button).toHaveFocus();
-    view.rerender(show([...moved.slice(0, 2), ...structuredClone(saved), assistant("Next"), ...structuredClone(saved)]));
-    expect(view.getAllByRole("button", { name: "src/example.ts:3-5" })[0]).toBe(button);
-    expect(button).toHaveFocus();
+  it("keeps the original bubble when a cloned prompt and a fingerprint collision arrive together", () => {
+    const row = { kind: "user", text: "02z777m", createdAt: 10, awaitingHostId: true } as const;
+    const view = render(show([row]));
+    const original = view.getByTestId("user-message-bubble");
+    view.rerender(show([{ ...row }, { ...row, text: "0muarvc" }]));
+    expect(view.getAllByTestId("user-message-bubble")[0]).toBe(original);
   });
 
   it("opens a persisted location through the preview callback after reload", () => {

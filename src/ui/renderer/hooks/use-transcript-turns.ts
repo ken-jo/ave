@@ -1,7 +1,6 @@
 import { useMemo, useRef } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { rowIdentity } from "../state/transcript-view.js";
-import { textRevision } from "../utils/chat-entry-revision.js";
 import { classifyTurnEntries, isTurnStartEntry, type EntryClass } from "../utils/classify-turn-entries.js";
 
 export interface TranscriptTurn {
@@ -52,24 +51,25 @@ function previousMessageKeys(previous: TranscriptTurn[], prefix: number, entries
       else buckets.set(key, [turn]);
     }
     for (const index of incoming) {
-      const row = entries[index];
-      const key = address(row, true);
+      const key = address(entries[index], true);
       const prior = key !== undefined && buckets.get(key)?.pop();
       if (!prior) continue;
-      const old = prior.entries[0];
-      if (old.kind === "user" && (row.kind !== "user" || old.text !== row.text)) continue;
       keys.set(index, prior.messageKey);
       remaining.delete(prior);
       incoming.delete(index);
     }
   }
+  // Exact text is part of the bucket key. Reserve saved rows before
+  // acknowledgements, and acknowledgements before cloned pending rows.
   match(row => row);
-  match(row => row.kind === "user" && row.messageId === undefined
-    ? `${row.createdAt}:${textRevision(row.text)}` : rowIdentity(row, 0));
-  // Acknowledgement replaces the pending object and adds an id, but
-  // preserves the local timestamp and text even when history arrives too.
+  match(row => {
+    if (row.kind === "user") return row.messageId === undefined ? undefined : JSON.stringify([row.kind, row.messageId, row.text]);
+    if (row.kind === "imported_trigger") return JSON.stringify([row.kind, row.messageId ?? row.sessionId, row.prompt]);
+    return rowIdentity(row, 0);
+  });
   match((row, current) => row.kind === "user" && (current ? row.messageId !== undefined : row.awaitingHostId)
-    ? `${row.createdAt}:${textRevision(row.text)}` : undefined);
+    ? `${row.createdAt}:${row.text}` : undefined);
+  match(row => row.kind === "user" && row.messageId === undefined ? `${row.createdAt}:${row.text}` : undefined);
   return keys;
 }
 

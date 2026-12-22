@@ -347,10 +347,14 @@ export function TranscriptRenderer({
   }
   retain((old, row) => old === row);
   retain((old, row) => old.kind === "user" && row.kind === "user"
-    ? old.text === row.text && old.messageId === row.messageId && (old.messageId !== undefined || old.createdAt === row.createdAt)
-    : rowIdentity(old, 0) === rowIdentity(row, 0));
+    ? old.messageId !== undefined && old.messageId === row.messageId && old.text === row.text
+    : old.kind === "imported_trigger" && row.kind === "imported_trigger"
+      ? (old.messageId ?? old.sessionId) === (row.messageId ?? row.sessionId) && old.prompt === row.prompt
+      : rowIdentity(old, 0) === rowIdentity(row, 0));
   retain((old, row) => old.kind === "user" && old.awaitingHostId === true && row.kind === "user"
     && row.messageId !== undefined && old.createdAt === row.createdAt && old.text === row.text);
+  retain((old, row) => old.kind === "user" && row.kind === "user" && old.messageId === undefined
+    && row.messageId === undefined && old.createdAt === row.createdAt && old.text === row.text);
   for (const message of messages) {
     if (!message.key) message.key = `message-${serial.current++}`;
     identities.set(message.index, message.key);
