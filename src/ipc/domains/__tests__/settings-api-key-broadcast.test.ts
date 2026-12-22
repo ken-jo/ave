@@ -453,7 +453,7 @@ describe("MAJOR-2: settings:update triggers rewireReviewerAgent on azure-foundry
       const { registerSettingsHandlers } = await import("../settings.js");
       registerSettingsHandlers(deps as never);
       await expect(invoke("ave:settings:update", { appearance: { theme: "dark" } }))
-        .rejects.toMatchObject({ name: "AveHomeConfigurationUntrustedError" });
+        .rejects.toThrow("Configuration boundary is untrusted");
       expect(deps.settingsService.patch).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
@@ -1354,7 +1354,7 @@ describe("Minor-4: settings:update rejects non-string baseUrl", () => {
     registerSettingsHandlers(deps as never);
 
     const result = await invoke("ave:settings:update", {
-      llm: { vendors: { "azure-foundry": { baseUrl: { toString: () => "evil" } } } },
+      llm: { vendors: { "azure-foundry": { baseUrl: { href: "evil" } } } },
     });
 
     expect(result).toMatchObject({ ok: false, error: "invalid-foundry-endpoint", message: "baseUrl must be a string" });

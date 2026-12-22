@@ -17,7 +17,6 @@ const CHANNEL_MANIFEST: Record<string, "mutating" | "sensitive" | "public-read">
   "ave:settings:set-web-api-key": "mutating",
   "ave:settings:has-web-api-key": "public-read",
   "ave:settings:delete-web-api-key": "mutating",
-  "ave:chat:has-provider": "public-read",
   "ave:chat:list-custom-commands": "sensitive",
   "ave:chat:send": "sensitive",
   "ave:chat:new": "mutating",
@@ -67,7 +66,6 @@ const CHANNEL_MANIFEST: Record<string, "mutating" | "sensitive" | "public-read">
   "ave:policy:get": "public-read",
   "ave:policy:set": "mutating",
   // Usage / observability
-  "ave:usage:summary": "public-read",
   // Conversation UX extras
   "ave:starred:list": "public-read",
   "ave:starred:add": "sensitive",
@@ -167,7 +165,7 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
   const escapeRegex = (value: string): string =>
     value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   /** The registrars of `createCoreChannels`. Each checks the sender itself; core-command.test.ts holds every one of them to it. */
-  const CORE_REGISTRARS = "handleRead|handleChange|handleCommandLine";
+  const CORE_REGISTRARS = "handleRead|handleChange|handleCommandLine|handleCall";
   const REGISTRATION = new RegExp(`\\b(?:ipcMain\\.handle|${CORE_REGISTRARS})\\(`, "g");
   const handlePatternFor = (channel: string): RegExp => {
     const literal = `"${escapeRegex(channel)}"`;

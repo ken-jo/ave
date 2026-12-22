@@ -3,13 +3,11 @@ import { ipcMain } from "electron";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
-import { handleUsageSummary, handleUsageRange, handleUsageDailySummary, type UsageDailySummaryInput } from "../handlers/usage.js";
+import { handleUsageRange, handleUsageDailySummary, type UsageDailySummaryInput } from "../handlers/usage.js";
 import { resolvePricingOverrides, type PricingOverride } from "../../shared/pricing-overrides.js";
 
 export function registerUsageHandlers(deps: IpcDeps): void {
   const pricingOverrides = () => deps.settingsService.get("llm")?.pricingOverrides;
-
-  ipcMain.handle(CHANNELS.usage.summary, async (_e, days?: number) => handleUsageSummary(deps.memoryManager.sessions, days));
 
   ipcMain.handle(CHANNELS.usage.range, async (e, opts: { dateFrom: string; dateTo: string }) => {
     if (!admitHostRendererSender(e, CHANNELS.usage.range)) return UNAUTHORIZED_FRAME;

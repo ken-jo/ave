@@ -214,6 +214,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   // Secret writes and the external-link opener.
   ["settings", CHANNELS.settings.update, [{}]],
   ["settings", CHANNELS.settings.setApiKey, ["anthropic", "k"]],
+  ["settings", CHANNELS.settings.hasApiKey, ["claude"]],
+  ["chat", CHANNELS.starred.list, []],
   ["settings", CHANNELS.shell.openExternal, ["https://example.com/"]],
   // Plugin management — the host settings screen, not the plugin bridge.
   ["plugins", CHANNELS.plugins.uninstall, ["p"]],

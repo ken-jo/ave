@@ -1,10 +1,9 @@
 import type { CoreTurnLoop } from "../core-protocol/messages.js";
-import { loopbackNotice } from "../core-protocol/loopback-method.js";
 import { createLegacyStreamProjector } from "../api/platform-conversation-legacy-adapter.js";
 import type { PlatformConversationEvent, PlatformConversationTimeline } from "../engine/conversation-platform-protocol.js";
 import { createLogger } from "../lib/logger.js";
 import type { ConversationInputState } from "../shared/conversation-input-command.js";
-import { wireObject } from "./desktop-loopback.js";
+import { desktopNotice, wireObject } from "./desktop-loopback.js";
 
 const log = createLogger("core-protocol");
 // The core never restarts while it shares this process.
@@ -18,11 +17,12 @@ export function desktopTurnStream(
   deliver: (channel: string, payload: Record<string, unknown>) => void,
 ): () => void {
   const project = createLegacyStreamProjector(projection);
-  const publish = loopbackNotice("core", "turn/event", ({ threadId, turnId, event }) => {
+  const publish = desktopNotice("core", "turn/event", ({ threadId, turnId, event }) => {
     const frame = project({ conversationId: threadId, turnId, event: event as unknown as PlatformConversationEvent });
     if (frame) deliver(frame.channel, frame.payload);
   });
   return timeline.subscribe(({ conversationId, turnId, cursor, event }) => {
+    // Only for an event that cannot be put on the wire: the delivery itself runs later.
     try {
       publish({
         epoch: EPOCH, loop, threadId: conversationId, seq: cursor,
@@ -37,6 +37,6 @@ export function desktopTurnStream(
 
 /** Queue changes take the same path as the stream, so a composer never sees its queue go idle before the turn's last frame. */
 export function desktopTurnQueue(loop: CoreTurnLoop, deliver: (state: object) => void): (state: ConversationInputState) => void {
-  const publish = loopbackNotice("core", "turn/queue", ({ state }) => { deliver(state); });
+  const publish = desktopNotice("core", "turn/queue", ({ state }) => { deliver(state); });
   return state => { publish({ loop, state: wireObject(state) }); };
 }

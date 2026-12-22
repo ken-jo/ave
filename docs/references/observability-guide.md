@@ -73,8 +73,8 @@ Aggregation: `src/engine/usage-stats.ts`, reading saved assistant turn summaries
   endpointPriceUnavailableTurns, legacyRouteUnrecordedTurns, auditIncomplete`
   (`src/ipc/domains/usage.ts`). `cost` is blank on an incomplete row.
 
-IPC: `ave:usage:summary`, `ave:usage:range`, `ave:usage:daily-summary`,
-`ave:usage:export-csv`, `ave:usage:pricing-overrides`. Renderer:
+IPC: `ave:usage:range`, `ave:usage:daily-summary`, `ave:usage:export-csv`,
+`ave:usage:pricing-overrides`. The Local API answers `ave:usage:summary`. Renderer:
 `src/ui/renderer/components/UsageDashboard.tsx`.
 
 Tests: `src/engine/__tests__/usage-stats.test.ts`.

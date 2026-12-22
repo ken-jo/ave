@@ -45,7 +45,7 @@ export interface MainToCoreRequests {
   /** Reads the settings snapshot the core owns. */
   "settings/get": { params: M.CoreRequestParams; result: M.SettingsSnapshotResult };
   /** Patches settings; the core persists them. */
-  "settings/patch": { params: M.SettingsPatchParams; result: M.SettingsSnapshotResult };
+  "settings/patch": { params: M.SettingsPatchParams; result: M.SettingsPatchResult };
   /** Invokes an app command through the same table the command line uses. */
   "app/invoke": { params: M.AppInvokeParams; result: JsonValue };
 }
@@ -181,6 +181,10 @@ export interface CoreToMainNotifications {
   "turn/completed": M.TurnCompletedParams;
   /** The settings the core owns changed. */
   "settings/changed": M.SettingsChangedParams;
+  /** The saved shortcut or login item changed; the operating system must follow. */
+  "app/startup": M.AppStartupParams;
+  /** A subscription runtime's status changed. */
+  "subscription/changed": M.SubscriptionChangedParams;
   /** A permission state that windows show changed. */
   "permission/changed": M.PermissionChangedParams;
   /** An MCP server disconnected. */
@@ -289,6 +293,8 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "turn/queue": true,
   "turn/completed": true,
   "settings/changed": true,
+  "app/startup": true,
+  "subscription/changed": true,
   "permission/changed": true,
   "mcp/serverDisconnected": true,
   "$/cancelRequest": true,
