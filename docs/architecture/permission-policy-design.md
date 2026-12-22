@@ -1215,9 +1215,10 @@ retained grants use those canonical identities, so retargeting an alias cannot
 grant another target. Actual grants preserve physical Unicode and POSIX backslash
 spellings; matching normalization cannot grant or deny a different physical
 sibling. On macOS the patterns do not protect the target of a nested `.git` file
-when it lies outside any `.git` folder. A root whose `.git` cannot be read or whose
-route is not proven local loses its write grant. Containing ancestor grants are
-also removed so they cannot reopen it; narrower roots keep their grants. Required metadata denies remain explicit outside the roots
+when it lies outside any `.git` folder. A `.git` that cannot be read refuses the
+command. A root whose route is not proven local loses its write grant. Containing
+ancestor grants are also removed so they cannot reopen it; narrower roots keep
+their grants. Required metadata denies remain explicit outside the roots
 and above retained child grants. Additional discovered entries have a 32 KiB
 serialized budget, excluding mandatory loader and application denies. POSIX
 backends have a separate 64 KiB ceiling for the full write-deny array. This
