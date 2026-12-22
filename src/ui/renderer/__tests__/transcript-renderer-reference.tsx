@@ -2,6 +2,7 @@
 import { useTranscriptDerivationEntries } from "../hooks/use-transcript-derivation-entries.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
+import { childControl, rowIdentity, type TranscriptView, useControlValue } from "../state/transcript-view.js";
 import { ScheduleRunRecordLine } from "../components/schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { useContext, useMemo, useState } from "react";
@@ -81,9 +82,7 @@ type TurnSummary = {
 /** Edit-cluster props: cohesion group co-derived from the transcript in the caller. Presence enables the inline
  * user-message editor + the "edit" hover action. Omit to render the transcript read-only (side-chat / sub-agent). */
 interface TranscriptEditProps {
-  editingEntryIdx: number | null;
   editBusy: boolean;
-  setEditingEntryIdx: (i: number | null) => void;
   onEditSave: (idx: number, text: string) => void | Promise<void>;
 }
 
@@ -119,6 +118,7 @@ interface TranscriptActionProps {
 }
 
 interface SharedTranscriptProps {
+  view: TranscriptView;
   entries: ChatEntry[];
   scheduleRunRecords?: readonly ScheduleRunRecord[];
   onOpenRoutine?: (id: string) => void;
@@ -163,6 +163,7 @@ const NO_STAR: () => string | null = () => null;
 
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
 export function TranscriptRenderer({
+  view,
   entries,
   scheduleRunRecords,
   onOpenRoutine,
@@ -191,9 +192,8 @@ export function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const summaryByTurnStart = turnSummaryByTurnStart;
-  const editingEntryIdx = edit?.editingEntryIdx ?? null;
+  const editor = useControlValue({ view, key: "editor" }, owner => owner.editing?.key);
   const editBusy = edit?.editBusy ?? false;
-  const setEditingEntryIdx = edit?.setEditingEntryIdx;
   const onEditSave = edit?.onEditSave;
 
   const searchOpen = search?.searchOpen ?? false;
@@ -230,6 +230,26 @@ export function TranscriptRenderer({
   const rendered = useMemo(() => {
   // Committed answers can be copied while the host continues working.
   const activeEntries = entries;
+  // Address controls from the flat timeline independently of the renderer's turn cache.
+  const seen = new Map<string, number>();
+  let start = 0;
+  let identity = "";
+  const addresses = entries.map((entry, index) => {
+    if (index === 0 || isTurnStartEntry(entry)) {
+      start = index;
+      const key = "messageId" in entry && entry.messageId ? JSON.stringify([entry.kind, entry.messageId]) : rowIdentity(entry, 0);
+      const occurrence = seen.get(key) ?? 0;
+      seen.set(key, occurrence + 1);
+      identity = rowIdentity(entry, occurrence);
+    }
+    return { identity, offset: index - start };
+  });
+  const control = (index: number, role: string, entry?: ChatEntry) =>
+    childControl(view, addresses[index].identity, role, addresses[index].offset, entry);
+  const handleEdit = onEditSave && ((index: number) => {
+    const entry = entries[index];
+    if (entry.kind === "user") view.edit({ key: addresses[index].identity, text: entry.text, focus: true });
+  });
 
   // A permission review belongs to one tool call, so it renders ON that tool's
   // row (ToolGroupCard) whenever the row exists — main chat and the sub-agent
@@ -298,6 +318,7 @@ export function TranscriptRenderer({
     if (entry.kind === "tool_group") {
       rendered.push(
         <ToolGroupCard
+          control={control(idx, "tools", entry)}
           key={entry.groupId}
           group={entry}
           sessionId={currentSessionId}
@@ -321,7 +342,7 @@ export function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+      rendered.push(<ScheduleRunRecordLine control={{ view, key: record.id }} key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   let i = 0;
@@ -393,13 +414,14 @@ export function TranscriptRenderer({
             </div>
           </div>,
         );
-      } else if (editingEntryIdx === i && setEditingEntryIdx && onEditSave) {
+      } else if (editor === addresses[i].identity && onEditSave) {
         rendered.push(
           <div key={idx} className={userGapCls}>
             <UserMessageEditor
+              control={{ view, key: addresses[idx].identity }}
               initialText={entry.text}
               busy={editBusy}
-              onCancel={() => setEditingEntryIdx(null)}
+              onCancel={() => view.edit()}
               onSave={(next) => void onEditSave(idx, next)}
             />
           </div>
@@ -408,7 +430,7 @@ export function TranscriptRenderer({
         // Hover actions render only when their callbacks are present. Main passes them (identical to pre-extraction); read-only
         // sources omit the edit/action clusters, so no dangling handlers are wired.
         const showHoverActions =
-          !viewMode && (!!setEditingEntryIdx || !!onFork || !!onReturnHere);
+          !viewMode && (!!handleEdit || !!onFork || !!onReturnHere);
         // The send time is persisted on the message, so it is shown as recorded or not at all — a card with no recorded time must
         // not invent one.
         const deliveryKey = entry.steering ? "chatView.steered"
@@ -425,8 +447,8 @@ export function TranscriptRenderer({
             onContextMenu={(event) =>
               openNativeContextMenu(event, "message", {
                 "message.copy": () => void navigator.clipboard?.writeText(entry.text),
-                ...(!viewMode && setEditingEntryIdx
-                  ? { "message.edit": () => setEditingEntryIdx(idx) }
+                ...(!viewMode && handleEdit
+                  ? { "message.edit": () => handleEdit(idx) }
                   : {}),
                 ...(!viewMode && onFork
                   ? { "message.fork": () => void onFork(idx) }
@@ -468,8 +490,8 @@ export function TranscriptRenderer({
                     data-testid="user-message-actions"
                     className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
-                    {setEditingEntryIdx ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => setEditingEntryIdx(idx)}>
+                    {handleEdit ? (
+                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
                         <Pencil className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -517,6 +539,7 @@ export function TranscriptRenderer({
       if (needsActiveStart) {
         rendered.push(
           <WorkGroup
+            control={control(idx, "active-start")}
             key={`wg-${currentSessionId}:${idx}:active-start`}
             stepCount={0}
             streaming
@@ -655,12 +678,18 @@ export function TranscriptRenderer({
         } else if (e.kind === "tool_group") {
           if (cls === "intermediate") {
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            // A review may arrive in a different turn, outside this group's own entries.
+            for (const tool of e.tools) {
+              const review = permissionReviewsByToolUseId.get(tool.toolUseId);
+              if (review) groupRevisions.push(entryRenderRevision({ entry: review, idx: i, searchHighlight, starred: false }));
+            }
             // Commands are observed after their rows exist: a chip that arrives later must re-render the settled group.
             groupRevisions.push(`sandbox:${e.tools.map((tool) => sandboxModesByToolUseId.get(tool.toolUseId) ?? "").join(",")}`);
             groupEntries.push({
               idx: i,
               node: (
                 <ToolGroupCard
+                  control={control(i, "tools", e)}
                   key={e.groupId}
                   group={e}
                   sessionId={currentSessionId}
@@ -778,6 +807,7 @@ export function TranscriptRenderer({
           .join("|");
         rendered.push(
           <WorkGroup
+            control={control(groupStart, "work")}
             key={`wg-${currentSessionId}:${groupStart}`}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
@@ -894,7 +924,8 @@ export function TranscriptRenderer({
     locale,
     debugStreamEnabled,
     editBusy,
-    editingEntryIdx,
+    editor,
+    view,
     handleBranchFrom,
     handleEnterView,
     isEntryStarred,
@@ -916,7 +947,6 @@ export function TranscriptRenderer({
     searchMatchSet,
     searchMatches,
     searchOpen,
-    setEditingEntryIdx,
     showTokenCostBadge,
     streaming,
     summaryByTurnStart,

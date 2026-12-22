@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../../../test/renderer/setup.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
-import { TranscriptRenderer } from "../TranscriptRenderer.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../../../__tests__/support/transcript-renderer.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import { TerminalObservationCommands, useTerminalObservation } from "../TerminalObservationContent.js";
 import { OBSERVATION_LIMITS, type AgentObservationEvent, type TerminalObservedCommand, type ObservationResponse } from "../../../../shared/agent-observation.js";

@@ -6,6 +6,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { ChevronDown, Plus } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
@@ -398,9 +399,15 @@ function SideChatSession({
   // Up/Down recall in the side composer walks this side conversation's prompts.
   const promptHistory = useMemo(() => collectPromptHistory(entries), [entries]);
 
+  const transcriptView = useTranscriptView({
+    tile: boundSurface?.tabId ?? chatGroupId ?? "side-chat",
+    scope: boundSurface?.kind ?? "side-chat",
+    lineage: sessionId ?? "",
+  });
   // The main transcript's scroll model: follow the stream only while pinned near the bottom, and offer a jump back once the
   // reader has scrolled away.
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
+    view: transcriptView,
     entries,
     currentSessionId: sessionId ?? "",
     chatEndRef,
@@ -610,6 +617,7 @@ function SideChatSession({
         ) : (
           <GuideReplyShownContext.Provider value={replyShown}>
           <TranscriptRenderer
+            view={transcriptView}
             observeTerminal={shown && !tileHidden && sessionOwned}
             entries={entries}
             streaming={isStreaming}

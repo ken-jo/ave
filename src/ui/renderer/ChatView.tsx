@@ -65,6 +65,7 @@ import { sidePanelLayout, useContainerNarrow } from "./hooks/use-container-narro
 import { CHAT_THUMBNAIL_WIDTH, chatColumnsLayout, type ChatColumnsVisibility } from "./preview/chat-columns-layout.js";
 import { ChatThumbnailColumn } from "./components/chat-thumbnail-column.js";
 import { SIDE_PANEL_MIN_RESERVE } from "../../shared/side-panel.js";
+import type { TranscriptView } from "./state/transcript-view.js";
 import { useChatScroll, type ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { useCheckpointView } from "./hooks/use-checkpoint-view.js";
 import type { ComposerSendOptions } from "./hooks/use-send-message.js";
@@ -88,6 +89,7 @@ import { matchesShortcut } from "./hooks/use-shortcuts.js";
 
 /** Chat state comes from context; user-action callbacks remain explicit props. */
 export interface ChatViewProps {
+  transcriptView: TranscriptView;
   api: AveApi;
   onOpenRoutine?: (routineId: string) => void;
   sessionChangePending: boolean;
@@ -187,7 +189,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -205,7 +207,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const suggestedRepliesActive = hasActiveSuggestedReplies(suggestedReplies);
   const readingColumnClass = "chat-reading-column mx-auto w-full max-w-(--reading-column-max)";
   const {
-    entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
+    entries, streaming, editBusy,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
     hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
     searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight,
@@ -671,6 +673,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
   const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(previewEntries), [previewEntries]);
 
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
+    view: transcriptView,
     entries,
     currentSessionId,
     chatEndRef,
@@ -899,6 +902,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
 
   const transcriptEntries = (
     <TranscriptRenderer
+      view={transcriptView}
       observeTerminal={!hidden}
       entries={visibleEntries}
       scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
@@ -908,7 +912,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, acceptsPend
       streaming={streaming}
       currentSessionId={currentSessionId}
       viewMode={viewMode}
-      edit={{ editingEntryIdx, editBusy, setEditingEntryIdx, onEditSave }}
+      edit={{ editBusy, onEditSave }}
       search={{ searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight }}
       actions={{
         isEntryStarred,

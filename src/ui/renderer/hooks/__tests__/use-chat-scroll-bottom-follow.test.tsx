@@ -3,6 +3,8 @@ import "../../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
+import { useChatScroll } from "../use-chat-scroll.js";
+import { useTranscriptView } from "../../state/transcript-view.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 
 /** A scroll event is dispatched a frame after the offset changes. While a reply streams, the transcript can grow in that
@@ -10,7 +12,6 @@ import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
  * up is. The geometry below replays what the e2e probe recorded (pin at 96 of 721, event read at 847). */
 
 type Geometry = { scrollHeight: number; clientHeight: number };
-type UseChatScroll = typeof import("../use-chat-scroll.js").useChatScroll;
 
 function entries(count: number): ChatEntry[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -45,11 +46,11 @@ function installGeometry(geometry: Geometry): () => void {
   };
 }
 
-let useChatScroll: UseChatScroll;
-
 function Transcript({ count, sessionId }: { count: number; sessionId: string }) {
+  const view = useTranscriptView({ tile: "main", scope: "main", lineage: sessionId });
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const { scrollViewportRef, showJumpToBottom } = useChatScroll({
+    view,
     entries: entries(count),
     currentSessionId: sessionId,
     chatEndRef,
@@ -71,10 +72,7 @@ function Transcript({ count, sessionId }: { count: number; sessionId: string }) 
 
 let restoreGeometry: (() => void) | null = null;
 
-beforeEach(async () => {
-  // The saved-position store is module state; each case starts from a fresh one.
-  vi.resetModules();
-  ({ useChatScroll } = await import("../use-chat-scroll.js"));
+beforeEach(() => {
   frames = new Map();
   let nextFrame = 1;
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {

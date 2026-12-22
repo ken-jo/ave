@@ -22,7 +22,7 @@ import type { ConversationInputCommand, ConversationInputReply, ConversationInpu
 import { formatQueueInject } from "../../src/shared/conversation-input-grouping.js";
 import type { ComposerHandle } from "../../src/ui/renderer/components/Composer.js";
 import { MessageQueuePanel } from "../../src/ui/renderer/components/MessageQueuePanel.js";
-import { TranscriptRenderer } from "../../src/ui/renderer/components/TranscriptRenderer.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../src/__tests__/support/transcript-renderer.js";
 import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
 import { useConversationInput } from "../../src/ui/renderer/hooks/use-conversation-input.js";
 import { useSendMessage, type HandleAskRefFn } from "../../src/ui/renderer/hooks/use-send-message.js";

@@ -55,6 +55,7 @@ import { groupSubAgentSessions } from "../subagents/group-subagent-sessions.js";
 import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { historyToEntries } from "../utils/history.js";
 import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
@@ -280,6 +281,11 @@ export function SubAgentTranscriptDetail({
   }, [activeHydration, spawn.childSessionId, spawn.entries]);
   const entries = useMemo(() => subAgentTranscriptEntries(spawn, sourceEntries), [spawn, sourceEntries]);
   const sessionId = spawn.childSessionId ?? spawn.spawnId;
+  const transcriptView = useTranscriptView({
+    tile: spawn.spawnId,
+    scope: JSON.stringify([transcriptScope ?? (isSideChatSpawn ? "side-chat" : "tile"), parentSessionId]),
+    lineage: sessionId,
+  });
   const isHydrating = Boolean(parentSessionId && spawn.childSessionId
     && typeof getSubAgentTranscript === "function"
     && (!activeHydration || activeHydration.status === "loading"));
@@ -300,6 +306,7 @@ export function SubAgentTranscriptDetail({
         // A sub-agent's answers are not replies to the user, so they never count as Getting Started's first reply.
         <GuideReplyShownContext.Provider value={false}>
         <TranscriptRenderer
+          view={transcriptView}
           observeTerminal={visible && Boolean(spawn.childSessionId)}
           entries={entries}
           streaming={spawn.status === "running"}

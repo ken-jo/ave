@@ -62,9 +62,8 @@ function restoreStagedEnvelopeFailureEntries(previous: ChatEntry[], current: Cha
 /**
  * Chat state + stream hook.
  *
- * Owns everything chat-lifecycle: entries, streaming flag, the IPC
- * stream subscription (finalize/tool/error/redact/compact/done), edit state,
- * and edit/retry handlers.
+ * Owns entries, streaming status, the IPC stream subscription and edit/retry
+ * requests. The transcript view owns the edit target, draft and caret.
  *
  * Exposes intent methods (seedRoutineEntries / clearForNewChat / appendUserEntry /
  * applyLoadedSession / truncateToEntry) instead of raw `setEntries` so that
@@ -130,7 +129,6 @@ export function useChatState(
   const streamingRequestRef = useRef(0);
   const assistantRoundRef = useRef<AssistantRoundView | null>(null);
 
-  const [editingEntryIdx, setEditingEntryIdx] = useState<number | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
 
@@ -491,7 +489,7 @@ export function useChatState(
   }, []);
 
   const handleEditSave = useCallback(
-    async (entryIdx: number, newText: string) => {
+    async (entryIdx: number, newText: string, onSaved: () => void) => {
       // Captured synchronously inside the save gesture; main runs the replay as the user's turn only with it.
       const userIntent = api.captureUserKeyboardIntent();
       const target = entries[entryIdx];
@@ -532,7 +530,7 @@ export function useChatState(
       } finally {
         setEditBusy(false);
         finishStreamingRequest(requestId);
-        if (!failed) setEditingEntryIdx(null);
+        if (!failed) onSaved();
       }
     },
     [api, entries, beginStreamingRequest, finishStreamingRequest, releaseActiveStream],
@@ -790,8 +788,6 @@ export function useChatState(
     flushStreamingText,
     markLastAssistantInterrupted,
     unmarkLastAssistantInterrupted,
-    editingEntryIdx,
-    setEditingEntryIdx,
     editBusy,
     handleEditSave,
     handleRetryEffort,

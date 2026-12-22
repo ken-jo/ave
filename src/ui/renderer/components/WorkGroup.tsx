@@ -1,11 +1,13 @@
 import { Loader } from "../../../components/ui/loader.js";
-import { Children, memo, useEffect, useRef, useState } from "react";
+import { type TranscriptControl, useExpansion } from "../state/transcript-view.js";
+import { Children, memo, useEffect, useRef } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
 import { useTranslation } from "../../../i18n/react.js";
 
 interface WorkGroupProps {
+  control: TranscriptControl;
   stepCount: number;
   streaming: boolean;
   children: React.ReactNode;
@@ -25,8 +27,8 @@ interface WorkGroupProps {
    * it: a read-only companion surface that wants historical content visible on
    * selection (the sub-agent side panel), and a group containing a permission
    * review — where a collapsed group would be the user's only view of a
-   * decision made without them. Internal `open` state still tracks streaming
-   * underneath, so the group collapses normally once this is withdrawn.
+   * decision made without them. When the override ends, the view's expansion
+   * choice takes effect again.
    */
   forceOpen?: boolean;
 }
@@ -35,12 +37,11 @@ interface WorkGroupProps {
 // React internals.
 let __wgInstanceCounter = 0;
 
-function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, completed = false, progressLabel, forceOpen = false }: WorkGroupProps) {
-  // Past-turn WorkGroups always receive streaming=false from first render, so they must start closed. Active-turn WorkGroups
-  // start open and auto-close when the true→false transition fires in the effect below.
+function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs, completed = false, progressLabel, forceOpen = false }: WorkGroupProps) {
+  // Live work starts open. Settled work uses the view's saved choice, including on remount.
   const { locale, t } = useTranslation();
   const debugStreamEnabled = isDebugStreamEnabled();
-  const [open, setOpen] = useState(streaming);
+  const { open, toggle } = useExpansion(control, streaming);
   const prevStreaming = useRef(streaming);
   const hasChildren = Children.count(children) > 0;
   const displayOpen = forceOpen || open;
@@ -93,9 +94,6 @@ function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, complet
         willCollapse,
       });
     }
-    if (willCollapse) {
-      setOpen(false);
-    }
     prevStreaming.current = streaming;
   }, [displayOpen, forceOpen, streaming]);
 
@@ -105,7 +103,7 @@ function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, complet
   }
 
   return (
-    <div className="min-w-0 w-full max-w-full overflow-x-hidden text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
+    <div data-transcript-row={control.key} className="min-w-0 w-full max-w-full overflow-x-hidden text-micro text-muted-foreground" data-testid="work-group" {...(wgId !== null ? { "data-wg-id": wgId } : {})}>
       <button
         type="button"
         className="flex max-w-full min-w-0 items-center gap-1.5 px-1 py-1 enabled:hover:opacity-80 disabled:cursor-default"
@@ -116,7 +114,7 @@ function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, complet
           if (debugStreamEnabled) {
             debugLog("WG", "click-toggle", { wgId, prevOpen: open });
           }
-          setOpen((v) => !v);
+          toggle();
         }}
       >
         {streaming
@@ -154,6 +152,7 @@ function WorkGroupImpl({ stepCount, streaming, children, turnDurationMs, complet
 }
 
 export const WorkGroup = memo(WorkGroupImpl, (prev, next) => (
+  prev.control.view === next.control.view && prev.control.key === next.control.key &&
   prev.stepCount === next.stepCount &&
   prev.streaming === next.streaming &&
   prev.turnDurationMs === next.turnDurationMs &&

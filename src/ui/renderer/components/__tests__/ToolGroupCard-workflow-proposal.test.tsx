@@ -10,7 +10,7 @@ import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { ToolEntryItem } from "../../../../lib/chat-stream-state.js";
 import { WORKFLOW_TEMPLATE_PROPOSE_TOOL, type TemplateStage, type WorkflowTemplateProposal } from "../../../../shared/workflow-template-types.js";
-import { ToolGroupCard } from "../ToolGroupCard.js";
+import { ToolGroupWithView as ToolGroupCard } from "../../../../__tests__/support/transcript-controls.js";
 
 afterEach(() => {
   cleanup();

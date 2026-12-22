@@ -36,6 +36,7 @@ import { CoveredConversationApprovalDock } from "./permissions/ApprovalDock.js";
 import { PendingAnswerDot } from "./PendingAnswerDot.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
 import { useApprovalSurface } from "../hooks/use-approval.js";
+import { useTranscriptView } from "../state/transcript-view.js";
 import { useChatState } from "../hooks/use-chat-state.js";
 import { useChatStatusIndicators } from "../hooks/use-chat-status-indicators.js";
 import { useContextBudget } from "../hooks/use-context-budget.js";
@@ -373,7 +374,7 @@ export function ChatGroupSession({
   const {
     entries, streaming, isStreaming, ownStreamId, isCompacting, compactTriggerSource, isRecoveryExhausted,
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
-    editingEntryIdx, setEditingEntryIdx, editBusy,
+    editBusy,
     handleEditSave, handleRetryEffort, handleContinueFromLastUser,
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
@@ -1232,7 +1233,7 @@ export function ChatGroupSession({
     setComposerDraft(current => current.text ? current : { ...current, text, appSource });
   }, [setComposerDraft]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
-    entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
+    entries, streaming, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
     hasApiKey: env.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
@@ -1265,7 +1266,7 @@ export function ChatGroupSession({
     llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
     llmImageTokenRoute: env.llmImageTokenRoute,
   }), [
-    entries, streaming, editingEntryIdx, setEditingEntryIdx, editBusy,
+    entries, streaming, editBusy,
     question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
@@ -1273,12 +1274,21 @@ export function ChatGroupSession({
   ]);
 
   const pendingAppDraft = composerDraft.pendingAppDrafts?.[0];
+  const storageScope = JSON.stringify([currentSessionKind, currentSessionProject.projectRoot]);
+  const transcriptView = useTranscriptView({ tile: chatGroupId, scope: storageScope, lineage: currentSessionId });
+  useLayoutEffect(() => {
+    if (!streaming) transcriptView.settle();
+  }, [transcriptView, streaming]);
+  const handleSave = useCallback((index: number, text: string) =>
+    handleEditSave(index, text, () => transcriptView.edit()), [handleEditSave, transcriptView]);
+
   const content = (
     <ChatContextProvider value={chatContextValue}>
       {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
           Settings or another view routed over it, nor a tile the tree hides). */}
       <GuideReplyShownContext.Provider value={!hidden}>
       <ChatView
+        transcriptView={transcriptView}
         api={api}
         onOpenRoutine={env.onOpenRoutine}
         sessionChangePending={sessionChangePending || newChatDeparturePending}
@@ -1313,7 +1323,7 @@ export function ChatGroupSession({
         }}
         onRunMcpPrompt={handleRunMcpPrompt}
         onRunPluginPrompt={handleRunPluginPrompt}
-        onEditSave={handleEditSave}
+        onEditSave={handleSave}
         onFork={handleFork}
         onReturnHere={handleReturnHere}
         onToggleStar={handleToggleStar}

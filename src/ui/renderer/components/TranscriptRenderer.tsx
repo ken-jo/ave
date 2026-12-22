@@ -3,7 +3,8 @@ import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { childControl, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "./chat-surface.js";
@@ -77,9 +78,7 @@ export type TurnSummary = {
 /** Edit-cluster props: cohesion group co-derived from the transcript in the caller. Presence enables the inline
  * user-message editor + the "edit" hover action. Omit to render the transcript read-only (side-chat / sub-agent). */
 interface TranscriptEditProps {
-  editingEntryIdx: number | null;
   editBusy: boolean;
-  setEditingEntryIdx: (i: number | null) => void;
   onEditSave: (idx: number, text: string) => void | Promise<void>;
 }
 
@@ -114,6 +113,7 @@ interface TranscriptActionProps {
 }
 
 export interface SharedTranscriptProps {
+  view: TranscriptView;
   entries: ChatEntry[];
   scheduleRunRecords?: readonly ScheduleRunRecord[];
   onOpenRoutine?: (id: string) => void;
@@ -214,6 +214,7 @@ function useToolTimeline(entries: ChatEntry[]) {
 
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
 export const TranscriptRenderer = memo(function TranscriptRenderer({
+  view,
   entries,
   scheduleRunRecords,
   onOpenRoutine,
@@ -242,9 +243,17 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const turns = useTranscriptTurns(entries, streaming);
-  const editingEntryIdx = edit?.editingEntryIdx ?? null;
+  const editor = useControlValue({ view, key: "editor" }, owner => owner.editing?.key);
+  const activeTurn = streaming && entries.length ? turns.at(-1)?.identity : undefined;
+  useLayoutEffect(() => {
+    if (!streaming || activeTurn) view.settle(activeTurn);
+  }, [view, activeTurn, streaming]);
   const editBusy = edit?.editBusy ?? false;
-  const setEditingEntryIdx = useTranscriptHandler(edit?.setEditingEntryIdx);
+  const handleEdit = useTranscriptHandler(edit && ((index: number) => {
+    const entry = entries[index];
+    const turn = turns.find(candidate => candidate.start === index);
+    if (turn && entry?.kind === "user") view.edit({ key: turn.identity, text: entry.text, focus: true });
+  }));
   const onEditSave = useTranscriptHandler(edit?.onEditSave);
 
   const searchOpen = search?.searchOpen ?? false;
@@ -274,15 +283,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // A native menu can outlive the row's position, its session, or the ability to mutate it.
   const selectMessage = useTranscriptHandler((
     sessionId: string, target: Extract<ChatEntry, { kind: "user" }>, command: "copy" | "edit" | "fork" | "returnHere",
+    identity: string,
   ) => {
     if (sessionId !== currentSessionId) return;
-    const index = target.messageId === undefined
-      ? entries.indexOf(target)
-      : entries.findIndex(row => row.kind === "user" && row.messageId === target.messageId);
+    const index = turns.find(turn => turn.identity === identity)?.start ?? -1;
     if (index < 0) return;
     if (command === "copy") return void navigator.clipboard?.writeText(target.text);
     if (viewMode) return;
-    if (command === "edit") edit?.setEditingEntryIdx(index);
+    if (command === "edit") handleEdit?.(index);
     if (command === "fork") void actions?.onFork?.(index);
     if (command === "returnHere" && !streaming) void actions?.onReturnHere?.(index);
   });
@@ -311,6 +319,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const lastTurnStartIdx = last && isTurnStartEntry(activeEntries[0]) ? start : -1;
   const lastAssistantIdx = start + activeEntries.findLastIndex(entry => entry.kind === "assistant");
   const latestPrompt = activeEntries[0];
+  const identity = turn.identity;
+  const control = (index: number, role: string, entry?: ChatEntry) =>
+    childControl(view, identity, role, index - start, entry);
   const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
   // A permission review belongs to one tool call, so it renders ON that tool's
@@ -348,7 +359,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
-            <ReasoningCard entry={entry} enterId={`entry:${idx}`} />
+            <ReasoningCard control={control(idx, "reasoning", entry)} entry={entry} enterId={`entry:${idx}`} />
           </div>,
         );
       }
@@ -356,7 +367,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     if (entry.kind === "permission_review") {
       if (!rendersOnToolRow(entry)) {
-        rendered.push(<PermissionReviewStatusCard key={`permission-review-${entry.toolUseId}`} entry={entry} />);
+        rendered.push(<PermissionReviewStatusCard key={`permission-review-${entry.toolUseId}`} rowKey={control(idx, "review", entry).key} entry={entry} />);
       }
       return true;
     }
@@ -364,6 +375,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <ToolGroupCard
           key={entry.groupId}
+          control={control(idx, "tools", entry)}
           group={entry}
           sessionId={currentSessionId}
           permissionReviews={permissionReviewsByToolUseId}
@@ -387,7 +399,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+      rendered.push(<ScheduleRunRecordLine key={record.id}
+        control={{ view, key: JSON.stringify(["schedule", record.id, record.run.routineId, record.run.firedAt, record.recordedAt]) }}
+        record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   while (i < end) {
@@ -433,6 +447,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           <div
             key={idx}
             data-chat-entry-index={idx}
+            data-transcript-row={identity}
             data-testid="subagent-report-entry"
             className={`mr-auto w-fit min-w-0 max-w-[85%] ${userGapCls}`}
           >
@@ -457,13 +472,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             </div>
           </div>,
         );
-      } else if (editingEntryIdx === i && setEditingEntryIdx && onEditSave) {
+      } else if (editor === identity && onEditSave) {
         rendered.push(
-          <div key={idx} className={userGapCls}>
+          <div key={idx} className={userGapCls} data-transcript-row={identity}>
             <UserMessageEditor
+              control={{ view, key: identity }}
               initialText={entry.text}
               busy={editBusy}
-              onCancel={() => setEditingEntryIdx(null)}
+              onCancel={() => view.edit()}
               onSave={(next) => void onEditSave(idx, next)}
             />
           </div>
@@ -472,7 +488,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // Hover actions render only when their callbacks are present. Main passes them (identical to pre-extraction); read-only
         // sources omit the edit/action clusters, so no dangling handlers are wired.
         const showHoverActions =
-          !viewMode && (!!setEditingEntryIdx || !!onFork || !!onReturnHere);
+          !viewMode && (!!handleEdit || !!onFork || !!onReturnHere);
         // The send time is persisted on the message, so it is shown as recorded or not at all — a card with no recorded time must
         // not invent one.
         const deliveryKey = entry.steering ? "chatView.steered"
@@ -484,18 +500,19 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           <div
             key={idx}
             data-chat-entry-index={idx}
+            data-transcript-row={identity}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
             onContextMenu={(event) =>
               openNativeContextMenu(event, "message", {
-                "message.copy": () => selectMessage?.(currentSessionId, entry, "copy"),
-                ...(!viewMode && setEditingEntryIdx
-                  ? { "message.edit": () => selectMessage?.(currentSessionId, entry, "edit") }
+                "message.copy": () => selectMessage?.(currentSessionId, entry, "copy", identity),
+                ...(!viewMode && handleEdit
+                  ? { "message.edit": () => selectMessage?.(currentSessionId, entry, "edit", identity) }
                   : {}),
                 ...(!viewMode && onFork
-                  ? { "message.fork": () => selectMessage?.(currentSessionId, entry, "fork") }
+                  ? { "message.fork": () => selectMessage?.(currentSessionId, entry, "fork", identity) }
                   : {}),
                 ...(!viewMode && onReturnHere && !streaming
-                  ? { "message.returnHere": () => selectMessage?.(currentSessionId, entry, "returnHere") }
+                  ? { "message.returnHere": () => selectMessage?.(currentSessionId, entry, "returnHere", identity) }
                   : {}),
               })
             }
@@ -531,8 +548,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     data-testid="user-message-actions"
                     className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
-                    {setEditingEntryIdx ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => setEditingEntryIdx(idx)}>
+                    {handleEdit ? (
+                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
                         <Pencil className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -544,7 +561,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     {/* Rewinding drops the turns after this message, so it is
                         offered only when no turn is producing more of them. */}
                     {onReturnHere ? (
-                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
+                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} aria-haspopup="dialog" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
                         <Undo2 className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -581,6 +598,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         rendered.push(
           <WorkGroup
             key={`wg-${currentSessionId}:${idx}:active-start`}
+            control={control(idx, "active-start")}
             stepCount={0}
             streaming
             revision={`${currentSessionId}:${idx}:active-start`}
@@ -594,7 +612,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
 
     if (entry.kind === "ask_user_answer") {
-      rendered.push(<AskUserAnswerBubble key={idx} entry={entry} />);
+      rendered.push(<AskUserAnswerBubble key={idx} rowKey={control(idx, "answer", entry).key} entry={entry} />);
       i++;
       continue;
     }
@@ -603,6 +621,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <div
           key={idx}
+          data-transcript-row={control(idx, "system").key}
           data-testid="system-entry"
           className="mx-auto text-center text-micro text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
         >
@@ -625,6 +644,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <CheckpointDivider
           key={`cp-${idx}`}
+          rowKey={control(idx, "checkpoint", entry).key}
           trigger={entry.trigger}
           messageCount={entry.removedMessages}
           compactNum={entry.compactNum}
@@ -643,6 +663,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <SessionResumeDivider
           key={`sr-${idx}`}
+          rowKey={control(idx, "resume").key}
           preambleChars={entry.preambleChars}
         />,
       );
@@ -654,6 +675,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <ImportedTriggerCard
           key={`trigger:${entry.sessionId}`}
+          rowKey={identity}
           entry={entry}
         />,
       );
@@ -691,7 +713,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
             if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} enterId={`entry:${i}`} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={control(i, "reasoning", e)} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -729,6 +751,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               node: (
                 <ToolGroupCard
                   key={e.groupId}
+                  control={control(i, "tools", e)}
                   group={e}
                   sessionId={currentSessionId}
                   permissionReviews={permissionReviewsByToolUseId}
@@ -827,6 +850,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         rendered.push(
           <WorkGroup
             key={`wg-${currentSessionId}:${groupStart}`}
+            control={control(groupStart, "work")}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
             turnDurationMs={groupSummary?.turnDurationMs}
@@ -843,6 +867,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               <div
                 key={ge.idx}
                 data-chat-entry-index={ge.idx}
+                data-transcript-row={control(ge.idx, "step", activeEntries[ge.idx - start]).key}
                 className={ringClassFor(ge.idx) || undefined}
               >
                 {ge.node}
@@ -864,7 +889,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // would leak intermediate narration in the modes meant to hide it.
         if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={idx} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={idx} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
@@ -896,7 +921,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={idx} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={idx} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!stars?.has(idx)}
@@ -934,13 +959,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return { ...inputs, nodes: rendered, nextRecord };
   }, [
     hasSteering,
+    view,
+    editor,
     t,
     activeVendor,
     currentSessionId,
     locale,
     debugStreamEnabled,
     editBusy,
-    editingEntryIdx,
     handleBranchFrom,
     handleEnterView,
     onEditSave,
@@ -958,7 +984,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     selectMessage,
     renderAfterUserMessage,
     searchHighlight,
-    setEditingEntryIdx,
+    handleEdit,
     showTokenCostBadge,
     streaming,
     viewMode,
@@ -974,7 +1000,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
   const selected = searchOpen ? searchMatches?.[searchIdx] : undefined;
   let firstRecord = 0;
-  const rendered = turns.flatMap((turn, index) => {
+  const rendered: React.ReactElement[] = [];
+  for (let index = 0; index < turns.length; index++) {
+    const turn = turns[index];
     const last = index === turns.length - 1;
     const summary = turnSummaryByTurnStart?.get(turn.start);
     const currentMatch = selected !== undefined && selected >= turn.start && selected < turn.start + turn.entries.length
@@ -988,8 +1016,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       cache.set(turn, result);
     }
     firstRecord = result.nextRecord;
-    return result.nodes;
-  });
+    for (const node of result.nodes) rendered.push(node);
+  }
 
   const enterIds = useMemo(() => transcriptEnterIds(toolEntries, entries.length), [toolEntries, entries.length]);
   const replyShown = useContext(GuideReplyShownContext);
@@ -1037,10 +1065,11 @@ function renderUserMessageText(text: string, searchHighlight: string, onPreviewT
 // Small render-only pieces of the transcript. They live here rather than in
 // their own modules because TranscriptRenderer is their only consumer.
 
-function SessionResumeDivider({ preambleChars }: { preambleChars: number }) {
+function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; preambleChars: number }) {
   const { t } = useTranslation();
   return (
     <div
+      data-transcript-row={rowKey}
       data-testid="session-resume-divider"
       className="flex items-center gap-2 py-2 my-2"
     >
@@ -1078,13 +1107,14 @@ export function SummaryToast({ summary }: { summary: string }) {
 
 type ImportedTriggerEntry = Extract<ChatEntry, { kind: "imported_trigger" }>;
 
-function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
+function ImportedTriggerCard({ rowKey, entry }: { rowKey?: string; entry: ImportedTriggerEntry }) {
   const { t } = useTranslation();
   // Read staged provenance from the actual prompt envelope through the origin table so display agrees with engine
   // classification.
   const envelopeSource = parseStagedEnvelope(entry.prompt)?.source;
   return (
     <div
+      data-transcript-row={rowKey}
       className="mx-3 my-1 rounded border border-action-view/(--opacity-light) bg-action-view/(--opacity-faint) px-3 py-2 text-micro"
     >
       <div className="flex min-w-0 items-center gap-1 text-action-view font-medium">
@@ -1108,8 +1138,10 @@ function ImportedTriggerCard({ entry }: { entry: ImportedTriggerEntry }) {
 }
 
 function AskUserAnswerBubble({
+  rowKey,
   entry,
 }: {
+  rowKey?: string;
   entry: Extract<ChatEntry, { kind: "ask_user_answer" }>;
 }) {
   const { t } = useTranslation();
@@ -1117,7 +1149,7 @@ function AskUserAnswerBubble({
     return (
       <div
         className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border-l-2 border-l-muted-foreground/(--opacity-strong) bg-card/(--opacity-intense) px-3 py-2 text-micro text-muted-foreground shadow-(--depth-plane)"
-        data-testid="ask-user-answer-bubble"
+        data-transcript-row={rowKey} data-testid="ask-user-answer-bubble"
       >
         <div className="text-dense text-muted-foreground/(--opacity-intense)">{t("chatView.askAnswerSkippedLabel")}</div>
         <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{t("chatView.askAnswerSkippedProceed")}</div>
@@ -1128,7 +1160,7 @@ function AskUserAnswerBubble({
   return (
     <div
       className="ml-auto w-fit min-w-0 max-w-[75%] rounded-lg border-l-2 border-l-message-user bg-card/(--opacity-near) px-3 py-2.5 text-micro text-card-foreground shadow-(--depth-plane)"
-      data-testid="ask-user-answer-bubble"
+      data-transcript-row={rowKey} data-testid="ask-user-answer-bubble"
     >
       <div className="mb-1 text-dense text-muted-foreground">
         {entry.rows.length > 1 ? t("chatView.askAnswerMyAnswerMultiple", { count: entry.rows.length }) : t("chatView.askAnswerMyAnswerSingle")}
@@ -1147,9 +1179,11 @@ function AskUserAnswerBubble({
 
 /** Keep reasoning collapsed during and after streaming; only user interaction reveals it. */
 export function ReasoningCard({
+  control,
   entry,
   enterId,
 }: {
+  control: TranscriptControl;
   entry: Extract<ChatEntry, { kind: "reasoning" }>;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
@@ -1158,7 +1192,7 @@ export function ReasoningCard({
   const enter = useEntersLive(enterId);
   const streaming = entry.streaming === true;
   // Always collapsed by default — even while streaming. Expands only on click.
-  const [open, setOpen] = useState(false);
+  const { open, toggle } = useExpansion(control);
 
   const title = streaming
     ? t("reasoningCard.thinkingTitle")
@@ -1172,11 +1206,11 @@ export function ReasoningCard({
   const bodyVisible = open && hasBody;
 
   return (
-    <div className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
+    <div data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         type="button"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-dense text-muted-foreground hover:bg-muted/(--opacity-muted)"
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         aria-expanded={bodyVisible}
       >
         {streaming
@@ -1254,6 +1288,7 @@ const TRIGGER_VARIANTS: Record<CheckpointTrigger | "default", Variant> = {
 };
 
 export function CheckpointDivider({
+  rowKey,
   trigger,
   messageCount,
   compactNum,
@@ -1263,6 +1298,7 @@ export function CheckpointDivider({
   onEnterView,
   onBranchFrom,
 }: {
+  rowKey?: string;
   trigger?: CheckpointTrigger;
   messageCount: number;
   /** Compact sequence number — enables view/branch action buttons. */
@@ -1290,6 +1326,7 @@ export function CheckpointDivider({
     hasBoundary && compactNum !== undefined && (onEnterView !== undefined || onBranchFrom !== undefined);
   return (
     <div
+      data-transcript-row={rowKey}
       data-testid="checkpoint-divider"
       data-trigger={trigger ?? "default"}
       data-compact-status={compactStatus ?? "summarized"}

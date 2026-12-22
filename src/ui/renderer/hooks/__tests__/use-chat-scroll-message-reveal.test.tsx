@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { useRef } from "react";
+import { useTranscriptView } from "../../state/transcript-view.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import { useChatScroll, type ChatMessageRevealRequest } from "../use-chat-scroll.js";
 
@@ -19,8 +20,10 @@ function Transcript({ hidden = false, sessionId = TARGET.sessionId, target = TAR
   entries?: ChatEntry[];
   onHandled: (nonce: number) => void;
 }) {
+  const view = useTranscriptView({ tile: "main", scope: "main", lineage: sessionId });
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const { scrollViewportRef } = useChatScroll({
+    view,
     entries, currentSessionId: sessionId, chatEndRef, viewMode: null,
     searchOpen: false, searchMatches: [], searchIdx: 0, hidden,
     revealMessage: target, onMessageRevealHandled: onHandled,

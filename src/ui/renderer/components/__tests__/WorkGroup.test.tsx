@@ -2,7 +2,7 @@
 import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { WorkGroup } from "../WorkGroup.js";
+import { WorkGroupWithView as WorkGroup } from "../../../../__tests__/support/transcript-controls.js";
 import { setLocale } from "../../../../i18n/runtime.js";
 
 describe("WorkGroup step count", () => {
@@ -60,7 +60,7 @@ describe("WorkGroup memo boundary", () => {
     expect(childRenders).toBe(2);
   });
 
-  it("collapses internal open state when streaming ends even while forceOpen keeps content visible", () => {
+  it("collapses settled work when the forced display ends", () => {
     const view = render(
       <WorkGroup stepCount={1} streaming revision="streaming" forceOpen>
         <div>transient review</div>

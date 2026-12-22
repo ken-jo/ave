@@ -10,6 +10,7 @@ import { serializeHistoryMessage } from "../../../shared/chat-history.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { type SharedTranscriptProps, TranscriptRenderer } from "../components/TranscriptRenderer.js";
+import { TranscriptView } from "../state/transcript-view.js";
 import { historyToEntries } from "../utils/history.js";
 import { TranscriptRenderer as Reference } from "./transcript-renderer-reference.js";
 
@@ -25,7 +26,7 @@ interface Fiber {
   sibling: Fiber | null;
 }
 
-function snapshot(container: HTMLElement, target: HTMLElement | undefined) {
+function snapshot(container: HTMLElement, target: HTMLElement | undefined, previous: WeakSet<Node>) {
   const rootKey = Object.keys(container).find(key => key.startsWith("__reactContainer$"));
   if (!rootKey) throw new Error("Missing renderer root");
   const root = Reflect.get(container, rootKey) as { stateNode: { current: Fiber } };
@@ -39,18 +40,23 @@ function snapshot(container: HTMLElement, target: HTMLElement | undefined) {
   visit(root.stateNode.current, "");
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_ALL);
   const nodes: string[] = [];
+  const survivors: boolean[] = [];
   let focused = -1;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     // Plain text children can be set directly on a host element without a text fiber.
     const path = paths.get(node) ?? (node.nodeType === Node.TEXT_NODE && node.parentNode && paths.get(node.parentNode));
     if (!path) throw new Error(`Missing path for ${node.nodeName}`);
     if (node === document.activeElement) focused = nodes.length;
+    survivors.push(previous.has(node));
+    previous.add(node);
     nodes.push(`${path}:${node.nodeName}`);
   }
-  return { nodes, focused, retained: !!target && document.activeElement === target };
+  const reviewCards = [...container.querySelectorAll<HTMLElement>('[data-testid="permission-review-status-card"]')];
+  const reviews = reviewCards.map(card => [card.dataset.variant, card.dataset.status]);
+  return { nodes, survivors, reviews, reviewCards, focused, retained: !!target && document.activeElement === target };
 }
 
-interface Step extends Partial<SharedTranscriptProps> {
+interface Step extends Partial<Omit<SharedTranscriptProps, "view">> {
   label: string;
   entries: ChatEntry[];
   focus?: string;
@@ -59,12 +65,19 @@ interface Step extends Partial<SharedTranscriptProps> {
 
 function compare(steps: Step[]) {
   function trace(Renderer: React.ComponentType<SharedTranscriptProps>) {
+    let state: TranscriptView | undefined;
     const view = render(null);
     let target: HTMLElement | undefined;
+    const previous = new WeakSet<Node>();
     try {
       return steps.map(({ label, focus, toggle, ...props }) => {
+        const lineage = props.currentSessionId ?? "s";
+        if (state?.identity.lineage !== lineage) {
+          state?.release();
+          state = new TranscriptView(document, { tile: "left", scope: "main", lineage });
+        }
         view.rerender(<TooltipProvider>
-          <Renderer currentSessionId="s" streaming={false} processingDisplayLevel="full"
+          <Renderer view={state} currentSessionId={lineage} streaming={false} processingDisplayLevel="full"
             onOpenRoutine={openRoutine} onPreviewTarget={preview} renderAfterUserMessage={afterPrompt} {...props} />
         </TooltipProvider>);
         if (toggle) fireEvent.click(view.container.querySelector<HTMLButtonElement>(toggle) ?? failTarget(label));
@@ -73,10 +86,11 @@ function compare(steps: Step[]) {
           target.focus();
           expect(target, label).toHaveFocus();
         }
-        return snapshot(view.container, target);
+        return snapshot(view.container, target, previous);
       });
     } finally {
       view.unmount();
+      state?.release();
     }
   }
   const expected = trace(Reference);
@@ -84,8 +98,11 @@ function compare(steps: Step[]) {
   steps.forEach(({ label }, i) => {
     expect.soft(actual[i].retained, `${label} kept the focused element`).toBe(expected[i].retained);
     expect.soft(actual[i].focused, `${label} focused node`).toBe(expected[i].focused);
+    expect.soft(actual[i].reviews, `${label} verdicts`).toEqual(expected[i].reviews);
+    expect.soft(actual[i].survivors, `${label} surviving nodes`).toEqual(expected[i].survivors);
     expect.soft(actual[i].nodes, `${label} key paths`).toEqual(expected[i].nodes);
   });
+  return actual;
 }
 
 function failTarget(label: string): never {
@@ -239,6 +256,60 @@ describe("transcript key paths and focus", () => {
       }
     }
     compare(steps);
+  });
+
+  it("keeps sibling paths through prepends, middle jumps, hidden groups and tied records", () => {
+    const first = applyToolEnd(applyToolStart([prompt], { ...call, name: "read_file" }), call);
+    const next: ChatEntry = { kind: "user", messageId: "next", text: "Next", createdAt: 400 };
+    const middle: ChatEntry[] = [next, { kind: "reasoning", text: "Inspecting" }, answer];
+    const full = [...first, answer, ...middle];
+    const tied = records.map(record => ({ ...record, recordedAt: 400 }));
+    compare([
+      { label: "middle", entries: middle },
+      { label: "prepend", entries: full, focus: header },
+      { label: "tie", entries: full, scheduleRunRecords: tied },
+      { label: "hide", entries: full, scheduleRunRecords: tied, processingDisplayLevel: "tools" },
+      { label: "show", entries: full },
+      { label: "jump", entries: middle },
+      { label: "return", entries: full },
+    ]);
+  });
+
+  it("keeps global attachment through verdict-first, duplicate calls and late upserts", () => {
+    const review = { ...call, toolName: "read_file" };
+    const pending = upsertPermissionReview([prompt], { ...review, status: "reviewing" });
+    const second: ChatEntry = { kind: "user", messageId: "second", text: "Again" };
+    const started = applyToolStart([...pending, answer, second], { ...call, name: "read_file" });
+    const duplicate = applyToolStart([...started, answer, prompt], { ...call, groupId: "later", name: "read_file" });
+    const late = upsertPermissionReview(duplicate, { ...review, status: "auto_approved", verdictLevel: "low" });
+    const [, , , upsert] = compare([
+      { label: "no start", entries: pending },
+      { label: "different turn", entries: started, workGroupsForceOpen: true },
+      { label: "duplicate call", entries: duplicate, workGroupsForceOpen: true },
+      { label: "upsert", entries: late, workGroupsForceOpen: true },
+      { label: "no remaining tool", entries: late.slice(0, 3) },
+    ]);
+    expect(upsert.reviews).toEqual([["attached", "auto_approved"], ["attached", "auto_approved"]]);
+  });
+
+  it("updates the same completed tool card when its review changes in another turn", () => {
+    const review = { ...call, toolName: "read_file" };
+    const pending = upsertPermissionReview([prompt], { ...review, status: "reviewing" });
+    const second = appendUserEntry([...pending, answer], "Again");
+    const done = applyToolEnd(applyToolStart(second, { ...call, name: "read_file" }), call);
+    const entries = appendUserEntry([...done, answer], "Next");
+    const approved = upsertPermissionReview(entries, { ...review, status: "auto_approved", verdictLevel: "low" });
+    const verdict = { label: "late verdict", entries: approved, workGroupsForceOpen: true };
+    const [before, after] = compare([
+      { label: "completed", entries, workGroupsForceOpen: true },
+      verdict,
+    ]);
+    const [fresh] = compare([verdict]);
+    expect(before.reviews).toEqual([["attached", "reviewing"]]);
+    expect(after.reviews).toEqual([["attached", "auto_approved"]]);
+    expect(after.reviewCards[0]).toBe(before.reviewCards[0]);
+    expect(after.reviews).toEqual(fresh.reviews);
+    expect(after.nodes).toEqual(fresh.nodes);
   });
 
   it("matches a late verdict on a completed tool call", () => {

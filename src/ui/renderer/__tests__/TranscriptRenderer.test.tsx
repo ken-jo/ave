@@ -6,7 +6,8 @@ import { deferred, withTz, userEntry } from "../../../__tests__/test-helpers.js"
 import { act, fireEvent, render, within } from "@testing-library/react";
 import type React from "react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
-import { TranscriptRenderer, type TurnSummary } from "../components/TranscriptRenderer.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
+import type { TurnSummary } from "../components/TranscriptRenderer.js";
 import { appendUserEntry, applyReasoningDelta, applyUserMessageFrame, commitAssistantRound, type ChatEntry } from "../../../lib/chat-stream-state.js";
 import * as browserControl from "../preview/agent-browser-bridge.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
@@ -1008,9 +1009,7 @@ describe("TranscriptRenderer — sub-agent report box", () => {
         streaming={false}
         currentSessionId="s1"
         edit={{
-          editingEntryIdx: null,
           editBusy: false,
-          setEditingEntryIdx: vi.fn(),
           onEditSave: vi.fn(),
         }}
         actions={{ onFork: vi.fn(), onToggleStar: vi.fn() }}

@@ -4,7 +4,7 @@ import { act, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import type { ChatEntry } from "../../src/lib/chat-stream-state.js";
-import { TranscriptRenderer } from "../../src/ui/renderer/components/TranscriptRenderer.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../src/__tests__/support/transcript-renderer.js";
 import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
 import { useSearch } from "../../src/ui/renderer/hooks/use-search.js";
 import type { AveApi } from "../../src/ui/renderer/types.js";
@@ -51,7 +51,7 @@ describe("native message menu", () => {
       };
       return <TooltipProvider><TranscriptRenderer entries={entries} currentSessionId={session} streaming={false}
         actions={{ onReturnHere: select("message.returnHere"), onFork: select("message.fork") }}
-        edit={{ editingEntryIdx: null, editBusy: false, setEditingEntryIdx: select("message.edit"), onEditSave: vi.fn() }} /></TooltipProvider>;
+        edit={{ editBusy: false, onEditSave: select("message.edit") }} /></TooltipProvider>;
     };
     const target = { kind: "user", text: "Same text", messageId: "original" } as const;
     const replacement = { ...target, messageId: "replacement" };
@@ -63,10 +63,13 @@ describe("native message menu", () => {
       act(() => chooseNativeMenuCommand(command));
     };
     selectAfter([replacement]);
+    expect(view.queryByTestId("user-message-editor")).toBeNull();
     expect(dispatch).not.toHaveBeenCalled();
     selectAfter([target], "another");
+    expect(view.queryByTestId("user-message-editor")).toBeNull();
     expect(dispatch).not.toHaveBeenCalled();
     selectAfter([replacement, { ...target }]);
+    if (command === "message.edit") fireEvent.click(view.getByTestId("user-message-editor-save"));
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(command, "s", 1, target);
   });
 });

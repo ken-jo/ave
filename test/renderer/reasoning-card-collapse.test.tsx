@@ -2,7 +2,7 @@
 import "./setup.js";
 import { describe, it, expect } from "vitest";
 import { render, fireEvent } from "@testing-library/react";
-import { ReasoningCard } from "../../src/ui/renderer/components/TranscriptRenderer.js";
+import { ReasoningWithView as ReasoningCard } from "../../src/__tests__/support/transcript-renderer.js";
 
 function card(streaming: boolean, text = "thinking content here") {
   return (
