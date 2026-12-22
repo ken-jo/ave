@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 
 vi.mock("../../../shared/windows-path-facts.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -83,6 +84,7 @@ async function setup() {
   const { registerPermissionsHandlers } = await import("../permissions.js");
   stopSettingsListener = registerSettingsHandlers(deps as never);
   registerPermissionsHandlers(deps as never);
+  testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   const event = { sender: contents, senderFrame: frame };
   const invoke = (channel: string, payload: unknown) => Promise.resolve(requiredFixture(handlers.get(channel))(event, payload));

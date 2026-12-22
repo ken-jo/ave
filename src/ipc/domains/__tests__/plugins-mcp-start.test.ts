@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { trackPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +35,7 @@ async function register() {
     mcpManager: { getManagementState: async () => ({ servers: { notes: { fingerprint: "a".repeat(64),
       image: { path: "/opt/notes", identity: "b".repeat(64) } } } }), startServer, undoRemove, clearApiKey, clearBundledApiKey, bundledCredentialRefForConfigId } } as unknown as IpcDeps);
   const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false, isFocused: () => true });
+  testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   return { contents, event: { sender: contents, senderFrame: contents.mainFrame } };
 }

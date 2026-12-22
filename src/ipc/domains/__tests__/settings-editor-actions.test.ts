@@ -1,3 +1,4 @@
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { EventEmitter } from "node:events";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
@@ -28,6 +29,7 @@ async function register() {
   userDataPath = mkdtempSync(join(tmpdir(), "settings-editor-ipc-"));
   const frame = { url: "file:///Applications/Ave.app/dist/index.html" };
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   actionEvent = { sender: contents, senderFrame: frame };
   const settingsService = new SettingsService({ userDataPath, encryption: unavailableSecretEncryption });

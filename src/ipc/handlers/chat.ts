@@ -6,12 +6,14 @@ import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
+  INPUT_ATTESTATION_REFUSED,
+  InputAttestationError,
   isChatSendInputOrigin,
   isChatSendRequestId,
   isRemoteControllerAuthorityCurrent,
   isUserKeyboardOrigin,
 } from "../../shared/chat-origin.js";
-import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import { mintUserKeyboardIntent, receiveUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { normalizeLocalUserContentParts } from "../../main/subscription-attachment-input.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { PERSONA_PROMPT_ID_ALLOWLIST } from "../../main/persona-prompt-store.js";
@@ -330,20 +332,45 @@ function resolvePluginPromptScope(
   return new Set([template.packageName]);
 }
 
-export interface SanitizedOutgoingTurnContent {
-  input: string;
-  attachments: UserContentPart[] | undefined;
+export type PreparedOutgoingTurn = ReturnType<typeof redactOutgoingContent> & {
+  userKeyboardIntent?: VerifiedUserKeyboardIntent;
+};
+
+/** Bind the final redacted input before publishing any notice or changing replay history. */
+export function prepareOutgoingTurn(
+  settingsService: IpcDeps["settingsService"],
+  input: string,
+  attachments: UserContentPart[] | undefined,
+  keyboard?: {
+    gesture: unknown;
+    surface: ChatSendContext["keyboardSurface"];
+    sessionId: string;
+    loop: IpcDeps["conversationLoop"];
+  },
+): PreparedOutgoingTurn | typeof INPUT_ATTESTATION_REFUSED {
+  const redacted = redactOutgoingContent(settingsService, input, attachments);
+  let userKeyboardIntent: VerifiedUserKeyboardIntent | undefined;
+  if (keyboard) {
+    const { gesture, sessionId, loop, surface } = keyboard;
+    try {
+      const record = mintUserKeyboardIntent(gesture, sessionId, redacted.input, surface);
+      userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), redacted.input, surface);
+    } catch (error) {
+      if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
+      throw error;
+    }
+  }
+  return { ...redacted, userKeyboardIntent };
 }
 
 // Redact input and text attachments as separate DLP spans immediately before provider work.
-export function sanitizeOutgoingTurnContent(
+function redactOutgoingContent(
   settingsService: IpcDeps["settingsService"],
-  sink: ConversationStreamEventSink,
   input: string,
   attachments: UserContentPart[] | undefined,
-): SanitizedOutgoingTurnContent {
+) {
   const privacy = settingsService.get("privacy");
-  if (!privacy?.piiRedactEnabled) return { input, attachments };
+  if (!privacy?.piiRedactEnabled) return { input, attachments, totalCount: 0, counts: {} };
 
   let effectiveInput = input;
   let effectiveAttachments = attachments;
@@ -377,16 +404,14 @@ export function sanitizeOutgoingTurnContent(
   }
 
   if (totalCount > 0) {
-    // Audit hit counts per span but emit one turn-level notice without raw text or resource URIs.
-    sink({
-      kind: "privacy.redacted",
-      count: totalCount,
-      byKind: counts,
-    });
     log.warn({ counts }, `outgoing turn content redacted — count=${totalCount}`);
   }
 
-  return { input: effectiveInput, attachments: effectiveAttachments };
+  return { input: effectiveInput, attachments: effectiveAttachments, totalCount, counts };
+}
+
+export function reportRedaction(sink: ConversationStreamEventSink, result: ReturnType<typeof redactOutgoingContent>): void {
+  if (result.totalCount > 0) sink({ kind: "privacy.redacted", count: result.totalCount, byKind: result.counts });
 }
 
 export function sanitizeOutgoingInput(
@@ -394,7 +419,9 @@ export function sanitizeOutgoingInput(
   sink: ConversationStreamEventSink,
   input: string,
 ): string {
-  return sanitizeOutgoingTurnContent(settingsService, sink, input, undefined).input;
+  const result = redactOutgoingContent(settingsService, input, undefined);
+  reportRedaction(sink, result);
+  return result.input;
 }
 
 /** Display text is a second projection of input already checked and reported at the send boundary. */
@@ -439,6 +466,8 @@ export async function markMainActiveAfterTurn(
 }
 
 export interface ChatSendContext {
+  /** Validated desktop sender, never read from the message body. */
+  keyboardSurface?: import("../../permissions/approval-surface-registry.js").SurfaceRef | null;
   createStreamEventSink: (streamId: number, sendRequestId?: string) => ConversationStreamEventSink;
   allocateStreamId: () => number;
   trackStreamTurn: (factory: (signal?: AbortSignal) => Promise<ChatSendResult>) => Promise<ChatSendResult>;
@@ -520,7 +549,11 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const sanitized = sanitizeOutgoingTurnContent(settingsService, sink, expanded.input, validated);
+      const sanitized = prepareOutgoingTurn(settingsService, expanded.input, validated, inputOrigin === "user-keyboard" ? {
+        gesture: { inputOrigin, userActivation }, sessionId: expectedSessionId, loop: conversationLoop, surface: ctx.keyboardSurface,
+      } : undefined);
+      if ("error" in sanitized) return sanitized;
+      reportRedaction(sink, sanitized);
       const queueDisplayText = ctx.queueAdmission?.displayText;
       const displayText = queueDisplayText !== undefined
         ? redactOutgoingDisplayText(settingsService, queueDisplayText)
@@ -545,9 +578,7 @@ export async function handleChatSend(
           inputOrigin,
           ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
-          // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
-          // user-keyboard payload without it); main mints the turn's one verified intent from it.
-          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }, expectedSessionId, sanitized.input) } : {}),
+          ...(sanitized.userKeyboardIntent ? { userKeyboardIntent: sanitized.userKeyboardIntent } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
             ? { requestAnchorRawIntent: input }

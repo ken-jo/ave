@@ -1,5 +1,5 @@
 import type { WebContents } from "electron";
-import { sameSurface, type SurfaceRef, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { registeredSurface, sameSurface, type SurfaceRef, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 
 const references = new WeakMap<WebContents, SurfaceRef>();
 const recipients = new Map<string, WebContents>();
@@ -10,6 +10,11 @@ export function surfaceForContents(contents: WebContents | null | undefined): Su
   if (!contents) return null;
   const surface = references.get(contents);
   return surface && !contents.isDestroyed() ? surface : null;
+}
+
+/** Capture the immutable registration before the keyboard action can change any conversation state. */
+export function captureKeyboardSurface(sender: WebContents): SurfaceRef | null {
+  return registeredSurface(surfaceForContents(sender), true);
 }
 
 export function contentsForSurface(surface: SurfaceRef): WebContents | undefined {

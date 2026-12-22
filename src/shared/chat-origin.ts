@@ -207,6 +207,21 @@ export interface UserKeyboardIntent {
   userActivation: true;
 }
 
+/** Internal handoff failures. Desktop decisions keep their existing public refusal. */
+export class InputAttestationError extends Error {
+  constructor(readonly code: "attestation-surface-mismatch" | "keyboard-intent-unavailable" | "keyboard-intent-mismatch"
+    | "native-input-unavailable" | "native-input-expired" | "native-input-mismatch") {
+    super(code);
+    this.name = "InputAttestationError";
+  }
+}
+
+/** Keep internal proof details out of renderer replies. */
+export const INPUT_ATTESTATION_REFUSED = Object.freeze({
+  ok: false as const,
+  error: "input-attestation-refused" as const,
+});
+
 /** How long one user gesture can authorize an action, in preload (its intent token) and in main (its native input receipt). */
 export const USER_GESTURE_LIFETIME_MS = 5_000;
 

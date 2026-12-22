@@ -1,5 +1,7 @@
+import { EventEmitter } from "node:events";
+import { spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
-import { afterAll, afterEach, beforeAll, describe, it, expect, vi, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, onTestFinished, describe, it, expect, vi, beforeEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
@@ -951,7 +953,7 @@ describe("branch auto-continue grant", () => {
    * A branch click whose fork takes `forkMs`, then the renderer's load of the branch it created through session-resume. The loop
    * models the real one's session identity: every change of session (load, new chat, release) moves its epoch.
    */
-  async function branchClick(options: { gesture?: boolean; forkMs?: number } = {}) {
+  async function branchClick(options: { gesture?: boolean; forkMs?: number; contents?: EventEmitter } = {}) {
     let current = SOURCE;
     let epoch = 0;
     let fresh = 0;
@@ -976,7 +978,7 @@ describe("branch auto-continue grant", () => {
         return { newSessionId: TARGET, lastMessageRole: "user", shouldAutoContinue: true };
       }),
     });
-    const deps = await setupHandlers(loop);
+    const deps = await setupHandlers(loop, options.contents && { getMainWindow: () => ({ webContents: options.contents }) });
     deps.memoryManager.sessions.loadSessionMetadata.mockImplementation((id: string) => (id === TARGET ? { parentSessionId: SOURCE } : null));
     const branched = await invokeRegisteredHandler(handlers, BRANCH, {
       sessionId: SOURCE, compactNum: 1, intent: options.gesture === false ? { inputOrigin: "user-keyboard", userActivation: false } : KEYBOARD_GESTURE,
@@ -1005,6 +1007,19 @@ describe("branch auto-continue grant", () => {
     const { loop, branched, continueWith } = await branchClick({ gesture: false });
     expect(branched).not.toHaveProperty("branchContinuation");
     await expect(continueWith("guessed")).resolves.toEqual(BRANCH_CONTINUATION_REFUSED);
+    expect(loop.runTurn).not.toHaveBeenCalled();
+  });
+
+  it("spends the grant on an attempt from an offline window", async () => {
+    const contents = new EventEmitter();
+    const { loop, branched, continueWith } = await branchClick({ contents });
+    const { testSurface } = await import("../../../__tests__/support/approval-surface.js");
+    const { updateApprovalSurface } = await import("../../../permissions/approval-surface-registry.js");
+    const surface = testSurface(contents);
+    updateApprovalSurface({ kind: "surface/process", surface, state: "offline" });
+    await expect(continueWith(branched.branchContinuation)).resolves.toMatchObject({ ok: false, error: "input-attestation-refused" });
+    updateApprovalSurface({ kind: "surface/process", surface, state: "running" });
+    await expect(continueWith(branched.branchContinuation)).resolves.toEqual(BRANCH_CONTINUATION_REFUSED);
     expect(loop.runTurn).not.toHaveBeenCalled();
   });
 
@@ -1158,7 +1173,7 @@ describe("ave:chat:continue-last-user", () => {
 });
 
 describe("ave:chat:send provenance", () => {
-  it.each(["send", "continue"] as const)("routes only a consumed click through actual keyboard turn entry for %s", async action => {
+  it.each(["send", "continue", "edit", "retry"] as const)("routes only a consumed click through actual keyboard turn entry for %s", async action => {
     const real = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
     real.initializeConversation("main");
     await real.whenProviderReady();
@@ -1167,9 +1182,14 @@ describe("ave:chat:send provenance", () => {
     const loop = makeConversationLoop(sessionId, [{ role: "user", content: "/help", meta: { messageId: "row-1" } }]);
     Object.assign(loop, { runTurn: real.runTurn.bind(real) });
     const dispatch = vi.spyOn(real, "handleCommand");
-    await setupHandlers(loop);
+    const runtime = createConversationSurfaceRuntime();
+    const events: string[] = [];
+    runtime.timeline.subscribe(({ event }) => events.push(event.kind));
+    await setupHandlers(loop, {}, { conversationSurfaceRuntime: runtime });
     const invoke = (userActivation: boolean) => {
       const intent = { ...KEYBOARD_GESTURE, userActivation };
+      if (action === "edit") return invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "row-1", "/help", "main", intent);
+      if (action === "retry") return invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", intent);
       return action === "send"
         ? invokeRegisteredHandler(handlers, CHANNELS.chat.send, { input: "/help", ...intent }, "main")
         : invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId, intent }, "main");
@@ -1178,6 +1198,8 @@ describe("ave:chat:send provenance", () => {
     expect(dispatch).not.toHaveBeenCalled();
     const result = { text: t("be_conversationLoop.cmdHelp"), toolCalls: [], route: "command" };
     await expect(invoke(true)).resolves.toEqual(action === "send" ? result : { ok: true, result });
+    expect(events.slice(0, 2)).toEqual(["turn.started", "user.message"]);
+    expect(loop.getHistory().truncate).toHaveBeenCalledTimes(action === "send" ? 0 : 1);
     expect(dispatch).toHaveBeenCalledOnce();
     expect(dispatch.mock.calls[0].slice(0, 3)).toEqual(["help", "", "user-keyboard"]);
   });
@@ -2528,6 +2550,234 @@ describe("ave:chat:continue-last-user — a resource turn's row", () => {
   });
 });
 
+describe("keyboard attestation at chat IPC", () => {
+  const SESSION = "5d2f0c8e-7a41-4b6e-9c3d-1e8f2a6b4c90";
+  const REFUSAL = { ok: false, error: "input-attestation-refused" };
+  const history = [
+    { role: "user", content: "original", meta: { messageId: "question", activePersonaPrompt: { id: "reviewer" } } },
+    { role: "assistant", content: "answer", meta: { messageId: "answer" } },
+  ];
+  const prompt = { id: "reviewer", name: "Reviewer", systemPromptAdd: "Review." };
+
+  it.each(["edit", "retry"])("runs %s after window loss during persona preparation", async action => {
+    const loop = makeConversationLoop(SESSION, [...history]);
+    const entered = deferred<void>();
+    const persona = deferred<typeof prompt>();
+    const contents = new EventEmitter();
+    await setupHandlers(loop, {
+      getMainWindow: () => ({ webContents: contents }),
+      personaPromptStore: { get: () => { entered.resolve(); return persona.promise; } },
+    });
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    const pending = action === "edit"
+      ? invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", KEYBOARD_GESTURE)
+      : invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
+    await entered.promise;
+    contents.emit("destroyed");
+    persona.resolve(prompt);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(loop.getHistory().truncate).toHaveBeenCalledOnce();
+    expect(loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  const actions = ["send", "continue", "edit", "retry"] as const;
+  const exits = ["offline", "wrong recipient", "window loss", "Stop", "project revocation"];
+  it.each(actions.flatMap(action => (action === "send" ? exits : [...exits, "redaction"]).map(exit => ({ action, exit }))))(
+    "tracks $action through $exit at the keyboard boundary", async ({ action, exit }) => {
+      const real = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
+      real.initializeConversation("main");
+      await real.whenProviderReady();
+      const sessionId = real.getSessionId();
+      Object.assign(real, { provider: new ScriptedTurnProvider([]) });
+      const rows = real.getHistory();
+      const text = exit === "redaction" ? "/help personal" : "/help";
+      const question = rows.append({ role: "user", content: text }, {
+        principal: "user-keyboard", userText: { sessionId, text },
+      });
+      if (action !== "continue") rows.append({ role: "assistant", content: "answer" });
+      const before = [...rows.getMessages()];
+      const truncate = vi.spyOn(rows, "truncate");
+      const restore = vi.spyOn(rows, "restore");
+      const contents = new EventEmitter();
+      const runtime = createConversationSurfaceRuntime();
+      const events: string[] = [];
+      const notices: { rows: number; quotes: string[] }[] = [];
+      runtime.timeline.subscribe(({ event }) => {
+        events.push(event.kind);
+        if (event.kind === "privacy.redacted") {
+          notices.push({ rows: rows.getMessages().length, quotes: [...rows.getUserQuoteTexts(sessionId)] });
+        }
+      });
+      const loop = makeConversationLoop(sessionId, []);
+      const runTurn = vi.fn((...args: Parameters<ConversationLoop["runTurn"]>) => {
+        if (exit === "window loss") contents.emit("render-process-gone");
+        if (exit === "project revocation") real.revokeProjectWork();
+        return real.runTurn(...args);
+      });
+      Object.assign(loop, { getHistory: () => rows, runTurn });
+      const deps = await setupHandlers(loop, { getMainWindow: () => ({ webContents: contents }) }, { conversationSurfaceRuntime: runtime });
+      const refused = exit === "offline" || exit === "wrong recipient";
+      if (refused || exit === "redaction") {
+        deps.settingsService.get.mockImplementation((key: string) => key === "privacy" ? { piiRedactEnabled: true } : fakeLlmSettings());
+        const { redactForLLM } = await import("../../../audit/dlp-filter.js");
+        vi.mocked(redactForLLM).mockReturnValueOnce({ redacted: exit === "redaction" ? "/help" : "masked", totalCount: 1, counts: { EMAIL: 1 } });
+        onTestFinished(() => { vi.mocked(redactForLLM).mockReset(); });
+        if (exit === "offline") contents.emit("render-process-gone");
+        else if (exit === "wrong recipient") {
+          const keyboard = await import("../../../shared/keyboard-intent.js");
+          const { testSurface } = await import("../../../__tests__/support/approval-surface.js");
+          const other = testSurface({ isDestroyed: () => false });
+          const mint = keyboard.mintUserKeyboardIntent;
+          const issuance = vi.spyOn(keyboard, "mintUserKeyboardIntent").mockImplementationOnce((gesture, session, input) =>
+            mint(gesture, session, input, other));
+          onTestFinished(() => issuance.mockRestore());
+        }
+      }
+      expect(rows.getUserQuoteTexts(sessionId)).toEqual([text]);
+      const pending = action === "send"
+        ? invokeRegisteredHandler(handlers, CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: text }, "main")
+        : action === "continue"
+          ? invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId, intent: KEYBOARD_GESTURE }, "main")
+          : action === "edit"
+            ? invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, question.meta.messageId, text, "main", KEYBOARD_GESTURE)
+            : invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
+      if (exit === "Stop") runtime.activity.abortActiveTurn();
+      if (exit === "Stop" && (action === "continue" || action === "retry")) {
+        await expect(pending).rejects.toThrow("turn-cancelled-before-start");
+        expect(events).toEqual([]);
+        expect(runTurn).not.toHaveBeenCalled();
+        expect(restore).toHaveBeenCalledTimes(action === "continue" ? 1 : 0);
+        expect(rows.getMessages()).toEqual(action === "continue" ? before : []);
+        expect(rows.getUserQuoteTexts(sessionId)).toEqual([]);
+        return;
+      }
+      const reply = await pending;
+      if (refused) {
+        expect(reply).toEqual(REFUSAL);
+        expect(rows.getMessages()).toEqual(before);
+        expect(rows.getUserQuoteTexts(sessionId)).toEqual([text]);
+        expect(truncate).not.toHaveBeenCalled();
+        expect(restore).not.toHaveBeenCalled();
+        expect(runTurn).not.toHaveBeenCalled();
+        expect(events).toEqual([]);
+        return;
+      }
+      const result = action === "send" ? reply : (reply as { result: unknown }).result;
+      if (exit === "Stop") {
+        expect(result).toMatchObject({ stopReason: "interrupted" });
+        expect(events).toEqual(["turn.completed"]);
+        expect(runTurn).not.toHaveBeenCalled();
+        expect(rows.getMessages()).toEqual(before);
+        return;
+      }
+      expect(runTurn).toHaveBeenCalledOnce();
+      if (exit === "redaction") {
+        expect(notices).toEqual([{ rows: 0, quotes: [] }]);
+        expect(events.shift()).toBe("privacy.redacted");
+      }
+      expect(events.slice(0, 2)).toEqual(["turn.started", "user.message"]);
+      expect(events.at(-1)).toBe("turn.completed");
+      expect(truncate).toHaveBeenCalledTimes(action === "send" ? 0 : 1);
+      if (exit === "project revocation") {
+        expect(result).toMatchObject({ stopReason: "interrupted", projectWorkRevoked: true });
+        expect(rows.getMessages()).toEqual(action === "send" ? before : []);
+        expect(rows.getUserQuoteTexts(sessionId)).toEqual(action === "send" ? [text] : []);
+      } else expect(result).toMatchObject({ route: "command", text: t("be_conversationLoop.cmdHelp") });
+    },
+  );
+
+  it("refuses a failed file expansion before editing history", async () => {
+    const loop = makeConversationLoop(SESSION, [...history]);
+    await setupHandlers(loop, { personaPromptStore: { get: async () => prompt } });
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockRejectedValueOnce(new Error("file-reference-stale"));
+    try {
+      await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", KEYBOARD_GESTURE))
+        .rejects.toThrow("file-reference-stale");
+      expect(loop.getHistory().getMessages()).toEqual(history);
+      expect(loop.runTurn).not.toHaveBeenCalled();
+    } finally {
+      expansion.mockRestore();
+    }
+  });
+
+  it("runs send after window loss during persona preparation", async () => {
+    const loop = makeConversationLoop(SESSION, []);
+    const contents = new EventEmitter();
+    await setupHandlers(loop, {
+      getMainWindow: () => ({ webContents: contents }),
+      personaPromptStore: { get: async () => { contents.emit("destroyed"); return prompt; } },
+    });
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
+      ...KEYBOARD_GESTURE, input: "hello", personaPromptId: prompt.id,
+    }, "main")).resolves.toMatchObject({ text: "ok" });
+    expect(loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["send", "interrupt", "routine"])("returns a typed refusal for %s when the renderer exits", async action => {
+    const loop = makeConversationLoop(SESSION, []);
+    const contents = new EventEmitter();
+    await setupHandlers(loop, { getMainWindow: () => ({ webContents: contents }) });
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    contents.emit("render-process-gone");
+    const pending = action === "routine"
+      ? invokeRegisteredHandler(handlers, CHANNELS.chat.sendRoutineRequest, "Check daily", true, "main")
+      : invokeRegisteredHandler(handlers, CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello", interrupt: action === "interrupt" }, "main");
+    await expect(pending).resolves.toEqual(REFUSAL);
+    expect(loop.runTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(["edit", "retry", "routine"])("forwards one spendable proof for %s only with activation", async action => {
+    const loop = makeConversationLoop(SESSION, [...history]);
+    await setupHandlers(loop, { personaPromptStore: { get: async () => prompt } });
+    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    const send = (active: boolean) => {
+      const gesture = { ...KEYBOARD_GESTURE, userActivation: active };
+      if (action === "edit") return invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", gesture);
+      if (action === "retry") return invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", gesture);
+      return invokeRegisteredHandler(handlers, CHANNELS.chat.sendRoutineRequest, "Check daily", active, "main");
+    };
+    expect(await send(false)).toEqual({ ok: false, error: action === "routine" ? "invalid-content" : "user-keyboard-required" });
+    expect(loop.runTurn).not.toHaveBeenCalled();
+    expect(loop.getHistory().truncate).not.toHaveBeenCalled();
+    await send(true);
+    expect(loop.runTurn).toHaveBeenCalledOnce();
+    const options = loop.runTurn.mock.calls[0]?.[3];
+    expect(options.inputOrigin).toBe("user-keyboard");
+    expect(spendUserKeyboardIntent(options.userKeyboardIntent)).toBe(true);
+    expect(spendUserKeyboardIntent(options.userKeyboardIntent)).toBe(false);
+  });
+
+  it.each(["guide", "branch"])("refuses offline keyboard %s before changing the conversation", async action => {
+    const contents = new EventEmitter();
+    const loop = Object.assign(makeConversationLoop(SESSION, []), {
+      queueUserGuidance: vi.fn(() => "queued"), branchFromCheckpoint: vi.fn(async () => ({ shouldAutoContinue: false })),
+    });
+    await setupHandlers(loop, { getMainWindow: () => ({ webContents: contents }) });
+    contents.emit("render-process-gone");
+    const reply = action === "guide"
+      ? invokeRegisteredHandler(handlers, CHANNELS.chat.guide, "guide", "main", KEYBOARD_GESTURE)
+      : invokeRegisteredHandler(handlers, CHANNELS.chat.branchFromCheckpoint, { sessionId: SESSION, compactNum: 0, intent: KEYBOARD_GESTURE }, "main");
+    await expect(reply).resolves.toEqual(REFUSAL);
+    expect(loop.queueUserGuidance).not.toHaveBeenCalled();
+    expect(loop.branchFromCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it("keeps steering without activation separate from verified composer guidance", async () => {
+    const loop = Object.assign(makeConversationLoop(SESSION, []), {
+      queueGuidance: vi.fn(() => "queued"), queueUserGuidance: vi.fn(() => "queued"),
+    });
+    await setupHandlers(loop);
+    for (const userActivation of [false, true]) {
+      const text = userActivation ? "composer" : "queued";
+      expect(await invokeRegisteredHandler(handlers, CHANNELS.chat.guide, text, "main", { ...KEYBOARD_GESTURE, userActivation })).toEqual({ ok: true });
+    }
+    expect(loop.queueGuidance.mock.calls).toEqual([["queued"]]);
+    expect(loop.queueUserGuidance.mock.calls).toEqual([["composer"]]);
+    expect(loop.runTurn).not.toHaveBeenCalled();
+  });
+});
+
 describe("replay after the host's stored reasoning re-prompt", () => {
   const SESSION = "5d2f0c8e-7a41-4b6e-9c3d-1e8f2a6b4c90";
   const REPROMPT = { role: "user", content: "host re-prompt", meta: { messageId: "row-reprompt", hostInjectionId: "nudge-1", reasoningNudge: true } };
@@ -2706,8 +2956,51 @@ describe("an interrupt send while a turn is running", () => {
     loop.abortCurrentTurn.mockImplementation(() => {
       finishTurn({ text: "", toolCalls: [], route: "llm", stopReason: "aborted" });
     });
-    return { loop, turnEntered };
+    return { loop, turnEntered, finish: () => finishTurn({ text: "", toolCalls: [], route: "llm", stopReason: "aborted" }) };
   }
+
+  it.each(["window loss", "long wait"])("runs the replacement after %s during interrupt settlement", async scenario => {
+    const { loop, turnEntered, finish } = runningTurn();
+    const contents = new EventEmitter();
+    await setupHandlers(loop, { getMainWindow: () => ({ webContents: contents }) });
+    loop.abortCurrentTurn.mockImplementation(() => {});
+    const first = invokeRegisteredHandler(handlers, CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "first" }, "main");
+    await turnEntered.promise;
+    const replacement = invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
+      ...KEYBOARD_GESTURE, input: "second", interrupt: true,
+    }, "main");
+    expect(loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(loop.runTurn).toHaveBeenCalledOnce();
+    if (scenario === "window loss") contents.emit("render-process-gone");
+    else {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+      onTestFinished(() => clock.mockRestore());
+    }
+    await Promise.resolve();
+    finish();
+    await first;
+    await expect(replacement).resolves.toMatchObject({ text: "second answer" });
+    expect(loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["first", "second"]);
+  });
+
+  it("refuses an offline interrupt before stopping the active turn", async () => {
+    const { loop, turnEntered, finish } = runningTurn();
+    const contents = new EventEmitter();
+    await setupHandlers(loop, { getMainWindow: () => ({ webContents: contents }) });
+    const first = invokeRegisteredHandler(handlers, CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "first" }, "main");
+    await turnEntered.promise;
+    contents.emit("render-process-gone");
+    try {
+      await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
+        ...KEYBOARD_GESTURE, input: "second", interrupt: true,
+      }, "main")).resolves.toEqual({ ok: false, error: "input-attestation-refused" });
+      expect(loop.abortCurrentTurn).not.toHaveBeenCalled();
+      expect(loop.runTurn).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await first;
+    }
+  });
 
   it("stops the running turn inside the send and runs the new one after it settles", async () => {
     const { loop, turnEntered } = runningTurn();
@@ -2891,6 +3184,35 @@ describe("host input queue through the main chat adapter", () => {
       ready: (next: boolean) => { loop.hasProvider.mockReturnValue(next); for (const notify of readinessListeners) notify(); },
     };
   }
+
+  it.each(["before", "after"])("uses the captured queue sender when it goes offline %s Send Now", async timing => {
+    const contents = new EventEmitter();
+    const f = await fixture({ getMainWindow: () => ({ webContents: contents }) });
+    const { testSurface } = await import("../../../__tests__/support/approval-surface.js");
+    const { updateApprovalSurface } = await import("../../../permissions/approval-surface-registry.js");
+    const offline = () => updateApprovalSurface({ kind: "surface/process", surface: testSurface(contents), state: "offline" });
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const previous = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    try {
+      if (timing === "before") offline();
+      const result = f.invoke({ kind: "interrupt", ids: [], generation: f.generation, draft: { text: "next" } }, true);
+      if (timing === "before") {
+        expect(result).toEqual({ ok: false, error: "input-attestation-refused" });
+        expect(f.loop.abortCurrentTurn).not.toHaveBeenCalled();
+        expect(f.readQueue().snapshot.rows).toEqual([]);
+        return;
+      }
+      expect(result.ok).toBe(true);
+      offline();
+    } finally {
+      running.resolve({ ...clean, stopReason: "interrupted" });
+      await previous;
+    }
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["original", "next"]));
+    expect(f.loop.runTurn.mock.calls[1]?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+  });
 
   it("publishes the main lease while persona preparation is still pending and cancels it", async () => {
     const entered = deferred<void>();
@@ -3078,6 +3400,33 @@ describe("host input queue through the main chat adapter", () => {
     }
   });
 
+  it.each(["send", "edit", "retry"])("pauses a queued follow-up when %s startup throws", async action => {
+    const f = await fixture();
+    f.loop.getHistory().getMessages().push({ role: "user", content: "original", meta: { messageId: "question" } });
+    const failure = new Error("startup failed");
+    f.loop.runTurn.mockRejectedValueOnce(failure);
+    const pending = action === "send" ? invokeRegisteredHandler(handlers, CHANNELS.chat.send, { input: "start", ...KEYBOARD_GESTURE }, "main")
+      : action === "edit"
+        ? invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", KEYBOARD_GESTURE)
+        : invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
+    expect(f.add("follow-up")).toMatchObject({ ok: true, running: true });
+    const [outcome] = await Promise.allSettled([pending]);
+    expect.soft(outcome).toEqual({ status: "rejected", reason: failure });
+    expect.soft(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: "follow-up" }] });
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("retires queued input when the project is revoked before admission", async () => {
+    const f = await fixture();
+    f.hold(true);
+    f.add("discard with this project");
+    Object.assign(f.loop, {
+      runTurn: async () => ({ text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true }),
+    });
+    await expect(f.send("start")).resolves.toMatchObject({ stopReason: "interrupted", projectWorkRevoked: true });
+    expect(f.readQueue().snapshot).toMatchObject({ retired: true, rows: [] });
+  });
+
   it("keeps an admission with an unknown result paused until an explicit retry", async () => {
     const f = await fixture();
     const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext")
@@ -3229,7 +3578,9 @@ describe("host input queue through the main chat adapter", () => {
       else f.ready(true);
       await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "selected", "older"]));
       expect(f.loop.runTurn.mock.calls[1]?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+      expect(spendUserKeyboardIntent(f.loop.runTurn.mock.calls[1]?.at(-1).userKeyboardIntent)).toBe(true);
       expect(f.loop.runTurn.mock.calls[2]?.at(-1)).toMatchObject({ inputOrigin: "queue-auto" });
+      expect(f.loop.runTurn.mock.calls[2]?.at(-1)).not.toHaveProperty("userKeyboardIntent");
     } finally {
       release.resolve();
       expansion.mockRestore();
