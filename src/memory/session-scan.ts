@@ -157,6 +157,7 @@ function visitOrdered(source: SessionSource, emit: (message: unknown, origin?: R
   }
   const result = scanJsonlFile(source.path, {
     ...hooks,
+    streamContent: process.env.AVE_TRANSCRIPT_WINDOW === "1",
     onMalformedLine() {
       if (visitor) log.warn({ sessionId }, "skipping malformed session line");
     },

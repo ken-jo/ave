@@ -39,6 +39,29 @@ function subscribeForChatGroup<T>(
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+// Only the isolated preload can observe a trusted dispatch. Consume it once
+// during the event itself. Lingering user activation is not a copy gesture.
+let transferGesture: Event | undefined;
+function rememberGesture(event: Event) {
+  if (!event.isTrusted) return;
+  transferGesture = event;
+  setTimeout(() => { if (transferGesture === event) transferGesture = undefined; }, 0);
+}
+if (process.env.AVE_TRANSCRIPT_WINDOW === "1") {
+  globalThis.document?.addEventListener("copy", rememberGesture, true);
+  globalThis.document?.addEventListener("click", rememberGesture, true);
+}
+
+function transcriptTransfer(chatGroupId: string): import("../shared/transcript-blocks.js").Transfer {
+  return async request => {
+    const event = transferGesture;
+    transferGesture = undefined;
+    if (!event?.eventPhase || event.type !== (request.action === "copy" ? "copy" : "click")
+      || !globalThis.navigator?.userActivation?.isActive) return { ok: false, error: "transfer-failed" };
+    return ipcRenderer.invoke(CHANNELS.transcript.transfer, request, chatGroupId);
+  };
+}
+
 function transcriptPages(chatGroupId: string): import("../shared/transcript-pages.js").TranscriptPages {
   const channels = CHANNELS.transcript;
   return {
@@ -120,6 +143,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     return () => ipcRenderer.removeListener(CHANNELS.workspace.rootRemoved, listener);
   },
   transcriptPages: transcriptPages(chatGroupId),
+  transcriptTransfer: transcriptTransfer(chatGroupId),
   chatGetHistory: async () =>
     ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistoryReply>,
   chatMainActiveState: async () =>

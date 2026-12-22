@@ -95,6 +95,7 @@ export const CHANNELS = {
     cancel: "ave:transcript:cancel",
     close: "ave:transcript:close",
     changed: "ave:transcript:changed",
+    transfer: "ave:transcript:transfer",
   },
   chat: {
     hasProvider: "ave:chat:has-provider",

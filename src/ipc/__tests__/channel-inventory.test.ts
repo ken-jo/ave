@@ -715,6 +715,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:transcript:locate",
         "ave:transcript:open",
         "ave:transcript:read",
+        "ave:transcript:transfer",
         "ave:ui:dynamic-menu",
         "ave:ui:native-context-menu",
         "ave:usage:daily-summary",

@@ -671,6 +671,7 @@ export type AvePreloadApi = {
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;
+  transcriptTransfer?: import("../../shared/transcript-blocks.js").Transfer;
   transcriptPages: import("../../shared/transcript-pages.js").TranscriptPages;
   chatMainActiveState: () => Promise<{ mainActiveSessionId: string | null; mainActiveMode: "resume" | "fresh"; updatedAt: string } | null>;
   chatSessionHistory: (sessionId: string) => Promise<SavedChatHistory>;
@@ -2010,6 +2011,7 @@ declare global {
       documentEngine: DocumentEngineApi;
       workspace: AveWorkspaceApi;
       env: {
+        transcriptWindow?: boolean;
         isDev: boolean;
         isE2E: boolean;
         enableDevConsole: boolean;
