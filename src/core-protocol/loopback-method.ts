@@ -31,12 +31,13 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
   function request<S extends CoreSender, K extends keyof CoreRequestsFrom<S> & string>(
     from: S,
     method: K,
-    receive: (params: ParamsOf<CoreRequestsFrom<S>[K]>, signal: AbortSignal, check: () => Promise<void>) =>
+    receive: (params: ParamsOf<CoreRequestsFrom<S>[K]>, signal: AbortSignal, check: (url?: string, signal?: AbortSignal) => Promise<void>) =>
       ResultOf<CoreRequestsFrom<S>[K]> | Promise<ResultOf<CoreRequestsFrom<S>[K]>>,
+    options?: { settleAfterCancel: true },
   ) {
     type Params = ParamsOf<CoreRequestsFrom<S>[K]>;
     type Result = ResultOf<CoreRequestsFrom<S>[K]>;
-    return (params: Params, signal?: AbortSignal, admit?: () => void | Promise<void>) => new Promise<Result>((resolve, reject) => {
+    return (params: Params, signal?: AbortSignal, admit?: (url?: string, signal?: AbortSignal) => void | Promise<void>) => new Promise<Result>((resolve, reject) => {
       const { deadlineMs } = params as { deadlineMs: number };
       if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0) {
         reject(new CoreProtocolError("timeout", method));
@@ -66,15 +67,16 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
         else resolve(result as Result);
       }
 
-      function stop(error: CoreProtocolError) {
+      function stop(error: CoreProtocolError, waitForReply = false) {
         abort.abort(error);
         try { caller.send(coreNotification(from, "$/cancelRequest", { id })); }
         catch { /* The peer already closed. */ }
-        finish(error);
+        if (!waitForReply) finish(error);
       }
 
       function cancel() {
-        stop(lifetime.signal.aborted ? lifetime.signal.reason : new CoreProtocolError("cancelled", method));
+        stop(lifetime.signal.aborted ? lifetime.signal.reason : new CoreProtocolError("cancelled", method),
+          options?.settleAfterCancel && !lifetime.signal.aborted && readRequest === undefined);
       }
 
       function startTransfer(writer: LoopbackTransport, sender: CoreSender, message: CoreOutboundFrame) {
@@ -97,16 +99,17 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
       let readRequest: ReturnType<typeof startTransfer> | undefined;
       let readReply: ReturnType<typeof startTransfer> | undefined;
       const unexpected = () => new CoreProtocolError("frame-malformed", method);
-      const recheck = request("main", "effect/check", async ({ requestId }) => {
+      const recheck = request("main", "effect/check", async ({ requestId, url }, signal) => {
         if (requestId !== id || settled || !admit) throw unexpected();
-        await admit();
+        await admit(url, signal);
         active.throwIfAborted();
         return null;
       });
-      const check = async () => {
+      const check = async (url?: string, signal?: AbortSignal) => {
         active.throwIfAborted();
         if (from !== "core" || !admit) throw unexpected();
-        await recheck({ requestId: id, deadlineMs: Math.max(0, Math.floor(remaining())) }, active);
+        await recheck({ requestId: id, deadlineMs: Math.max(0, Math.floor(remaining())), ...(url !== undefined && { url }) },
+          signal ? AbortSignal.any([active, signal]) : active);
         active.throwIfAborted();
       };
       async function answer(params: Params) {
@@ -135,7 +138,7 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
           if (!message) return;
           readRequest = undefined;
           if (message.kind !== "request" || message.frame.method !== method || message.frame.id !== id) throw unexpected();
-          if (local.aborted) return cancel();
+          if (local.aborted) return finish(new CoreProtocolError("cancelled", method));
           if (remaining() <= 0) return stop(new CoreProtocolError("timeout", method));
           void answer(message.frame.params as unknown as Params).catch(finish);
         } catch (error) { finish(error); }
@@ -147,7 +150,7 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
           if (!readReply) throw unexpected();
           if (!message) return;
           if (remaining() <= 0) return stop(new CoreProtocolError("timeout", method));
-          if (local.aborted) return cancel();
+          if (local.aborted && !options?.settleAfterCancel) return cancel();
           if ((message.kind !== "result" && message.kind !== "error") || message.frame.id !== id) throw unexpected();
           if (message.kind === "result") finish(undefined, message.frame.result as Result);
           else finish(new Error(message.frame.error.message));

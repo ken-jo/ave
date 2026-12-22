@@ -81,6 +81,7 @@ export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
   readonly tab: BrowserTabRecord<G>;
   readonly signal: AbortSignal;
   readonly leaseId?: string;
+  readonly actor?: BrowserSessionActor;
   readonly callerSignal?: AbortSignal;
   readonly authorizeSite?: (url: string, signal?: AbortSignal) => Promise<void>;
   readonly openSitePopup?: (url: string) => Promise<void>;
@@ -133,6 +134,7 @@ export interface BrowserPageFetchOptions {
   readonly approvedOrigin: string;
   readonly timeoutMs: number;
   readonly assertAuthorized?: () => void;
+  readonly checkBeforeExchange?: (signal?: AbortSignal) => Promise<void>;
   readonly authorizeHop?: (url: URL, signal?: AbortSignal) => Promise<void>;
 }
 

@@ -1013,6 +1013,7 @@ export function createBrowserToolExecutors<G extends BrowserGuest>(
           assertAuthorized();
           const fetchTarget: BrowserActionTab<G> = {
             ...pageTarget(ctx, fresh, fetchSignal),
+            actor: actorOf(ctx, deps),
             assertGrantCurrent: assertAuthorized,
           };
           const fetched = await actions.fetchPage(fetchTarget, {

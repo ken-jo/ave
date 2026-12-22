@@ -3,7 +3,7 @@
 // main → core methods; core → main requests are server requests for UI
 // callbacks and approval presentation. The schema generator reads these four
 // interfaces, and the decoder reads the matching name tables.
-import type { JsonValue } from "./json.js";
+import type { JsonObject, JsonValue } from "./json.js";
 import type * as M from "./messages.js";
 
 /** Requests main sends and the core answers. */
@@ -117,6 +117,7 @@ export interface CoreToMainRequests {
   "browser/tabs.close": { params: M.BrowserTabsCloseParams; result: null };
   /** Runs one typed page action in a tab. */
   "browser/action": { params: M.BrowserActionParams; result: JsonValue };
+  "browser/fetch": { params: M.BrowserFetchParams; result: { value: JsonObject } | { code: string; message: string; committed: boolean } };
   /** Captures a tab; the bytes come back as an artifact reference. */
   "browser/capture": { params: M.BrowserCaptureParams; result: M.BrowserCaptureResult };
   /** Calls back into a browser code-mode script. */
@@ -160,7 +161,7 @@ export interface CoreToMainRequests {
   /** Opens a URL in the OS browser. */
   "ui/openExternal": { params: M.UiOpenExternalParams; result: null };
   /** Types a command into a terminal session main owns. */
-  "terminal/type": { params: M.TerminalTypeParams; result: null };
+  "terminal/type": { params: M.TerminalTypeParams; result: JsonObject };
   /** Waits for a terminal disclosure. */
   "terminal/disclosure.wait": { params: M.TerminalDisclosureWaitParams; result: JsonValue };
   /** Relaunches the app, as plugin install flows require. */
@@ -252,6 +253,7 @@ const CORE_TO_MAIN_REQUESTS = {
   "browser/tabs.open": true,
   "browser/tabs.close": true,
   "browser/action": true,
+  "browser/fetch": true,
   "browser/capture": true,
   "browser/code.call": true,
   "dialog/pickFolders": true,

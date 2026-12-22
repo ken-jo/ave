@@ -293,6 +293,27 @@ export interface BrowserActionParams extends CoreRequestParams {
   readonly action: JsonObject;
 }
 
+export interface BrowserFetchParams extends CoreRequestParams {
+  readonly target: {
+    readonly windowId: number;
+    readonly tabId: string;
+    readonly guestId: number;
+    readonly sessionId: string;
+    readonly directParentSessionId?: string;
+    readonly opener: "agent" | "user";
+    readonly origin: string;
+    readonly documentId: number;
+    readonly controlGeneration: number;
+  };
+  readonly options: {
+    readonly url: string;
+    readonly method?: "GET" | "HEAD";
+    readonly headers?: { readonly [name: string]: string };
+    readonly approvedOrigin: string;
+    readonly timeoutMs: number;
+  };
+}
+
 export interface BrowserCaptureParams extends CoreRequestParams {
   readonly tabId: string;
   readonly request: JsonObject;
@@ -437,13 +458,37 @@ export interface McpServerDisconnectedParams {
   readonly serverId: string;
 }
 
-export interface TerminalTypeParams extends CoreRequestParams {
+export interface TerminalTarget {
+  readonly windowId: number;
+  readonly tabId: string;
+  readonly terminalSessionId: string;
   readonly sessionId: string;
+  readonly turnId: string;
+}
+
+export interface TerminalRuleVersion {
+  readonly filePath: string;
+  readonly digest: string | null;
+  readonly withheld?: true;
+}
+
+export interface TerminalTypeParams extends CoreRequestParams {
+  readonly target: TerminalTarget & {
+    readonly shell: "zsh" | "bash";
+    readonly cwd: string;
+    readonly physicalCwd: string;
+    readonly cwdDevice: string;
+    readonly cwdInode: string;
+    readonly controlGeneration: number;
+  };
   readonly command: string;
+  readonly rules: readonly TerminalRuleVersion[];
 }
 
 export interface TerminalDisclosureWaitParams extends CoreRequestParams {
-  readonly request: JsonObject;
+  readonly target: TerminalTarget;
+  readonly blockId: number;
+  readonly waitMs: number;
 }
 
 export interface TerminalBlocksParams {
@@ -498,6 +543,7 @@ export interface CardRetirementParams extends CoreRequestParams {
 
 export interface EffectCheckParams extends CoreRequestParams {
   readonly requestId: number;
+  readonly url?: string;
 }
 
 export interface QuestionAnswerParams extends CoreRequestParams {

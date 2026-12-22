@@ -3423,6 +3423,7 @@ async function runToolInvocationAttempt(
       finalizeExecutionRouteGrant,
       hostTerminalRoute,
       checkCurrentHostTerminalPermission: authorization.checkCurrentHostTerminalPermission,
+      hostTerminalRuleVersions: authorization.hostTerminalRuleVersions,
       onHostTerminalWriteRefused: onHostTerminalReapproval && terminalScope && terminalBackend !== undefined
         ? (releasedGeneration, policyEpoch) => {
           onHostTerminalReapproval({

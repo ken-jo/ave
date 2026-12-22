@@ -30,7 +30,7 @@ import { captureShellWorkingDirectoryIdentity } from "../permissions/shell-worki
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import type { HostTerminalControlState, TerminalLane } from "../shared/terminal-session.js";
 import type { HostTerminalDisclosure } from "../main/terminal/host-terminal-control.js";
-import type { typeHostTerminalCommand } from "../main/terminal/pty-manager.js";
+import { terminalDirectoryChange, type typeHostTerminalCommand } from "../main/terminal/pty-manager.js";
 import { currentHostTerminalTurn } from "./host-terminal-turn.js";
 import { errorMessage } from "../shared/error-message.js";
 
@@ -65,7 +65,7 @@ export interface TerminalRunToolDeps extends SessionWindowScopeDeps {
   host: HostTerminalDeps;
 }
 
-interface HostTerminalDeps {
+export interface HostTerminalDeps {
   /** The live host terminal of a workspace tab (never a side panel mount) in `windowId`. */
   session: (tabId: string, windowId: number) => TerminalSessionInfo | undefined;
   /** Where main's own layout record places the tab; only `workspace` may take agent commands, whatever the renderer's mount says. */
@@ -73,7 +73,10 @@ interface HostTerminalDeps {
   shellName: (ref: TerminalSessionRef, windowId: number) => string | undefined;
   control: (ref: TerminalSessionRef, windowId: number) => HostTerminalControlState | undefined;
   verifyShell: VerifyTerminalShell;
-  typeCommand: typeof typeHostTerminalCommand;
+  typeCommand: (
+    ...args: [...Parameters<typeof typeHostTerminalCommand>, scope: HostTerminalCommandScope,
+      rules: readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined]
+  ) => ReturnType<typeof typeHostTerminalCommand>;
   waitDisclosure: (ref: TerminalSessionRef, windowId: number, sessionId: string, turnId: string, blockId: number, waitMs: number, signal?: AbortSignal) =>
     Promise<HostTerminalDisclosure | undefined>;
 }
@@ -270,16 +273,7 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     const control = deps.host.control(live, windowId);
     if (control?.mode !== "available" || control.generation !== scope.controlGeneration) return changed(`control of terminal ${scope.tabId} changed`);
     const tracker = getWindowTerminalBlockTracker(live, windowId);
-    // The sealed directory, as the markers report it and as the operating system resolves it, at every check before a write.
-    const directoryChanged = (): string | undefined => {
-      if (!tracker || tracker.currentCwd() !== scope.cwd) return `terminal ${scope.tabId} moved to another directory`;
-      const identity = captureShellWorkingDirectoryIdentity(scope.physicalCwd);
-      if (!identity || canonicalizePathForMatch(identity.realpath) !== scope.physicalCwd
-        || identity.dev.toString() !== scope.cwdDevice || identity.ino.toString() !== scope.cwdInode) {
-        return `terminal ${scope.tabId}'s directory was replaced on disk`;
-      }
-      return undefined;
-    };
+    const directoryChanged = () => terminalDirectoryChange(scope, tracker?.currentCwd());
     const before = directoryChanged();
     if (before !== undefined || !tracker) return changed(before ?? `terminal ${scope.tabId} moved to another directory`);
     // PTY callbacks may run outside the originating turn's async context.
@@ -301,7 +295,7 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     ctx.abortSignal?.throwIfAborted();
     const typed = await deps.host.typeCommand(live, windowId, {
       requestingSessionId: scope.sessionId, turn, line: input.command, expectedCwd: scope.cwd, bound, effectCheck, writeFence,
-    }, ctx.abortSignal);
+    }, ctx.abortSignal, scope, route.ruleVersions?.());
     if (!typed.ok) {
       if (typed.pasteUncleared) return fail(`no command was sent in terminal ${scope.tabId}: ${typed.message}`);
       if (typed.reason === "effect-refused") {
