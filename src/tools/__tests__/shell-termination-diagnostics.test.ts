@@ -410,7 +410,7 @@ describe("linux container run that lost its launcher", () => {
   afterEach(() => { setContainerShellSubstrate("linux", { state: "unavailable", reason: "shell-start-failed" }); });
 
   it("reports both a withheld write root and quarantine after a zero exit", async () => {
-    containerLaunch.narrowedWriteRoots = [{ root: "/work", reason: "routing-link", link: "/work/.vscode" }, { root: "/other", reason: "entry-budget" }];
+    containerLaunch.narrowedWriteRoots = [{ root: "/work", reason: "routing-link", link: "/work/.vscode" }, { root: "/other", reason: "filesystem-access" }];
     try {
       const pending = new BashTool().execute({ command: "echo ready", timeoutSeconds: 1 }, { cwd: process.cwd(), extraAllowedDirectories: [], metadata: {} });
       await vi.waitFor(() => expect(containerLaunch.settle).toBeTypeOf("function"));

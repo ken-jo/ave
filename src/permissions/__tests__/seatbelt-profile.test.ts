@@ -522,7 +522,8 @@ it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes besi
       commandLine: "true", env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000", routingPins: mandatory.routingPins });
     expect(grants.readwrite).toContain(grant);
     expect(grants.readonly).not.toContain(cwd);
-    expect(grants.readonly).toContain(marker);
+    // The pattern for regular .git files holds the pointer at any depth.
+    expect(request.seatbelt.profileOverride).toContain("(vnode-type REGULAR-FILE)");
     if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
       const native = spawnSync("/usr/bin/sandbox-exec", ["-p", request.seatbelt.profileOverride, "/bin/sh", "-c",
         'printf ordinary > "$1" || exit 11; if (printf injected >> "$2"); then exit 12; fi',

@@ -20,7 +20,7 @@ import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from ".
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
-import { buildSeatbeltSandboxWritePolicy, type McpWriteScope } from "./sandbox-write-policy.js";
+import { buildSeatbeltSandboxWritePolicy } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -81,10 +81,10 @@ export interface SeatbeltHolderFloors {
 }
 
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
-export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots"> & { mcp?: McpWriteScope }, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
+export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const mandatory = await runWithSandboxWritePreflight(signal, () => buildSeatbeltSandboxWritePolicy(
-    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path), undefined, input.mcp));
+    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path)));
   // A shell reports a withheld root beside its result; a holder has no result, and running it without a root it was
   // admitted to write would fail later and opaquely, so the start is refused by name.
   if (mandatory.narrowedWriteRoots.length > 0) {

@@ -521,8 +521,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   };
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
-    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])],
-      ...(spec.profileHome ? { mcp: { home: spec.profileHome, folders: spec.approvedWrites ?? [] } } : {}) }, spec.signal))
+    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal))
     : undefined;
   const seatbeltInput = (network: SeatbeltHolderLaunchInput["network"], labels: SeatbeltHolderLaunchInput["labels"]): SeatbeltHolderLaunchInput => ({
     command: spec.command, args: spec.args, cwd: spec.cwd,

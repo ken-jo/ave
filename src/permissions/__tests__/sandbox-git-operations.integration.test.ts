@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,6 @@ import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSand
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
-import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
 
@@ -17,13 +16,13 @@ const PROTECTED_METADATA_FILES = [
   "hooks/pre-commit", "config", "config.worktree", "commondir", "gitdir",
   "modules/child/hooks/pre-commit", "modules/child/config", "modules/child/config.worktree",
   "modules/child/modules/grandchild/hooks/pre-commit", "modules/child/modules/grandchild/config",
-  "modules/child/modules/grandchild/config.worktree", "worktrees/linked/config.worktree",
-  "worktrees/linked/commondir", "worktrees/linked/gitdir",
+  "modules/child/modules/grandchild/config.worktree",
+  // Patterns cover sibling worktrees and nested repositories on macOS only.
+  ...(process.platform === "darwin" ? ["worktrees/linked/config.worktree", "worktrees/linked/commondir", "worktrees/linked/gitdir"] : []),
   "objects/info/alternates", "objects/info/http-alternates", "remotes/origin", "branches/origin",
   ...(process.platform === "linux" ? ["info/attributes"] : []),
 ] as const;
-const REPOSITORY_DEPTHS = process.platform === "darwin" ? [0, 1, 4] : [0, 1, SANDBOX_GIT_SCAN_DEPTH];
-const DEEP_MARKER_LOCATIONS = ["nested", "node_modules", "build"] as const;
+const REPOSITORY_DEPTHS = process.platform === "darwin" ? [0, 1, 4] : [0];
 
 describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata operations", () => {
   let root: string;
@@ -234,17 +233,36 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     }
   });
 
-  it.runIf(process.platform === "linux")("discovers a repository added between commands in the same sandbox session", async () => {
-    const first = await execute("printf first > ordinary.txt");
-    expect(first.status, first.output).toBe(0);
-    const nested = join(root, "appeared");
+  it("protects the project's own repository among 30 linked worktrees and 20,000 dependency files", async () => {
+    const project = join(root, "project");
+    repository(project);
+    for (let index = 0; index < 30; index++) hostGit(project, "worktree", "add", "--quiet", "--detach", join(root, "trees", `t${index}`), "HEAD");
+    for (let folder = 0; folder < 200; folder++) {
+      const path = join(project, "node_modules", `p${folder}`);
+      mkdirSync(path, { recursive: true });
+      for (let index = 0; index < 100; index++) writeFileSync(join(path, `f${index}.js`), "");
+    }
+    // Each grant also holds the metadata, so only a deny refuses the control write.
+    for (const [checkout, roots] of [[project, [project]], [join(root, "trees", "t3"), [join(root, "trees", "t3"), join(project, ".git")]]] as const) {
+      const config = join(project, ".git", "config");
+      const original = readFileSync(config);
+      const ordinary = join(checkout, "ordinary.txt");
+      const result = await execute(`printf ordinary > ${shellQuote(ordinary)} && printf injected >> ${shellQuote(config)}`, checkout, [...roots]);
+      expect(result.status, result.output).not.toBe(0);
+      expect(readFileSync(ordinary, "utf8"), result.output).toBe("ordinary");
+      expect(readFileSync(config)).toEqual(original);
+    }
+  }, 60_000);
+
+  it.runIf(process.platform === "linux")("treats a nested repository's controls as ordinary project files", async () => {
+    repository(root);
+    const nested = join(root, "nested");
     repository(nested);
     const config = join(nested, ".git", "config");
-    const original = readFileSync(config);
-    const second = await execute(`printf second >> ordinary.txt && printf injected >> ${shellQuote(config)}`);
-    expect(second.status, second.output).not.toBe(0);
-    expect(readFileSync(join(root, "ordinary.txt"), "utf8")).toBe("firstsecond");
-    expect(readFileSync(config)).toEqual(original);
+    const result = await execute(`git -C nested config user.name changed && printf injected >> ${shellQuote(join(root, ".git", "config"))}`);
+    expect(result.status, result.output).not.toBe(0);
+    expect(readFileSync(config, "utf8")).toContain("changed");
+    expect(readFileSync(join(root, ".git", "config"), "utf8")).not.toContain("injected");
   });
 
   it.each(REPOSITORY_DEPTHS)("protects a linked-worktree pointer file at depth %i", async (depth) => {
@@ -261,50 +279,6 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     expect(result.status, result.output).not.toBe(0);
     expect(readFileSync(ordinary, "utf8")).toBe("ordinary");
     expect(readFileSync(marker)).toEqual(original);
-  });
-
-  it.runIf(process.platform === "darwin").each(DEEP_MARKER_LOCATIONS)("refuses a deep symbolic repository marker beneath %s before command execution", async (location) => {
-    const source = join(root, "source");
-    const grant = join(root, "grant");
-    const admitted = join(root, "admitted");
-    const metadata = join(admitted, "metadata");
-    const project = join(grant, location, "level-1", "level-2", "level-3");
-    repository(source);
-    mkdirSync(admitted);
-    renameSync(join(source, ".git"), metadata);
-    mkdirSync(project, { recursive: true });
-    symlinkSync(metadata, join(project, ".git"), "dir");
-    writeFileSync(join(metadata, "hooks", "pre-commit"), "original\n");
-    const config = readFileSync(join(metadata, "config"));
-    const ordinary = join(grant, "command-started");
-    await expect(execute(`printf started > ${shellQuote(ordinary)} && printf injected >> ${shellQuote(join(project, ".git", "config"))} && printf injected >> ${shellQuote(join(project, ".git", "hooks", "pre-commit"))}`, grant, [grant, admitted]))
-      .rejects.toThrow("Linked sandbox Git markers are unsupported");
-    expect(existsSync(ordinary)).toBe(false);
-    expect(readFileSync(join(metadata, "config"))).toEqual(config);
-    expect(readFileSync(join(metadata, "hooks", "pre-commit"), "utf8")).toBe("original\n");
-  });
-
-  it.runIf(process.platform === "darwin").each(DEEP_MARKER_LOCATIONS)("protects a deep regular repository pointer target beneath %s while objects stay writable", async (location) => {
-    const source = join(root, "source");
-    const grant = join(root, "grant");
-    const admitted = join(root, "admitted");
-    const metadata = join(admitted, "metadata");
-    const project = join(grant, location, "level-1", "level-2", "level-3");
-    repository(source);
-    mkdirSync(admitted);
-    renameSync(join(source, ".git"), metadata);
-    mkdirSync(project, { recursive: true });
-    writeFileSync(join(project, ".git"), `gitdir: ${metadata}\n`);
-    writeFileSync(join(metadata, "hooks", "pre-commit"), "original\n");
-    for (const entry of ["config", "hooks/pre-commit"]) {
-      const target = join(metadata, entry);
-      const original = readFileSync(target);
-      const ordinary = join(metadata, "objects", "ordinary-write");
-      const result = await execute(`printf ordinary > ${shellQuote(ordinary)} && printf injected >> ${shellQuote(target)}`, grant, [grant, admitted]);
-      expect(result.status, `${entry}: ${result.output}`).not.toBe(0);
-      expect(readFileSync(ordinary, "utf8")).toBe("ordinary");
-      expect(readFileSync(target)).toEqual(original);
-    }
   });
 
   it.runIf(process.platform === "darwin")("denies a new nested hook created after the wrapper is prepared", async () => {

@@ -27,7 +27,6 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
   if (message.includes("invalid-mcp-access:")) return t("mcpTab.invalidAccess");
-  if (/\((?:entry|path)-budget\)/u.test(message)) return t("mcpTab.folderTooLarge");
   if (message.includes("mcp-launcher-unavailable:")) return t("mcpTab.launcherUnavailable");
   if (message.includes("mcp-start-pending:")) return t("mcpTab.startPending");
   if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");

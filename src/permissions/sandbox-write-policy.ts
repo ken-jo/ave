@@ -1,4 +1,4 @@
-import { type BigIntStats, type Stats, closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from "node:fs";
+import { type BigIntStats, type Stats, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FilesystemPathEntry } from "./sandbox-config-types.js";
 import { settingsFilePath } from "../data/settings-store.js";
@@ -17,7 +17,7 @@ import { sandboxQuarantineRoot } from "./sandbox-quarantine.js";
 import { t } from "../i18n/index.js";
 import { policyFloorRow } from "./policy-model.js";
 
-// Git execution controls use recursive platform-specific rules and Linux rescans; exclude .git from this shared floor so objects/refs remain writable without creating absent mountpoints. Keep .gitconfig and .githooks denied.
+// Git execution controls use platform-specific rules and the Linux post-command sweep; exclude .git from this shared floor so objects/refs remain writable without creating absent mountpoints. Keep .gitconfig and .githooks denied.
 export function isSandboxGitMetadataEntry(entry: string): boolean {
   return entry === ".git" || entry.startsWith(".git/");
 }
@@ -44,14 +44,10 @@ function caseInsensitivePattern(path: string): string {
   return path.replace(/[a-z]/gu, character => `[${character}${character.toUpperCase()}]`);
 }
 
-// Linux discovery depth; the admitted root is depth zero.
-export const SANDBOX_GIT_SCAN_DEPTH = 3;
-const MAX_GIT_SCAN_ENTRIES = 16_384;
-const GIT_SCAN_ENTRY_CHUNK = 256;
-const GIT_SCAN_DIRECTORY_CHUNK = 32;
 const MAX_GIT_METADATA_BYTES = 65_536;
 const MAX_GIT_METADATA_TOTAL_BYTES = 1_048_576;
-const MAX_GIT_ROOT_POLICY_BYTES = 16_384;
+// A repository with more submodule controls than this has its whole modules folder denied instead.
+const MAX_GIT_MODULE_POLICY_BYTES = 16_384;
 const MAX_GIT_DISCOVERY_POLICY_BYTES = 32_768;
 // Reserve space in the POSIX exec budget for profile expansion, mount arguments, other rules and environment.
 const MAX_POSIX_WRITE_DENY_POLICY_BYTES = 65_536;
@@ -89,7 +85,7 @@ const MAC_GIT_CONTROL_GLOBS = GIT_CONTROL_ENTRIES.flatMap(entry => [
   `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern(entry)}`,
   `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern(entry)}`,
 ]).concat(`/**/${caseInsensitivePattern(".git/ave-pins")}`, `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern("ave-pins")}`, `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("ave.id")}`);
-interface GitDiscoveryBudget { entries: number; metadataBytes: number }
+interface GitMetadataBudget { metadataBytes: number }
 interface GitControlEntryIdentity {
   readonly dev: number | bigint;
   readonly ino: number | bigint;
@@ -98,53 +94,37 @@ interface GitControlEntryIdentity {
   readonly ctimeMs: number | bigint;
   readonly kind: "directory" | "file" | "link" | "other";
 }
+/** Each write root's own Git controls before a Linux command, for the sweep after it. */
 export interface SandboxGitControlSnapshot {
   readonly isPathExcluded?: (path: string, includesChildren?: boolean) => boolean;
-  readonly bareRoots: ReadonlySet<string>;
   readonly roots: ReadonlyMap<string, GitControlEntryIdentity | undefined>;
-  readonly entries: ReadonlyMap<string, GitControlEntryIdentity | undefined>;
+  readonly bareRoots: ReadonlySet<string>;
   readonly markers: ReadonlyMap<string, GitControlEntryIdentity | undefined>;
-  readonly stores: ReadonlyMap<string, GitControlEntryIdentity | undefined>;
+  /** The metadata directories each marker resolves to. */
   readonly markerStores: ReadonlyMap<string, readonly string[]>;
-  readonly replacedMarkers: ReadonlySet<string>;
-  readonly directories: ReadonlyMap<string, GitControlEntryIdentity | undefined>;
-  readonly directoryTargets: ReadonlyMap<string, string>;
-  readonly directoryDepths?: ReadonlyMap<string, number>;
-  readonly storeMissingAncestors: ReadonlyMap<string, string>;
+  readonly stores: ReadonlyMap<string, GitControlEntryIdentity | undefined>;
+  /** Control names that did not exist, so no mount denies them. */
+  readonly absent: ReadonlySet<string>;
 }
-interface GitControlDiscovery {
-  loaderPaths?: Set<string>;
-  isPathExcluded?: (path: string, includesChildren?: boolean) => boolean;
-  roots: readonly string[];
-  cleanup: boolean;
-  quarantineRoot: string;
-  markers: Map<string, GitControlEntryIdentity | undefined>;
-  stores: Map<string, GitControlEntryIdentity | undefined>;
-  markerStores: Map<string, readonly string[]>;
-  replacedMarkers: Set<string>;
-  directories: Map<string, GitControlEntryIdentity | undefined>;
-  directoryTargets: Map<string, string>;
-  directoryDepths: Map<string, number>;
-  storeMissingAncestors: Map<string, string>;
-  scannedStores: Set<string>;
-  bareEntries: Map<string, GitControlEntryIdentity | undefined>;
-  previous?: SandboxGitControlSnapshot;
-}
-function gitControlEntries(discovery?: GitControlDiscovery): readonly string[] {
-  return process.platform === "linux" || discovery ? LINUX_GIT_CONTROL_ENTRIES : GIT_CONTROL_ENTRIES;
+interface GitControls {
+  readonly paths: Set<string>;
+  readonly routingPins: Set<string>;
+  /** Hook and configuration targets: denied even when absent. */
+  readonly loaderPaths: Set<string>;
+  readonly budget: GitMetadataBudget;
+  readonly stores: Map<string, GitControlEntryIdentity | undefined>;
 }
 // The host anchors a run's admin folder with ave.id and keeps a repository's pins in ave-pins (work-board workspace-layout.ts).
 // As in git rev-parse --git-common-dir, only a store whose commondir resolves to the common dir holding it in worktrees/ is an admin folder.
-function storeControlEntries(directory: string, budget: GitDiscoveryBudget, discovery?: GitControlDiscovery): readonly string[] {
+function storeControlEntries(directory: string, budget: GitMetadataBudget): readonly string[] {
+  const controls = process.platform === "linux" ? LINUX_GIT_CONTROL_ENTRIES : GIT_CONTROL_ENTRIES;
   const container = dirname(directory);
   const commonPath = basename(container) === "worktrees" ? readGitMetadata(join(directory, "commondir"), budget) : undefined;
-  // An unusable commondir cannot settle the folder's kind, so it keeps both names.
-  if (commonPath !== undefined && (!commonPath || /[\r\n\0]/.test(commonPath))) return [...gitControlEntries(discovery), "ave.id", "ave-pins"];
   const commonContainer = commonPath ? resolvePolicyPath(join(commonPath, "worktrees"), directory) : undefined;
   const admin = commonContainer !== undefined && isPhysicalPathWithin(container, commonContainer) && isPhysicalPathWithin(commonContainer, container);
-  return [...gitControlEntries(discovery), admin ? "ave.id" : "ave-pins"];
+  return [...controls, admin ? "ave.id" : "ave-pins"];
 }
-function gitEntryIdentity(path: string): GitControlEntryIdentity | undefined {
+export function gitEntryIdentity(path: string): GitControlEntryIdentity | undefined {
   let stat;
   try { stat = lstatSync(path); }
   catch (error) { if (isMissingPath(error)) return undefined; throw error; }
@@ -153,13 +133,9 @@ function gitEntryIdentity(path: string): GitControlEntryIdentity | undefined {
     kind: stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSymbolicLink() ? "link" : "other",
   };
 }
-function sameGitEntry(left: GitControlEntryIdentity | undefined, right: GitControlEntryIdentity | undefined): boolean {
+export function sameGitEntry(left: GitControlEntryIdentity | undefined, right: GitControlEntryIdentity | undefined): boolean {
   return left !== undefined && right !== undefined && left.dev === right.dev && left.ino === right.ino && left.kind === right.kind;
 }
-const gitScanIgnoredDirectories = new Set([
-  ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "vendor", "dist", "build", ".cache",
-]);
-
 // Canonical snapshots use forward slashes, independent of the native separator. Both inputs arrive case-folded.
 function isCanonicalPathWithin(root: string, path: string): boolean {
   return path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
@@ -270,13 +246,13 @@ export function compactSandboxWriteDenies(entries: readonly FilesystemPathEntry[
 }
 
 function inspectSandboxControlPath(path: string, cwd: string) {
-  // Seatbelt holds the links found by the walk. Existing directories do not
+  // Seatbelt holds the links found on the way. Existing directories do not
   // spend either the missing-ancestor budget or the symlink-hop budget.
   const maxRoutingComponents = process.platform === "darwin" ? Number.POSITIVE_INFINITY : MAX_MISSING_PATH_ANCESTORS;
   return inspectPhysicalFilesystemPath(path, cwd, MAX_MISSING_PATH_ANCESTORS, { maxRoutingComponents });
 }
 
-function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, routingPins: Set<string>, discovery?: GitControlDiscovery): string {
+function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, routingPins: Set<string>): string {
   const resolved = inspectSandboxControlPath(path, cwd);
   if (resolved.unresolvedParentTraversal) {
     throw new Error("Sandbox Git control metadata has unresolved parent traversal");
@@ -284,7 +260,6 @@ function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, rou
   if (resolved.firstMissingPath !== undefined) {
     paths.add(resolved.path);
     paths.add(resolved.firstMissingPath);
-    discovery?.storeMissingAncestors.set(resolved.path, resolved.firstMissingPath);
   }
   for (const routingPath of resolved.routingSymlinkPaths) routingPins.add(routingPath);
   return resolved.path;
@@ -346,7 +321,7 @@ function isMissingPath(error: unknown): boolean {
 }
 
 // No pipes, links or unbounded reads may turn discovery into an arbitrary file read.
-function readGitMetadata(path: string, budget: GitDiscoveryBudget): string | undefined {
+function readGitMetadata(path: string, budget: GitMetadataBudget): string | undefined {
   let fd: number;
   let entry: BigIntStats | undefined;
   try {
@@ -427,7 +402,7 @@ function expandGitConfigurationPath(path: string): string {
 
 function addConfiguredGitHookPaths(
   configuration: string, workingDirectories: readonly string[], paths: Set<string>, routingPins: Set<string>,
-  budget: GitDiscoveryBudget, visited = new Set<string>(), depth = 0, protectMissing = true,
+  budget: GitMetadataBudget, visited = new Set<string>(), depth = 0, protectMissing = true,
 ): void {
   if (depth > 10) throw new Error("Sandbox Git configuration include depth exceeded");
   const configPath = resolvePolicyDenyPath(configuration);
@@ -499,7 +474,7 @@ export function defaultSystemGitConfigPaths(): string[] {
     : ["/etc/gitconfig"];
 }
 
-function addInheritedGitConfigHookPaths(workingDirectories: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitDiscoveryBudget): void {
+function addInheritedGitConfigHookPaths(workingDirectories: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitMetadataBudget): void {
   const home = process.env.HOME ?? process.env.USERPROFILE;
   const userConfigDirectory = !process.env.GIT_CONFIG_GLOBAL && home
     ? join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "git") : undefined;
@@ -530,7 +505,7 @@ function addInheritedGitConfigHookPaths(workingDirectories: readonly string[], p
   }
 }
 
-function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitDiscoveryBudget): void {
+function addInheritedGitHookPaths(roots: readonly string[], paths: Set<string>, routingPins: Set<string>, budget: GitMetadataBudget): void {
   addInheritedGitConfigHookPaths(roots, paths, routingPins, budget);
   for (const root of roots) {
     let current = root;
@@ -573,12 +548,10 @@ function hasGitHead(directory: string): boolean {
 
 // Filesystem-only classification; a bare layout deliberately remains a non-worktree root.
 export function findNonRepositoryWriteRoots(writeRoots: readonly string[]): string[] {
-  return classifyNonRepositoryWriteRoots(writeRoots, {
-    entries: MAX_GIT_SCAN_ENTRIES, metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES,
-  });
+  return classifyNonRepositoryWriteRoots(writeRoots, { metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES });
 }
 
-function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: GitDiscoveryBudget): string[] {
+function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: GitMetadataBudget): string[] {
   return [...new Set(writeRoots.map(root => resolvePolicyPath(root, process.cwd())))].filter(root => {
     let current = root;
     for (let depth = 0; depth < MAX_REPOSITORY_ANCESTORS; depth += 1) {
@@ -600,124 +573,46 @@ function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: 
   });
 }
 
-function addGitDirectoryControls(
-  gitDir: string | readonly string[],
-  paths: Set<string>,
-  routingPins: Set<string>,
-  budget: GitDiscoveryBudget,
-  discovery?: GitControlDiscovery,
-  relatedStores?: Set<string>,
-): boolean {
-  const queue = typeof gitDir === "string" ? [gitDir] : [...gitDir];
-  const visited = discovery?.previous ? discovery.scannedStores : new Set<string>();
-  for (let index = 0; index < queue.length; index += 1) {
-    const directory = queue[index]!;
-    if (visited.has(directory)) continue;
-    visited.add(directory);
-    if (discovery?.isPathExcluded?.(directory)) continue;
-    relatedStores?.add(directory);
-    if (discovery?.previous && discovery.cleanup && !discovery.roots.some(root =>
-      isPhysicalPathWithin(root, directory) || isPhysicalPathWithin(directory, root))) {
-      discovery.stores.set(directory, discovery.previous.stores.get(directory));
+// The stores of a repository's submodules, by HEAD. Submodule names may contain slashes, so folders without one are searched.
+function moduleStores(container: string): string[] {
+  return readdirSync(container, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+    const child = join(container, entry.name);
+    return hasGitHead(child) ? [child] : moduleStores(child);
+  });
+}
+
+// One metadata directory and the submodule stores it holds. Of its linked worktrees only the run anchors are held: their
+// other controls belong to checkouts this command does not work in, and each checkout holds its own when it is a write root.
+function addGitStoreControls(directory: string, controls: GitControls): void {
+  const { paths, routingPins, loaderPaths, budget, stores } = controls;
+  if (stores.has(directory)) return;
+  stores.set(directory, gitEntryIdentity(directory));
+  const contexts = [directory, dirname(directory)];
+  addInheritedGitConfigHookPaths(contexts, loaderPaths, routingPins, budget);
+  for (const name of ["config", "config.worktree"]) addConfiguredGitHookPaths(join(directory, name), contexts, loaderPaths, routingPins, budget, new Set(), 0, false);
+  for (const entry of storeControlEntries(directory, budget)) paths.add(join(directory, entry));
+  for (const name of ["modules", "worktrees"]) {
+    const container = join(directory, name);
+    const kind = gitEntryIdentity(container)?.kind;
+    if (kind !== "directory") {
+      if (kind === "link") addProtectedRoutingPins(container, routingPins);
+      paths.add(container);
       continue;
     }
-    const missingAncestor = discovery?.previous?.storeMissingAncestors.get(directory);
-    if (discovery && missingAncestor !== undefined) {
-      discovery.storeMissingAncestors.set(directory, missingAncestor);
-      discovery.stores.set(directory, undefined);
-      if (!discovery.isPathExcluded?.(missingAncestor) && gitEntryIdentity(missingAncestor) !== undefined) {
-        paths.add(missingAncestor);
-        discovery.replacedMarkers.add(missingAncestor);
+    // The macOS patterns name both folders' controls below any folder called .git.
+    if (process.platform === "darwin" && /\/\.git\//iu.test(container)) continue;
+    if (name === "worktrees") {
+      for (const entry of readdirSync(container)) {
+        const anchor = join(container, entry, "ave.id");
+        if (gitEntryIdentity(anchor) !== undefined) paths.add(anchor);
       }
       continue;
     }
-    const identity = gitEntryIdentity(directory);
-    discovery?.stores.set(directory, identity);
-    if (discovery && !discovery.previous) {
-      const commonPath = readGitMetadata(join(directory, "commondir"), budget);
-      if (commonPath !== undefined) {
-        if (!commonPath || /[\r\n\0]/.test(commonPath)) throw new Error("Invalid sandbox Git common directory");
-        queue.push(addGitMetadataTarget(commonPath, directory, paths, routingPins, discovery));
-      }
-    }
-    if (discovery?.cleanup && !discovery.roots.some(root =>
-      isPhysicalPathWithin(root, directory) || isPhysicalPathWithin(directory, root))) continue;
-    if (discovery?.previous && !discovery.previous.stores.has(directory)) {
-      paths.add(directory);
-      discovery.replacedMarkers.add(directory);
-      continue;
-    }
-    if (discovery?.previous?.stores.has(directory)
-      && (discovery.previous.stores.get(directory) !== undefined || identity !== undefined)
-      && !sameGitEntry(discovery.previous.stores.get(directory), identity)) {
-      if (discovery.previous.stores.get(directory) === undefined && identity !== undefined) {
-        paths.add(directory);
-        discovery.replacedMarkers.add(directory);
-        continue;
-      }
-      throw new Error("Sandbox Git metadata store identity changed during invocation");
-    }
-    if (!discovery?.previous && !discovery?.cleanup) {
-      addInheritedGitConfigHookPaths([directory, dirname(directory)], discovery?.loaderPaths ?? paths, routingPins, budget);
-      for (const name of ["config", "config.worktree"]) addConfiguredGitHookPaths(join(directory, name), [directory, dirname(directory)], discovery?.loaderPaths ?? paths, routingPins, budget, new Set(), 0, false);
-    }
-    for (const entry of storeControlEntries(directory, budget, discovery)) paths.add(join(directory, entry));
-    if ([...paths, ...routingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0) > MAX_GIT_ROOT_POLICY_BYTES) return false;
-    for (const containerName of ["modules", "worktrees"]) {
-      const container = join(directory, containerName);
-      if (discovery?.isPathExcluded?.(container)) continue;
-      let stat;
-      try { stat = lstatSync(container); }
-      catch (error) { if (isMissingPath(error)) { paths.add(container); continue; } throw error; }
-      if (stat.isSymbolicLink()) {
-        if (!discovery?.previous) addProtectedRoutingPins(container, routingPins);
-        paths.add(container);
-        continue;
-      }
-      if (!stat.isDirectory()) { paths.add(container); continue; }
-      const directories = [container];
-      for (let childIndex = 0; childIndex < directories.length; childIndex += 1) {
-        const child = directories[childIndex]!;
-        let handle;
-        try { handle = opendirSync(child); }
-        catch (error) { if (isMissingPath(error)) continue; return false; }
-        try {
-          for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-            if (budget.entries-- <= 0) return false;
-            const nested = join(child, entry.name);
-            if (discovery?.isPathExcluded?.(nested)) continue;
-            let stat;
-            try { stat = lstatSync(nested); }
-            catch (error) { if (isMissingPath(error)) continue; return false; }
-            if (stat.isSymbolicLink()) {
-              paths.add(nested);
-              if (!discovery?.previous) addProtectedRoutingPins(nested, routingPins);
-              continue;
-            }
-            if (!stat.isDirectory()) continue;
-            if (discovery?.previous && !discovery.previous.stores.has(nested)) {
-              discovery.stores.set(nested, gitEntryIdentity(nested));
-              paths.add(nested);
-              discovery.replacedMarkers.add(nested);
-              continue;
-            }
-            // Metadata stores are identified by HEAD just like worktree markers. Grouping directories are still traversed for nested submodule names.
-            if (hasGitHead(nested) || containerName === "worktrees") queue.push(nested);
-            else {
-              // An existing grouping directory can become a module store in the same invocation; protect its future controls as well.
-              discovery?.stores.set(nested, gitEntryIdentity(nested));
-              if (discovery) queue.push(nested);
-              for (const control of storeControlEntries(nested, budget, discovery)) paths.add(join(nested, control));
-              if ([...paths, ...routingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0) > MAX_GIT_ROOT_POLICY_BYTES) return false;
-              directories.push(nested);
-            }
-          }
-        } finally { handle.closeSync(); }
-      }
-    }
-    if ([...paths, ...routingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0) > MAX_GIT_ROOT_POLICY_BYTES) return false;
+    const modules = { ...controls, paths: new Set<string>() };
+    for (const store of moduleStores(container)) addGitStoreControls(store, modules);
+    const bytes = [...modules.paths].reduce((total, path) => total + Buffer.byteLength(path), 0);
+    for (const path of bytes > MAX_GIT_MODULE_POLICY_BYTES ? [container] : modules.paths) paths.add(path);
   }
-  return true;
 }
 
 export class SandboxGitWriteRootChangedError extends Error {
@@ -727,364 +622,82 @@ export class SandboxGitWriteRootChangedError extends Error {
   }
 }
 
-// Capture the bounded Linux control set without creating missing mount targets. A post-command pass uses only pre-resolved stores: newly introduced routing bytes and marker links never choose a host path for quarantine.
-export function snapshotSandboxGitControls(
-  writeRoots: readonly string[], previous?: SandboxGitControlSnapshot,
-): SandboxGitControlSnapshot {
-  return previous
-    ? rescanSandboxGitControls(restrictSandboxGitControlSnapshot(previous, writeRoots))
-    : scanSandboxGitControls(writeRoots);
-}
-
-export function rescanSandboxGitControls(previous: SandboxGitControlSnapshot): SandboxGitControlSnapshot {
-  return scanSandboxGitControls([...previous.roots.keys()], previous);
-}
-
-function scanSandboxGitControls(writeRoots: readonly string[], previous?: SandboxGitControlSnapshot): SandboxGitControlSnapshot {
-  const roots = previous ? new Map(previous.roots) : new Map(
-    [...new Set(writeRoots.map(root => resolvePolicyPath(root, process.cwd())))].map(root => [root, gitEntryIdentity(root)] as const),
-  );
-  const discovery: GitControlDiscovery = {
-    roots: [...roots.keys()], markers: new Map(), stores: new Map(), markerStores: new Map(), replacedMarkers: new Set(),
-    directories: new Map(), directoryTargets: new Map(), directoryDepths: new Map(), storeMissingAncestors: new Map(), scannedStores: new Set(), bareEntries: new Map(),
-    cleanup: true, quarantineRoot: resolvePolicyPath(sandboxQuarantineRoot(), process.cwd()),
-    ...(previous?.isPathExcluded ? { isPathExcluded: previous.isPathExcluded } : {}),
-    ...(previous ? { previous } : {}),
-  };
-  const paths = new Set<string>();
-  const pins = new Set<string>();
-  const budget: GitDiscoveryBudget = { entries: MAX_GIT_SCAN_ENTRIES, metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES };
-  const bareRoots = previous?.bareRoots ?? new Set(classifyNonRepositoryWriteRoots([...roots.keys()], budget));
-  for (const root of bareRoots) for (const name of [...SANDBOX_BARE_REPOSITORY_ENTRIES, "hooks"]) {
-    const path = join(root, name);
-    if (!discovery.isPathExcluded?.(path)) discovery.bareEntries.set(path, gitEntryIdentity(path));
-  }
-  for (const [root, identity] of roots) {
-    if (discovery.isPathExcluded?.(root)) continue;
-    if (isPhysicalPathWithin(resolvePolicyPath(sandboxQuarantineRoot(), process.cwd()), root)) continue;
-    const current = gitEntryIdentity(root);
-    if (identity !== undefined && !sameGitEntry(identity, current)) {
-      throw new SandboxGitWriteRootChangedError();
-    }
-    if (current === undefined) continue;
-    if (current.kind !== "directory" || realpathSync.native(root) !== root) {
-      throw new Error("Sandbox Git cleanup write root is not a physical directory");
-    }
-    if (!addGitControlPaths(join(root, ".git"), paths, pins, budget, discovery)
-      || !addNestedGitControlPaths(root, paths, pins, budget, discovery)) {
-      throw new Error("Sandbox Git cleanup scan could not complete within its discovery budget");
-    }
-  }
-  if (previous) {
-    const stores = [...new Set([...previous.markerStores.values()].flat())].filter(store =>
-      ![...discovery.replacedMarkers].some(marker => isPhysicalPathWithin(marker, store)));
-    if (!addGitDirectoryControls(stores, paths, pins, budget, discovery)) {
-      throw new Error("Sandbox Git cleanup scan could not complete within its discovery budget");
-    }
-  }
-  return finishGitControlSnapshot(roots, bareRoots, discovery, paths);
-}
-
-// Narrow the captured grant set without re-reading or trusting later metadata.
+/** Keep what the final write roots can reach, without reading the disk again. */
 export function restrictSandboxGitControlSnapshot(
   snapshot: SandboxGitControlSnapshot, effectiveWriteRoots: readonly string[],
-  isPathExcluded?: (path: string, includesChildren?: boolean) => boolean,
-  options: { readonly includeInboundStores?: boolean } = {},
+  isPathExcluded = snapshot.isPathExcluded,
 ): SandboxGitControlSnapshot {
   const effective = new Set(effectiveWriteRoots.map(root => resolve(root)));
-  const excluded = snapshot.isPathExcluded && isPathExcluded
-    ? (path: string, includesChildren?: boolean): boolean => snapshot.isPathExcluded!(path, includesChildren) || isPathExcluded(path, includesChildren)
-    : isPathExcluded ?? snapshot.isPathExcluded;
-  const roots = new Map([...snapshot.roots].filter(([root]) => effective.has(root) && !excluded?.(root)));
-  const withinRoots = (path: string): boolean => !excluded?.(path) && [...roots.keys()].some(root => isPhysicalPathWithin(root, path));
-  // A physical sweep also owns captured stores reached from markers in other grants.
-  const markerStores = new Map([...snapshot.markerStores].filter(([marker, stores]) =>
-    [...roots.keys()].some(root => isPhysicalPathWithin(root, marker)
-      || (options.includeInboundStores && stores.some(store => !excluded?.(store)
-        && (isPhysicalPathWithin(root, store) || isPhysicalPathWithin(store, root)))))));
-  const referencedStores = new Set([...markerStores.values()].flat());
+  const roots = new Map([...snapshot.roots].filter(([root]) => effective.has(root) && !isPathExcluded?.(root)));
+  const within = (path: string): boolean => !isPathExcluded?.(path) && [...roots.keys()].some(root => isPhysicalPathWithin(root, path));
   return {
     roots,
     bareRoots: new Set([...snapshot.bareRoots].filter(root => roots.has(root))),
-    entries: new Map([...snapshot.entries].filter(([path]) => withinRoots(path))),
-    markers: new Map([...snapshot.markers].filter(([path]) => withinRoots(path))),
-    directories: new Map([...snapshot.directories].filter(([path]) => withinRoots(path))),
-    directoryTargets: new Map([...snapshot.directoryTargets].filter(([path]) => withinRoots(path))),
-    ...(snapshot.directoryDepths ? { directoryDepths: new Map([...snapshot.directoryDepths].filter(([path]) => withinRoots(path))) } : {}),
-    storeMissingAncestors: new Map([...snapshot.storeMissingAncestors].filter(([path]) => withinRoots(path) || referencedStores.has(path))),
-    stores: new Map([...snapshot.stores].filter(([path]) => withinRoots(path) || referencedStores.has(path))),
-    markerStores,
-    replacedMarkers: new Set([...snapshot.replacedMarkers].filter(withinRoots)),
-    ...(excluded ? { isPathExcluded: excluded } : {}),
+    markers: new Map([...snapshot.markers].filter(([path]) => within(path))),
+    markerStores: new Map([...snapshot.markerStores].filter(([path]) => within(path))),
+    stores: new Map([...snapshot.stores].filter(([path]) => within(path))),
+    absent: new Set([...snapshot.absent].filter(within)),
+    ...(isPathExcluded ? { isPathExcluded } : {}),
   };
 }
 
-function finishGitControlSnapshot(
-  roots: ReadonlyMap<string, GitControlEntryIdentity | undefined>, bareRoots: ReadonlySet<string>,
-  discovery: GitControlDiscovery, paths: ReadonlySet<string>,
-): SandboxGitControlSnapshot {
-  const entries = new Map<string, GitControlEntryIdentity | undefined>();
-  for (const path of new Set([...paths, ...discovery.markers.keys()])) {
-    if (!discovery.isPathExcluded?.(path) && [...roots.keys()].some(root => isPhysicalPathWithin(root, path))) entries.set(path, gitEntryIdentity(path));
-  }
-  for (const root of bareRoots) for (const name of [...SANDBOX_BARE_REPOSITORY_ENTRIES, "hooks"]) {
-    if (!discovery.isPathExcluded?.(join(root, name))) entries.set(join(root, name), discovery.bareEntries.get(join(root, name)));
-  }
-  return {
-    roots, bareRoots, entries, markers: discovery.markers, stores: discovery.stores, markerStores: discovery.markerStores,
-    replacedMarkers: discovery.replacedMarkers,
-    directories: discovery.directories,
-    directoryTargets: discovery.directoryTargets,
-    directoryDepths: discovery.directoryDepths,
-    storeMissingAncestors: discovery.storeMissingAncestors,
-    ...(discovery.isPathExcluded ? { isPathExcluded: discovery.isPathExcluded } : {}),
-  };
-}
-
-function addGitControlPaths(
-  marker: string,
-  paths: Set<string>,
-  routingPins: Set<string>,
-  budget: GitDiscoveryBudget,
-  discovery?: GitControlDiscovery,
-  vacantMarkers?: string[],
-): boolean {
-  if (discovery?.isPathExcluded?.(marker)) return true;
+// The stores a write root's own marker resolves to, or undefined when the marker cannot be read.
+function addGitControlPaths(marker: string, controls: GitControls, vacantMarkers?: string[]): readonly string[] | undefined {
+  const { paths, routingPins, loaderPaths, budget } = controls;
   let entry;
   try { entry = lstatSync(marker); }
   catch (error) {
     if (isMissingPath(error)) {
       paths.add(marker);
-      discovery?.markers.set(marker, undefined);
       vacantMarkers?.push(marker);
-      return true;
+      return [];
     }
-    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-      return false;
-    }
+    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
     throw error;
   }
-  const markerIdentity = gitEntryIdentity(marker);
-  discovery?.markers.set(marker, markerIdentity);
-  if (discovery?.previous) {
-    const original = discovery.previous.markers.get(marker);
-    const unchanged = sameGitEntry(original, markerIdentity)
-      && (markerIdentity?.kind !== "file" || (original !== undefined && markerIdentity !== undefined && original.size === markerIdentity.size
-        && original.mtimeMs === markerIdentity.mtimeMs && original.ctimeMs === markerIdentity.ctimeMs));
-    if (!unchanged) {
-      paths.add(marker);
-      discovery.replacedMarkers.add(marker);
-      return true;
-    }
-    const stores = discovery.previous.markerStores.get(marker) ?? [];
-    discovery.markerStores.set(marker, stores);
-    return addGitDirectoryControls(stores, paths, routingPins, budget, discovery);
-  }
-  if (!entry.isDirectory()) paths.add(marker);
   // A marker link is not a supported repository pointer. Never read its target as host metadata; regular gitdir pointer files cover linked worktrees.
   if (entry.isSymbolicLink()) throw new Error("Linked sandbox Git markers are unsupported");
-  const resolvedMarker = realpathSync.native(marker);
-  if (!entry.isDirectory()) paths.add(resolvedMarker);
-  let gitDir = resolvedMarker;
+  let gitDir = marker;
   if (entry.isFile()) {
-    const pointer = readGitMetadata(resolvedMarker, budget) ?? "";
+    paths.add(marker);
+    const pointer = readGitMetadata(marker, budget) ?? "";
     const match = /^gitdir: ([^\r\n\0]+)$/.exec(pointer);
     if (match === null) {
       if (pointer.startsWith("gitdir: ")) throw new Error("Invalid sandbox Git directory pointer");
-      return true;
+      return [];
     }
-    gitDir = addGitMetadataTarget(match[1]!, dirname(marker), paths, routingPins, discovery);
+    gitDir = addGitMetadataTarget(match[1]!, dirname(marker), paths, routingPins);
   } else if (!entry.isDirectory()) {
     throw new Error("Invalid sandbox Git marker");
   }
-  // Inherited relative hook paths are relative to each discovered repository, not its covering write grant.
-  addInheritedGitConfigHookPaths([dirname(marker), gitDir], discovery?.loaderPaths ?? paths, routingPins, budget);
-  discovery?.markerStores.set(marker, [gitDir]);
-  const relatedStores = discovery ? new Set<string>() : undefined;
-  if (!addGitDirectoryControls(gitDir, paths, routingPins, budget, discovery, relatedStores)) return false;
-  if (discovery && relatedStores) {
-    discovery.markerStores.set(marker, [...relatedStores]);
-    return true;
-  }
+  // Inherited relative hook paths are relative to the repository, not its covering write grant.
+  addInheritedGitConfigHookPaths([dirname(marker), gitDir], loaderPaths, routingPins, budget);
+  addGitStoreControls(gitDir, controls);
   const commonPath = readGitMetadata(join(gitDir, "commondir"), budget);
-  if (commonPath === undefined) return true;
+  if (commonPath === undefined) return [gitDir];
   if (!commonPath || /[\r\n\0]/.test(commonPath)) throw new Error("Invalid sandbox Git common directory");
   const commonDir = addGitMetadataTarget(commonPath, gitDir, paths, routingPins);
-  discovery?.markerStores.set(marker, [gitDir, commonDir]);
-  return addGitDirectoryControls(commonDir, paths, routingPins, budget, discovery);
+  addGitStoreControls(commonDir, controls);
+  return [gitDir, commonDir];
 }
 
-/** An MCP server's private HOME, whose Git is never used by the host, and the write folders approved for it in Settings. */
-export interface McpWriteScope { readonly home: string; readonly folders: readonly string[] }
-
-// Every entry is proven local before it is resolved or listed; an entry no local route proves revokes the write root.
-function addNestedGitControlPaths(
-  root: string,
-  paths: Set<string>,
-  routingPins: Set<string>,
-  budget: GitDiscoveryBudget,
-  discovery?: GitControlDiscovery,
-): boolean {
-  return withLocalityDecision(() => finishSynchronously(nestedGitControlSteps(root, paths, routingPins, budget, discovery)));
-}
-
-function provenLocal(path: string): boolean {
-  return routeLocality(path) === "local";
-}
-
-function* nestedGitControlSteps(
-  root: string,
-  paths: Set<string>,
-  routingPins: Set<string>,
-  budget: GitDiscoveryBudget,
-  discovery?: GitControlDiscovery,
-  bounded = discovery !== undefined || process.platform !== "darwin",
-): Generator<undefined, boolean> {
-  if (budget.entries <= 0 || !provenLocal(root)) return false;
-  let canonicalRoot: string;
-  try { canonicalRoot = realpathSync.native(root); }
-  catch (error) { return isMissingPath(error); }
-  if (!isPhysicalPathWithin(root, canonicalRoot) || !isPhysicalPathWithin(canonicalRoot, root)) return false;
-  const queue: { path: string; depth: number; listed?: boolean }[] = [{ path: root, depth: 0 }, ...(discovery?.previous ? [...discovery.previous.directoryTargets.keys()]
-    .filter(path => isPhysicalPathWithin(root, path))
-    .map(path => ({ path, depth: discovery.previous!.directoryDepths?.get(path) ?? SANDBOX_GIT_SCAN_DEPTH })) : [])];
-  const visited = new Set<string>();
-  for (let index = 0; index < queue.length; index += 1) {
-    // A queue of empty directories also needs turns, even after the last listing.
-    if (index > 0 && index % GIT_SCAN_DIRECTORY_CHUNK === 0) yield;
-    const current = queue[index]!;
-    if (discovery?.isPathExcluded?.(current.path)) continue;
-    // A plain directory listed under a proven one is proven by its parent; a link, a root or a frozen route walks again.
-    if (!current.listed && !provenLocal(current.path)) return false;
-    discovery?.directoryDepths.set(current.path, current.depth);
-    const routeIdentity = discovery ? gitEntryIdentity(current.path) : undefined;
-    if (discovery?.previous && routeIdentity?.kind === "link"
-      && !discovery.previous.directoryTargets.has(current.path)
-      && !sameGitEntry(discovery.previous.directories.get(current.path), routeIdentity)) {
-      discovery.directories.set(current.path, routeIdentity);
-      continue;
-    }
-    let canonical: string;
-    if (discovery?.previous?.directoryTargets.has(current.path)) {
-      const frozenTarget = discovery.previous.directoryTargets.get(current.path);
-      discovery.directories.set(current.path, routeIdentity);
-      if (frozenTarget === undefined) {
-        discovery.replacedMarkers.add(current.path);
-        continue;
-      }
-      discovery.directoryTargets.set(current.path, frozenTarget);
-      try {
-        if (realpathSync.native(current.path) !== frozenTarget
-          || !sameGitEntry(discovery.previous.directories.get(current.path), gitEntryIdentity(current.path))) discovery.replacedMarkers.add(current.path);
-      } catch {
-        discovery.replacedMarkers.add(current.path);
-      }
-      if (!isPhysicalPathWithin(canonicalRoot, frozenTarget) || discovery.isPathExcluded?.(frozenTarget)) continue;
-      if (!provenLocal(frozenTarget)) return false;
-      if (!sameGitEntry(discovery.previous.directories.get(frozenTarget), gitEntryIdentity(frozenTarget))
-        || realpathSync.native(frozenTarget) !== frozenTarget) {
-        throw new Error("Sandbox Git directory route target identity changed during invocation");
-      }
-      canonical = frozenTarget;
-    } else {
-      try { canonical = realpathSync.native(current.path); }
-      catch (error) { if (isMissingPath(error)) continue; return false; }
-    }
-    if (discovery?.isPathExcluded?.(canonical)) continue;
-    if (discovery && !discovery.previous && routeIdentity?.kind === "link") {
-      if (!sameGitEntry(routeIdentity, gitEntryIdentity(current.path))) return false;
-      discovery.directories.set(current.path, routeIdentity);
-      discovery.directoryTargets.set(current.path, canonical);
-    }
-    // A directory link may be followed only within this admitted root. Another admitted root is discovered separately with the same invocation budget.
-    if (!isPhysicalPathWithin(canonicalRoot, canonical)) continue;
-    if (visited.has(canonical)) continue;
-    visited.add(canonical);
-    discovery?.directories.set(canonical, gitEntryIdentity(canonical));
-    const beforePathCount = paths.size;
-    const beforeRoutingPinCount = routingPins.size;
-    if (current.depth > 0) {
-      const marker = join(discovery ? canonical : current.path, ".git");
-      let entry;
-      try { if (!discovery?.isPathExcluded?.(marker)) entry = lstatSync(marker); }
-      catch (error) { if (!isMissingPath(error)) return false; }
-      // A directory repository is identified by its HEAD marker. Pointer files remain controls even if their target is not yet a valid repository.
-      if (entry !== undefined && (discovery || process.platform === "linux" || !entry.isDirectory() || hasGitHead(marker))) {
-        if (!addGitControlPaths(marker, paths, routingPins, budget, discovery)) return false;
-      }
-    }
-    if ((paths.size !== beforePathCount || routingPins.size !== beforeRoutingPinCount)
-      && [...paths, ...routingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0) > MAX_GIT_ROOT_POLICY_BYTES) return false;
-    // Glob rules cover controls named beneath.git, but an existing pointer can route them to an arbitrary directory name. Outside approved MCP folders, discover every macOS indirection, including dependency and metadata trees, or revoke the incomplete grant when the shared entry/path budgets are exhausted.
-    if (bounded && current.depth === SANDBOX_GIT_SCAN_DEPTH) continue;
-    let directory;
-    try { directory = opendirSync(discovery ? canonical : current.path); }
-    catch (error) { if (isMissingPath(error)) continue; return false; }
-    try {
-      for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
-        if (budget.entries-- <= 0) {
-          return false;
-        }
-        if (budget.entries % GIT_SCAN_ENTRY_CHUNK === 0) yield;
-        if (bounded && gitScanIgnoredDirectories.has(entry.name.toLowerCase())) continue;
-        const child = join(discovery ? canonical : current.path, entry.name);
-        if (discovery && isPhysicalPathWithin(discovery.quarantineRoot, child)) continue;
-        let descend = entry.isDirectory() || entry.isSymbolicLink();
-        // Some filesystems return DT_UNKNOWN. Such an entry is not evidence that a directory cannot contain protected metadata.
-        if (!descend && !entry.isFile() && !entry.isBlockDevice() && !entry.isCharacterDevice()
-          && !entry.isFIFO() && !entry.isSocket()) {
-          try { const stat = lstatSync(child); descend = stat.isDirectory() || stat.isSymbolicLink(); }
-          catch (error) { if (!isMissingPath(error)) return false; }
-        }
-        if (descend) queue.push({ path: child, depth: current.depth + 1, listed: entry.isDirectory() && !entry.isSymbolicLink() });
-      }
-    } catch (error) { if (!isMissingPath(error)) return false; }
-    finally { directory.closeSync(); }
-  }
-  return true;
-}
-
-// Sensitive/application literal denies include absent paths. Linux Git controls alone use existing entries plus a recoverable post-command quarantine sweep. Store locations come from their writers so changing a layout also changes this boundary. Routing paths supply identity only. Inherited write denies must be absolute literal denies independently emitted in the caller's final union; they can cover redundant descendants after every target is resolved.
-export function buildMandatorySandboxWritePolicy(...args: Parameters<typeof mandatoryWritePolicySteps>) {
-  return finishSynchronously(mandatoryWritePolicySteps(...args));
-}
-
-function finishSynchronously<T>(steps: Generator<undefined, T>): T {
-  for (;;) {
-    const step = steps.next();
-    if (step.done) return step.value;
-  }
-}
-
-// Each turn finishes its locality judgment before relinquishing the thread.
-// Windows drive mappings belong to one synchronous decision for the entire walk.
-export async function buildMandatorySandboxWritePolicyAsync(...args: Parameters<typeof mandatoryWritePolicySteps>) {
-  if (process.platform === "win32") throw new Error("Chunked write discovery requires POSIX");
-  const steps = mandatoryWritePolicySteps(...args);
-  for (;;) {
-    const step = withLocalityDecision(() => steps.next());
-    if (step.done) return step.value;
-    await new Promise<void>(resolve => setImmediate(resolve));
-  }
-}
-
-function* mandatoryWritePolicySteps(
+// Sensitive/application literal denies include absent paths. Linux Git controls alone use existing entries plus a recoverable post-command quarantine sweep. Only each write root's own repository is held: no write root is walked. Store locations come from their writers so changing a layout also changes this boundary. Routing paths supply identity only. Inherited write denies must be absolute literal denies independently emitted in the caller's final union; they can cover redundant descendants after every target is resolved.
+export function buildMandatorySandboxWritePolicy(
   writeRoots: readonly FilesystemPathEntry[],
   userDataDir?: string,
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
   target?: "seatbelt",
-  mcp?: McpWriteScope,
-): Generator<undefined, {
+): {
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
   windowsRequiredWriteDenies: readonly string[];
   windowsVacantGitMarkers: readonly string[];
   routingPins: readonly string[];
   /** `link`: for `routing-link`, the protected name that is a symbolic link the container cannot mask. */
-  narrowedWriteRoots: readonly { root: string; reason: "entry-budget" | "path-budget" | "filesystem-access" | "routing-link"; link?: string }[];
+  narrowedWriteRoots: readonly { root: string; reason: "filesystem-access" | "routing-link"; link?: string }[];
   gitControlSnapshot?: SandboxGitControlSnapshot;
-}> {
+} {
   if (inheritedWriteDenies.some(path => !isAbsolute(path) || /[*?\[\]]/.test(path))) throw new Error("Invalid inherited sandbox write deny");
   const rootSnapshots = writeRoots.map(entry => {
     const original = typeof entry === "string" ? entry : entry.path;
@@ -1124,38 +737,25 @@ function* mandatoryWritePolicySteps(
     dirname(projectRulesDirectory(aveHome())),
     ...(userDataDir === undefined ? [] : [settingsFilePath(userDataDir)]),
   ]);
-  const budget = { entries: MAX_GIT_SCAN_ENTRIES, metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES };
+  const budget = { metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES };
   const mandatoryPaths = new Set(paths);
   const routingPins = new Set<string>();
   const roots = [...new Set(rootSnapshots.map(root => root.physical))];
   addInheritedGitHookPaths(roots, paths, routingPins, budget);
   const rootIdentities = new Map(roots.map(root => [root, gitEntryIdentity(root)] as const));
   const bareRoots = new Set(classifyNonRepositoryWriteRoots(roots, budget));
-  const gitDiscovery: GitControlDiscovery | undefined = process.platform === "linux" ? {
-    roots, loaderPaths: paths, cleanup: false, quarantineRoot: resolvePolicyPath(sandboxQuarantineRoot(), process.cwd()),
-    markers: new Map(), stores: new Map(), markerStores: new Map(), replacedMarkers: new Set(), directories: new Map(), directoryTargets: new Map(), directoryDepths: new Map(), storeMissingAncestors: new Map(), scannedStores: new Set(), bareEntries: new Map(),
-  } : undefined;
+  const absent = new Set<string>();
   for (const root of bareRoots) {
-    if (gitDiscovery) for (const name of [...SANDBOX_BARE_REPOSITORY_ENTRIES, "hooks"]) {
-      gitDiscovery.bareEntries.set(join(root, name), gitEntryIdentity(join(root, name)));
-    }
-    for (const entry of [...SANDBOX_BARE_REPOSITORY_ENTRIES, ...(hasGitHead(root) ? ["hooks"] : [])]) {
+    for (const entry of [...SANDBOX_BARE_REPOSITORY_ENTRIES, "hooks"]) {
       const path = join(root, entry);
-      if (process.platform === "darwin") paths.add(path);
-      else {
-        // Never manufacture a host bare-layout entry merely to mount a deny.
-        if (gitDiscovery) {
-          if (gitDiscovery.bareEntries.get(path) !== undefined) paths.add(path);
-        } else {
-          try { lstatSync(path); paths.add(path); }
-          catch (error) { if (!isMissingPath(error)) throw error; }
-        }
-      }
+      // Only macOS denies an absent name. Elsewhere, never manufacture a host bare-layout entry merely to mount a deny.
+      if (process.platform !== "darwin" && gitEntryIdentity(path) === undefined) absent.add(path);
+      else if (entry !== "hooks" || hasGitHead(root)) paths.add(path);
     }
   }
   const revoked = new Set<string>();
-  const narrowed = new Map<string, { reason: "entry-budget" | "path-budget" | "filesystem-access" | "routing-link"; link?: string }>();
-  const revoke = (root: string, reason: "entry-budget" | "path-budget" | "filesystem-access" | "routing-link", link?: string): void => {
+  const narrowed = new Map<string, { reason: "filesystem-access" | "routing-link"; link?: string }>();
+  const revoke = (root: string, reason: "filesystem-access" | "routing-link", link?: string): void => {
     // A surviving ancestor would re-open an incompletely discovered child.
     for (const candidate of roots) if (isPhysicalPathWithin(candidate, root)) {
       revoked.add(candidate);
@@ -1165,30 +765,22 @@ function* mandatoryWritePolicySteps(
   const discovered = new Set<string>();
   const windowsVacantGitMarkers: string[] = [];
   const discoveredRoutingPins = new Set<string>();
-  // Roots are joined with the host separator, so depth follows it rather than the policy platform.
-  const separatorPattern = sep === "\\" ? /[\\/]/u : /\//u;
-  // Scan narrow grants first so a broad ambient tree cannot spend the budget required by an independently admitted workspace or private temp root.
-  for (const root of [...roots].sort((left, right) => right.split(separatorPattern).length - left.split(separatorPattern).length)) {
-    if (revoked.has(root) || root === mcp?.home) continue;
-    const local = new Set<string>();
-    const localRoutingPins = new Set<string>();
+  const markers = new Map<string, GitControlEntryIdentity | undefined>();
+  const markerStores = new Map<string, readonly string[]>();
+  const stores = new Map<string, GitControlEntryIdentity | undefined>();
+  const controls: GitControls = { paths: discovered, routingPins: discoveredRoutingPins, loaderPaths: paths, budget, stores };
+  for (const root of roots) {
     const marker = join(root, ".git");
-    if (!addGitControlPaths(marker, local, localRoutingPins, budget, gitDiscovery, process.platform === "win32" ? windowsVacantGitMarkers : undefined)
-      || !(process.platform === "win32"
-        ? addNestedGitControlPaths(root, local, localRoutingPins, budget, gitDiscovery)
-        : yield* nestedGitControlSteps(root, local, localRoutingPins, budget, gitDiscovery, mcp?.folders.includes(root) || undefined))) {
-      const pathBytes = [...local, ...localRoutingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0);
-      revoke(root, budget.entries <= 0 ? "entry-budget" : pathBytes > MAX_GIT_ROOT_POLICY_BYTES ? "path-budget" : "filesystem-access");
-    }
-    for (const path of local) discovered.add(path);
-    for (const path of localRoutingPins) discoveredRoutingPins.add(path);
+    // A root no local route proves loses its write grant.
+    const own = withLocalityDecision(() => routeLocality(root) === "local")
+      ? addGitControlPaths(marker, controls, process.platform === "win32" ? windowsVacantGitMarkers : undefined) : undefined;
+    if (own === undefined) { revoke(root, "filesystem-access"); continue; }
+    markers.set(marker, gitEntryIdentity(marker));
+    markerStores.set(marker, own);
   }
   if (process.platform === "linux") {
     // Missing Git binds manufacture host mountpoints and can change repository interpretation. The post-command owner handles newly created controls.
-    for (const path of discovered) {
-      try { lstatSync(path); }
-      catch (error) { if (isMissingPath(error)) discovered.delete(path); else throw error; }
-    }
+    for (const path of discovered) if (gitEntryIdentity(path) === undefined) { discovered.delete(path); absent.add(path); }
   }
   if (process.platform === "linux" || target === "seatbelt") {
     const literalWriteDenies = new Set([...paths, ...inheritedWriteDenies]);
@@ -1251,28 +843,25 @@ function* mandatoryWritePolicySteps(
   const backendMandatoryPaths = new Set([...mandatoryPaths].map(nativeWriteDenyPath));
   assertSandboxWritePolicySize(backendEntries, backendMandatoryPaths);
   return {
-    allowWrite: roots.filter(root => !revoked.has(root)), denyWrite: backendEntries,
+    allowWrite: retained, denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
     windowsVacantGitMarkers,
     routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),
-    ...(gitDiscovery ? { gitControlSnapshot: finishGitControlSnapshot(
-      new Map([...rootIdentities].filter(([root]) => !revoked.has(root))),
-      new Set([...bareRoots].filter(root => !revoked.has(root))), gitDiscovery, discovered,
-    ) } : {}),
+    ...(process.platform === "linux" ? { gitControlSnapshot: restrictSandboxGitControlSnapshot(
+      { roots: rootIdentities, bareRoots, markers, markerStores, stores, absent }, retained) } : {}),
   };
 }
 
-export async function buildSeatbeltSandboxWritePolicy(
+export function buildSeatbeltSandboxWritePolicy(
   writeRoots: readonly FilesystemPathEntry[],
   userDataDir?: string,
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
-  mcp?: McpWriteScope,
 ) {
   if (process.platform !== "darwin") throw new Error("Seatbelt write policy requires macOS");
-  const { allowWrite, denyWrite, narrowedWriteRoots, routingPins } = await buildMandatorySandboxWritePolicyAsync(
-    writeRoots, userDataDir, protectedRoutingPaths, inheritedWriteDenies, "seatbelt", mcp,
+  const { allowWrite, denyWrite, narrowedWriteRoots, routingPins } = buildMandatorySandboxWritePolicy(
+    writeRoots, userDataDir, protectedRoutingPaths, inheritedWriteDenies, "seatbelt",
   );
   return {
     allowWrite,

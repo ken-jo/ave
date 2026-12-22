@@ -8,7 +8,6 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
-import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const METADATA_PATH_SUFFIXES = [
@@ -273,9 +272,9 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     expect(existsSync(trace)).toBe(false);
   });
 
-  it("protects nested repositories at the inclusive discovery depth and allows ordinary writes", async () => {
+  it.runIf(process.platform === "darwin")("protects nested repositories by pattern and allows ordinary writes", async () => {
     const project = join(root, "project");
-    const nested = join(project, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `level-${i}`));
+    const nested = join(project, "level-0", "level-1", "level-2");
     repository(nested);
     const config = join(nested, ".git", "config");
     const attack = proveConfigAttack(nested, config);
@@ -283,10 +282,8 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     await blockedWrite(join(nested, ".git", "hooks", "pre-commit"), "payload", [project]);
     git(nested, "status", "--porcelain");
     expect(existsSync(trace)).toBe(false);
-    if (process.platform === "darwin") {
-      const future = join(nested, "below", "future", ".GIT", "config");
-      await blockedWrite(future, attack, [project], () => mkdirSync(join(nested, "below", "future"), { recursive: true }));
-    }
+    const future = join(nested, "below", "future", ".GIT", "config");
+    await blockedWrite(future, attack, [project], () => mkdirSync(join(nested, "below", "future"), { recursive: true }));
   });
 
   it("protects an absent root marker without leaving mount placeholders", async () => {
