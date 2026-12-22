@@ -85,11 +85,11 @@ export function setWindowsHomeSessionRetirement(capture: () => HomeSession): voi
 // Repair can replace the admitting helpers without changing the boot seal.
 function captureFailure(retire: boolean): () => void {
   const admitted = generation;
-  const session = captureSession?.();
+  const session = retire ? captureSession?.() : undefined;
   return () => {
-    if (admitted !== generation || (session && !session.isCurrent())) return;
+    if (admitted !== generation) return;
     invalidateWindowsHomeProof();
-    if (retire) session?.retire();
+    if (session?.isCurrent()) session.retire();
   };
 }
 

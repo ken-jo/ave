@@ -1680,9 +1680,11 @@ describe("Windows desktop facts lease", () => {
           late.resolve();
           await expect(pending).rejects.toBe(failure);
         }
+        const sameSealFailure = action.startsWith("late failure after");
         admit();
+        expect(replacement.reads()).toEqual(sameSealFailure ? [2, 0] : [1, 1]);
         admit();
-        expect(replacement.reads()).toEqual([1, 2]);
+        expect(replacement.reads()).toEqual(sameSealFailure ? [2, 1] : [1, 2]);
         expect(next.killed).toBe(false);
         expect(startProcess).toHaveBeenCalledTimes(3);
         expect(execute).not.toHaveBeenCalled();
