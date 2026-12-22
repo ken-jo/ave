@@ -192,8 +192,8 @@ export interface MessageMeta {
    */
   hostContextState?: Record<string, string>;
   /**
-   * SHA-256 of the system prompt a request ending on this row was sent with, written when it differs from the latest
-   * one in history. A resumed session compares its first system prompt against it.
+   * SHA-256 of the system prompt and tool definitions a request ending on this row was sent with, written when it differs from the latest
+   * one in history. A resumed session compares its first request against it.
    */
   systemPromptSha256?: string;
   /** Compact boundary marker (idempotency + revert anchor) */
@@ -317,7 +317,15 @@ export interface MessageMeta {
  */
 export interface ThinkingBlock {
   thinking: string;
-  signature: string;
+  signature?: string;
+  /** Encrypted payload of a `redacted_thinking` block, which has neither text nor a signature. */
+  redactedData?: string;
+  /**
+   * How much of the row's text (characters) and how many of its tool calls the response held before this block; omitted
+   * when none. The provider checks a block against what came before it, so it goes back in the same place.
+   */
+  textBefore?: number;
+  callsBefore?: number;
 }
 
 /**

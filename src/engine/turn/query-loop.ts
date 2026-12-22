@@ -53,7 +53,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -639,6 +639,9 @@ export async function queryLoop(
       browserHandbacks.acknowledge(effectiveSessionId, handbacks.filter(({ id }) => committedIds.has(id)));
     };
 
+    // An open tool round's thinking goes back with its results, except on a route that checks each block against what
+    // came before it: there a changed prefix fails every block sent, and adaptive thinking needs none.
+    const keepOpenToolRound = () => !routePrefixChecksThinking(self);
     // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
     // Copilot's "[Image was previously shown to you.]"); with the tool-result clear before the turn-start preflight, the
     // only host rewrites besides compaction. Images inside this turn are kept until it ends.
@@ -650,27 +653,28 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row);
-        // that round's thinking must go back with its results.
-        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: true });
+        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row).
+        if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: keepOpenToolRound() });
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
         decide({ kind: "image.placeholder", branch: "turn-boundary", data: { images: dropped } });
       }
     }
     // The system prompt keeps its bytes for the whole conversation (volatile context travels in turn context), so it
-    // changes only on a resident change. That changes the prefix of every replayed thinking block, which the provider
+    // changes only on a resident change, and the tool definitions only when the turn's scope does. That changes the prefix of every replayed thinking block, which the provider
     // then rejects or drops: stop sending them, as for any other rewrite of what earlier requests carried.
-    const withholdThinkingOnSystemChange = (branch: "turn-start" | "compaction") => {
-      if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === systemPromptSha256(systemPrompt)) return;
+    let withheldForSha: string | undefined;
+    const withholdThinkingOnPrefixChange = (branch: "turn-start" | "compaction" | "round") => {
+      const sha = systemPromptSha256(systemPrompt, toolSchemas);
+      if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === sha || sha === withheldForSha) return;
+      withheldForSha = sha;
       const first = self.history.getMessages()[0];
-      // An open tool round's thinking must go back with its results, as compaction itself keeps it; only closed rounds'
-      // blocks are withheld. A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // A round can be open at turn start too: the authorization-required exit ends a turn on a tool
       // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
-      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: true }) : 0;
+      const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: keepOpenToolRound() }) : 0;
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
     };
-    withholdThinkingOnSystemChange("turn-start");
+    withholdThinkingOnPrefixChange("turn-start");
     // Record the round's system prompt by hash on the newest row, before that row is first sent, whenever it differs from
     // the latest one history holds: a resumed session (or one whose stamped rows compaction removed) reads it back. A row
     // this process already sent (a turn re-run on an existing user row) is left alone, since changing its metadata would
@@ -680,7 +684,7 @@ export async function queryLoop(
     const stampSystemPrompt = () => {
       const rows = self.history.getMessages();
       const newest = rows[rows.length - 1];
-      const sha = systemPromptSha256(systemPrompt);
+      const sha = systemPromptSha256(systemPrompt, toolSchemas);
       if (newest && !self.history.wasSent(newest) && latestSystemPromptSha256(rows) !== sha) {
         self.history.updateRowMeta(newest, { systemPromptSha256: sha });
       }
@@ -804,7 +808,7 @@ export async function queryLoop(
           );
           if (compacted) {
             systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
-            withholdThinkingOnSystemChange("compaction");
+            withholdThinkingOnPrefixChange("compaction");
           }
         }
         // Split display roles at this same boundary, after computing permission provenance for the entire batch.
@@ -924,6 +928,8 @@ export async function queryLoop(
         if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
         stampSystemPrompt();
       }
+      // A tool loaded, activated or dropped during the turn changes the definitions every sent block follows.
+      withholdThinkingOnPrefixChange("round");
       // Assembly is pure over history so compaction can rebuild without consuming state.
       const assembleRoundRequest = () => assembleProviderRequest(continuationPrefillText);
       const projectRound = (
@@ -987,7 +993,7 @@ export async function queryLoop(
             });
             if (compacted) {
               systemPrompt = self.buildSystemPromptForScope(scope, effectiveSessionId);
-              withholdThinkingOnSystemChange("compaction");
+              withholdThinkingOnPrefixChange("compaction");
               // Repair pairs again after compaction can cut between a call and its result.
               const repairedAfterCompact = self.history.repairToolPairInvariant();
               if (repairedAfterCompact.removedMessages > 0 || repairedAfterCompact.removedToolCalls > 0) {
@@ -1029,7 +1035,7 @@ export async function queryLoop(
       // compaction to do above.
       const requestImages = countRequestImages(requestForRound.messages);
       if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
-        const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
+        const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET, { keepOpenToolRound: keepOpenToolRound() });
         decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
         while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
         requestForRound = assembleRoundRequest();
@@ -1154,7 +1160,7 @@ export async function queryLoop(
             self.lastCompactionTurn = undefined;
             requestStarted = true;
             self.history.noteRequestSent(requestRows);
-            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
+            self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt, request.tools);
             roundFellBack = false;
             self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
             // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
@@ -1487,7 +1493,10 @@ export async function queryLoop(
       });
 
       // Pending tool chains must replay signed thinking blocks with unchanged signatures.
-      const preserveThinkingBlocks = stopReason === "tool_use" && pendingToolCallsCapped.length > 0;
+      // A block that came after text or calls also needs those stored as they were.
+      const storedAsSent = !wasCapped && storedText(mergedText) === streamText;
+      const preserveThinkingBlocks = stopReason === "tool_use" && pendingToolCallsCapped.length > 0
+        && (storedAsSent || roundThinkingBlocks.every((block) => !block.textBefore && !block.callsBefore));
       const committedAssistantRow = self.history.append({
         role: "assistant",
         // A committed row supersedes its partial snapshot by sharing the same ID.
@@ -2460,7 +2469,8 @@ export async function finalizeAfterRoundCap(
   if (params.abortSignal?.aborted) return null;
 
   const messages: GenericMessage[] = [
-    ...params.messages,
+    // This request drops the tools and asks for no thinking, so blocks bound to the tool list cannot go back.
+    ...params.messages.map((row) => row.role === "assistant" && row.thinkingBlocks ? { ...row, thinkingBlocks: undefined } : row),
     { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt") },
   ];
 
