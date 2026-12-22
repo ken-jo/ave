@@ -159,6 +159,9 @@ export interface MessageMeta {
    * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
    */
   imageShown?: true;
+  /** On a saved tool result: its image was still being sent when the row was saved, and image bytes are never saved. The
+   * next restore stops sending the signed thinking after the row, which was produced with the image, and drops the mark. */
+  imageNotSaved?: true;
   /**
    * How many of this user row's leading images the request sends as the text placeholder instead, because the
    * request reached its image bound. Metadata only: the row keeps its parts, the projection replaces them.

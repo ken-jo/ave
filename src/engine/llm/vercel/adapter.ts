@@ -52,6 +52,7 @@ import {
   cachedSystemPrompt,
   withCachedConversationPrefix,
   withCachedToolList,
+  OPENROUTER_MARKED_MODELS,
   withOpenRouterCacheBreakpoints,
 } from "./prompt-cache.js";
 import {
@@ -985,7 +986,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         // Completions schema itself, not a server extension.
         includeUsage: true,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
-        transformRequestBody: modelId.startsWith("anthropic/") && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
+        transformRequestBody: OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
           ? (body) => body.stream === true ? withOpenRouterCacheBreakpoints(body) : body
           : undefined,
         fetch: observedFetch,
@@ -1413,6 +1414,9 @@ export async function* fullStreamToStreamEvent(
   // Finished thinking blocks of the response, in order.
   const thinkingBlocks: ThinkingBlock[] = [];
   let unsignedThinking = false;
+  // The provider rejects a text block of only whitespace, which is what such text before a thinking block would become.
+  let blankTextBeforeThinking = false;
+  let textSinceThinking = "";
   let textChars = 0;
   let toolCallCount = 0;
   // One-hour cache writes the steps reported; only a step's provider metadata carries the Messages API usage split.
@@ -1423,6 +1427,7 @@ export async function* fullStreamToStreamEvent(
       case "text-delta": {
         const text = (part as { text?: string }).text ?? "";
         textChars += text.length;
+        textSinceThinking += text;
         if (text) yield { type: "text_delta", text };
         break;
       }
@@ -1434,6 +1439,8 @@ export async function* fullStreamToStreamEvent(
             `duplicate reasoning-start id ${id} — deltas will merge`,
           );
         } else if (id) {
+          if (textSinceThinking.length > 0 && textSinceThinking.trim().length === 0) blankTextBeforeThinking = true;
+          textSinceThinking = "";
           const redactedData = anthropicMetadata(part)?.redactedData;
           openReasoning.set(id, {
             thinking: "",
@@ -1563,7 +1570,7 @@ export async function* fullStreamToStreamEvent(
           return;
         }
         // Only Claude signs its thinking; every other model's blocks are unsigned and shown, never replayed.
-        const replayable = vendor === "claude" && !unsignedThinking && thinkingBlocks.length > 0;
+        const replayable = vendor === "claude" && !unsignedThinking && !blankTextBeforeThinking && thinkingBlocks.length > 0;
         if (vendor === "claude" && unsignedThinking) {
           streamMapperLog.warn("reasoning block missing signature — this response's thinking is not replayed");
         }

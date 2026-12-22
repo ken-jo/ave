@@ -96,6 +96,11 @@ describe("signed thinking between tool rounds", () => {
     expect(await replayed([thinking("plan", "sig-1"), thinking("unsigned", ""), call("toolu_1")])).toEqual([call("toolu_1")]);
   });
 
+  it("replays no thinking after blank text, which would go back as a block the provider rejects", async () => {
+    expect(await replayed([text("\n\n"), thinking("plan", "sig-1"), text("I will read it."), call("toolu_1")]))
+      .toEqual([text("\n\nI will read it."), call("toolu_1")]);
+  });
+
   it("hands over no thinking from a stream that stopped after a signed block", async () => {
     const { events } = await exchange([USER], sse([thinking("plan", "sig-1"), text("Partial")], { cutAfterBlocks: true }));
     expect(events.some((event) => event.type === "reasoning_delta")).toBe(true);

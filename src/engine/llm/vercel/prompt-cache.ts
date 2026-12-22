@@ -132,7 +132,14 @@ function withMarkedText(message: WireMessage): WireMessage | undefined {
 }
 
 /**
- * The same four breakpoints on a Chat Completions body bound for a Claude model on OpenRouter, which caches those models
+ * The models OpenRouter caches only at explicit breakpoints: Claude, by id or `~…-latest` alias, and the ones its
+ * documentation lists for Alibaba (https://openrouter.ai/docs/features/prompt-caching).
+ */
+export const OPENROUTER_MARKED_MODELS =
+  /^(?:~?anthropic\/.+|deepseek\/deepseek-v3\.2|qwen\/(?:qwen3-max|qwen-plus|qwen3\.6-plus|qwen3-coder-plus|qwen3-coder-flash))$/u;
+
+/**
+ * The same four breakpoints on a Chat Completions body bound for one of those models on OpenRouter, which caches them
  * only where the request carries `cache_control` (https://openrouter.ai/docs/features/prompt-caching). They are set on the
  * finished body because that wire takes the field on text blocks and tool definitions, places the SDK cannot address. An
  * assistant row holding only tool calls has no such block, so the older mark then sits where the previous round's newest
