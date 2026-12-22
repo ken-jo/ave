@@ -98,7 +98,8 @@ function expectBoundaryUntouched(runtime: string): void {
   const [boundary] = readWindowsDirectoryDacls([runtime]);
   if (!boundary) throw new Error("Runtime boundary DACL is unavailable");
   expect(boundary).toMatchObject({ protected: true, ownerSid: boundary.currentUserSid });
-  expect(boundary.rules?.map((rule) => rule.sid)).toEqual([boundary.currentUserSid]);
+  // The private shape is the user and SYSTEM, in either order; a container entry here would be the defect.
+  expect(boundary.rules?.map((rule) => rule.sid).toSorted()).toEqual([boundary.currentUserSid, "S-1-5-18"].toSorted());
 }
 
 describe.runIf(process.platform === "win32")("runtime boundary read grants under the Windows container", () => {
