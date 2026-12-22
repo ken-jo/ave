@@ -3205,14 +3205,18 @@ plugin's dependency receipt names the committed roots and the roots an install
 announced. Before promotion the complete pending set is bound to the registry
 manifest digest. Recovery compares that digest after artifact rollback or commit,
 even for a generation with no dependencies. A root is deleted only when no row names it, under that root's own
-lock. Staging under `runtime/.staging` is removed at boot. A logical worker command
-selects an executable only from the calling plugin's committed receipt. An
-announced seal is insufficient. The first resolution of a root in each boot
-recomputes its tree digest. On Windows each resolution rechecks file protection
-and the digest because files can be replaced. Immediately before launch the
-supervisor checks the installed tree again, including the executable and its
-sibling libraries. A mismatch refuses launch with `dependency-seal-mismatch`
-without exposing a path. Uninstall removes the roots and the receipt and keeps
+lock. Staging under `runtime/.staging` is removed at boot. Review binds the
+declared executable to the calling plugin's committed receipt. A pending seal
+cannot authorize a launch. On macOS and Linux, review compares the seal mirror
+with the receipt. The launch gate reopens the receipt, checks for read-only
+files with a single link and hashes the tree once. On Windows the store checks
+the mirror's seal key, file protection, link counts and tree digest during
+review. The supervisor recomputes the SHA-256 tree digest immediately before
+launch. Both checks cover the executable and its sibling files. The
+confined worker runs the reviewed installed path with read-only access to its
+root. A mismatch refuses launch with `dependency-seal-mismatch` without exposing
+a host path. A same-user process can replace files between the check and
+execution or a later library load. Uninstall removes the roots and the receipt and keeps
 the plugin's `data/`.
 
 An unattended update seals only from download hosts that the committed

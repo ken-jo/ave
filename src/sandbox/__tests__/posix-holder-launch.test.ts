@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch } from "../wrap-bundled-command.js";
+import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch, spawnMxcBundledHolder } from "../wrap-bundled-command.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 
@@ -62,6 +63,25 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("P
   it("runs a binary as itself, with no prefix", () => {
     const launch = resolvePosixHolderLaunch(join(bin, "fake-node"), { PATH: bin });
     expect(launch).toEqual({ command: join(bin, "fake-node"), prefix: [], files: [join(bin, "fake-node")] });
+  });
+
+  it("ignores only the masked home read when checking grants against the dependency store", async () => {
+    const home = aveHome();
+    const runtime = join(home, "runtime");
+    const store = join(runtime, "plugin-deps");
+    // A writable executable stops admission after the store check, before native staging.
+    const input = {
+      label: "reader", command: join(bin, "fake-node"), args: [], baseEnv: {}, holderEnv: {},
+      allowRead: [home], allowWrite: [bin], ownedReadRoots: [],
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "reader" },
+    } as const;
+    await expect(spawnMxcBundledHolder(input)).rejects.toBeInstanceOf(MxcExecutableNotAdmissibleError);
+    for (const grants of [
+      { allowRead: [home, runtime] }, { allowRead: [store] }, { allowRead: [join(store, "sample")] },
+      { allowWrite: [home] }, { floorPierces: [home] },
+    ]) {
+      await expect(spawnMxcBundledHolder({ ...input, ...grants })).rejects.toThrow(/sealed dependency/);
+    }
   });
 
   it("resolves an env interpreter on the holder's PATH and execs it with the script as its argument", () => {
