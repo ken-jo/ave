@@ -10,7 +10,6 @@ import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { createLoopbackCalls, loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
-import { errorMessage } from "../shared/error-message.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 
 // Native desktop calls have no additional timeout beyond the calling operation.

@@ -35,7 +35,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { registerPluginDirectoryReadGrants } from "./plugin-directory-read-grants-handler.js";
 import type { IpcDeps } from "../types.js";
 import { sendToWindow } from "../safe-send.js";
-import { createCoreCommands } from "../core-command.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
 import { announceExtensionChange } from "../extension-changes.js";
 import { loopbackRequest } from "../../core-protocol/loopback-method.js";
 import { createLogger } from "../../lib/logger.js";
@@ -344,19 +344,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     settingsService,
     getMainWindow,
   } = deps;
-  const { command } = createCoreCommands();
+  const commands = createCoreCommands();
+  const { command } = commands;
+  const { handleCall } = createCoreChannels(commands);
   // A plugin's answer may be larger than one bounded frame.
   const { command: largeCommand } = createCoreCommands(loopbackRequest);
-  /** Main checks the sender and names the arguments; `run` is the core's part. */
-  const handle = <Raw extends unknown[], A extends object, R>(
-    channel: string, argsOf: (...raw: Raw) => A, run: (args: A) => R,
-    { commandId = channel, refusal = () => UNAUTHORIZED_FRAME }: { commandId?: string; refusal?: () => object } = {},
-  ) => {
-    const send = command(commandId, run);
-    ipcMain.handle(channel, (e, ...raw) => admitHostRendererSender(e, channel) ? send(argsOf(...raw as Raw)) : refusal());
-  };
-  const handleConfig = <Raw extends unknown[], A extends object, R>(channel: string, argsOf: (...raw: Raw) => A, run: (args: A) => R) =>
-    handle(channel, argsOf, run, { refusal: () => pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame")) });
   pluginRuntime.subscribePluginStateChange((pluginId, enabled) => {
     emitHostEvent("plugin.enabled-changed", { pluginId, enabled });
     announceExtensionChange(deps, { change: "enabled", payload: { pluginId, enabled } }, log);
@@ -368,18 +360,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return latestBootstrapStatus();
   });
 
-  handle(CHANNELS.plugins.uninstall, (pluginId: string) => ({ pluginId }),
-    ({ pluginId }) => uninstallPluginAndBroadcast(deps, pluginId, uninstallPlugin), { commandId: "plugin.uninstall" });
+  handleCall(CHANNELS.plugins.uninstall, ["pluginId"],
+    ({ pluginId }: { pluginId: string }) => uninstallPluginAndBroadcast(deps, pluginId, uninstallPlugin));
 
-  const setEnabled = ({ pluginId, enabled }: { pluginId: unknown; enabled: unknown }) => setPluginEnabledState(deps, pluginId, enabled);
-  const enablePlugin = command("plugin.enable", setEnabled);
-  const disablePlugin = command("plugin.disable", setEnabled);
-  ipcMain.handle(CHANNELS.plugins.setEnabled, (e, pluginId: unknown, enabled: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.setEnabled)) return UNAUTHORIZED_FRAME;
-    return (enabled === false ? disablePlugin : enablePlugin)({ pluginId, enabled });
-  });
+  handleCall(CHANNELS.plugins.setEnabled, ["pluginId", "enabled"],
+    ({ pluginId, enabled }: { pluginId: unknown; enabled: unknown }) => setPluginEnabledState(deps, pluginId, enabled));
 
-  handle(CHANNELS.plugins.retryStart, (pluginId: unknown) => ({ pluginId }), async ({ pluginId }) => {
+  handleCall(CHANNELS.plugins.retryStart, ["pluginId"], async ({ pluginId }: { pluginId: unknown }) => {
     if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "invalid-plugin-id" };
     try {
       return { ok: true, status: await pluginRuntime.retryStartPlugin(pluginId) };
@@ -394,11 +381,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handle(CHANNELS.plugins.uiList, () => ({}), () => pluginRuntime.listUiExtensions());
+  handleCall(CHANNELS.plugins.uiList, [], () => pluginRuntime.listUiExtensions());
 
-  handle(CHANNELS.plugins.cards, () => ({}), () => handlePluginCards(deps), { commandId: "plugin.list" });
+  handleCall(CHANNELS.plugins.cards, [], () => handlePluginCards(deps));
 
-  handle(CHANNELS.plugins.contributionTrustList, (pluginId?: unknown) => ({ pluginId }), ({ pluginId }) => {
+  handleCall(CHANNELS.plugins.contributionTrustList, ["pluginId"], ({ pluginId }: { pluginId?: unknown }) => {
     if (pluginId !== undefined && (typeof pluginId !== "string" || pluginId.length === 0)) {
       return { ok: false, error: "invalid-plugin-id" };
     }
@@ -410,7 +397,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     };
   });
 
-  handle(CHANNELS.plugins.contributionTrustSet, (input: unknown) => ({ input }), async ({ input }) => {
+  handleCall(CHANNELS.plugins.contributionTrustSet, ["input"], async ({ input }: { input: unknown }) => {
     const value = asPlainRecord(input);
     const pluginId = value.pluginId;
     const localId = value.localId;
@@ -459,7 +446,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handle(CHANNELS.plugins.backgroundEffectsGet, (pluginId: unknown) => ({ pluginId }), async ({ pluginId }) => {
+  handleCall(CHANNELS.plugins.backgroundEffectsGet, ["pluginId"], async ({ pluginId }: { pluginId: unknown }) => {
     if (typeof pluginId !== "string" || pluginId.length === 0) return { ok: false, error: "invalid-plugin-id" };
     const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
     if (!manifest) return { ok: false, error: "no-such-plugin" };
@@ -476,7 +463,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   // The renderer names the review it showed; approval binds only if the running plugin's source and scope still match it.
-  handle(CHANNELS.plugins.backgroundEffectsApprove, (input: unknown) => ({ input }), async ({ input }) => {
+  handleCall(CHANNELS.plugins.backgroundEffectsApprove, ["input"], async ({ input }: { input: unknown }) => {
     const { pluginId, reviewSha256 } = asPlainRecord(input);
     if (typeof pluginId !== "string" || !pluginId || typeof reviewSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(reviewSha256)) {
       return { ok: false, error: "invalid-background-effects-request" };
@@ -558,14 +545,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return { ok: true, reviews, ...(incomplete ? { incomplete: true } : {}) };
   });
 
-  handle(CHANNELS.plugins.backgroundEffectsUpgradeDone, () => ({}), () => {
+  handleCall(CHANNELS.plugins.backgroundEffectsUpgradeDone, [], () => {
     const store = deps.pluginBackgroundEffects;
     if (!store) return { ok: false, error: "background-effects-unavailable" };
     store.finishUpgradeReview();
     return { ok: true };
   });
 
-  handle(CHANNELS.runtime.counts, () => ({}), () => {
+  handleCall(CHANNELS.runtime.counts, [], () => {
     return {
       // Count model-visible tools; registry size also includes app-only and auth tools.
       tools: deps.toolRegistry.getModelVisibleTools().length,
@@ -574,7 +561,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     };
   });
 
-  handle(CHANNELS.agents.list, () => ({}), async () => {
+  handleCall(CHANNELS.agents.list, [], async () => {
     const agents = (await deps.agentProfileStore?.list(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? []).map((agent) => ({
       name: agent.name,
       description: agent.description,
@@ -586,7 +573,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return { agents };
   });
 
-  handle(CHANNELS.skills.list, () => ({}), async () => {
+  handleCall(CHANNELS.skills.list, [], async () => {
     const skills = deps.skillStore?.listCatalogSync(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? [];
     return { skills };
   });
@@ -605,7 +592,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   const sourceChanged = () => pluginConfigError(PLUGIN_CONFIG_SOURCE_CHANGED, "Extension source changed before saving settings.");
   const resolveConfigPluginId = (pluginId: string) => pluginRuntime.resolvePluginId(sanitizePluginConfigPluginId(pluginId));
 
-  handleConfig(CHANNELS.plugins.configGet, (pluginId: string) => ({ pluginId }), ({ pluginId }) => {
+  handleCall(CHANNELS.plugins.configGet, ["pluginId"], ({ pluginId }: { pluginId: string }) => {
     try {
       const { manifest, slot, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       return {
@@ -620,7 +607,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handleConfig(CHANNELS.plugins.configSet, (pluginId: string, sourceToken: unknown, config: unknown) => ({ pluginId, sourceToken, config }), async ({ pluginId, sourceToken, config }) => {
+  handleCall(CHANNELS.plugins.configSet, ["pluginId", "sourceToken", "config"], async ({ pluginId, sourceToken, config }: { pluginId: string; sourceToken: unknown; config: unknown }) => {
     try {
       const canonicalId = resolveConfigPluginId(pluginId);
       const persisted = await withPluginInstallLock(canonicalId, async () => {
@@ -687,7 +674,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handleConfig(CHANNELS.plugins.configSchemaGet, (pluginId: string) => ({ pluginId }), ({ pluginId }) => {
+  handleCall(CHANNELS.plugins.configSchemaGet, ["pluginId"], ({ pluginId }: { pluginId: string }) => {
     try {
       const { manifest, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       return { ok: true as const, schema: manifest?.configSchema ?? null, sourceToken };
@@ -696,7 +683,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handleConfig(CHANNELS.plugins.configSecretSet, (pluginId: string, sourceToken: unknown, key: string, value: string) => ({ pluginId, sourceToken, key, value }), async ({ pluginId, sourceToken, key, value }) => {
+  handleCall(CHANNELS.plugins.configSecretSet, ["pluginId", "sourceToken", "key", "value"], async ({ pluginId, sourceToken, key, value }: { pluginId: string; sourceToken: unknown; key: string; value: string }) => {
     try {
       const safePluginId = pluginId.trim();
       if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(safePluginId)) {
@@ -773,7 +760,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handleConfig(CHANNELS.plugins.configSecretListKeys, (pluginId: string) => ({ pluginId }), async ({ pluginId }) => {
+  handleCall(CHANNELS.plugins.configSecretListKeys, ["pluginId"], async ({ pluginId }: { pluginId: string }) => {
     try {
       const { manifest, slot, local, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       const schema = manifest?.configSchema;
@@ -795,7 +782,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  handle(CHANNELS.plugins.perfStats, () => ({}), () => {
+  handleCall(CHANNELS.plugins.perfStats, [], () => {
     return pluginRuntime.getPerfStats();
   });
 
@@ -821,8 +808,8 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     });
   });
 
-  handle(CHANNELS.plugins.e2eBundleSnapshot, (pluginId: unknown, skillLocalId: unknown, hookProbeToolName: unknown) => ({ pluginId, skillLocalId, hookProbeToolName }),
-    ({ pluginId, skillLocalId, hookProbeToolName }) => isE2eTestRuntime()
+  handleCall(CHANNELS.plugins.e2eBundleSnapshot, ["pluginId", "skillLocalId", "hookProbeToolName"],
+    ({ pluginId, skillLocalId, hookProbeToolName }: { pluginId: unknown; skillLocalId: unknown; hookProbeToolName: unknown }) => isE2eTestRuntime()
       ? handlePluginBundleE2eSnapshot(deps, pluginId, skillLocalId, hookProbeToolName)
       : { ok: false as const, error: "production-disabled" });
 
@@ -1492,7 +1479,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   );
 
   // Fan out theme updates to registered webviews and publish the same host event.
-  handle(CHANNELS.host.pluginThemeNotify, (payload: unknown) => ({ payload }), ({ payload }) => {
+  handleCall(CHANNELS.host.pluginThemeNotify, ["payload"], ({ payload }: { payload: unknown }) => {
     const validated = recordValidatedTheme(payload);
     if (!validated.ok) return validated;
     const { safe } = validated;
