@@ -47,6 +47,10 @@ import {
 const testDir = mkdtempSync(join(tmpdir(), "ave-mcp-pending-"));
 const SERVER: McpServerConfig = { id: "files", transport: "http", url: "https://example.com/mcp" };
 
+function saveServers(...servers: McpServerConfig[]) {
+  return writeFile(join(testDir, "mcp-servers.json"), JSON.stringify({ servers }));
+}
+
 async function makeManager(getSecret: () => Promise<string | null> = async () => null) {
   const { McpGovernance } = await import("../mcp-governance.js");
   const { ToolRegistry } = await import("../../tools/registry.js");
@@ -80,6 +84,7 @@ describe("an MCP server start that nothing confines", () => {
     const lookupStarted = deferred<void>();
     const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
     const fingerprint = userServerFingerprint(config);
+    await saveServers(config);
     const manager = await makeManager(() => {
       lookupStarted.resolve();
       return retryLookup.promise;
@@ -116,6 +121,7 @@ describe("an MCP server start that nothing confines", () => {
     async (outcome) => {
       const manager = await makeManager();
       const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+      await saveServers(config);
       mockConnect.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"))
         .mockImplementationOnce(async () => {
           const grant = takeExtensionStartGrant(mcpStdioStartKey(config.id));
@@ -158,6 +164,7 @@ describe("an MCP server start that nothing confines", () => {
   );
 
   it("is left unconnected in the pending list, and a yes connects it again", async () => {
+    await saveServers(SERVER);
     const manager = await makeManager();
     mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend")).mockResolvedValue(undefined);
     await expect(manager.connectServer(SERVER)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
@@ -185,6 +192,7 @@ describe("an MCP server start that nothing confines", () => {
   });
 
   it("connects with no card once a backend confines the server", async () => {
+    await saveServers(SERVER);
     const manager = await makeManager();
     mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend")).mockResolvedValue(undefined);
     await expect(manager.connectServer(SERVER)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
@@ -222,7 +230,7 @@ describe("an MCP server start that nothing confines", () => {
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
-  it("drops a pending answer when a disk edit now requires a holder", async () => {
+  it.each(["same", "other"])("rechecks a pending answer after a disk edit to the %s server", async target => {
     const manager = await makeManager();
     const server = { id: "files", transport: "stdio", command: "node" } as const;
     const file = manager.getConfigPath();
@@ -230,10 +238,12 @@ describe("an MCP server start that nothing confines", () => {
       await writeFile(file, JSON.stringify({ servers: [server] }));
       mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"));
       await expect(manager.connectServer(server)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
-      await writeFile(file, JSON.stringify({ servers: [{ ...server, sandboxEnabled: true }] }));
+      const changed = { ...server, sandboxEnabled: true };
+      const servers = target === "same" ? [changed] : [server, { ...changed, id: "other" }];
+      await writeFile(file, JSON.stringify({ servers }));
       setExtensionStartAsker({ ask: answerEachStart(() => "yes"), notify: vi.fn() });
       await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
-      expect(mockConnect).toHaveBeenCalledTimes(1);
+      expect(mockConnect).toHaveBeenCalledTimes(target === "same" ? 1 : 2);
       expect(takeExtensionStartGrant(mcpStdioStartKey(server.id))).toBeUndefined();
     } finally {
       await rm(file, { force: true });
@@ -244,6 +254,7 @@ describe("an MCP server start that nothing confines", () => {
     const manager = await makeManager();
     const stdio: McpServerConfig = { id: "files", transport: "stdio", command: "node", args: ["serve"] };
     const edited: McpServerConfig = { ...stdio, command: "bun" };
+    await saveServers(stdio);
     const refused = () => new ExtensionStartConsentRequiredError("no-backend");
     const left: unknown[] = [];
     let connects = 0;
@@ -263,6 +274,7 @@ describe("an MCP server start that nothing confines", () => {
     expect(left).toEqual([undefined]);
     expect(connects).toBe(2);
     expect(listPendingExtensionStarts()).toEqual([]);
+    await saveServers(edited);
     await expect(manager.connectServer(edited, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
     expect(listPendingExtensionStarts()).toMatchObject([{ key: mcpStdioStartKey("files"), state: "pending" }]);
 
@@ -278,12 +290,14 @@ describe("an MCP server start that nothing confines", () => {
     const first: McpServerConfig = { id: "first", transport: "stdio", command: "node", args: ["a"] };
     const files: McpServerConfig = { id: "files", transport: "stdio", command: "node", args: ["serve"] };
     const edited: McpServerConfig = { ...files, args: ["serve", "--all"] };
+    await saveServers(first, files);
     const left: unknown[] = [];
     let connects = 0;
     mockConnect.mockImplementation(async () => {
       connects += 1;
       // The third connect is the first server's approved start. While it runs, the second server, also answered yes, is edited.
       if (connects === 3) {
+        await saveServers(first, edited);
         left.push(listPendingExtensionStarts().map((entry) => entry.key));
         await manager.connectServer(edited, { force: true }).catch(() => {});
         left.push(takeExtensionStartGrant(mcpStdioStartKey("files")));
@@ -316,6 +330,7 @@ describe("an MCP server start that nothing confines", () => {
   it("never reconnects the old config of a server edited while it waited", async () => {
     const manager = await makeManager();
     const edited: McpServerConfig = { ...SERVER, url: "https://example.org/mcp" };
+    await saveServers(edited);
     mockConnect.mockRejectedValue(new ExtensionStartConsentRequiredError("no-backend"));
     await expect(manager.connectServer(SERVER)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
     await expect(manager.connectServer(edited)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);

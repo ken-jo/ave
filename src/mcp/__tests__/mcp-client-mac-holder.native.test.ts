@@ -78,7 +78,10 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
     writeFileSync(secret, "host-only");
     const sandboxRoot = join(root, "sandbox");
     mkdirSync(sandboxRoot);
-    const config = { id: `perl-${String(sandboxEnabled)}`, transport: "stdio" as const, command: PERL, args: ["-e", SERVER], sandboxRoot, env: { PROBE_SECRET: secret },
+    // A launcher waits for its server, which stays alive after stdin closes.
+    const command = sandboxEnabled === false ? "/bin/sh" : PERL;
+    const args = sandboxEnabled === false ? ["-c", '"$@"; exit $?', "launcher", PERL, "-e", `${SERVER}\nsleep 30;`] : ["-e", SERVER];
+    const config = { id: `perl-${String(sandboxEnabled)}`, transport: "stdio" as const, command, args, sandboxRoot, env: { PROBE_SECRET: secret },
       ...(sandboxEnabled === undefined ? {} : { sandboxEnabled }) };
     const mcp = new McpClient(config, governanceWithPolicy(buildPolicy([stdioApproval(config.id, config.command)])), new ToolRegistry(), unusedNetworkFetch);
     await mcp.connect(undefined, sandboxEnabled === false
@@ -93,9 +96,13 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
     try {
       await mcp.disconnect(true);
       expect(mcp.getState().containedQuarantined).toBeUndefined();
-    } finally {
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
       expect(isMcpServerWrapped(config.id)).toBe(false);
+    } catch (error) {
+      if (sandboxEnabled === false) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ }
+      }
+      throw error;
     }
   }, 60_000);
 });

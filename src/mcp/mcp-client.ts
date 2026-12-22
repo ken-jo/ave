@@ -63,12 +63,13 @@ import {
   MCP_PROMPT_NAME_MAX_CHARS,
 } from "../shared/mcp-prompt-bounds.js";
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
-import { raceWithAbort } from "../shared/abortable-deadline.js";
+import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
 import { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
 export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
+  processExists,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
@@ -1698,6 +1699,7 @@ export class McpClient {
 
     this.state.status = "error";
     this.state.lastError = reason;
+    this.startup?.abort(new Error(reason));
     this.rejectAllPending(reason);
     this.clearDiscoveredSurfaces();
     this.stopHealthCheck();
@@ -2007,7 +2009,6 @@ class StdioTransport implements McpTransport {
     if (this.closedExternally || isSandboxGateUndecidedAtBoot()) throw new Error("MCP start retired");
     this.assertWindowsLaunchAllowed?.();
     if (this.config.sandboxEnabled === undefined) return;
-    this.marketplacePackage?.assertCurrent();
     if (!this.config.sandboxEnabled) {
       requireLocalOwner(this.hostChoice?.owner);
       assertHostRouteAllowed();
@@ -2069,6 +2070,7 @@ class StdioTransport implements McpTransport {
       this.startSignal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
+    const processGroup = !start && process.platform !== "win32";
     this.process = this.attempt.createChild("legacy", () => {
       if (!start) assertHostCreate();
       else {
@@ -2077,6 +2079,7 @@ class StdioTransport implements McpTransport {
       }
       return spawn(executable, spawnCommand.args, {
         stdio: ["pipe", "pipe", "pipe"],
+        detached: processGroup,
         // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
         windowsHide: true,
         env: baseEnv,
@@ -2084,7 +2087,7 @@ class StdioTransport implements McpTransport {
       });
     });
 
-    trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}` });
+    trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}`, killProcessGroup: processGroup });
     this.processStdin = this.process.stdin;
     this.processStdout = this.process.stdout;
     this.setupProcessHandlers();
@@ -2269,7 +2272,8 @@ class StdioTransport implements McpTransport {
     }
     if (proc.exitCode === null && proc.signalCode === null) {
       // A descendant can keep the pipes open after the server exits. A signal alone proves nothing.
-      const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
+      const processGroup = this.config.sandboxEnabled === false && process.platform !== "win32";
+      const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs, { processGroup });
       if (proc.pid !== undefined) {
         const exited = new Promise<void>((resolve, reject) => {
           const onExit = () => { proc.off("close", onClose); resolve(); };
@@ -2283,6 +2287,8 @@ class StdioTransport implements McpTransport {
         const timer = this.attempt.stop(stop);
         try {
           await exited;
+          // Keep escalation armed while a server outlives its launcher.
+          while (processGroup && processExists(-proc.pid)) await sleep(TOOL_TIMEOUT_POLICY.processGroupExitPollMs);
         } finally {
           clearTimeout(timer);
         }

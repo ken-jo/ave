@@ -65,7 +65,6 @@ export type AveHomeEntry =
   | { status: "trusted" | "untrusted"; kind: "tree"; files: ReadonlyMap<string, Buffer>; reason?: AveHomeTrustReason };
 
 interface ActiveTrust {
-  mcpIsolationRequested?: true;
   readonly home: string;
   /** Undefined while the manifest is usable; otherwise every input is untrusted and nothing can be approved. */
   readonly unavailable?: AveHomeRefusalReason;
@@ -913,7 +912,7 @@ export function evaluateAveHomeTrustAtBoot(home: string, staleScan?: StaleHomeSc
     ...(staleInheritance !== undefined ? { staleInheritance } : {}),
     ...(staleScan?.stop === "error" ? { inheritanceUnchecked: true as const } : {}),
     ...(staleScan?.stop === "budget" ? { inheritanceScanOpen: true as const } : {}), pendingAtBoot: false };
-  const rows = reviewRows(active, true);
+  const rows = reviewRows(active);
   if (changed && isAveHomeConfigurationOwner()) persist(active);
   const pending = rows.length > 0;
   active = { ...active, pendingAtBoot: pending };
@@ -1060,13 +1059,7 @@ export function isAccessReason(reason: AveHomeTrustReason): reason is "foreign-a
   return reason === "foreign-access" || reason === "foreign-read";
 }
 
-/** A negative hint avoids loading the MCP policy and credential readers on ordinary boots.
- * Positive hints still require a fresh trusted definition and matching encrypted receipt. */
-export function hasMcpIsolationRequestAtBoot(): boolean {
-  return active?.mcpIsolationRequested === true;
-}
-
-function reviewRows(trust: ActiveTrust, boot = false): AveHomeTrustRow[] {
+function reviewRows(trust: ActiveTrust): AveHomeTrustRow[] {
   const rows: AveHomeTrustRow[] = [];
   for (const input of listAveHomeCoveredInputs(trust.home)) {
     if (input.blocked !== undefined) {
@@ -1082,16 +1075,7 @@ function reviewRows(trust: ActiveTrust, boot = false): AveHomeTrustRow[] {
       continue;
     }
     const decision = verdict(trust, input.key, current.hash, current.uids);
-    if (decision.trusted) {
-      if (boot && input.key === "mcp/servers.json" && current.bytes
-        && (current.bytes.includes("sandboxEnabled") || current.bytes.includes("\\u"))) {
-        try {
-          const servers: unknown = JSON.parse(current.bytes.toString("utf8"))?.servers;
-          if (Array.isArray(servers) && servers.some(server => server?.sandboxEnabled === true)) trust.mcpIsolationRequested = true;
-        } catch { /* Invalid documents cannot request a holder. */ }
-      }
-      continue;
-    }
+    if (decision.trusted) continue;
     const withdrawn = decision.reason === "foreign-owner" || isAccessReason(decision.reason);
     const blocked = decision.reason === "home-refused" || decision.reason === "home-recovery";
     const summary = summarizeAveHomeInput(input.key, current);

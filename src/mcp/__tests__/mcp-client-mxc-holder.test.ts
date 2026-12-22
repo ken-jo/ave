@@ -5,7 +5,7 @@ import { bundledCredentialKey } from "../bundled-credential.js";
 import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../plugin-mcp-projection.js";
 import { waitForMcpExit } from "../stdio-ownership.js";
 import * as home from "../../shared/ave-home.js";
-import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
+import { makeMcpTrustManager, mockMcpProcessGroup } from "../../__tests__/support/mcp-trust.js";
 import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import * as programs from "../../shared/host-program-path.js";
@@ -505,6 +505,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
     pid: 12345, exitCode: null as number | null, signalCode: null,
     kill: vi.fn((_signal: string) => { stopping.resolve(); return true; }),
   });
+  mockMcpProcessGroup(child);
   vi.spyOn(home, "assertAveHomePrivacyForConfinement").mockImplementation(() => {});
   state.selected = route === "On" || route === "Holder";
   const executable = platform === "win32" ? "C:/fixture/server.exe" : "/fixture/server";

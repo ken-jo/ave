@@ -39,7 +39,8 @@ vi.mock("../../permissions/os-sandbox.js", async original => ({
 }));
 
 // Module imports must come AFTER the mocks above.
-import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
+import { makeMcpTrustManager, mockMcpProcessGroup } from "../../__tests__/support/mcp-trust.js";
+import { t } from "../../i18n/index.js";
 import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { McpClient } from "../mcp-client.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
@@ -134,6 +135,32 @@ afterEach(() => {
 });
 
 describe("StdioTransport ordinary route", () => {
+  it("reports an early server exit during startup to the caller", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-start-")));
+    vi.stubEnv("AVE_HOME", root);
+    const path = join(root, "servers.json");
+    const config = { id: "notes", transport: "stdio" as const, command: "notes" };
+    writeFileSync(path, JSON.stringify({ servers: [config] }));
+    const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+      getSecret: async () => userServerFingerprint(config), setSecret: vi.fn(), deleteSecret: vi.fn(),
+    });
+    spawnMock.mockImplementationOnce(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
+        child.emit("close", 1, null);
+      });
+      return child;
+    });
+    try {
+      await expect(manager.connectServer(config)).rejects.toThrow(t("be_mcpClient.processExitedUnexpectedly"));
+    } finally {
+      await manager.disconnectAll();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(["linux", "darwin"] as const)("prevents an inherited spawn after On is selected during %s command resolution", async platform => {
     setProcessPlatform(platform);
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-create-")));
@@ -175,6 +202,7 @@ describe("StdioTransport ordinary route", () => {
     writeFileSync(executable, "fixture");
     const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(executable);
     const child = Object.assign(new FakeChildProcess(), { pid: 12345 });
+    const group = mockMcpProcessGroup(child);
     child.responses = handshakeResponses("notes");
     let present = true;
     child.responses["tools/list"] = () => {
@@ -228,6 +256,7 @@ describe("StdioTransport ordinary route", () => {
       expect(spawnMock).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
+      group.mockRestore();
       lookup.mockRestore();
       child.emit("close", 0, null);
       rmSync(root, { recursive: true, force: true });

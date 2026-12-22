@@ -17,7 +17,7 @@ export function normalizedServers(document: unknown): McpServerConfig[] {
   return servers;
 }
 
-/** Pin the file across a deferred answer or an asynchronous credential transaction. */
+/** Pin the file across an asynchronous configuration change. */
 export function bindConfigRevision(path: string): () => void {
   const revision = () => {
     const input = readAveHomeInputSync(path);

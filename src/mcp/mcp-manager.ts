@@ -762,7 +762,6 @@ export class McpManager {
     const waited = this.unconfinedStarts.get(config.id);
     if (waited !== undefined && !sameStartIdentity(waited, config)) this.forgetUnconfinedStart(config.id);
     const waitedAtEntry = this.unconfinedStarts.get(config.id);
-    const checkRetry = waitedAtEntry ? bindConfigRevision(this.configPath) : undefined;
     const windowsSelection = usesWindowsMcpSelection(this.configPath);
     const needsKey = config.auth === "api-key" && !config.apiKey;
     if (!windowsSelection && needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
@@ -814,16 +813,11 @@ export class McpManager {
     const admitStart = stageWindows || config.transport === "stdio" ? () => {
       this.admitConfigEffect();
       if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
-      checkRetry?.();
       if (config.transport === "stdio") {
         checkPolicy?.();
-        if (!selected && (!stageWindows || explicit)) assertServerCurrent(this.configPath, config);
+        if (!selected && (!stageWindows || explicit || waitedAtEntry)) assertServerCurrent(this.configPath, config);
         marketplacePackage?.assertCurrent();
-        if (config.sandboxEnabled === false) {
-          // The transport spends owner presence at creation. Discovery still checks policy and identity.
-          assertHostRouteAllowed();
-          if (image?.identity !== reviewedHostImage(config).identity) throw new Error("mcp-trust-stale: Server executable changed");
-        }
+        if (config.sandboxEnabled === false) assertHostRouteAllowed();
       }
       if (selected) {
         if (mcpLaunchFingerprint(connectConfig) !== launchFingerprint) throw new Error("MCP launch is no longer selected");
@@ -920,22 +914,21 @@ export class McpManager {
       // Nothing confines this server: it waits for a person, who is asked at the next attended turn.
       // A connect that another one overtook leaves the newer waiting start alone.
       if (!explicit && epoch === this.oauthEpoch(config.id) && isExtensionStartConsentRequired(err) && this.unconfinedStarts.get(config.id) === waitedAtEntry) {
-        const checkRevision = bindConfigRevision(this.configPath);
         this.unconfinedStarts.set(config.id, config);
         deferExtensionStart({ key: mcpStdioStartKey(config.id), identity: mcpStdioStartIdentity(config), kind: "mcp-stdio", label: config.id, cause: err.unconfinedCause,
           ...(err instanceof TrustedWindowsDesktopRequiredError
             ? { trustedWindowsTakeover: err.admission, recheck: err.recheck }
             : { recheck: () => probeExtensionStart() }),
-          // Only the config that was refused is retried: a removed server is not reconnected from here.
           retry: async () => {
             if (this.unconfinedStarts.get(config.id) !== config) return;
-            try { checkRevision(); }
-            catch (error) {
+            try {
+              if (selected) this.assertSelectedLaunchCurrent(config, selected);
+              else assertServerCurrent(this.configPath, config);
+            } catch (error) {
               this.forgetUnconfinedStart(config.id);
               throw error;
             }
-            if (stageWindows) await this.connectServer(config, { force });
-            else await this.connectServer(config);
+            await this.connectServer(config, stageWindows ? { force } : undefined);
           } });
       }
       logPermissionEvent("mcp_server_connect_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id) }, "warn");

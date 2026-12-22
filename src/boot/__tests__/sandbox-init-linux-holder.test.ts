@@ -16,8 +16,6 @@ import {
 // This file's private sandbox root, unique per process so concurrent vitest runs never remove each other's.
 const SANDBOX_ROOT_NAME = vi.hoisted(() => `ave-sandbox-init-linux-holder-sandbox-${process.pid}-${Math.random().toString(16).slice(2)}`);
 const h = vi.hoisted(() => ({
-  isolationRequest: vi.fn(() => false),
-  loadDemand: vi.fn(),
   readConfig: vi.fn(async () => ({ status: "trusted" as const, bytes: Buffer.from('{"servers":[]}') })),
   initialize: vi.fn(),
   closeAll: vi.fn(() => 2),
@@ -42,13 +40,8 @@ const h = vi.hoisted(() => ({
 
 vi.mock("../../shared/ave-home-trust.js", async original => ({
   ...await original<typeof import("../../shared/ave-home-trust.js")>(),
-  hasMcpIsolationRequestAtBoot: h.isolationRequest,
   readAveHomeInput: h.readConfig,
 }));
-vi.mock("../../mcp/holder-demand.js", async original => {
-  h.loadDemand();
-  return original<typeof import("../../mcp/holder-demand.js")>();
-});
 
 vi.mock("electron", () => ({
   app: { getPath: vi.fn(() => "/tmp/ave-sandbox-init-test") },
@@ -153,12 +146,7 @@ afterEach(() => {
 });
 
 describe("Linux boot with the holder route on", () => {
-  it("does not load or read holder demand when no server requires isolation", async () => {
-    await initSandboxGate(harness.context(false, false));
-    expect([h.loadDemand.mock.calls.length, h.readConfig.mock.calls.length]).toEqual([0, 0]);
-  });
   it("runs the online holder canary for MCP alone without changing shell or plugin intent", async () => {
-    h.isolationRequest.mockReturnValueOnce(true);
     const server = { id: "notes", transport: "stdio" as const, command: "notes", sandboxEnabled: true };
     const { userServerFingerprint } = await import("../../mcp/user-server-trust.js");
     h.readConfig.mockResolvedValueOnce({ status: "trusted", bytes: Buffer.from(JSON.stringify({ servers: [server] })) });
