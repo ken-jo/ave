@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { blockEnd } from "../../../shared/transcript-blocks.js";
 import { contentMatch } from "../state/transcript-find.js";
 import { unshownText } from "../state/transcript-selection.js";
@@ -36,6 +36,10 @@ export function ProgressiveContent({ text, source, searchable = false }: {
   const progress = useContext(ProgressiveBlocksContext);
   const [localBlocks, setLocalBlocks] = useState(1);
   const blocks = source && progress ? progress.get(source) ?? 1 : localBlocks;
+  const showBlocks = useCallback((count: number) => {
+    if (source) progress?.set(source, count);
+    setLocalBlocks(count);
+  }, [source, progress]);
   const edges = useMemo(() => {
     const ends = [0];
     for (let end = 0; end < text.length && (ends.length <= blocks || end < (match?.end ?? 0));) {
@@ -47,6 +51,8 @@ export function ProgressiveContent({ text, source, searchable = false }: {
   const shown = edges.length - 1;
   const end = edges[shown];
   const more = end < text.length;
+  // What a find match opened stays open when find closes, so the reading position holds.
+  useLayoutEffect(() => { if (shown > blocks) showBlocks(shown); }, [shown, blocks, showBlocks]);
   const sentinel = useRef<HTMLSpanElement>(null);
   const rest = useRef<HTMLSpanElement>(null);
   // An observer reports a sentinel that stays in view only once, so every block gets a new one.
@@ -56,12 +62,11 @@ export function ProgressiveContent({ text, source, searchable = false }: {
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      if (source) progress?.set(source, shown + 1);
-      setLocalBlocks(shown + 1);
+      showBlocks(shown + 1);
     }, { root: node.closest("[data-radix-scroll-area-viewport],.overflow-y-auto"), rootMargin: "600px 0px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [more, shown, source, progress]);
+  }, [more, shown, showBlocks]);
   // A selection across the result covers its whole text, so a copy puts in what is not shown yet.
   useLayoutEffect(() => {
     const node = rest.current;

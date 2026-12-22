@@ -251,6 +251,8 @@ describe("transcript window", () => {
     expect(Array.from(result.container.querySelectorAll("[data-transcript-hit]"), hit => hit.textContent).join("")).toBe("Needle");
     const second = blockEnd(text, BLOCK_UNITS);
     expect(shown()).toBe(text.slice(0, second));
+    result.rerender(draw(""));
+    expect(shown()).toBe(text.slice(0, second));
     const more = result.container.querySelector("[data-transcript-more]");
     if (!more) throw new Error("Missing continuation");
     act(() => { triggerIntersection(more, true, null); });
