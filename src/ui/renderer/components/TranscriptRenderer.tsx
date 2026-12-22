@@ -1165,8 +1165,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {range ? <ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider> : rendered}
-        {range && windowing?.overlayHost && createPortal(<>
+        {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider>
+        {windowing?.overlayHost && createPortal(<>
           {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
           {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
             <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
@@ -1175,7 +1175,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
             </div>
           </div>}
-        </>, windowing.overlayHost)}
+        </>, windowing.overlayHost)}</> : rendered}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );
@@ -1187,7 +1187,7 @@ function renderUserMessageText(
 ): React.ReactNode {
   const labelText = (value: string) => searchHighlight ? highlightText(value, searchHighlight) : value;
   const plain = (start: number, end: number) => {
-    if (!match || match.start >= end || match.end <= start) return labelText(text.slice(start, end));
+    if (!match || start === end || match.start >= end || match.end <= start) return labelText(text.slice(start, end));
     const hitStart = Math.max(start, match.start);
     const hitEnd = Math.min(end, match.end);
     return <>{text.slice(start, hitStart)}<mark data-transcript-hit="">{text.slice(hitStart, hitEnd)}</mark>{text.slice(hitEnd, end)}</>;
@@ -1204,7 +1204,7 @@ function renderUserMessageText(
   let position = from;
   for (const { start, end, reference } of references) {
     if (end <= from || start >= to) continue;
-    if (position < start) parts.push(<span key={`text-${position}`}>{plain(position, start)}</span>);
+    parts.push(<span key={`text-${position}`}>{plain(position, Math.max(position, start))}</span>);
     const label = fileMentionReferenceLabel(reference);
     parts.push(
       <button key={`reference-${start}`} type="button"
@@ -1217,7 +1217,7 @@ function renderUserMessageText(
     );
     position = end;
   }
-  if (position < to) parts.push(<span key={`text-${position}`}>{plain(position, to)}</span>);
+  parts.push(<span key={`text-${position}`}>{plain(position, Math.max(position, to))}</span>);
   return parts;
 }
 
