@@ -6,7 +6,6 @@ import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
 import { requireDesktopHost } from "../host-runtime.js";
 import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-resolver.js";
 // External and loopback servers share the disconnect sink and event shape.
-import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
 
@@ -28,7 +27,7 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
     undefined,
     mcpInputResolverFactory,
     // Resolve the window manager at emit time; it is installed after boot context creation.
-    createMcpServerDisconnectedSink({ getAllWindows: () => ctx.host.desktop?.getAppWindows() ?? [] }),
+    ctx.host.desktop?.serverDisconnected,
     ctx.settingsService,
     {
       redirectCatchers: new AuthRedirectCatchers(),

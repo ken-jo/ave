@@ -901,7 +901,7 @@ export class McpManager {
           return Promise.all([saved, retired]).then(() => undefined);
         });
       }
-      logPermissionEvent("mcp_server_connected", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id) });
+      logPermissionEvent("mcp_server_connected", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id, "token") });
       // Connected: whatever waited for this server id is answered.
       if (this.unconfinedStarts.delete(config.id)) dropExtensionStart(mcpStdioStartKey(config.id));
     } catch (err) {
@@ -927,7 +927,7 @@ export class McpManager {
             else await this.connectServer(config);
           } });
       }
-      logPermissionEvent("mcp_server_connect_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id) }, "warn");
+      logPermissionEvent("mcp_server_connect_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id, "token") }, "warn");
       throw err;
     }
     await finalizePublication;
@@ -1611,7 +1611,7 @@ export class McpManager {
           signal?.throwIfAborted();
           if (local) logPermissionEvent("local_component_started", {
             component: "mcp", source: local.source, scope: local.scope,
-            sourceId: permissionLogId(local.sourceId), reason: local.launchReason, transport: projection.config.transport,
+            sourceId: permissionLogId(local.sourceId, "local-source"), reason: local.launchReason, transport: projection.config.transport,
           });
         } catch (error) {
           if (oauthSession && stagedSessions.delete(oauthSession)) oauthSession.dispose();
@@ -2122,10 +2122,10 @@ export class McpManager {
 
     this.toolRegistry.unregisterByMcp(serverId);
     this.activeBundledServerIds.delete(serverId);
-    this.bundledOwners.delete(serverId);
+    const bundled = this.bundledOwners.delete(serverId);
     this.bundledStableIds.delete(serverId);
     this.governance.unregisterRuntimeApproval?.(serverId);
-    logPermissionEvent("mcp_kill_switch", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(serverId) });
+    logPermissionEvent("mcp_kill_switch", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(serverId, bundled ? "bundled-server" : "token") });
 
     this.onServerDisconnected?.(serverId);
 
@@ -2449,7 +2449,7 @@ export class McpManager {
           if (approvedFingerprint !== userServerFingerprint(found)) throw new Error("mcp-trust-stale: Server configuration changed; review it again");
           const validation = this.governance.validateUserConfig(found);
           if (!validation.valid) throw new Error("mcp-policy-refused: Server trust is refused by policy");
-          logPermissionEvent("mcp_server_trust_requested", { serverId: permissionLogId(serverId) });
+          logPermissionEvent("mcp_server_trust_requested", { serverId: permissionLogId(serverId, "token") });
           await this.commitServerMutation(undefined, new Map([[userServerTrustSecretId(serverId), approvedFingerprint]]));
         }
         return found;
@@ -2692,13 +2692,13 @@ export class McpManager {
 
     try {
       await this.connectServer(updatedConfig, { force: true });
-      logPermissionEvent("mcp_api_key_set", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(id) });
+      logPermissionEvent("mcp_api_key_set", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(id, "token") });
       return { connected: true };
     } catch (err) {
       const rawMsg = errorMessage(err);
       const warning = scrubSecrets(rawMsg);
       log.warn(`Connection after API key set failed (${id}): %s`, warning);
-      logPermissionEvent("mcp_api_key_write_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(id) }, "warn");
+      logPermissionEvent("mcp_api_key_write_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(id, "token") }, "warn");
       return { connected: false, warning };
     }
   }
@@ -2709,7 +2709,7 @@ export class McpManager {
         const existing = await this.loadConfigForWrite();
         const config = existing.find((server) => server.id === serverId);
         if (config?.auth !== "api-key") throw new Error("mcp-api-key-not-configured: Server does not use API key authentication");
-        logPermissionEvent("mcp_api_key_clear_requested", { serverId: permissionLogId(serverId) });
+        logPermissionEvent("mcp_api_key_clear_requested", { serverId: permissionLogId(serverId, "token") });
         await this.commitServerMutation(existing, new Map([[serverApiKeySecretId(serverId), null]]));
       });
       await this.killSwitch(serverId);
@@ -2726,7 +2726,7 @@ export class McpManager {
       if (!this.bundledSecrets) throw new Error("MCP credential changes require encrypted storage");
       const key = bundledCredentialKey(packageRef, serverName);
       const previous = await this.bundledSecrets.getSecret(key);
-      logPermissionEvent("mcp_api_key_clear_requested", { serverId: permissionLogId(bundledConfigId(packageRef, serverName)) });
+      logPermissionEvent("mcp_api_key_clear_requested", { serverId: permissionLogId(bundledConfigId(packageRef, serverName), "token") });
       this.admitConfigEffect();
       try { await this.bundledSecrets.deleteSecret(key); }
       catch (error) {

@@ -1,6 +1,5 @@
 import type { ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import type { BaseWindow } from "electron";
 import type { MainWindow } from "../../main/main-window-host.js";
 import type { BootHost } from "../host-runtime.js";
@@ -343,9 +342,7 @@ export async function initPluginRuntime(
   });
 
   // Bind loopback management before startAll fires activation callbacks.
-  loopbackManager = new PluginLoopbackManager(pluginRuntime, toolRegistry, createMcpServerDisconnectedSink({
-    getAllWindows: () => input.host.desktop?.getAppWindows() ?? [],
-  }));
+  loopbackManager = new PluginLoopbackManager(pluginRuntime, toolRegistry, input.host.desktop?.serverDisconnected);
 
   // A removal whose write failed must not leave an approval that a reinstall would inherit, so each approval is kept only for
   // the install stamp its plugin has now. A registry that cannot vouch for its plugins prunes nothing, and neither does one

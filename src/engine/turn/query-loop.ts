@@ -1,6 +1,6 @@
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
-import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
+import { browserHandbacks } from "../browser-handbacks.js";
 import { execTurnRequested } from "../../main/exec-mode.js";
 import { isBrowserToolName } from "../../shared/browser-tools.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -611,7 +611,7 @@ export async function queryLoop(
     };
     const assembleProviderRequest = (assistantPrefill?: string) => {
       const rows = self.history.getMessages();
-      const handbacks = browserTabRegistry.pendingHandbackNotices(effectiveSessionId);
+      const handbacks = browserHandbacks.pending(effectiveSessionId);
       const retainedIds = new Set(handbacks.length > 0 ? rows.flatMap((row) => row.meta?.browserHandbackNoticeIds ?? []) : []);
       const projected = handbacks.filter(({ id }) => !retainedIds.has(id));
       const browserResultIndex = firstBrowserResultId === undefined ? -1
@@ -635,7 +635,7 @@ export async function queryLoop(
       const rows = self.history.getMessages();
       if (carrier && patch && rows.includes(carrier)) self.history.updateRowMeta(carrier, patch);
       const committedIds = new Set(rows.flatMap((row) => row.meta?.browserHandbackNoticeIds ?? []));
-      browserTabRegistry.acknowledgeHandbackNotices(effectiveSessionId, handbacks.filter(({ id }) => committedIds.has(id)));
+      browserHandbacks.acknowledge(effectiveSessionId, handbacks.filter(({ id }) => committedIds.has(id)));
     };
 
     // Turn boundary: every image still in history came from an earlier turn. It becomes a text placeholder (VS Code
@@ -707,6 +707,7 @@ export async function queryLoop(
         );
         // Round-cap is resumable budget exhaustion, not natural completion.
         await self.activeTurnJournal?.settled();
+        while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
         const request = assembleProviderRequest();
         const finalized = await finalizeAfterRoundCap({
           provider: turnProvider, model, systemPrompt,
@@ -936,6 +937,7 @@ export async function queryLoop(
       // Flush completed rows before assembling the next provider request.
       const roundJournal = self.activeTurnJournal;
       if (roundJournal) await roundJournal.settled();
+      while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
       let requestForRound = assembleRoundRequest();
       self.lastRoundInputProjection = projectRound(requestForRound.messages);
 
@@ -1014,6 +1016,7 @@ export async function queryLoop(
                 stampSystemPrompt();
               }
             }
+            while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
             requestForRound = assembleRoundRequest();
             self.lastRoundInputProjection = projectRound(requestForRound.messages);
             // Re-arm after compaction or require real growth after a no-op.
@@ -1027,6 +1030,7 @@ export async function queryLoop(
       if (requestImages >= REQUEST_IMAGE_COMPACT_THRESHOLD) {
         const withheld = applyRequestImageBound(self.history, requestImages - REQUEST_IMAGE_PLACEHOLDER_TARGET);
         decide({ kind: "image.placeholder", branch: "request-bound", data: { images: requestImages, withheld } });
+        while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
         requestForRound = assembleRoundRequest();
         self.lastRoundInputProjection = projectRound(requestForRound.messages);
       }

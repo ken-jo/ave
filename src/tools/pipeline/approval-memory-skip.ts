@@ -141,7 +141,7 @@ export async function tryUserApprovalMemorySkip(
     sessionId,
   ).catch(() => {
     logPermissionEvent("approval_memory_lookup_failed", {
-      invocationId: permissionLogId(invocationId), tool: permissionLogId(toolName), source, trustOrigin: context.trustOrigin,
+      invocationId: permissionLogId(invocationId, "token"), tool: permissionLogId(toolName), source, trustOrigin: context.trustOrigin,
     }, "warn");
     return null;
   });

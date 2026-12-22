@@ -1,3 +1,4 @@
+import { postNotice } from "../desktop-loopback.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
 import { setTerminalScrollbackStore } from "../../main/terminal/pty-manager.js";
@@ -35,7 +36,7 @@ export function setupTerminalScrollback(
   const notRemoved = (err: unknown): void => {
     log.warn({ err: errorMessage(err) }, "boot: kept output of closed terminal tabs not removed");
     if (ctx.host.desktop) {
-      ctx.notificationService.fire({ kind: "system", title: t("ptyTerminal.closedOutputNotRemovedTitle"), body: t("ptyTerminal.closedOutputNotRemoved") });
+      postNotice(ctx.notificationService, { kind: "system", title: t("ptyTerminal.closedOutputNotRemovedTitle"), body: t("ptyTerminal.closedOutputNotRemoved") });
     }
   };
   let profile: TerminalScrollbackProfile;
@@ -67,6 +68,6 @@ export function setupTerminalScrollback(
 
 function notKept(ctx: Pick<BootContext, "notificationService">): () => void {
   return () => {
-    ctx.notificationService.fire({ kind: "system", title: t("ptyTerminal.outputNotSavedTitle"), body: t("ptyTerminal.outputNotSaved") });
+    postNotice(ctx.notificationService, { kind: "system", title: t("ptyTerminal.outputNotSavedTitle"), body: t("ptyTerminal.outputNotSaved") });
   };
 }

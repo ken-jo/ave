@@ -6,6 +6,12 @@ import type { JsonObject, JsonValue } from "./json.js";
 
 // ── Shared ──────────────────────────────────────────────────────────────────
 
+/** A piece of one serialized message on a dedicated, ordered loopback call. */
+export interface LoopbackChunkParams {
+  readonly offset: number;
+  readonly text: string;
+}
+
 /** Every request carries a relative deadline; past it the request settles `timeout`. */
 export interface CoreRequestParams {
   /** Milliseconds the requester waits for the answer. */
@@ -357,6 +363,8 @@ export interface NotifyShowParams extends CoreRequestParams {
 }
 
 export interface NotifyShowResult {
+  readonly accepted?: boolean;
+  readonly toastGeneration?: number;
   readonly toastSurfaceId?: string;
 }
 
@@ -378,7 +386,11 @@ export interface SettingsChangedParams {
   readonly snapshot: JsonObject;
 }
 
-/** Secret values exist only in these frames; frame logging records method and size, never the value. */
+export interface ResolveProxyParams extends CoreRequestParams {
+  readonly url: string;
+}
+
+/** Frame logging records method and size only. */
 export interface SecretEncryptParams extends CoreRequestParams {
   readonly plaintext: string;
 }
@@ -397,6 +409,8 @@ export interface SecretDecryptResult {
 }
 
 export interface PowerChangedParams {
+  readonly thermalState?: string;
+  readonly onBatteryPower?: boolean;
   readonly event: string;
 }
 

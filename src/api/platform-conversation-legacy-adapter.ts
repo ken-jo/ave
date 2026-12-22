@@ -74,10 +74,13 @@ function projectPlatformConversationEventToLegacyChatFrame(
 
   switch (event.kind) {
     case "turn.started":
-      return undefined;
+      return event.replayState === "pending"
+        ? streamFrame(streamChannel, withStreamId({ type: "turn_started", replayState: event.replayState }))
+        : undefined;
     case "user.message":
       return streamFrame(streamChannel, withStreamId({
         type: "user_message",
+        ...(event.replayState ? { replayState: event.replayState, replacesMessageId: event.ownerDetail.replacesMessageId } : {}),
         text: event.ownerDetail.text,
         origin: event.origin,
         messageId: event.ownerDetail.messageId,
@@ -163,6 +166,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
     case "turn.error":
       return streamFrame(streamChannel, withStreamId({
         type: "error",
+        ...(event.replayState ? { replayState: event.replayState } : {}),
         error: event.ownerDetail.message,
         ...(event.ownerDetail.systemNotice === undefined
           ? {}
@@ -226,6 +230,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         : undefined;
       return streamFrame(streamChannel, withStreamId({
         type: "done",
+        ...(event.replayState ? { replayState: event.replayState } : {}),
         ...(answerSucceeded === undefined ? {} : { answerSucceeded }),
         ...(event.interrupted ? { interrupted: true as const } : {}),
         ...(event.projectWorkRevoked ? { projectWorkRevoked: true } : {}),

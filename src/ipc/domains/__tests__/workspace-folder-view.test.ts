@@ -779,7 +779,7 @@ describe("workspace.openPath", () => {
     const entry = permissionEvents().find((value) => value.event === "workspace_root_action" && value.channel === CHANNELS.workspace.openPath);
     expect(entry).toMatchObject({ outcome: "ok" });
     expect(entry?.sessionId).toBeUndefined();
-    expect(spy).toHaveBeenCalledWith("workspace-open-path");
+    expect(spy).toHaveBeenCalledWith("workspace-open-path", "token");
   });
 
   it("opens a large presentation document for the person and refuses a confirmed key", async () => {

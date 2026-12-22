@@ -175,7 +175,7 @@ interface ApprovalCard { id: string; nonce: string; hmac: string; toolName: stri
 const gate = services.approvalGate as unknown as {
   resolveSurface: unknown;
   headlessDenied: unknown;
-  resolveFromDesktopRendererWithFreshIdentity(id: string, answer: Record<string, unknown>, surface: unknown): Promise<unknown>;
+  resolveWithFreshIdentity(id: string, answer: Record<string, unknown>, surface: unknown): Promise<unknown>;
 };
 const loopInternals = loop as unknown as { deps: { approvalSurface?: string }; sessionProjectRoot: string | null };
 // Every private field the bench writes must already exist: a rename must fail here, not quietly add a new property
@@ -183,7 +183,7 @@ const loopInternals = loop as unknown as { deps: { approvalSurface?: string }; s
 const requiredFields: [object, string, string][] = [
   [gate, "resolveSurface", "ApprovalGate"],
   [gate, "headlessDenied", "ApprovalGate"],
-  [gate, "resolveFromDesktopRendererWithFreshIdentity", "ApprovalGate"],
+  [gate, "resolveWithFreshIdentity", "ApprovalGate"],
   [loopInternals, "deps", "ConversationLoop"],
   [loopInternals.deps ?? {}, "approvalSurface", "ConversationLoop.deps"],
   [loopInternals, "sessionProjectRoot", "ConversationLoop"],
@@ -207,7 +207,7 @@ const renderer = {
     cardsThisTurn += 1;
     if (card.toolName === "bash") bashRoutes.add(card.commandRoute ? `${card.commandRoute.kind}:${card.commandRoute.reason ?? ""}` : "none");
     queueMicrotask(() => {
-      gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, keyboardSurface).then(
+      gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, { surface: keyboardSurface, frame: "main" }).then(
         (decision) => { if (decision === null) rendererFailures.push(`${card.toolName}: the gate refused the stand-in renderer's answer`); },
         (error: unknown) => { rendererFailures.push(`${card.toolName}: ${String(error)}`); },
       );
@@ -304,6 +304,9 @@ try {
       bashRoutes: [...bashRoutes],
       bootMs: Math.round(bootMs),
     },
+    ...(args.includes("--samples") && { samples: measured.map(({ wallMs, delay, frames }) => ({
+      wallMs, p50Ms: delay.p50Ms, p99Ms: delay.p99Ms, maxMs: delay.maxMs, frames,
+    })) }),
     turnWallMs: spread(measured.map((run) => run.wallMs)),
     eventLoopDelay: {
       p50Ms: spread(measured.map((run) => run.delay.p50Ms)),

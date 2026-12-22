@@ -4,7 +4,8 @@ export function stripMarkdown(input: string): string {
   // Code fence lines carry no words; the code between them stays.
   s = s.replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "");
   // Balance one URL parenthesis level and strip links before emphasis so link text is preserved.
-  s = s.replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1");
+  // Consume an unfinished label in one match so each internal '[' cannot restart the same scan.
+  s = s.replace(/\[([^\]]+)(\]\((?:[^()]|\([^()]*\))*\))?/g, (text, label, target) => target ? label : text);
   s = s.replace(/\*\*([\s\S]+?)\*\*/g, "$1");
   // Guard underscore emphasis at word boundaries so identifiers remain intact.
   s = s.replace(/(?<![A-Za-z0-9_])__([\s\S]+?)__(?![A-Za-z0-9_])/g, "$1");
