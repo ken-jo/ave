@@ -27,10 +27,12 @@ export function parseMarkers(text: string): number[] {
  * Remove every attachment marker from `text`. A marker only means something
  * while its attachment is in the composer's list; text reused outside that
  * lifetime (prompt-history recall) must not carry markers that resolve to
- * nothing — or, worse, to a different attachment that reuses the number.
+ * nothing — or, worse, to a different attachment that reuses the number. The
+ * space the attach flow puts after a marker goes with it; every other space,
+ * tab and line break stays, for the text may hold pasted code.
  */
 export function stripMarkers(text: string): string {
-  return text.replace(MARKER_RE, "").replace(/[ \t]{2,}/g, " ").trim();
+  return text.replace(new RegExp(`${MARKER_BODY} ?`, "g"), "").trim();
 }
 
 /** `text` without the marker of attachment number `n`, and without the one space the attach flow puts after a marker. A

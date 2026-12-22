@@ -13,7 +13,6 @@ import { discardDeletedSessionDrafts } from "../state/refused-conversation-draft
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
-import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 import { CONVERSATION_INPUT_MAX_CHARS } from "../../../shared/conversation-input-limits.js";
 
 /** The shortcut guide's Enter and Alt+Enter rows, read from the popover it opens. */
@@ -215,30 +214,23 @@ describe("main chat busy Enter mode", () => {
     expect(within(app.container).queryByTestId("chat-header-queue-count")).toBeNull();
   });
 
-  it("holds a pasted image through a delayed queue refusal and manual restore", async () => {
+  it("keeps a pasted image in the composer and says that it can be sent after the response", async () => {
     const app = await renderApp({ hasApiKey: true });
     const textarea = await waitFor(() => byTestId<HTMLTextAreaElement>(app.container, TEST_IDS.composerTextarea));
     await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
     const main = within(byTestId(app.container, "chat-main-column"));
-    const refusal = deferred<ConversationInputReply>();
-    app.api.chatQueueInput.mockReturnValueOnce(refusal.promise);
     const { release, path } = pasteComposerImage(textarea);
     await main.findByTestId("attachment-chip");
     const original = textarea.value;
-    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
-    expect(textarea.value).toBe("");
-    expect(main.queryByTestId("attachment-chip")).toBeNull();
-    expect(release).not.toHaveBeenCalled();
-
-    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
-    expect(release).not.toHaveBeenCalled();
-    fireEvent.click(main.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
+    expect(main.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.attachmentAfterResponse"));
     expect(textarea.value).toBe(original);
     expect(main.getByTestId("attachment-chip")).toBeVisible();
     expect(release).not.toHaveBeenCalled();
 
     await act(async () => { fireEvent.change(textarea, { target: { value: "" } }); });
     expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+    expect(main.queryByTestId("message-queue-notice")).toBeNull();
   });
 
   it("queues on Enter when the setting says so and steers with Alt+Enter", async () => {
@@ -338,7 +330,7 @@ describe("main chat busy Enter mode", () => {
         if (frame.type === "assistant_round" && frame.roundIndex === 1) {
           app.emitChatStream({ type: "text_delta", streamId: 1, roundIndex: 1, text: "Late completed text" });
         }
-      }, { streamId: 1, sessionId: MOCK_DEFAULT_SESSION_ID }, abort.signal),
+      }, { streamId: 1, conversationId: MOCK_DEFAULT_SESSION_ID, includeSessionId: true }, abort.signal),
     }));
     try {
       fireEvent.change(textarea, { target: { value: "Question" } });
@@ -395,14 +387,14 @@ describe("main chat busy Enter mode", () => {
     const longDraft = "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1);
     type(longDraft);
     // The live count shows before any send, and the main composer's queue actions are off with it as their tooltip.
-    const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
+    const count = t("messageQueuePanel.tooLongCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") });
     expect(byTestId(main, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
-    expect(byTestId(main, "message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
+    expect(byTestId(main, "message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") }));
     expect(byTestId<HTMLButtonElement>(main, "composer-send-button").disabled).toBe(true);
     expect(byTestId(main, "composer-send-button").parentElement?.getAttribute("title")).toBe(count);
     sendAfter();
     expect(byTestId(main, "message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
-    expect(byTestId(main, "message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
+    expect(byTestId(main, "message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") }));
     type(longDraft.slice(1));
     expect(byTestId<HTMLButtonElement>(main, "composer-send-button").disabled).toBe(false);
     const noticeAfterTrim = within(main).queryByTestId("message-queue-notice");

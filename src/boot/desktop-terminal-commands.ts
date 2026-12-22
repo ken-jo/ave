@@ -1,3 +1,4 @@
+import { loopbackNotice } from "../core-protocol/loopback-method.js";
 import type { TerminalTarget, TerminalTypeTarget } from "../core-protocol/messages.js";
 import { getWindowTerminalBlockTracker } from "../main/terminal/terminal-blocks.js";
 import type { typeHostTerminalCommand, waitForHostTerminalDisclosure } from "../main/terminal/pty-manager.js";
@@ -5,7 +6,7 @@ import { isPersistedPolicyVersionCurrent } from "../permissions/persisted-policy
 import { terminalDirectoryChange } from "../permissions/shell-working-directory-identity.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { TerminalSessionRef } from "../shared/terminal-session.js";
-import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
+import type { HostTerminalTurnEnd } from "../tools/host-terminal-turn.js";
 import type { HostTerminalDeps } from "../tools/terminal-run.js";
 import { desktopCalls, wireObject } from "./desktop-loopback.js";
 
@@ -24,20 +25,39 @@ export function desktopTerminalCommands(
     const surface = host.boundSurface(windowId, sessionId);
     return surface?.kind === "terminal" && surface.tabId === tabId && host.placement(windowId, tabId) === "workspace";
   };
+  // Turns main has typed for. The core says when each one ends.
+  const running = new Map<string, AbortController>();
+  const turnEnded = loopbackNotice("core", "turn/completed", ({ turnId }) => {
+    running.get(turnId)?.abort();
+    running.delete(turnId);
+  });
+  const turnOf = (turnId: string): HostTerminalTurnEnd => {
+    const end = running.get(turnId) ?? new AbortController();
+    running.set(turnId, end);
+    const { signal } = end;
+    return {
+      turnId,
+      isCurrent: () => !signal.aborted,
+      onEnd(listener) {
+        if (signal.aborted) listener();
+        else signal.addEventListener("abort", listener, { once: true });
+        return () => signal.removeEventListener("abort", listener);
+      },
+    };
+  };
   const type = calls.request("core", "terminal/type", async ({ target, command, rules }, signal, check) => {
     const { windowId, sessionId, turnId, shell, cwd, controlGeneration } = target;
     const ref = refOf(target);
     const control = host.control(ref, windowId);
     const tracker = getWindowTerminalBlockTracker(ref, windowId);
-    const turn = currentHostTerminalTurn(sessionId);
-    if (!bound(target) || !tracker || !turn || turn.turnId !== turnId || host.shellName(ref, windowId) !== shell
+    if (!bound(target) || !tracker || host.shellName(ref, windowId) !== shell
       || control?.mode !== "available" || control.generation !== controlGeneration) {
       return { ok: false, reason: "no-terminal", message: "The approved terminal or its control has changed." };
     }
     const writeFence = () => terminalDirectoryChange(target, tracker.currentCwd())
       ?? (rules.every(isPersistedPolicyVersionCurrent) ? undefined : RULES_CHANGED);
     return wireObject(await host.typeCommand(ref, windowId, {
-      requestingSessionId: sessionId, turn, line: command, expectedCwd: cwd, bound: () => bound(target), writeFence,
+      requestingSessionId: sessionId, turn: turnOf(turnId), line: command, expectedCwd: cwd, bound: () => bound(target), writeFence,
       effectCheck: async () => {
         try {
           await check();
@@ -62,6 +82,11 @@ export function desktopTerminalCommands(
       const target: TerminalTypeTarget = {
         windowId, tabId, terminalSessionId, sessionId, turnId, shell, cwd, physicalCwd, cwdDevice, cwdInode, controlGeneration,
       };
+      const { turn } = request;
+      if (turn.turnId !== turnId || !turn.isCurrent()) {
+        return { ok: false, reason: "aborted", message: "The user turn that approved this command has ended." };
+      }
+      turn.onEnd(() => turnEnded({ turnId }));
       const rules = versions.map(({ filePath, digest, withheld }) => ({ filePath, digest, ...(withheld && { withheld }) }));
       const result = await type({ deadlineMs, target, command: request.line, rules }, signal, async () => {
         const admission = await request.effectCheck();

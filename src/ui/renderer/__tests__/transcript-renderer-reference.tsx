@@ -566,9 +566,7 @@ export function TranscriptRenderer({
                 </div>
               ) : null}
               {failedTurnMark}
-              <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
-              </div>
+              <SentMessageBody>{renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}</SentMessageBody>
             </div>
             {/* Keep a fixed footer slot outside the bubble. The send time holds
                 the row open, so revealing the controls changes only opacity and
@@ -1057,6 +1055,15 @@ export function TranscriptRenderer({
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );
+}
+
+// Same component path as the production body of a short message without pastes.
+function SentMessageBody({ children }: { children: React.ReactNode }) {
+  return <TypedText>{children}</TypedText>;
+}
+
+function TypedText({ children }: { children: React.ReactNode }) {
+  return <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{children}</div>;
 }
 
 function renderUserMessageText(text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void): React.ReactNode {

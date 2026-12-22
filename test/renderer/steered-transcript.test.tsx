@@ -3,9 +3,9 @@ import "./setup.js";
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
+import { legacyChatSink } from "../../src/__tests__/support/legacy-chat-sink.js";
 import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
-import { keyboardSurface, streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
+import { receivedKeyboardIntent, streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
@@ -34,6 +34,9 @@ import { indexTurnSummaries } from "../../src/ui/renderer/utils/index-turn-summa
 import { selectSubscriptionRuntimeUiPolicy } from "../../src/ui/renderer/utils/subscription-runtime-ui-policy.js";
 import { deferred } from "./helpers.js";
 import { makeMockAveApi } from "./mock-ave-api.js";
+
+/** Outgoing redaction off. */
+const settingsService = { get: () => undefined } as never;
 
 enum TerminalPath {
   Completed = "completed",
@@ -192,8 +195,8 @@ function mountSurface(surface: typeof SURFACES[number]) {
     if (isMain) emitChatStream(frame);
     else sideListener?.(frame);
   };
-  const sink = (streamId: number, sendRequestId = send.mock.calls.at(-1)?.[3]) => createLegacyChatStreamEventSink(
-    (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, sessionId: SESSION_ID, sendRequestId },
+  const sink = (streamId: number, sendRequestId = send.mock.calls.at(-1)?.[3]) => legacyChatSink(
+    (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, conversationId: SESSION_ID, includeSessionId: true, sendRequestId },
   );
   return {
     wire, emit, sink, abort, setQuestion, draft: () => draft,
@@ -302,7 +305,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
         return runStreamedTurn({ runTurn: resumed } as unknown as ConversationLoop, formatQueueInject(claim.rows), event => {
           if (event.kind === "turn.started") admission.enter();
           completion.sink(event);
-        }, { inputOrigin: "queue-auto", queueDelivery: admission.delivery, displayText: admission.displayText, hostSubmitted: true });
+        }, { settingsService, inputOrigin: "queue-auto", queueDelivery: admission.delivery, displayText: admission.displayText, hostSubmitted: true });
       });
       return true;
     },
@@ -325,7 +328,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
       const completion = deferTurnCompletion(view.sink(10));
       const result = await activity.trackTurn((abortSignal) => {
         completion.publishAfterTurnSettles(activity.onTurnSettled);
-        return runStreamedTurn(initialLoop, "Start", completion.sink, { inputOrigin: "user-keyboard", abortSignal });
+        return runStreamedTurn(initialLoop, "Start", completion.sink, { settingsService, inputOrigin: "user-keyboard", abortSignal });
       });
       return { ok: true, result };
     });
@@ -385,7 +388,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
               view.emit({ type: "text_delta", streamId: frame.streamId, roundIndex: replayRound, text: "Late completed text" });
             }
           }, {
-            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+            streamId: 10, conversationId: SESSION_ID, includeSessionId: true, includeAnswerSucceeded: true, sendRequestId: view.sendRequestId(),
           }),
         }));
         await hook.entered;
@@ -439,7 +442,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         running = view.send("Question", async () => ({
           ok: true,
           result: await hook.run(view.emit, {
-            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+            streamId: 10, conversationId: SESSION_ID, includeSessionId: true, includeAnswerSucceeded: true, sendRequestId: view.sendRequestId(),
           }, abort.signal),
         }));
         await hook.entered;
@@ -535,7 +538,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       await act(async () => {
         running = view.send("Start", async () => ({
           ok: true,
-          result: await runStreamedTurn(loop, "Start", view.sink(10), streamedKeyboardTurn(loop, "Start")),
+          result: await runStreamedTurn(loop, "Start", view.sink(10), streamedKeyboardTurn(loop)),
         }));
         await entered.promise;
       });
@@ -561,7 +564,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
           callbacks.onGuidanceDropped?.(STEER, reason);
           return { text: "", toolCalls: [], route: "chat", stopReason };
         } } as unknown as ConversationLoop;
-        const result = await runStreamedTurn(loop, "Start", view.sink(10), { inputOrigin: "user-keyboard" });
+        const result = await runStreamedTurn(loop, "Start", view.sink(10), { settingsService, inputOrigin: "user-keyboard" });
         return { ok: true, result };
       });
     });
@@ -587,7 +590,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
           await finish.promise;
           return { text: "", toolCalls: [], route: "chat", stopReason: "end_turn" };
         } } as unknown as ConversationLoop;
-        running = runStreamedTurn(loop, "Start", sink, { inputOrigin: "user-keyboard" });
+        running = runStreamedTurn(loop, "Start", sink, { settingsService, inputOrigin: "user-keyboard" });
         return finish.promise;
       });
     });
@@ -666,7 +669,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
               await previous.promise;
               return { text: FIRST, toolCalls: [], route: "chat", stopReason: "end_turn" };
             } } as unknown as ConversationLoop;
-            return runStreamedTurn(loop, "Start", completion.sink, { inputOrigin: "user-keyboard" });
+            return runStreamedTurn(loop, "Start", completion.sink, { settingsService, inputOrigin: "user-keyboard" });
           }) };
         });
       });
@@ -757,7 +760,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             stopReason: signal.aborted ? "interrupted" : scenario.result ?? "end_turn", ...(path === TerminalPath.OwnerRevoked ? { projectWorkRevoked: true } : {}),
           };
         } } as unknown as ConversationLoop;
-        const running = runStreamedTurn(loop, "Start", completion.sink, { inputOrigin: "user-keyboard", abortSignal: abortController.signal });
+        const running = runStreamedTurn(loop, "Start", completion.sink, { settingsService, inputOrigin: "user-keyboard", abortSignal: abortController.signal });
         if (!isMain && path === TerminalPath.PreAdmissionRefusal) {
           earlyRun = running.finally(completion.publish);
           return successful;
@@ -836,7 +839,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       case TerminalPath.HostExecutionThrow:
         break;
       case TerminalPath.QueueInterrupt:
-        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, keyboardSurface)).toMatchObject({ ok: true });
+        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, receivedKeyboardIntent())).toMatchObject({ ok: true });
         expect(abortController.signal.aborted).toBe(true);
         break;
       case TerminalPath.PlainStop:

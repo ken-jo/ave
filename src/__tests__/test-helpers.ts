@@ -1,3 +1,4 @@
+import { testSurface } from "./support/approval-surface.js";
 import { refuseNamespaceFileCreation } from "./support/feature-namespace.js";
 import { afterAll, afterEach, expect, vi } from "vitest";
 import { createServer as createNetServer } from "node:net";
@@ -36,12 +37,11 @@ export const HOST_FRAME_URL = "file:///Applications/Ave.app/dist/index.html";
 export const ISOLATED_APP_FRAME_URL =
   "ave-mcp-app://s-66697874757265/proxy.html?t=fixture";
 
-/** Trusted IPC events require a valid host frame; missing frames must fail closed. */
+/** Trusted IPC events require a valid host frame; missing frames must fail closed. The sender is a registered window, as in the app. */
 export function hostFrameEvent(): IpcMainInvokeEvent {
-  return {
-    senderFrame: { url: HOST_FRAME_URL },
-    sender: {},
-  } as unknown as IpcMainInvokeEvent;
+  const sender = { isDestroyed: () => false };
+  testSurface(sender);
+  return { senderFrame: { url: HOST_FRAME_URL }, sender } as unknown as IpcMainInvokeEvent;
 }
 
 export function foreignFrameEvent(url: string): IpcMainInvokeEvent {

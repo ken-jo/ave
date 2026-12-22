@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import { promises as fs } from "node:fs";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
-import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
+import { buildLlmSettings, launchSeededElectron, settleSurfaceGuides, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
 
@@ -20,7 +20,8 @@ test("user area capture stays in host chrome and attaches actual page pixels to 
   let ctx: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
   try {
     ctx = await launchSeededElectron({ settings: buildLlmSettings("openai", "gpt-4.1"), seedApiKey: true, sessionId: SESSION_ID,
-      historyRows: [{ role: "user", content: "Browser capture fixture", createdAt: Date.now() }], sessionTitle: "Browser capture fixture" });
+      historyRows: [{ role: "user", content: "Browser capture fixture", createdAt: Date.now() }], sessionTitle: "Browser capture fixture",
+      prepareHome: (home) => settleSurfaceGuides(home, "browser-tab-v1") });
     await setWindowSize(ctx.app, 1280, 820);
     await expect.poll(() => ctx?.page.evaluate(() => document.hasFocus())).toBe(true);
     expect(await ctx.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(window => window.isFocused()))).toBe(false);
@@ -68,7 +69,7 @@ test("user area capture stays in host chrome and attaches actual page pixels to 
     await ctx.page.mouse.up();
     await expect(overlay).toHaveCount(0);
     await expect(composer).toHaveValue(/\[Image #1\]/);
-    const attached = ctx.page.getByTestId("attachment-chip").getByRole("img", { name: "Image #1" });
+    const attached = ctx.page.getByTestId("attachment-chip").getByRole("img", { name: /#1$/u });
     await expect(attached).toBeVisible();
     expect(await attached.evaluate((element: HTMLImageElement) => ({ width: element.naturalWidth, height: element.naturalHeight }))).toEqual({ width: 160, height: 100 });
     const attachmentDataUrl = await attached.getAttribute("src");
@@ -121,7 +122,7 @@ test("user area capture stays in host chrome and attaches actual page pixels to 
     await ctx.page.getByTestId("browser-capture-full-page").click();
     await expect(composer).toHaveValue(/\[Image #2\]/);
     await ctx.page.getByTestId("attachment-chip-collapsed").click();
-    const fullPageImage = ctx.page.getByTestId("attachment-overlay-body").getByRole("img", { name: "Image #2" });
+    const fullPageImage = ctx.page.getByTestId("attachment-overlay-body").getByRole("img", { name: /#2$/u });
     await expect(fullPageImage).toBeVisible();
     expect(await fullPageImage.evaluate((element: HTMLImageElement) => element.naturalHeight)).toBe(2600);
     const fullPageData = await fullPageImage.getAttribute("src");

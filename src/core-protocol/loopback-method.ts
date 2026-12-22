@@ -86,7 +86,8 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
 
       function startTransfer(writer: LoopbackTransport, sender: CoreSender, message: CoreOutboundFrame) {
         const prepared = prepareLoopbackMessage(message, sender, bounded ? CORE_FRAME_BYTES_MAX : undefined);
-        logFrame?.(method, utf8ByteLength(prepared.first));
+        // A broken log sink must not fail the call it describes.
+        try { logFrame?.(method, utf8ByteLength(prepared.first)); } catch { /* Nowhere left to report it. */ }
         writer.send(prepared.first);
         if (method === "notify/show") {
           for (let next = prepared.next(); next !== undefined; next = prepared.next()) writer.send(next);

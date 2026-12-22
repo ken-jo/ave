@@ -145,7 +145,7 @@ type ConversationCommand =
   | {
       readonly kind: "message.send";
       readonly payload: unknown;
-      readonly keyboardSurface?: ChatSendContext["keyboardSurface"];
+      readonly keyboardIntent?: ChatSendContext["keyboardIntent"];
       readonly publicTurn?: HostOwnedPublicTurn;
     }
   | {
@@ -228,7 +228,7 @@ export function createConversationCommandPort(
           deps,
           bindMessageSendPayload(actor, command.payload),
           remoteControllerAuthority === undefined
-            ? { ...abortableContext, keyboardSurface: actor.kind === "desktop-owner" ? command.keyboardSurface : undefined }
+            ? { ...abortableContext, keyboardIntent: actor.kind === "desktop-owner" ? command.keyboardIntent : undefined }
             : { ...abortableContext, remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
         );
       }

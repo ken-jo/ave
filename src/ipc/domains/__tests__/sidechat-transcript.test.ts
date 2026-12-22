@@ -64,9 +64,9 @@ function read(payload: unknown = REQUEST, event = frame()): unknown {
 beforeEach(() => handlers.clear());
 
 describe("side-chat child transcript owner boundary", () => {
-  it("reads a metadata-owned child of the current side-chat session", () => {
+  it("reads a metadata-owned child of the current side-chat session", async () => {
     const { runner } = setup();
-    expect(read()).toEqual({
+    expect(await read()).toEqual({
       ok: true,
       childSessionId: CHILD_SESSION,
       messages: [{ index: 0, role: "assistant", content: "Owned persisted transcript" }],
@@ -75,48 +75,48 @@ describe("side-chat child transcript owner boundary", () => {
     expect(runner.getPersistedTranscript).toHaveBeenCalledExactlyOnceWith(REQUEST);
   });
 
-  it("denies a foreign origin before runner lookup", () => {
+  it("denies a foreign origin before runner lookup", async () => {
     const { getSubAgentRunner, runner } = setup();
-    expect(read({ ...REQUEST, originSessionId: FOREIGN_ORIGIN }))
+    expect(await read({ ...REQUEST, originSessionId: FOREIGN_ORIGIN }))
       .toEqual({ ok: false, error: "origin-session-not-active" });
     expect(getSubAgentRunner).not.toHaveBeenCalled();
     expect(runner.getPersistedTranscript).not.toHaveBeenCalled();
   });
 
-  it("denies a foreign child before reading its transcript", () => {
+  it("denies a foreign child before reading its transcript", async () => {
     const { runner } = setup();
-    expect(read({ ...REQUEST, childSessionId: FOREIGN_CHILD }))
+    expect(await read({ ...REQUEST, childSessionId: FOREIGN_CHILD }))
       .toEqual({ ok: false, error: "sub-agent-reference-not-found" });
     expect(runner.isPersistedSpawnOfOrigin).toHaveBeenCalledWith(SIDE_SESSION, FOREIGN_CHILD);
     expect(runner.getPersistedTranscript).not.toHaveBeenCalled();
   });
 
-  it("denies reads if the configured side-chat loop is unavailable", () => {
+  it("denies reads if the configured side-chat loop is unavailable", async () => {
     const { deps, getSubAgentRunner } = setup();
     deps.sideChatConversationLoop = undefined;
-    expect(read()).toEqual({ ok: false, error: "side-chat-unavailable" });
+    expect(await read()).toEqual({ ok: false, error: "side-chat-unavailable" });
     expect(getSubAgentRunner).not.toHaveBeenCalled();
   });
 
-  it("denies the previous origin after the loop changes its active session", () => {
+  it("denies the previous origin after the loop changes its active session", async () => {
     const { sideLoop, getSubAgentRunner } = setup();
     sideLoop.getSessionId.mockReturnValue(OTHER_SESSION);
-    expect(read()).toEqual({ ok: false, error: "origin-session-not-active" });
+    expect(await read()).toEqual({ ok: false, error: "origin-session-not-active" });
     expect(getSubAgentRunner).not.toHaveBeenCalled();
   });
 
-  it("denies reads during a side-chat session transition", () => {
+  it("denies reads during a side-chat session transition", async () => {
     const { sideLoop, getSubAgentRunner } = setup();
     sideLoop.isSessionTransitioning.mockReturnValue(true);
-    expect(read()).toEqual({ ok: false, error: "origin-session-not-active" });
+    expect(await read()).toEqual({ ok: false, error: "origin-session-not-active" });
     expect(getSubAgentRunner).not.toHaveBeenCalled();
   });
 
-  it("denies an unauthorized frame before consulting the active session", () => {
+  it("denies an unauthorized frame before consulting the active session", async () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
     const { sideLoop, getSubAgentRunner } = setup();
-    expect(read(REQUEST, frame("https://foreign.invalid/")))
+    expect(await read(REQUEST, frame("https://foreign.invalid/")))
       .toEqual({ ok: false, error: "unauthorized-frame" });
     expect(sideLoop.getSessionId).not.toHaveBeenCalled();
     expect(getSubAgentRunner).not.toHaveBeenCalled();
@@ -127,26 +127,26 @@ describe("side-chat child transcript owner boundary", () => {
     [{ ...REQUEST, originSessionId: "../other" }, "invalid-origin-session-id"],
     [{ ...REQUEST, childSessionId: "../other" }, "invalid-child-session-id"],
     [null, "invalid-origin-session-id"],
-  ])("denies malformed request %j", (payload, error) => {
+  ])("denies malformed request %j", async (payload, error) => {
     const { runner } = setup();
-    expect(read(payload)).toEqual({ ok: false, error });
+    expect(await read(payload)).toEqual({ ok: false, error });
     expect(runner.getPersistedTranscript).not.toHaveBeenCalled();
   });
 
-  it("remains registered and denies reads when no side chat is configured", () => {
+  it("remains registered and denies reads when no side chat is configured", async () => {
     const getSubAgentRunner = vi.fn();
     registerSideChatHandlers({
       sideChatConversationLoop: undefined,
       getSubAgentRunner,
     } as unknown as IpcDeps);
-    expect(read()).toEqual({ ok: false, error: "side-chat-unavailable" });
+    expect(await read()).toEqual({ ok: false, error: "side-chat-unavailable" });
     expect(getSubAgentRunner).not.toHaveBeenCalled();
   });
 
-  it("does not read when child ownership cannot be established", () => {
+  it("does not read when child ownership cannot be established", async () => {
     const { runner } = setup();
     runner.isPersistedSpawnOfOrigin.mockReturnValue(false);
-    expect(read()).toEqual({ ok: false, error: "sub-agent-reference-not-found" });
+    expect(await read()).toEqual({ ok: false, error: "sub-agent-reference-not-found" });
     expect(runner.getPersistedTranscript).not.toHaveBeenCalled();
   });
 });

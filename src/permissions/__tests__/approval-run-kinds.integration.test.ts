@@ -232,7 +232,7 @@ async function setup() {
     gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), testSurface(owner));
     expect(execute).toHaveBeenCalledOnce();
   };
-  const bindMainHost = (loop: ConversationLoop, grouped: boolean): void => {
+  const bindMainHost = async (loop: ConversationLoop, grouped: boolean): Promise<void> => {
     const primary = grouped ? createConversationLoop(deps as Parameters<typeof createConversationLoop>[0]) : loop;
     sessions.add(primary.sessionId);
     registerChatHandlers({
@@ -240,9 +240,9 @@ async function setup() {
       chatGroupLifecycle: createChatGroupLifecycle(() => loop),
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     if (grouped) {
-      const checkProvider = handlers.get(CHANNELS.chat.hasProvider);
-      if (!checkProvider) throw new Error("Chat group ownership channel was not registered");
-      checkProvider(ownerEvent, "approval-tile");
+      const listCommands = handlers.get(CHANNELS.chat.listCustomCommands);
+      if (!listCommands) throw new Error("Chat group ownership channel was not registered");
+      await listCommands(ownerEvent, "approval-tile");
     }
     expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(owner));
   };
@@ -328,7 +328,7 @@ describe("production run construction approval ownership", () => {
       case "createConversationLoop": {
         expect(["conversationLoop", "groupLoop"]).toContain(path.binding);
         const loop = createConversationLoop(f.deps as Parameters<typeof createConversationLoop>[0]);
-        f.bindMainHost(loop, path.binding === "groupLoop");
+        await f.bindMainHost(loop, path.binding === "groupLoop");
         await f.proveOwnerApproval(f.start(loop));
         break;
       }

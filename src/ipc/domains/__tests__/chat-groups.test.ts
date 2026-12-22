@@ -50,23 +50,16 @@ vi.mock("electron", () => ({
   },
 }));
 
-// Releasing a group must unsubscribe its stream adapter.
+// Releasing a group must end its stream to the desktop.
 const unsubscribes: ReturnType<typeof vi.fn>[] = [];
-vi.mock("../../../api/platform-conversation-legacy-adapter.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../api/platform-conversation-legacy-adapter.js")>();
+vi.mock("../../../boot/desktop-turn-stream.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../boot/desktop-turn-stream.js")>();
   return {
     ...actual,
-    createPlatformConversationLegacyStreamAdapter: (...args: Parameters<typeof actual.createPlatformConversationLegacyStreamAdapter>) => {
-      const adapter = actual.createPlatformConversationLegacyStreamAdapter(...args);
-      return {
-        ...adapter,
-        subscribe: (fn: Parameters<typeof adapter.subscribe>[0]) => {
-          const real = adapter.subscribe(fn);
-          const spy = vi.fn(real);
-          unsubscribes.push(spy);
-          return spy;
-        },
-      };
+    desktopTurnStream: (...args: Parameters<typeof actual.desktopTurnStream>) => {
+      const spy = vi.fn(actual.desktopTurnStream(...args));
+      unsubscribes.push(spy);
+      return spy;
     },
   };
 });
@@ -162,7 +155,7 @@ function fakeLoop(id: string, seed: unknown[] = []): FakeLoop {
     }),
     refreshProvider: async () => {},
     whenProviderReady: async () => {},
-    getSessionProjectContext: () => ({ projectRoot: `/projects/${id}` }),
+    getSessionProjectContext: vi.fn(() => ({ projectRoot: `/projects/${id}` })),
     replaceSession: (sessionId: string) => {
       loop.sessionId = sessionId;
       sessionEpoch += 1;
@@ -353,8 +346,8 @@ describe("ave:chat:* with chat groups", () => {
 
   it("names its group or is refused — there is no default tile", async () => {
     const { invoke, createGroupLoop } = await registerWithGroups();
-    await expect(invoke(CHANNELS.chat.hasProvider)).rejects.toThrow("chat-group-required");
-    await expect(invoke(CHANNELS.chat.hasProvider, "   ")).rejects.toThrow("chat-group-required");
+    await expect(invoke(CHANNELS.chat.listCustomCommands)).rejects.toThrow("chat-group-required");
+    await expect(invoke(CHANNELS.chat.listCustomCommands, "   ")).rejects.toThrow("chat-group-required");
     expect(createGroupLoop).not.toHaveBeenCalled();
   });
 
@@ -449,6 +442,8 @@ describe("ave:chat:* with chat groups", () => {
         : invoke(CHANNELS.chat.send, { input, inputOrigin: "user-keyboard", userActivation: true }, MAIN_CHAT_GROUP_ID));
       await expansionEntered;
       const stopping = Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID));
+      // Stop reaches the core before the paused preparation goes on.
+      await Promise.resolve();
       const cancelledDuringPreparation = observedSignal?.aborted;
       resume();
       await sending.catch(() => {});
@@ -464,11 +459,84 @@ describe("ave:chat:* with chat groups", () => {
     } finally { resume(); releasePause(); restorePause(); expansion.mockRestore(); }
   });
 
+  describe("turns over the core protocol", () => {
+    const answer = { text: "", toolCalls: [], route: "default", stopReason: "end_turn" };
+    type Callbacks = import("../../../engine/conversation-loop.js").TurnCallbacks;
+
+    async function streaming() {
+      const { window } = fakeRenderer();
+      const send = vi.fn();
+      const fixture = await registerWithGroups({ ...window, webContents: Object.assign(window.webContents, { send, isDestroyed: () => false }) });
+      await fixture.invoke(CHANNELS.chat.getHistory, "group-2");
+      const run = (loop: FakeLoop, turn: (callbacks: Callbacks, signal: AbortSignal) => Promise<unknown>) => Object.assign(loop, {
+        runTurn: vi.fn((_input: string, callbacks: Callbacks, signal: AbortSignal) => turn(callbacks, signal)),
+      });
+      const tile = fixture.groups.get("group-2");
+      if (!tile) throw new Error("Missing chat tile");
+      const frames = (group: string) => send.mock.calls.filter(([channel, frame]) => channel === CHANNELS.chat.stream && frame.chatGroupId === group)
+        .map(([, frame]) => frame as { type: string; text?: string; streamId?: number });
+      const start = (group: string) => Promise.resolve(fixture.invoke(CHANNELS.chat.send, { input: `ask ${group}`, inputOrigin: "queue-auto" }, group));
+      const text = (group: string) => frames(group).filter(frame => frame.type === "text_delta").map(frame => frame.text).join("");
+      return { ...fixture, tile, run, frames, start, text };
+    }
+
+    it("streams two conversations at once, each complete and in order", async () => {
+      const { main, tile, run, frames, start, text } = await streaming();
+      const parts = Array.from({ length: 200 }, (_, index) => `${index},`);
+      for (const [loop, name] of [[main, "m"], [tile, "t"]] as const) {
+        run(loop, async (callbacks) => {
+          for (const part of parts) { callbacks.onTextDelta?.(name + part); await Promise.resolve(); }
+          return { ...answer, text: name };
+        });
+      }
+      await expect(Promise.all([start(MAIN_CHAT_GROUP_ID), start("group-2")])).resolves.toMatchObject([{ text: "m" }, { text: "t" }]);
+      for (const [group, name] of [[MAIN_CHAT_GROUP_ID, "m"], ["group-2", "t"]] as const) {
+        await vi.waitFor(() => expect(frames(group).at(-1)).toMatchObject({ type: "done" }));
+        expect(text(group)).toBe(parts.map(part => name + part).join(""));
+        expect(new Set(frames(group).map(frame => frame.streamId)).size).toBe(1);
+      }
+    });
+
+    it("stops one conversation while it streams and leaves the other running", async () => {
+      const { main, tile, run, frames, start, text, invoke } = await streaming();
+      run(main, async (callbacks, signal) => {
+        callbacks.onTextDelta?.("before stop");
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        return { ...answer, stopReason: "interrupted" };
+      });
+      const release = deferred<void>();
+      run(tile, async (callbacks) => { callbacks.onTextDelta?.("first "); await release.promise; callbacks.onTextDelta?.("second"); return answer; });
+      const sending = [start(MAIN_CHAT_GROUP_ID), start("group-2")];
+      await vi.waitFor(() => expect([text(MAIN_CHAT_GROUP_ID), text("group-2")]).toEqual(["before stop", "first "]));
+      await expect(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID)).resolves.toEqual({ ok: true });
+      await expect(sending[0]).resolves.toMatchObject({ stopReason: "interrupted" });
+      await vi.waitFor(() => expect(frames(MAIN_CHAT_GROUP_ID).at(-1)).toMatchObject({ type: "done" }));
+      expect(frames("group-2").some(frame => frame.type === "done")).toBe(false);
+      release.resolve();
+      await sending[1];
+      await vi.waitFor(() => expect(frames("group-2").at(-1)).toMatchObject({ type: "done" }));
+      expect(text("group-2")).toBe("first second");
+    });
+
+    it("shows an error in a turn, rejects the send with its message, and takes the next one", async () => {
+      const { main, run, frames, start } = await streaming();
+      run(main, async (callbacks) => {
+        callbacks.onTextDelta?.("partial");
+        callbacks.onError?.("the model went away");
+        throw new Error("the model went away");
+      });
+      await expect(start(MAIN_CHAT_GROUP_ID)).rejects.toThrow("the model went away");
+      await vi.waitFor(() => expect(frames(MAIN_CHAT_GROUP_ID).map(frame => frame.type)).toEqual(expect.arrayContaining(["text_delta", "error"])));
+      run(main, async () => ({ ...answer, text: "recovered" }));
+      await expect(start(MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ text: "recovered" });
+    });
+  });
+
   it("lists commands concurrently from the project of each requesting tile", async () => {
     const { invoke, main, groups } = await registerWithGroups();
     const root = await mkdtemp(join(tmpdir(), "ave-tile-commands-"));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
-    await invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const tile = groups.get("group-2");
     if (!tile) throw new Error("Missing chat tile");
     for (const [id, loop] of [[MAIN_CHAT_GROUP_ID, main], ["group-2", tile]] as const) {
@@ -497,20 +565,20 @@ describe("ave:chat:* with chat groups", () => {
 
   it("runs each group on its own loop, and the primary on the primary", async () => {
     const { invoke, main, groups, createGroupLoop } = await registerWithGroups();
-    expect(await invoke(CHANNELS.chat.hasProvider, MAIN_CHAT_GROUP_ID)).toBe(false);
-    expect(await invoke(CHANNELS.chat.hasProvider, "group-2")).toBe(true);
-    expect(await invoke(CHANNELS.chat.hasProvider, "group-3")).toBe(true);
+    await invoke(CHANNELS.chat.listCustomCommands, MAIN_CHAT_GROUP_ID);
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-3");
     expect(createGroupLoop.mock.calls.map((call) => call[0])).toEqual(["group-2", "group-3"]);
-    expect(main.hasProvider).toHaveBeenCalledTimes(1);
-    expect(groups.get("group-2")!.hasProvider).toHaveBeenCalledTimes(1);
-    expect(groups.get("group-3")!.hasProvider).toHaveBeenCalledTimes(1);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    expect(main.getSessionProjectContext).toHaveBeenCalledTimes(1);
+    expect(groups.get("group-2")!.getSessionProjectContext).toHaveBeenCalledTimes(1);
+    expect(groups.get("group-3")!.getSessionProjectContext).toHaveBeenCalledTimes(1);
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     expect(createGroupLoop).toHaveBeenCalledTimes(2);
   });
 
   it("replays a group's OWN history — continue and retry read the tile's conversation, not the primary's", async () => {
     const { invoke, groups } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const loop = groups.get("group-2")!;
     const result = await invoke(CHANNELS.chat.continueLastUser, { sessionId: loop.sessionId, intent: KEYBOARD_GESTURE }, "group-2");
     expect(result).toEqual({ ok: false, error: "no-user-message" });
@@ -525,7 +593,7 @@ describe("ave:chat:* with chat groups", () => {
       { role: "user", content: "tile question", meta: { messageId: "tile-q1" } },
       { role: "assistant", content: "tile answer", meta: { messageId: "tile-a1" } },
     ]);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const tile = groups.get("group-2")!;
 
     const result = await invoke(CHANNELS.chat.rewindTo, "tile-q1", "group-2");
@@ -548,7 +616,7 @@ describe("ave:chat:* with chat groups", () => {
         { role: "user", content: "tile question", meta: { messageId: "tile-q1" } },
         { role: "assistant", content: "tile answer", meta: { messageId: "tile-a1" } },
       ]);
-      registered.invoke(CHANNELS.chat.hasProvider, "group-2");
+      await registered.invoke(CHANNELS.chat.listCustomCommands, "group-2");
       const tile = registered.groups.get("group-2")!;
       tile.getSessionExecutionCwd = () => root;
       const file = join(root, "code.txt");
@@ -738,7 +806,7 @@ describe("ave:chat:* with chat groups", () => {
     const { invoke, memoryManager } = await registerWithGroups(undefined, [
       { role: "user", content: "tile question", meta: { messageId: "tile-q1" } },
     ]);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const tileRuntime = runtimes[runtimes.length - 1];
     let releaseTurn = () => {};
     const heldTurn = tileRuntime.activity.tryTrackTurn(
@@ -757,7 +825,7 @@ describe("ave:chat:* with chat groups", () => {
     const { invoke, memoryManager } = await registerWithGroups(undefined, [
       { role: "user", content: "tile question", meta: { messageId: "tile-q1" } },
     ]);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
 
     const result = await invoke(CHANNELS.chat.rewindTo, "main-q1", "group-2");
 
@@ -767,7 +835,7 @@ describe("ave:chat:* with chat groups", () => {
 
   it("opens a session in one tile at a time — a resume of one another tile holds is refused", async () => {
     const { invoke, groups, main } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const second = groups.get("group-2")!;
 
     const refused = await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-of-main"), "group-2");
@@ -784,7 +852,7 @@ describe("ave:chat:* with chat groups", () => {
 
   it("names the holder even while the asking tile is busy — bringing another tile forward touches nothing here", async () => {
     const { invoke, groups } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const second = groups.get("group-2")!;
 
     const first = invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2");
@@ -798,7 +866,7 @@ describe("ave:chat:* with chat groups", () => {
 
   it("only the primary tile's resume becomes the window's main-active conversation", async () => {
     const { invoke, memoryManager } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
 
     await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2");
     expect(memoryManager.sessions.markMainActiveResume).not.toHaveBeenCalled();
@@ -833,20 +901,20 @@ describe("ave:chat:* with chat groups", () => {
 
   it("releases a closed tile and refuses late requests that would recreate its loop", async () => {
     const { invoke, groups, createGroupLoop, onLoopCleaned } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const first = groups.get("group-2")!;
     expect(await invoke(CHANNELS.chat.groupRelease, "group-2")).toEqual({ ok: true, released: true });
     expect(first.abortCurrentTurn).toHaveBeenCalledTimes(1);
     expect(onLoopCleaned).toHaveBeenCalledWith("group-2");
     expect(await invoke(CHANNELS.chat.groupRelease, "group-2")).toEqual({ ok: true, released: false });
-    await expect(Promise.resolve().then(() => invoke(CHANNELS.chat.hasProvider, "group-2"))).rejects.toThrow("chat-group-closed");
+    await expect(Promise.resolve().then(() => invoke(CHANNELS.chat.listCustomCommands, "group-2"))).rejects.toThrow("chat-group-closed");
     expect(createGroupLoop).toHaveBeenCalledOnce();
     expect(groups.has("group-2")).toBe(false);
   });
 
   it("recovers a closed tile slot after transient shell cleanup failure", async () => {
     const { invoke, groups, onLoopCleaned } = await registerWithGroups();
-    for (const id of ["group-2", "group-3", "group-4"]) invoke(CHANNELS.chat.hasProvider, id);
+    for (const id of ["group-2", "group-3", "group-4"]) await invoke(CHANNELS.chat.listCustomCommands, id);
     const closed = groups.get("group-2");
     if (!closed) throw new Error("The closing group is missing");
     closed.cleanupSession.mockRejectedValueOnce(new Error("Unknown cleanup failure"));
@@ -874,11 +942,11 @@ describe("ave:chat:* with chat groups", () => {
     let epoch = 0;
     vi.spyOn(main, "getSessionEpoch").mockImplementation(() => epoch);
     main.newConversation.mockImplementationOnce(async () => { epoch++; });
-    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
-    const initial = snapshot();
+    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Promise<ConversationInputReply>;
+    const initial = await snapshot();
     if (!initial.ok) throw new Error("Missing queue snapshot");
     const text = "Accepted before renderer feedback";
-    const queued = invoke(CHANNELS.chat.queueInput, {
+    const queued = await invoke(CHANNELS.chat.queueInput, {
       kind: "add", mode: "queue", generation: initial.snapshot.generation, text,
     }, id);
     expect(queued).toMatchObject({ ok: true, snapshot: { rows: [{ text }] } });
@@ -887,12 +955,12 @@ describe("ave:chat:* with chat groups", () => {
       const running = vi.spyOn(main, "hasActiveTurn").mockReturnValue(true);
       await invoke(CHANNELS.chat.abort, id);
       running.mockReturnValue(false);
-      expect(snapshot()).toMatchObject({ ok: true, snapshot: { paused: true } });
+      expect(await snapshot()).toMatchObject({ ok: true, snapshot: { paused: true } });
     }
 
     const result = await invoke(CHANNELS.chat.new, undefined, id);
 
-    expect(snapshot()).toMatchObject({ ok: true, snapshot: { paused, rows: [{ text }] } });
+    expect(await snapshot()).toMatchObject({ ok: true, snapshot: { paused, rows: [{ text }] } });
     expect(result).toEqual({ ok: false, error: "queue-not-empty" });
     expect(main.newConversation).not.toHaveBeenCalled();
   });
@@ -900,10 +968,10 @@ describe("ave:chat:* with chat groups", () => {
   it("retires the deleted conversation queue before repairing the tile", async () => {
     const { invoke, main, memoryManager } = await registerWithGroups();
     const id = MAIN_CHAT_GROUP_ID;
-    const snapshot = invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    const snapshot = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
     if (!snapshot.ok) throw new Error("Missing queue snapshot");
     const add = { kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Draft in the deleted conversation" };
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({ ok: true, snapshot: { rows: [{ text: add.text }] } });
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({ ok: true, snapshot: { rows: [{ text: add.text }] } });
     memoryManager.sessions.deleteSession.mockRejectedValueOnce(new Error("Unable to delete"));
     const deleted = main.getSessionId();
     const remove = () => invoke(CHANNELS.chat.sessionDelete, { sessionId: deleted });
@@ -916,14 +984,14 @@ describe("ave:chat:* with chat groups", () => {
     await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: true });
     // Nothing of the deleted conversation is left to save when the tile moves on.
     expect(main.discardDeletedSession).toHaveBeenCalledExactlyOnceWith(deleted);
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
     await expect(invoke(CHANNELS.chat.new, undefined, id)).resolves.toEqual({ ok: true });
   });
 
   it("refuses queued drafts while a New Chat reset owns admission", async () => {
     const { invoke, main } = await registerWithGroups();
     const id = MAIN_CHAT_GROUP_ID;
-    const snapshot = invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    const snapshot = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
     if (!snapshot.ok) throw new Error("Missing queue snapshot");
     const reset = deferred<void>();
     const entered = deferred<void>();
@@ -932,7 +1000,7 @@ describe("ave:chat:* with chat groups", () => {
     const launch = invoke(CHANNELS.chat.new, undefined, id);
     await entered.promise;
     try {
-      expect(invoke(CHANNELS.chat.queueInput, {
+      expect(await invoke(CHANNELS.chat.queueInput, {
         kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Keep this draft recoverable",
       }, id)).toEqual({ ok: false, error: "session-changed" });
     } finally {
@@ -948,18 +1016,18 @@ describe("ave:chat:* with chat groups", () => {
     const loop = id === MAIN_CHAT_GROUP_ID ? main : groups.get(id);
     if (!loop) throw new Error("Missing queue owner");
     vi.spyOn(loop, "hasActiveTurn").mockReturnValue(true);
-    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
-    const original = snapshot();
+    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Promise<ConversationInputReply>;
+    const original = await snapshot();
     if (!original.ok) throw new Error("Missing queue snapshot");
     const add = { kind: "add", mode: "queue", generation: original.snapshot.generation, text: "Held by the old document" };
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({
       ok: true, snapshot: { rows: [{ text: add.text }] },
     });
 
     for (const handler of events["did-navigate"] ?? []) handler();
     await invoke(CHANNELS.chat.getHistory, id);
-    expect(snapshot()).toMatchObject({ ok: true, snapshot: { rows: [] } });
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
+    expect(await snapshot()).toMatchObject({ ok: true, snapshot: { rows: [] } });
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
   });
 
   it("seals a closing tile until Stop releases admission and runs one cleanup", async () => {
@@ -1094,8 +1162,8 @@ describe("ave:chat:* with chat groups", () => {
   it("waits for both secondary tile coordinators at the publication boundary", async () => {
     const { window } = fakeRenderer();
     const { invoke } = await registerWithGroups(window);
-    await invoke(CHANNELS.chat.hasProvider, "group-2");
-    await invoke(CHANNELS.chat.hasProvider, "group-3");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-3");
     const [primary, first, second] = runtimes;
     if (!primary || !first || !second) throw new Error("Expected three conversation runtimes");
     let endFirst = () => {};
@@ -1127,7 +1195,7 @@ describe("ave:chat:* with chat groups", () => {
     const { invoke, groups, memoryManager, sessionGoalStore } = await registerWithGroups(window, [
       { role: "user", content: "tile question", meta: { messageId: "tile-q1" } },
     ]);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     expect(unsubscribes).toHaveLength(2); // the primary's, then group-2's
     const groupRuntime = runtimes[1]!;
     let finishCleanup!: () => void;
@@ -1174,7 +1242,7 @@ describe("ave:chat:* with chat groups", () => {
 
   it("seals admission synchronously and waits for an existing session mutation before cleanup", async () => {
     const { invoke, groups } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const groupRuntime = runtimes[1]!;
     let finishMutation!: () => void;
     const mutation = groupRuntime.activity.trackMutation(
@@ -1195,7 +1263,7 @@ describe("ave:chat:* with chat groups", () => {
 
   it("drains a real chat.new transition owner before releasing the group", async () => {
     const { invoke, groups } = await registerWithGroups();
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const group = groups.get("group-2")!;
     const groupRuntime = runtimes[1]!;
     let enteredNew!: () => void;
@@ -1224,7 +1292,7 @@ describe("ave:chat:* with chat groups", () => {
   it("renderer-lifetime release drains a real sessionResume transition instead of orphaning the group", async () => {
     const { window, events } = fakeRenderer();
     const { invoke, groups, onLoopCleaned } = await registerWithGroups(window);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const group = groups.get("group-2")!;
     let enteredResume!: () => void;
     let finishResume!: () => void;
@@ -1257,9 +1325,9 @@ describe("ave:chat:* with chat groups", () => {
   it("lets every group go when the renderer navigates — a reload numbers its tiles from the start", async () => {
     const { window, events } = fakeRenderer();
     const { invoke, groups, createGroupLoop, onLoopCleaned } = await registerWithGroups(window);
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const navigationListeners = events["did-navigate"].length;
-    invoke(CHANNELS.chat.hasProvider, "group-3");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-3");
     const before = groups.get("group-2")!;
     expect(events["did-navigate"]).toHaveLength(navigationListeners);
     // Cancelled main-frame, in-page, and subframe navigation retain the owning document.
@@ -1269,15 +1337,15 @@ describe("ave:chat:* with chat groups", () => {
     await vi.waitFor(() => {
       expect(onLoopCleaned.mock.calls.map((call) => call[0]).sort()).toEqual(["group-2", "group-3"]);
     });
-    invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     expect(createGroupLoop).toHaveBeenCalledTimes(3);
     expect(groups.get("group-2")).not.toBe(before);
-    invoke(CHANNELS.chat.hasProvider, "group-4");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-4");
     for (const handler of events["render-process-gone"] ?? []) handler();
     await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenLastCalledWith("group-4"));
     expect(onLoopCleaned).toHaveBeenLastCalledWith("group-4");
     // Only a committed main-frame error page replaces the document; aborted or subframe loads retain the tiles.
-    invoke(CHANNELS.chat.hasProvider, "group-5");
+    await invoke(CHANNELS.chat.listCustomCommands, "group-5");
     expect(events["did-fail-load"]).toBeUndefined();
     expect(events["did-fail-provisional-load"]).toHaveLength(1);
     const releasesBefore = onLoopCleaned.mock.calls.length;
@@ -1301,7 +1369,7 @@ describe("ave:chat:* with chat groups", () => {
       getMainWindow: vi.fn(() => null),
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(nativeChatFrameEvent(), ...args);
-    await expect(invoke(CHANNELS.chat.hasProvider, "group-2")).rejects.toThrow("chat-groups-unavailable");
+    await expect(invoke(CHANNELS.chat.listCustomCommands, "group-2")).rejects.toThrow("chat-groups-unavailable");
   });
 });
 
@@ -1368,15 +1436,15 @@ describe("ave:chat:* across several main windows", () => {
     const fromSecondary = from(secondary.window.webContents);
 
     // Tile ids are window-scoped; only the primary conversation id is global.
-    fromPrimary(CHANNELS.chat.hasProvider, "group-2");
-    fromSecondary(CHANNELS.chat.hasProvider, MAIN_CHAT_GROUP_ID);
-    fromSecondary(CHANNELS.chat.hasProvider, "group-2");
+    await fromPrimary(CHANNELS.chat.listCustomCommands, "group-2");
+    await fromSecondary(CHANNELS.chat.listCustomCommands, MAIN_CHAT_GROUP_ID);
+    await fromSecondary(CHANNELS.chat.listCustomCommands, "group-2");
     expect(createGroupLoop.mock.calls.map((call) => call[0])).toEqual([
       "group-2",
       "window-20:main",
       "window-20:group-2",
     ]);
-    expect(main.hasProvider).not.toHaveBeenCalled();
+    expect(main.getSessionProjectContext).not.toHaveBeenCalled();
     expect(groups.get("group-2")).not.toBe(groups.get("window-20:group-2"));
     expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(testSurface(primary.window.webContents));
     expect(approvalSurfaceRegistry.resolve(groups.get("group-2")!.getSessionId())).toBe(testSurface(primary.window.webContents));
@@ -1406,7 +1474,7 @@ describe("ave:chat:* across several main windows", () => {
     const fromSecondary = (channel: string, ...args: unknown[]) =>
       handlers.get(channel)!({ sender: secondary.window.webContents, senderFrame: secondary.window.webContents.mainFrame }, ...args);
 
-    fromSecondary(CHANNELS.chat.hasProvider, "group-2");
+    await fromSecondary(CHANNELS.chat.listCustomCommands, "group-2");
     const secondarySession = groups.get("window-20:group-2")!.sessionId;
     expect(appState.findSessionMainWindowContents(secondarySession)).toBe(secondary.window.webContents);
     expect(appState.findSessionMainWindowContents(main.sessionId)).toBe(primary.window.webContents);
@@ -1417,7 +1485,7 @@ describe("ave:chat:* across several main windows", () => {
     expect(appState.isSecondaryMainWindowContents(secondary.window.webContents)).toBe(true);
     expect(appState.findSessionMainWindowContents(secondarySession)).toBe(secondary.window.webContents);
     expect(appState.findSessionMainWindowContents(main.sessionId)).toBeNull();
-    fromSecondary(CHANNELS.chat.hasProvider, "group-2");
+    await fromSecondary(CHANNELS.chat.listCustomCommands, "group-2");
     expect(groups.get("window-20:group-2")!.sessionId).toBe(secondarySession);
     expect(onLoopCleaned).not.toHaveBeenCalled();
   });
@@ -1428,7 +1496,7 @@ describe("ave:chat:* across several main windows", () => {
     appState.registerMainWindow(primary.window as never, "primary");
     const { createGroupLoop } = await registerWithGroups(primary.window);
     const contents = { id: 999, mainFrame: { url: "file:///index.html" }, isDestroyed: () => false };
-    expect(await handlers.get(CHANNELS.chat.hasProvider)!({ sender: contents, senderFrame: contents.mainFrame }, "group-2")).toBe(false);
+    expect(await handlers.get(CHANNELS.chat.getHistory)!({ sender: contents, senderFrame: contents.mainFrame }, "group-2")).toEqual({ ok: false, error: "unauthorized-frame" });
     expect(createGroupLoop).not.toHaveBeenCalled();
   });
 
@@ -1462,7 +1530,6 @@ describe("ave:chat:* across several main windows", () => {
     const native = { sender: owner, senderFrame: owner.mainFrame };
     const registration = vi.spyOn(await import("../../../permissions/approval-surface-registry.js"), "updateApprovalSurface");
     try {
-      expect(await handlers.get(CHANNELS.chat.hasProvider)!(invalid, "new-group")).toBe(false);
       expect(await handlers.get(CHANNELS.chat.getHistory)!(invalid, "new-group")).toEqual({ ok: false, error: "unauthorized-frame" });
       await expect(handlers.get(CHANNELS.chat.new)!(invalid, undefined, MAIN_CHAT_GROUP_ID)).rejects.toThrow("unauthorized-frame");
       await expect(handlers.get(CHANNELS.chat.sessionResume)!(invalid, main.getSessionId(), MAIN_CHAT_GROUP_ID)).rejects.toThrow("unauthorized-frame");
@@ -1471,12 +1538,12 @@ describe("ave:chat:* across several main windows", () => {
       expect(createGroupLoop).not.toHaveBeenCalled();
       expect(main.newConversation).not.toHaveBeenCalled();
       expect(main.resetAndResume).not.toHaveBeenCalled();
-      for (const channel of [CHANNELS.chat.hasProvider, CHANNELS.chat.getHistory, CHANNELS.chat.new, CHANNELS.chat.sessionResume, CHANNELS.chat.groupRelease]) {
+      for (const channel of [CHANNELS.chat.getHistory, CHANNELS.chat.new, CHANNELS.chat.sessionResume, CHANNELS.chat.groupRelease]) {
         expect(capture.events).toContainEqual({ event: "ipc_sender_refused", channel });
       }
       expect(approvalSurfaceRegistry.resolve(main.getSessionId())).toBe(testSurface(owner));
       // A native surface adopting a cached conversation refreshes delivery.
-      expect(await handlers.get(CHANNELS.chat.hasProvider)!(native, MAIN_CHAT_GROUP_ID)).toBe(false);
+      expect(await handlers.get(CHANNELS.chat.listCustomCommands)!(native, MAIN_CHAT_GROUP_ID)).toMatchObject({ commands: expect.any(Array) });
       expect(await handlers.get(CHANNELS.chat.getHistory)!(native, MAIN_CHAT_GROUP_ID)).toMatchObject({ sessionId: main.getSessionId() });
       expect(registration).toHaveBeenCalledTimes(2);
       expect(registration).toHaveBeenNthCalledWith(1, {
@@ -1498,7 +1565,7 @@ describe("ave:chat:* across several main windows", () => {
     appState.registerMainWindow(secondary.window as never, "secondary");
     const { groups } = await registerWithGroups(primary.window);
     const from = (sender: { mainFrame: unknown }, channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args);
-    from(primary.window.webContents, CHANNELS.chat.hasProvider, "group-2");
+    await from(primary.window.webContents, CHANNELS.chat.listCustomCommands, "group-2");
     const sessionId = groups.get("group-2")!.getSessionId();
     expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(primary.window.webContents));
     await expect(from(secondary.window.webContents, CHANNELS.chat.sessionResume, sessionId, "group-2"))

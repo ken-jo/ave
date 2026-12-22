@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { handleUsageSummary } from "../handlers/usage.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../../engine/telemetry/model-call-ids.js";
 
 /** The daily summary is its own model-call class for usage telemetry. */
@@ -62,21 +63,17 @@ beforeEach(async () => {
   registerUsageHandlers(makeMinimalDeps());
 });
 
-describe("ave:usage:summary", () => {
-  it("is registered", () => {
-    expect(handlers.has("ave:usage:summary")).toBe(true);
-  });
-
+describe("usage summary (Local API)", () => {
   it("calls getUsageSummary with provided days", async () => {
     const { getUsageSummary } = await import("../../engine/usage-stats.js");
-    const result = await invoke("ave:usage:summary", hostFrameEvent(), 30) as { days: number };
+    const result = await handleUsageSummary(mockSessions as never, 30);
     expect(getUsageSummary).toHaveBeenCalledWith(mockSessions, 30);
-    expect(result.days).toBe(30);
+    expect(result).toMatchObject({ days: 30 });
   });
 
   it("defaults to 60 days when no argument", async () => {
     const { getUsageSummary } = await import("../../engine/usage-stats.js");
-    await invoke("ave:usage:summary", hostFrameEvent());
+    await handleUsageSummary(mockSessions as never, undefined);
     expect(getUsageSummary).toHaveBeenCalledWith(mockSessions, 60);
   });
 

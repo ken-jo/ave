@@ -148,6 +148,18 @@ describe("MessageQueuePanel keyboard navigation", () => {
     expect(store.getItems().map((item) => item.text)).toEqual(["first queued message", "second queued message"]);
   });
 
+  it("names a pasted text instead of printing it and keeps its line breaks through an edit", async () => {
+    const message = "Why?\n\n----- Pasted text #1 (2 lines) -----\nfirst\n\tsecond\n----- end Pasted text #1 -----";
+    const { store } = renderQueuePanel(false, [message]);
+    expect(screen.getByTestId("message-queue-row-text").textContent).toBe("Why? [Pasted text #1 +2 lines]");
+    fireEvent.click(screen.getByTestId("message-queue-row-edit-button"));
+    const input = screen.getByTestId("message-queue-row-edit");
+    fireEvent.change(input, { target: { value: message.replace("Why?", "How?") } });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(store.getItems().map(item => item.text)).toEqual([message.replace("Why?", "How?")]);
+  });
+
   it("keeps delivering rows fixed and does not reorder while editing", () => {
     const { store, queue, reserve, update } = renderQueuePanel();
     act(() => {

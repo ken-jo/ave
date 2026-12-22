@@ -20,6 +20,9 @@ export interface HostTerminalTurn {
   onEnd(listener: () => void): () => void;
 }
 
+/** What the terminal that types for a turn needs to know of it. */
+export type HostTerminalTurnEnd = Pick<HostTerminalTurn, "turnId" | "isCurrent" | "onEnd">;
+
 interface TurnState {
   readonly sessionId: string;
   readonly turnId: string;
