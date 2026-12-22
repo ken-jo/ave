@@ -26,6 +26,9 @@ test.describe("opening files of an imported repository", () => {
     const folder = (name: string) => panel.getByTestId("chat-side-panel-fs-folder").filter({ hasText: name });
     const file = (name: string) => panel.getByTestId("chat-side-panel-fs-file").filter({ hasText: name });
 
+    // Adding a folder switches to it and shows its home, as the sidebar's add does; the file panel stays open beside a new chat there.
+    await expect(page.getByTestId("sidebar-project-header")).toContainText(project.name, { timeout: 15_000 });
+    await page.getByTestId("project-home-new-chat").click();
     await panel.getByTestId("chat-side-panel-root-select").selectOption({ label: project.name });
     await folder("src").click({ timeout: 15_000 });
     await file("index.ts").click();

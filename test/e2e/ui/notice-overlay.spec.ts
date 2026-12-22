@@ -356,7 +356,7 @@ providerTest.describe("side-chat notice delivery", () => {
           vendors: { ...current.llm.vendors, "openai-compatible": {
             ...current.llm.vendors["openai-compatible"], model: "unavailable-model",
           } },
-          fallbackChain: [{ provider: "openai-compatible", model: "local-model" }],
+          fallbackChain: [{ provider: "openai-compatible", model: "local-model", midConversation: true }],
         } });
         if ("ok" in result && !result.ok) throw new Error(result.error);
       });

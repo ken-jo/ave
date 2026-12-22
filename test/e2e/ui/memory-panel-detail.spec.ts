@@ -1,8 +1,12 @@
-import { mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { test as base, expect } from "./fixtures.js";
 import { setWindowSize } from "./seeded-electron.js";
+import { setAveHomeConfigurationOwner } from "../../../src/shared/ave-home-configuration-access.js";
+import { migrateAveHomeConfiguration } from "../../../src/shared/ave-home-configuration.js";
+import { ensureAveHomePrivate } from "../../../src/shared/ave-home.js";
 
 const MEMORY_ID = "68d0be17-3e57-4ce0-8c85-9955fdb0a152";
 const SOURCE_SESSION_ID = "43710b94-5bfb-4efc-b7c3-bef127b0ad26";
@@ -60,6 +64,15 @@ const test = base.extend({
       v: 1, memoryId: MEMORY_ID, via, sessionId: SOURCE_SESSION_ID, store: "main",
       anchorMessageId: SOURCE_MESSAGE_ID, at: `2026-11-04T09:0${index}:00.000Z`,
     })).join("\n") + "\n", { mode: 0o600 });
+    // Notes are shown only when Ave's own write vouches for them; the manifest records the two above as its writes.
+    setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+    try { migrateAveHomeConfiguration(aveHome, ensureAveHomePrivate(aveHome)); } finally { setAveHomeConfigurationOwner(undefined); }
+    const manifestPath = join(aveHome, "config", ".ave-trust-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { entries: Record<string, { current: string }> };
+    for (const name of ["payment-timeout.md", "retired-reference.md"]) {
+      manifest.entries[`memories/${name}`] = { current: createHash("sha256").update(readFileSync(join(memories, name))).digest("hex") };
+    }
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     await use(aveHome);
   },
 });

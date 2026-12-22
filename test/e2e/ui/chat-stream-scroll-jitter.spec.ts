@@ -162,9 +162,9 @@ test.describe("chat stream bottom-follow jitter", () => {
         { type: "tool_start", name: "web_fetch", groupId, toolUseId, displayOrder: 0, input: { query: "layout" } },
         { type: "tool_end", name: "web_fetch", groupId, toolUseId, result: longChunks("tool-result", 12).join(""), isError: false, durationMs: 900 },
         { type: "text_delta", text: "Intermediate assistant work before tool_use.\n" },
-        { type: "assistant_round", stopReason: "tool_use", hasToolCalls: true },
-        ...longChunks("final-stream-line", 24).map((text) => ({ type: "text_delta", text })),
-        { type: "assistant_round", stopReason: "end_turn", hasToolCalls: false },
+        { type: "assistant_round", roundIndex: 0, text: "Intermediate assistant work before tool_use.\n", stopReason: "tool_use", hasToolCalls: true },
+        ...longChunks("final-stream-line", 24).map((text) => ({ type: "text_delta", roundIndex: 1, text })),
+        { type: "assistant_round", roundIndex: 1, text: longChunks("final-stream-line", 24).join(""), stopReason: "end_turn", hasToolCalls: false },
         {
           type: "turn_summary",
           tokensIn: 6400,
