@@ -914,7 +914,6 @@ describe("floating dock preload world shape lock", () => {
     // Dock chrome observes mounted-panel auth to remount views without making auth tools app-callable.
     expect(deepShape(dock)).toMatchInlineSnapshot(`
       {
-        "onActivity": "function",
         "onMount": "function",
         "onResize": "function",
         "onRetitle": "function",
