@@ -765,6 +765,25 @@ describe("saved turn usage", () => {
     await expect(getUsageSummary(sessions)).rejects.toThrow("Invalid version");
   });
 
+  it.each(["ERR_FS_FILE_TOO_LARGE", "ERR_STRING_TOO_LONG", "ERR_BUFFER_TOO_LARGE"])(
+    "preserves partial usage for unversioned reads that hit %s without a syscall", async (code) => {
+      const now = new Date(2026, 5, 16, 12);
+      const error = Object.assign(new RangeError("Read limit"), { code });
+      const sessions = {
+        listSessions: () => [{ id: "large" }, { id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>,
+        loadSession: (id: string) => {
+          if (id === "large") throw error;
+          return [{ role: "assistant", meta: {
+            createdAt: now.getTime(), turnSummary: { freshInputTokens: 100, tokensOut: 10 },
+          } }];
+        },
+      };
+      expect(await getUsageSummary(sessions, 1, now)).toMatchObject({ auditIncomplete: true, today: { outputTokens: 10 } });
+      vi.spyOn(sessions, "listSessions").mockImplementationOnce(() => { throw error; });
+      expect(await getUsageSummary(sessions, 1, now)).toMatchObject({ auditIncomplete: true, today: { totalTokens: 0 } });
+    },
+  );
+
   it.each(["listSessions", "loadSession"] as const)("propagates unversioned %s contract failures", async (operation) => {
     const sessions = {
       listSessions: vi.fn(() => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),

@@ -52,10 +52,27 @@ function writeFixture() {
 }
 
 let reads = 0;
+const transcriptFiles = new Set<number>();
+const isTranscript = (path: unknown) => typeof path === "string" && path.startsWith(home) && path.endsWith(".jsonl");
+const originalOpen = fs.openSync;
+const originalClose = fs.closeSync;
 const originalRead = fs.readFileSync;
+fs.openSync = new Proxy(originalOpen, {
+  apply(target, receiver, args) {
+    const fd = Reflect.apply(target, receiver, args);
+    if (isTranscript(args[0])) transcriptFiles.add(fd);
+    return fd;
+  },
+});
+fs.closeSync = new Proxy(originalClose, {
+  apply(target, receiver, args) {
+    transcriptFiles.delete(args[0]);
+    return Reflect.apply(target, receiver, args);
+  },
+});
 fs.readFileSync = new Proxy(originalRead, {
   apply(target, receiver, args) {
-    if (typeof args[0] === "string" && args[0].startsWith(home) && args[0].endsWith(".jsonl")) reads++;
+    if (isTranscript(args[0]) || transcriptFiles.has(args[0])) reads++;
     return Reflect.apply(target, receiver, args);
   },
 });
@@ -128,6 +145,8 @@ try {
     warmups: 1, iterations, trendDays: cold.replies.map(reply => reply.trend.length), results,
   }, null, process.argv.includes("--json") ? 0 : 2));
 } finally {
+  fs.openSync = originalOpen;
+  fs.closeSync = originalClose;
   fs.readFileSync = originalRead;
   syncBuiltinESMExports();
   for (const item of variants) item.close();

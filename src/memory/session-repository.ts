@@ -1,6 +1,6 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
@@ -87,7 +87,23 @@ interface ArtifactReferences {
 // Include replacement and change identity so a same-size rewrite with a restored mtime invalidates ownership.
 function fileVersion(path: string): string | undefined {
   const file = statSync(path, { bigint: true, throwIfNoEntry: false });
-  if (file) return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
+  if (file) return versionOf(file);
+}
+
+function versionOf(file: BigIntStats): string {
+  return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
+}
+
+function usageVersion(fd: number, journalPath?: string): string | undefined {
+  try {
+    const file = fstatSync(fd, { bigint: true });
+    if (journalPath && lstatSync(journalPath, { throwIfNoEntry: false })) return undefined;
+    if (file.isFile()) return versionOf(file);
+  } catch (error) {
+    // An inconclusive probe leaves the ordinary reader to determine what is readable.
+    if (!isSessionIoError(error)) throw error;
+  }
+  return undefined;
 }
 
 export interface FileSnapshot {
@@ -1452,43 +1468,39 @@ export class SessionRepository {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
 
-  // Recovery can change row identities without changing the transcript.
-  private usageVersion(sessionId: string, previousVersion?: string): string | undefined {
-    const hasRecoverySource = () => this.isTurnJournalLive(sessionId)
-      || statSync(turnInflightPath(this.sessionsDir, sessionId), { throwIfNoEntry: false })
-      || statSync(join(this.checkpointsDir, sessionId), { throwIfNoEntry: false });
-    try {
-      if (hasRecoverySource()) return undefined;
-      const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
-      // Bracket the transcript check on a hit. A miss goes through recovery itself.
-      if (version && version === previousVersion && hasRecoverySource()) return undefined;
-      return version;
-    } catch (error) {
-      // An inconclusive probe disables reuse. Only the reader knows which files it needs.
-      if (!isSessionIoError(error)) throw error;
-      return undefined;
-    }
-  }
-
   loadSessionForUsage(sessionId: string, previousVersion?: string):
     "unchanged" | { messages: unknown[]; version?: string } | null {
     if (!isValidSessionId(sessionId)) return null;
-    const version = this.usageVersion(sessionId, previousVersion);
-    if (version && version === previousVersion) return "unchanged";
-    const loaded = this.loadSessionWithSource(sessionId);
-    if (!loaded) return null;
-    // A sidecar can appear and disappear within the read. Never retain a recovered projection.
-    if (loaded.transcriptOnly && version && version === this.usageVersion(sessionId)) {
-      return { messages: loaded.messages, version };
+    // Bind the version to the bytes we read even if the path changes targets and back.
+    let fd: number;
+    try {
+      fd = openSync(join(this.sessionsDir, `${sessionId}.jsonl`), "r");
+    } catch (error) {
+      if (isMissingPathError(error)) return null;
+      throw error;
     }
-    return { messages: loaded.messages };
+    try {
+      const version = this.isTurnJournalLive(sessionId)
+        ? undefined : usageVersion(fd, turnInflightPath(this.sessionsDir, sessionId));
+      if (version && version === previousVersion) return "unchanged";
+      const loaded = this.decodeSession(sessionId, readFileSync(fd, "utf-8"));
+      // Only a user row in the transcript itself rules out checkpoint recovery on future reads.
+      if (version && loaded.transcriptOnly && loaded.messages.some(isRenderableUserRecord) && version === usageVersion(fd)) {
+        return { messages: loaded.messages, version };
+      }
+      return { messages: loaded.messages };
+    } finally {
+      closeSync(fd);
+    }
   }
 
   private loadSessionWithSource(sessionId: string): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    const raw = readUtf8FileIfPresent(path);
-    if (raw === null) return null;
+    const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
+    return raw === null ? null : this.decodeSession(sessionId, raw);
+  }
+
+  private decodeSession(sessionId: string, raw: string) {
     const messages: unknown[] = [];
     for (const line of parseJsonlLines(raw)) {
       try {
