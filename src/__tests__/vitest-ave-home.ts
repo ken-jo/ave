@@ -6,7 +6,11 @@ import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { installWindowsNativeTripwire } from "./support/windows-native-tripwire.js";
 
 // Suites answer every drive as local and spawn no drive classifier; windows-drive-locality.test.ts checks the classifier.
-vi.mock("../shared/windows-drive-locality.js", () => ({ queryDriveIdentity: () => ({ local: true }), setWindowsDriveQueryForTest: () => undefined }));
+vi.mock("../shared/windows-drive-locality.js", () => ({
+  queryDriveIdentity: () => ({ local: true }),
+  setWindowsDriveQueryForTest: () => undefined,
+  prepareWindowsDriveOperation: async () => <T>(check: () => T) => check(),
+}));
 
 // Capture the real host before suite code can replace process.platform.
 const HOST_TYPE = getBuiltinModule("node:os").type();

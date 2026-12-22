@@ -2096,11 +2096,11 @@ describe("Windows drive session", () => {
     delayWorkerStart = false;
     const { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts } = await import("../windows-boot-path-facts.js");
     vi.doUnmock("../windows-drive-locality.js");
-    const { queryDriveIdentity } = await import("../windows-drive-locality.js");
+    const { prepareWindowsDriveOperation, queryDriveIdentity } = await import("../windows-drive-locality.js");
     vi.spyOn(await import("../windows-native-host.js"), "runWindowsNative").mockImplementation(operation => operation());
     vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "pinned-image");
-    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, queryDriveIdentity };
+    return { createWindowsDriveOperation, stopWindowsRuntimePathFacts, windowsDriveSessionStats, withWindowsBootPathFacts, prepareWindowsDriveOperation, queryDriveIdentity };
   }
 
   function primeDrive(check: ReturnType<Awaited<ReturnType<typeof setup>>["createWindowsDriveOperation"]>,
@@ -2109,6 +2109,47 @@ describe("Windows drive session", () => {
     spawnDrive.mockClear();
     verifyHelper.mockClear();
   }
+
+  it("waits for the drive handshake before the synchronous boot policy walk and queries every mapping", async () => {
+    const facts = await setup();
+    const index = workers.length;
+    delayWorkerStart = true;
+    const child = driveChild();
+    try {
+      await facts.withWindowsBootPathFacts(import.meta.filename, async () => {
+        const walk = facts.prepareWindowsDriveOperation().then(check => check(() =>
+          ["C:", "D:", "C:", "D:", "C:", "D:"].map(drive => facts.queryDriveIdentity(drive))));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(spawnDrive).not.toHaveBeenCalled();
+        expect(child.write).not.toHaveBeenCalled();
+        workers[index].start();
+        expect(await walk).toEqual(Array(6).fill({ local: true }));
+        expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).toString("ascii", 4))).toEqual(["C:", "D:", "C:", "D:", "C:", "D:"]);
+        expect(facts.windowsDriveSessionStats).toEqual({ starts: 1, requests: 6, discardedFaults: 0 });
+        expect(spawnDrive).not.toHaveBeenCalled();
+      });
+    } finally {
+      delayWorkerStart = false;
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the boot walk opaque when both the handshake and verified single query fail", async () => {
+    const facts = await setup();
+    const child = driveChild();
+    child.chunks = [Buffer.from("AVBF1\r\n")];
+    spawnDrive.mockReturnValue({ error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) });
+    try {
+      const check = await facts.prepareWindowsDriveOperation();
+      expect(check(() => facts.queryDriveIdentity("D:"))).toMatchObject({ local: false, unavailable: expect.any(Error) });
+      expect(child.write).not.toHaveBeenCalled();
+      expect(spawnDrive).toHaveBeenCalledOnce();
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("uses the full one-shot budget while the new generation starts", async () => {
     const facts = await setup();

@@ -36,6 +36,7 @@ import { agentPluginDataRoot } from "../marketplace/content/agent-plugin-data.js
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE, checkSandboxStampTargets, testSandboxPrivateBase } from "../shared/ave-home-test-guard.js";
 import { expandLeadingTilde, leadingTildeHome } from "../shared/home-tilde.js";
 import { projectLocalWindowsFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
+import { prepareWindowsDriveOperation } from "../shared/windows-drive-locality.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs, matcherMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { admitObligations, consumeObligations, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
 import { compileGlobMatcher } from "../lib/glob-matcher.js";
@@ -2159,6 +2160,7 @@ async function initializeSandboxRuntime(
 ): Promise<OsSandboxInitialization> {
   assertWindowsPolicyBudget(trustedSettings, true);
   const configuredDenies = hasConfiguredDenies(trustedSettings);
+  const withDrive = await prepareWindowsDriveOperation(startupSignal);
   if (trustedSettings.windows?.externalConfinement !== true) assertAveHomePrivacyForConfinement();
   startupSignal?.throwIfAborted();
   _baseTrustedSettings = trustedSettings;
@@ -2170,7 +2172,7 @@ async function initializeSandboxRuntime(
     // biome-ignore lint/correctness/useHookAtTopLevel: Establishes the host temp directory policy.
     useAppOwnedSandboxTempRoot();
     startupSignal?.throwIfAborted();
-    const config = buildSandboxConfig(trustedSettings);
+    const config = withDrive(() => buildSandboxConfig(trustedSettings));
     assertNoLocalBinding(config);
     noteSandboxUnixSocketPolicy(config.network.allowAllUnixSockets === true);
     // Every contained Windows route gets its egress from the relay. Its allow list stays empty: each destination goes to the ask callback,

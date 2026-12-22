@@ -198,6 +198,15 @@ class WindowsBootPathFactsSession {
     return reply;
   }
 
+  async prepareDrive(executable: string, signal?: AbortSignal): Promise<void> {
+    if (!this.active || this.workerFailed || this.cleanupFailed) return;
+    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs;
+    const connection = this.connection ?? this.start(executable, deadline);
+    if (!connection) return;
+    const wait = Atomics.waitAsync(connection.state, 0, WindowsBootPathFactsState.starting, Math.max(0, deadline - performance.now()));
+    if (wait.async) await raceWithAbort(wait.value, signal);
+  }
+
   readDrive(executable: string, drive: string, waitMs: number): WindowsBootPathFactsResult | { kind: "not-ready" } {
     if (this.workerFailed || this.cleanupFailed) return { kind: "startup" };
     const connection = this.connection;
@@ -893,6 +902,30 @@ async function stopWindowsDriveSession(signal: AbortSignal): Promise<void> {
   if (driveRetirement) await raceWithAbort(driveRetirement, signal);
 }
 
+function ensureDriveSession(entry: string, executable: string, image: string) {
+  if (!driveSession) {
+    if (driveScope?.faults) driveScope.replaced = true;
+    driveSession = { image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
+  }
+  return driveSession;
+}
+
+function refreshDriveIdle(): void {
+  clearTimeout(driveIdle);
+  driveIdle = setTimeout(retireWindowsDriveSession, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref();
+}
+
+// Starting the transport obtains no mapping. Every query still checks the current image and worker state.
+export function prepareWindowsDriveSession(entry: string, executable: string, image: string, signal?: AbortSignal): Promise<void> {
+  const session = ensureDriveSession(entry, executable, image);
+  if (session.image !== image || session.executable !== executable) return Promise.resolve();
+  refreshDriveIdle();
+  return session.transport.prepareDrive(executable, signal).catch(error => {
+    if (driveSession === session) retireWindowsDriveSession();
+    throw error;
+  });
+}
+
 export function readWindowsDriveSession(entry: string, executable: string, image: string, drive: string, waitMs: number) {
   if (driveSession && (driveSession.image !== image || driveSession.executable !== executable)) {
     return { kind: "identity-changed" } as const;
@@ -900,19 +933,15 @@ export function readWindowsDriveSession(entry: string, executable: string, image
   if (driveSession?.transport.exhaustedDriveIds) {
     return { kind: "retired" } as const;
   }
-  if (!driveSession) {
-    if (driveScope?.faults) driveScope.replaced = true;
-    driveSession = { image, executable, transport: new WindowsBootPathFactsSession(entry, undefined, false, true) };
-  }
+  const session = ensureDriveSession(entry, executable, image);
   let result: ReturnType<WindowsBootPathFactsSession["readDrive"]>;
   try {
-    result = driveSession.transport.readDrive(executable, drive, waitMs);
+    result = session.transport.readDrive(executable, drive, waitMs);
   } catch (error) {
     result = { kind: (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT" ? "timeout" : "framing" };
   }
   if (result.kind === "facts" || result.kind === "native-refusal" || result.kind === "not-ready") {
-    clearTimeout(driveIdle);
-    driveIdle = setTimeout(retireWindowsDriveSession, TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs).unref();
+    refreshDriveIdle();
     return result;
   }
   driveFaults++;

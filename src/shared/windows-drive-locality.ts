@@ -4,7 +4,8 @@ import {
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper,
 } from "../main/windows-path-kind-launcher.js";
 import {
-  readWindowsDriveSession, recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
+  createWindowsDriveOperation, prepareWindowsDriveSession, readWindowsDriveSession,
+  recordDiscardedWindowsDriveFault, retireWindowsDriveSession, windowsDriveSessionEntry,
   type WindowsBootPathFactsFailure,
 } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -18,6 +19,24 @@ const WARM_DRIVE_REQUEST_MS = Math.min(100, Math.ceil(0.5244 * 32));
 
 /** The MS-DOS device mapping of a drive (`X:`) as QueryDosDeviceW reads it, or null when the OS has none. */
 type DriveQuery = (drive: string, resourcePath?: string) => string | null;
+
+/** Await the drive handshake before a synchronous policy walk, including inside the boot facts scope. */
+export async function prepareWindowsDriveOperation(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const check = createWindowsDriveOperation();
+  const entry = check(windowsDriveSessionEntry);
+  if (entry === undefined || windowsHelper?.available) return check;
+  try {
+    await runWindowsNative(() => withWindowsPathKindHelper((helper, identify) => {
+      const image = identify?.();
+      if (image !== undefined) return prepareWindowsDriveSession(entry, helper, image, signal);
+    }));
+  } catch {
+    // Preparation is speculative. The walk must still obtain each answer under its own verified lock.
+  }
+  signal?.throwIfAborted();
+  return check;
+}
 
 function queryWithHelper(drive: string, resourcePath?: string): string | null {
   const budget = TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs;
