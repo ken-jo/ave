@@ -663,7 +663,7 @@ async function runTurnInSpan(
         memoryQuery,
       );
       self.clearAgedToolResultsAtTurnStart(projectionContext, callbacksForLoop);
-      await self.runPreflightGuard(projectionContext, turnSignal, callbacks);
+      await self.runPreflightGuard(projectionContext, turnSignal, callbacks, { turnStartMessageId: turnUserMessage.meta.messageId });
     }
 
     // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes

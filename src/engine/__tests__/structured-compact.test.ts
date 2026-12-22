@@ -1,3 +1,4 @@
+import { strict as assert } from "node:assert";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -529,8 +530,13 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       prompts.push(prompt);
       return makeFullSummaryText();
     } };
-    await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages: makeLongHistory(500), memoryReviewer, preserveRecentTokens: 200,
+    const result = await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages: makeLongHistory(500), memoryReviewer, preserveRecentTokens: 200,
       sessionId: "small-summary", preflightTokens: 100_000, summaryInputTokens: 8_000, compactNum: 1 });
+    const counts = result.newHistory[0]?.meta?.checkpointMeta?.summaryCounts;
+    assert(counts);
+    expect(counts.dropped).toBeGreaterThan(0);
+    expect(counts.dropped + counts.summarized).toBe(result.removedCount);
+    expect(counts.summarized).toBe(result.summaryInput?.digestRows.length);
     expect(prompts.length).toBeGreaterThan(0);
     expect(prompts.every((prompt) => estimateTokens(prompt) <= 7_200)).toBe(true);
   });
@@ -925,7 +931,10 @@ describe("compactWithBoundary — recap reviewer integration", () => {
 
       expect(r.status).toBe("reduced_insufficient_forced");
       expect(r.boundary).not.toBeNull();
-      expect(r.removedCount).toBeGreaterThan(0);
+      const checkpoint = r.newHistory[0]?.meta?.checkpointMeta;
+      const summarized = r.summaryInput?.digestRows.length ?? 0;
+      expect(checkpoint?.summaryCounts).toEqual({ summarized, dropped: messages.length - r.newHistory.length + 1 - summarized });
+      expect(checkpoint?.removedMessages).toBe(r.removedCount);
     } finally {
       if (previousHome === undefined) delete process.env.AVE_HOME;
       else process.env.AVE_HOME = previousHome;

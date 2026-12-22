@@ -327,7 +327,7 @@ export async function runStreamedTurn(
         }),
       onRecoveryExhausted: () =>
         send({ kind: "compaction.recovery.exhausted" }),
-      onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, truncatedDir }) =>
+      onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, summaryCounts, truncatedDir }) =>
         send({
           kind: "compaction.completed",
           removedMessages,
@@ -335,6 +335,7 @@ export async function runStreamedTurn(
           estimatedAfter,
           ...(trigger !== undefined ? { trigger } : {}),
           ...(compactNum !== undefined ? { compactNum } : {}),
+          ...(summaryCounts !== undefined ? { summaryCounts } : {}),
           ...(compactStatus !== undefined ? { compactStatus } : {}),
           ownerDetail: {
             ...(summary === undefined ? {} : { summary }),

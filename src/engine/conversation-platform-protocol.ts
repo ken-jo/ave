@@ -159,6 +159,7 @@ export type PlatformConversationEvent =
     readonly estimatedAfter: number;
     readonly trigger?: "auto-compact" | "manual";
     readonly compactNum?: number;
+    readonly summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
     readonly compactStatus?: import("../shared/compact-status.js").CompressionStatus;
     /** Summary and filesystem path can contain user/private material. */
     readonly ownerDetail: { readonly summary?: string; readonly truncatedDir?: string };

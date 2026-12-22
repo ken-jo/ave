@@ -194,6 +194,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(event.trigger === undefined ? {} : { trigger: event.trigger }),
         ...(event.ownerDetail.summary === undefined ? {} : { summary: event.ownerDetail.summary }),
         ...(event.compactNum === undefined ? {} : { compactNum: event.compactNum }),
+        ...(event.summaryCounts === undefined ? {} : { summaryCounts: event.summaryCounts }),
         ...(event.compactStatus === undefined ? {} : { compactStatus: event.compactStatus }),
         ...(event.ownerDetail.truncatedDir === undefined ? {} : { truncatedDir: event.ownerDetail.truncatedDir }),
       }));
