@@ -197,6 +197,19 @@ describe("transcript view ownership", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(2, "Revised");
   });
 
+  it("saves a draft on the same message after a reload returns its redacted text", () => {
+    const view = new TranscriptView(document, identity);
+    const save = vi.fn();
+    const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
+    const { container, rerender } = render(tree([prompt]));
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    fireEvent.change(element(container, "textarea"), { target: { value: "Revised" } });
+    rerender(tree([{ ...prompt, text: "[redacted]" }]));
+    expect(element(container, "textarea")).toHaveValue("Revised");
+    fireEvent.click(element(container, '[data-testid="user-message-editor-save"]'));
+    expect(save).toHaveBeenCalledExactlyOnceWith(0, "Revised");
+  });
+
   const savedRow = { ...prompt, text: "02z777m" };
   const pendingRow = { kind: "user", text: prompt.text, createdAt: prompt.createdAt, awaitingHostId: true } as const;
   const twin = { ...pendingRow };
@@ -204,7 +217,6 @@ describe("transcript view ownership", () => {
 
   it.each([
     { reason: "empty timeline", row: prompt, interim: [], after: [{ ...prompt }] },
-    { reason: "text collision", row: savedRow, after: [{ ...savedRow, text: "0muarvc" }] },
     { reason: "duplicate id", row: savedRow, prefix: [{ ...savedRow }, answer], after: [{ ...savedRow }] },
     { reason: "retired duplicate", row: savedRow, prefix: [{ ...savedRow }, answer], interim: [savedRow], after: [{ ...savedRow }] },
     { reason: "removal", row: savedRow, after: [{ ...prompt, messageId: "other" }] },

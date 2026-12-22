@@ -99,7 +99,7 @@ describe("useChatState", () => {
     const rows = [first, second];
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
     view.edit({ target: messageTarget(rows, second), key: "second", text: "Edit", focus: false });
-    act(() => result.current.applyLoadedSession([first, { ...second, text: "0muarvc" }]));
+    act(() => result.current.applyLoadedSession([first, { ...second, messageId: "other" }]));
     await act(() => result.current.handleEditSave(1, "Edit", view));
     expect(api.chatEditResend).not.toHaveBeenCalled();
     act(() => result.current.applyLoadedSession(rows));

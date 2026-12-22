@@ -34,7 +34,8 @@ export function messageTarget(entries: ChatEntry[], row: UserRow) {
 type MessageTarget = ReturnType<typeof messageTarget> & { suspended?: true };
 
 // A replacement must be unique on both sides of the transition. A pending
-// sibling can disprove an acknowledgement even though it has no id yet.
+// sibling can disprove an acknowledgement even though it has no id yet. A saved
+// id is enough on its own: redaction rewrites the stored text of the same message.
 export function resolveMessage(entries: ChatEntry[], target: MessageTarget) {
   const original = target.reference.deref();
   if (original) {
@@ -46,7 +47,7 @@ export function resolveMessage(entries: ChatEntry[], target: MessageTarget) {
   const index = entries.findIndex(target.matches);
   const row = entries[index];
   return row?.kind === "user" && row.messageId !== undefined && !row.awaitingHostId
-    && row.text === target.original && row.injectHint !== "sub-agent"
+    && row.injectHint !== "sub-agent"
     && index === entries.findLastIndex(target.matches) ? index : -1;
 }
 

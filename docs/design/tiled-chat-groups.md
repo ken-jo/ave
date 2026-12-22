@@ -62,7 +62,8 @@ opens at the latest message, even when another tile shows the same session.
 The view keeps up to 4 MiB of display state in memory. Retiring rows frees
 their expansion flags and errors. Under pressure the oldest flags and errors
 expire first. The single active edit is kept in full outside that limit.
-If its message changes or disappears, the draft stays at the end of the
+A saved message is followed by its ID, even if a reload returns redacted
+text. If the message disappears, the draft stays at the end of the
 transcript for copying or discarding. It cannot be resent or replaced while
 detached. A pending edit adopts a saved ID only if its text and creation
 time identify one prompt in both timelines. After a gap or ambiguity,
