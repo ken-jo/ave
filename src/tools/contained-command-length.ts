@@ -22,5 +22,6 @@ export function containedCommandLengthRefusal(command: string, cwd: string, laun
   }
   limit = Math.max(0, limit - (launched.length - command.length));
   return `The command is ${command.length} characters long, and an isolated PowerShell command in this folder can have at most ${limit}. ` +
-    "Write the script to a .ps1 file in the project with the file tool, then run that file.";
+    "Split it into shorter commands, or write the script to a .ps1 file in the project and run that file; " +
+    "a .ps1 with non-ASCII text must start with a UTF-8 byte-order mark.";
 }

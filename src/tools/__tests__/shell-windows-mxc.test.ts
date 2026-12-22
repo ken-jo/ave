@@ -162,6 +162,7 @@ import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import type { ContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import * as powerShellLaunch from "../powershell-launch.js";
 import { POWERSHELL_EGRESS_PROXY_PRELUDE } from "../powershell-launch.js";
+import * as hostScriptRuntime from "../../main/host-script-runtime.js";
 import { containedCommandLengthRefusal } from "../contained-command-length.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../../shared/windows-command-line.js";
 
@@ -1215,13 +1216,50 @@ describe("builtin shell — Windows MXC containers", () => {
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
+  it("names the model's own length when Ave's addition to its bundled script does not fit", async () => {
+    bootMxcShells();
+    vi.spyOn(hostScriptRuntime, "hostScriptInvocationReadPaths").mockReturnValue([process.execPath]);
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const folder = captureShellWorkingDirectoryIdentity(cwd)?.realpath ?? cwd;
+    const limitOf = (refusal = "") => Number(/at most (\d+)\./u.exec(refusal)?.[1]);
+    const limit = limitOf(containedCommandLengthRefusal("x".repeat(40_000), folder));
+    const prefix = "$env:ELECTRON_RUN_AS_NODE='1'; ";
+    const run = async (length: number) => {
+      const call = "Write-Output 'rt' ";
+      const command = `${prefix}${call}'${"x".repeat(length - prefix.length - call.length - 2)}'`;
+      const start = command.indexOf("'rt'");
+      childProcessMock.spawn.mockImplementationOnce(() => fakeChild(JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
+        commands: [{ name: "Write-Output", text: command.slice(prefix.length), arguments: [{ kind: "literal", text: "'rt'", value: "rt", start, end: start + 4 }] }] }), 0));
+      const result = await executePowerShell({ ...context("bundled-length"), cwd }, command);
+      return { command, result };
+    };
+    try {
+      const { command, result } = await run(limit - 20);
+      expect(result.output).toContain(`The command is ${command.length} characters long`);
+      const own = limitOf(result.output);
+      expect(own).toBeLessThan(command.length);
+      const shorter = await run(own);
+      expect(shorter.result.output).not.toContain("characters long");
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it.each([
+    ["the workbook's access rules are refused", "$env:ELECTRON_RUN_AS_NODE='1'; & rt script book.xlsx", 0, "denied"],
     ["the parser fails", "Write-Output hi", 1, "container-refused"],
     ["the parsed command is refused", "Get-Content $n", 0, "denied"],
   ] as const)("leaves the command a not-run row when %s", async (_label, command, code, reason) => {
     bootMxcShells();
+    const workbook = command.endsWith("book.xlsx");
+    if (workbook) {
+      vi.spyOn(hostScriptRuntime, "hostScriptInvocationReadPaths").mockReturnValue([process.execPath]);
+      vi.spyOn(hostScriptRuntime, "isWindowsWorkbookScript").mockReturnValue(true);
+      vi.spyOn(hostScriptRuntime, "checkWindowsWorkbookAccess").mockReturnValue({ reason: "workbook refused" });
+    }
+    const operands = workbook
+      ? [["rt", process.execPath], ["script", "script"], ["book.xlsx", "book.xlsx"]].map(([text, value]) => ({ kind: "literal", text, value }))
+      : [{ kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" }];
     const parsed = command === "Write-Output hi" ? PARSED : JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
-      commands: [{ name: "Get-Content", text: command, arguments: [{ kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" }] }] });
+      commands: [{ name: workbook ? process.execPath : "Get-Content", text: workbook ? "& rt script book.xlsx" : command, arguments: operands }] });
     childProcessMock.spawn.mockImplementation(() => fakeChild(parsed, code));
     const finish = vi.fn();
     const start = vi.fn<AgentTerminalObservationSink["start"]>(() =>
@@ -1231,6 +1269,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
       { ...identity, commandRoute: { kind: "contained", backend: "process-container" } }, () => executePowerShell(context(identity.toolUseId), command)));
     expect(result.isError).toBe(true);
+    if (workbook) expect(result.output).toBe("workbook refused");
     expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ kind: "shell", command }));
     expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason });
   });

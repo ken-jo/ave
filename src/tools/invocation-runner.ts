@@ -2611,8 +2611,6 @@ async function runToolInvocationAttempt(
               } else if (prepared && "analysisCommand" in prepared) {
                 releasePowerShellReadPolicy = prepared.dispose;
                 invocationPermissionContext.containedPowerShellRead = { command: finalInput.command, cwd: resolvedCwd, analysis: prepared.analysisCommand };
-              } else if (prepared && "tooLong" in prepared) {
-                invocationPermissionContext.admissionDenial = { code: "contained-command-length", reason: prepared.tooLong };
               } else {
                 invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason };
               }

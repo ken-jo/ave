@@ -4647,7 +4647,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     // A command that ends before its own launch still gets its row in the chat.
     const notStarted = <T extends ToolExecutionResult>(result: T, reason: CommandNotRunReason): T => {
       if (!disposableExecution) {
-        startShellObservation(input.command, resolvedCwd)?.finish({ kind: "not-run", reason: ctx.abortSignal?.aborted ? "cancelled-before-start" : reason });
+        startShellObservation(input.command, resolvedCwd)?.finish({ kind: "not-run", reason });
       }
       return result;
     };
@@ -4658,7 +4658,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     let commandAst: PowerShellAstSummary;
     let protectedReadPayload: PreparedPowerShellVariableRead | undefined;
     try {
-      if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
+      if (parsesInMxc && mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
       const preCardParse = ctx.preCardPowerShellParse;
       const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
@@ -4667,7 +4667,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         protectedReadPayloads.delete(protectedRead.parse);
         if (preCardAst === undefined || protectedRead.sessionId !== boundarySessionOf(ctx)
           || protectedRead.capability !== detectMxcShellCapability()) {
-          return mxcSpawnFailure("protected read scope changed");
+          return notStarted(mxcSpawnFailure("protected read scope changed"), "container-refused");
         }
         protectedReadPayload = protectedRead;
       }
@@ -4713,7 +4713,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     }
     markMxcTiming?.("ast-checks-done");
     if (verified !== undefined && verifiedShellExecution(verified.handle, verified.identity) === undefined) {
-      return { output: "PowerShell spawn failed: verified shell command is no longer available for this invocation.", isError: true };
+      return notStarted({ output: "PowerShell spawn failed: verified shell command is no longer available for this invocation.", isError: true }, "denied");
     }
     // Explicit host requests and the Windows Plan B select a plain host child.
     // Its opaque permit follows the current policy decision for this exact
@@ -4742,10 +4742,10 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (commandAst.commands.some(command => isPowerShellWindowsWorkbook(command))) {
       const operand = commandAst.commands[0]?.arguments[2];
       if (verified !== undefined || runtimeReads.length === 0 || operand?.kind !== "literal") {
-        return { output: WINDOWS_WORKBOOK_LITERAL_REQUIRED, isError: true };
+        return notStarted({ output: WINDOWS_WORKBOOK_LITERAL_REQUIRED, isError: true }, "denied");
       }
       const access = checkWindowsWorkbookAccess(win32Path.resolve(spawnCwd, operand.value));
-      if ("reason" in access) return { output: access.reason, isError: true };
+      if ("reason" in access) return notStarted({ output: access.reason, isError: true }, "denied");
       workbookIdentity = access.identity;
     }
     if (hostShellPlan.mode === "os-sandbox") {
@@ -4762,19 +4762,19 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           : [spawnCwd, ...ctx.extraAllowedDirectories],
       }, sessionId);
       const command = runtimeReads.length > 0 ? awaitedHostScriptCommand(input.command, commandAst.commands[0]!) : input.command;
-      if (command === null) return { output: "PowerShell command blocked: host script runtime has no parser extent", isError: true };
+      if (command === null) return notStarted({ output: "PowerShell command blocked: host script runtime has no parser extent", isError: true }, "denied");
       if (isWindowsContainerShell(hostShellPlan)) {
-        if (mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
+        if (mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
         if (protectedReadPayload && (command !== input.command || verified !== undefined)) {
-          return mxcSpawnFailure("protected read command changed before launch");
+          return notStarted(mxcSpawnFailure("protected read command changed before launch"), "container-refused");
         }
         if (protectedReadPayload && (mxcCwdIdentity.realpath !== protectedReadPayload.cwdIdentity.realpath
           || !matchesShellWorkingDirectoryIdentity(resolvedCwd, protectedReadPayload.cwdIdentity))) {
-          return { output: protectedReadPayload.refusal, isError: true };
+          return notStarted({ output: protectedReadPayload.refusal, isError: true }, "denied");
         }
         const currentGit = powerShellMxcLinkedReadScope(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories), protectedReadPayload !== undefined);
         if (protectedReadPayload && JSON.stringify(currentGit.layouts) !== JSON.stringify(protectedReadPayload.scan.gitLayouts)) {
-          return { output: protectedReadPayload.refusal, isError: true };
+          return notStarted({ output: protectedReadPayload.refusal, isError: true }, "denied");
         }
         const checked = await checkedShellResult(() => spawnPowerShellInMxc(
           command,
@@ -4785,7 +4785,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
-          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation,
+          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -5649,7 +5649,7 @@ interface PreparedPowerShellVariableRead extends PinnedContainerParse {
 
 export async function prepareContainedPowerShellVariableRead(parse: PreCardPowerShellParse, project: string,
   extraAllowedDirectories: readonly string[], timeoutSeconds: number | undefined, refusal: string, signal?: AbortSignal,
-): Promise<Pick<PreparedPowerShellVariableRead, "analysisCommand" | "dispose"> | { violation: ShellPathPolicyViolation } | { tooLong: string } | undefined> {
+): Promise<Pick<PreparedPowerShellVariableRead, "analysisCommand" | "dispose"> | { violation: ShellPathPolicyViolation } | undefined> {
   const deadline = performance.now() + resolveShellTimeoutMs(timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
   let home: ReturnType<typeof createSandboxProcessHome> | undefined;
   try {
@@ -5662,8 +5662,6 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const enclosingRepository = await discoverEnclosingRepository(physicalProject, cwd, signal);
     const proof = proveContainedVariableReads(parse, project, enclosingRepository?.root);
     if (!proof || proof.violation) return proof?.violation ? { violation: proof.violation } : undefined;
-    const tooLong = containedCommandLengthRefusal(parse.command, cwd, proof.guardedCommand);
-    if (tooLong !== undefined) return { tooLong };
     const assertWorkingDirectory = () => {
       if (!matchesShellWorkingDirectoryIdentity(parse.cwd, cwdIdentity)) throw new HostShellDirectoryHoldError();
     };
@@ -6093,13 +6091,15 @@ async function spawnPowerShellInMxc(
   protectedRead?: PreparedPowerShellVariableRead,
   enclosingRepository?: EnclosingRepositoryGrant,
   windowsNativeInvocation?: WindowsNativeInvocation,
+  /** What the model wrote, when `command` already carries Ave's additions. */
+  modelCommand = command,
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
   }
   const launchedText = protectedRead?.guardedCommand ?? verified?.command ?? command;
   if (parserResponse === undefined) {
-    const tooLong = containedCommandLengthRefusal(command, cwdIdentity.realpath, launchedText);
+    const tooLong = containedCommandLengthRefusal(modelCommand, cwdIdentity.realpath, launchedText);
     if (tooLong !== undefined) return { output: `PowerShell command blocked: ${tooLong}`, isError: true };
   }
   const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);

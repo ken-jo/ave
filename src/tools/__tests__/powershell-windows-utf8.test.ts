@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { WIN32_POWERSHELL_UTF8_CONSOLE } from "../../shared/powershell-startup-policy.js";
+import { WriteFileTool } from "../file-tools.js";
 import { containedPowerShellAstParser, normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
 import { POWERSHELL_EGRESS_PROXY_PRELUDE, POWERSHELL_HOST_MODULE_PRELUDE, POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { writePowerShellParserText } from "../powershell-parser-response.js";
@@ -38,6 +40,8 @@ function runContainedParser(command: string): Buffer {
 }
 
 describe.runIf(process.platform === "win32")("Windows PowerShell host UTF-8 contract", () => {
+  withSourceHostResources();
+
   it("parses non-ASCII literals from stdin and returns them intact", () => {
     const command = String.raw`New-Item -ItemType Directory -Path '.\사진 정리'`;
     const stdout = runHostPowerShell(POWER_SHELL_AST_PARSER, command);
@@ -53,6 +57,16 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host UTF-8 cont
       const ast = normalizePowerShellAstSummary(JSON.parse(stdout.toString("utf8")));
       expect(ast.commands.map(({ name }) => name)).toContain("Remove-Item");
     }
+  });
+
+  it("runs a non-ASCII script the file tool wrote with a leading byte-order mark", async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-script-file-")));
+    try {
+      const written = await new WriteFileTool().execute({ path: "report.ps1", content: "\uFEFFWrite-Output '사진 정리'" },
+        { cwd, extraAllowedDirectories: [], metadata: { sessionId: "script-file" } });
+      expect(written.isError, written.output).toBe(false);
+      expect(runHostPowerShell(`& '${join(cwd, "report.ps1")}'`).toString("utf8").trim()).toBe("사진 정리");
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
   it.each([1_500, 40_000])("reads a text of %i characters the same way on both parser inputs", (length) => {

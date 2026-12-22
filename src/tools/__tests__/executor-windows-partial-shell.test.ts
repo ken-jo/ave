@@ -776,7 +776,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
                   [{ id: "length", name: tool.name, input: { command } }],
                   { sessionId: "command-length", executionCwd: testRoot, permissionContext: permissionContext({ headless }) });
                 const content = String(result?.content);
-                expect(content.includes("Write the script to a .ps1 file"), `${mode} ${headless} ${content}`).toBe(!runs);
+                expect(content.includes("write the script to a .ps1 file"), `${mode} ${headless} ${content}`).toBe(!runs);
                 if (runs) continue;
                 expect(content).toContain(`The command is ${length} characters long`);
                 expect(content).toContain(`at most ${limit}.`);

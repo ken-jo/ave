@@ -37,7 +37,7 @@ describe("contained PowerShell command length", () => {
     const refusal = containedCommandLengthRefusal("가".repeat(limit + 1), cwd);
     expect(refusal).toContain(`The command is ${limit + 1} characters long`);
     expect(limitNamed(refusal)).toBe(limit);
-    expect(refusal).toContain("Write the script to a .ps1 file in the project");
+    expect(refusal).toContain("write the script to a .ps1 file in the project");
   });
 
   it("counts what Ave adds to the command and names the limit in the command's own characters", () => {
