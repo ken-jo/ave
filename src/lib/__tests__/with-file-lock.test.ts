@@ -337,6 +337,23 @@ describe("withFileLock", () => {
 
   const lockGone = (): Error => Object.assign(new Error("ENOENT: lock dir gone"), { code: "ENOENT" });
 
+  it("reports a failed release to the admission that created the lock", async () => {
+    const failures: ReturnType<typeof vi.fn<() => void>>[] = [];
+    await expect(withFileLock(testFile, async () => {
+      writeFileSync(join(`${testFile}.lock`, "held"), "");
+      return "completed";
+    }, {
+      createTarget: false,
+      beforeCoordination: () => {
+        const failed = vi.fn<() => void>();
+        failures.push(failed);
+        return failed;
+      },
+    })).rejects.toThrow(FileLockReleaseError);
+    // Admissions: parent, queue, lock directory, timestamp probe.
+    expect(failures.map(failed => failed.mock.calls.length)).toEqual([0, 0, 1, 0]);
+  });
+
   it("ignores a lock refresh that reports the lock gone after release", async () => {
     const refresh = holdLockRefreshStat();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

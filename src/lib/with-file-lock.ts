@@ -84,8 +84,9 @@ function admittedLockFilesystem(admit: NonNullable<FileLockOptions["beforeCoordi
   type Callback = (error: NodeJS.ErrnoException | null) => void;
   let ownedDirectory = false;
   let acquired = false;
+  let releaseFailed: (() => void) | undefined;
   let refusal: { error: unknown } | undefined;
-  const mutate = (operation: (complete: Callback) => void, done: Callback) => {
+  const mutate = (operation: (complete: Callback, failed?: () => void) => void, done: Callback) => {
     let failed: (() => void) | undefined;
     try {
       if (refusal) throw refusal.error;
@@ -97,10 +98,9 @@ function admittedLockFilesystem(admit: NonNullable<FileLockOptions["beforeCoordi
     }
     try {
       operation(error => {
-        // A held lock is an expected answer, not a failed write.
-        if (error && error.code !== "EEXIST") failed?.();
+        if (error) failed?.();
         done(error);
-      });
+      }, failed);
     } catch (error) {
       failed?.();
       throw error;
@@ -110,8 +110,13 @@ function admittedLockFilesystem(admit: NonNullable<FileLockOptions["beforeCoordi
     fs: {
       stat,
       mkdir(path: string, done: Callback) {
-        mutate(complete => createLockDirectory(path, (error) => {
-          if (!error) ownedDirectory = true;
+        mutate((complete, failed) => createLockDirectory(path, (error) => {
+          // A held lock is an expected answer, not a failed write.
+          if (error?.code === "EEXIST") return done(error);
+          if (!error) {
+            ownedDirectory = true;
+            releaseFailed = failed;
+          }
           complete(error);
         }), done);
       },
@@ -124,7 +129,10 @@ function admittedLockFilesystem(admit: NonNullable<FileLockOptions["beforeCoordi
           complete(error);
         });
         // Release and failed-probe cleanup may remove only the lock directory this caller created.
-        if (ownedDirectory) remove(done);
+        if (ownedDirectory) remove(error => {
+          if (error && error.code !== "ENOENT") releaseFailed?.();
+          done(error);
+        });
         else mutate(remove, done);
       },
       rmdirSync(path: string) {
