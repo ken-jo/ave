@@ -164,8 +164,24 @@ function useTranscriptHandler<Args extends unknown[], Result>(handler: ((...args
   return handler && dispatch;
 }
 
+type ToolGroupEntry = Extract<ChatEntry, { kind: "tool_group" }>;
+
+// Immutable display objects provide an exact invalidation signal even when
+// two revisions share a compact fingerprint. Weak keys never retain history.
+const revisions = new WeakMap<object, number>();
+let nextRevision = 0;
+function objectRevision(value: object) {
+  let revision = revisions.get(value);
+  if (revision === undefined) {
+    revision = ++nextRevision;
+    revisions.set(value, revision);
+  }
+  return revision;
+}
+
 interface TurnTools {
-  permissionReviewsByToolUseId: Map<string, PermissionReviewEntry>;
+  reviews: Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>;
+  attached: Set<PermissionReviewEntry>;
   toolUseIdsWithRow: Set<string>;
   pageTrail: ReadonlyMap<string, string>;
 }
@@ -174,10 +190,10 @@ interface TurnTools {
 function sameTurnTools(turn: TranscriptTurn, before: TurnTools, after: TurnTools) {
   return before === after || turn.entries.every(entry => {
     if (entry.kind === "permission_review") {
-      return before.toolUseIdsWithRow.has(entry.toolUseId) === after.toolUseIdsWithRow.has(entry.toolUseId);
+      return before.attached.has(entry) === after.attached.has(entry);
     }
     return entry.kind !== "tool_group" || entry.tools.every(({ toolUseId }) =>
-      before.permissionReviewsByToolUseId.get(toolUseId) === after.permissionReviewsByToolUseId.get(toolUseId)
+      before.reviews.get(entry)?.get(toolUseId) === after.reviews.get(entry)?.get(toolUseId)
       && before.pageTrail.get(toolUseId) === after.pageTrail.get(toolUseId));
   });
 }
@@ -323,22 +339,42 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
 
   const toolEntries = useToolTimeline(entries);
   const tools = useMemo(() => {
-    const permissionReviewsByToolUseId = new Map<string, PermissionReviewEntry>();
+    const byCall = new Map<string, Map<string, PermissionReviewEntry>>();
+    const reviews = new Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>();
+    const attached = new Set<PermissionReviewEntry>();
     const toolUseIdsWithRow = new Set<string>();
-    for (const candidate of toolEntries) {
-      if (candidate.kind === "permission_review") {
-        permissionReviewsByToolUseId.set(candidate.toolUseId, candidate);
-      } else if (candidate.kind === "tool_group") {
-        for (const tool of candidate.tools) toolUseIdsWithRow.add(tool.toolUseId);
+    for (const entry of toolEntries) {
+      if (entry.kind !== "permission_review") continue;
+      const groups = byCall.get(entry.toolUseId) ?? new Map<string, PermissionReviewEntry>();
+      groups.set(entry.groupId, entry);
+      byCall.set(entry.toolUseId, groups);
+    }
+    for (const group of toolEntries) {
+      if (group.kind !== "tool_group") continue;
+      for (const { toolUseId, sourceGroupId } of group.tools) {
+        toolUseIdsWithRow.add(toolUseId);
+        const candidates = byCall.get(toolUseId);
+        if (!candidates) continue;
+        // A merged display row can represent several source groups. Legacy
+        // records without a source group retain their id-only display.
+        const address = sourceGroupId ?? (group.groupIds.length > 1 ? undefined : group.groupId);
+        const unaddressed = candidates.get("");
+        const review = address ? candidates.get(address) ?? unaddressed : [...candidates.values()].at(-1);
+        if (!review) continue;
+        if (unaddressed) attached.add(unaddressed);
+        attached.add(review);
+        const calls = reviews.get(group) ?? new Map<string, PermissionReviewEntry>();
+        calls.set(toolUseId, review);
+        reviews.set(group, calls);
       }
     }
-    return { permissionReviewsByToolUseId, toolUseIdsWithRow, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
+    return { reviews, attached, toolUseIdsWithRow, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
   }, [toolEntries]);
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
 
   const hasSteering = entries.some(entry => entry.kind === "user" && entry.steering);
   const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
-  const { permissionReviewsByToolUseId, toolUseIdsWithRow, pageTrail } = inputs.tools;
+  const { reviews, attached, toolUseIdsWithRow, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
   const { start, entries: activeEntries, classes: entryClassMap } = turn;
   const end = start + activeEntries.length;
@@ -362,7 +398,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // standalone card is left only for verdicts with no row: a review still in
   // flight before tool_start, a pending approval, or a tool that never ran.
   const rendersOnToolRow = (candidate: PermissionReviewEntry): boolean =>
-    toolUseIdsWithRow.has(candidate.toolUseId);
+    attached.has(candidate);
 
   // Cached turns contribute siblings to one list. A schedule line can cross a turn boundary
   // and a filtered group can disappear without reparenting any surviving row.
@@ -400,7 +436,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     if (entry.kind === "permission_review") {
       if (!rendersOnToolRow(entry)) {
-        rendered.push(<PermissionReviewStatusCard key={`permission-review-${entry.toolUseId}`} rowKey={control(idx, "review", entry).key} entry={entry} />);
+        rendered.push(<PermissionReviewStatusCard key={JSON.stringify(["review", entry.groupId, entry.toolUseId])} rowKey={control(idx, "review", entry).key} entry={entry} />);
       }
       return true;
     }
@@ -411,7 +447,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           control={control(idx, "tools", entry)}
           group={entry}
           sessionId={currentSessionId}
-          permissionReviews={permissionReviewsByToolUseId}
+          permissionReviews={reviews.get(entry)}
           sandboxModes={sandboxModesByToolUseId}
         />,
       );
@@ -737,7 +773,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         });
       }
       const groupEntries: { idx: number; node: React.ReactNode }[] = [];
-      const groupRevisions: string[] = [];
+      const groupRevisions: string[] = latestPrompt && isTurnStartEntry(latestPrompt)
+        ? [`prompt:${objectRevision(latestPrompt)}`] : [];
       let groupHasPermissionReview = false;
       let progressLabel: string | undefined;
 
@@ -748,7 +785,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         if (cls === "final") break;
         if (e.kind === "reasoning") {
           if (cls === "intermediate") {
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            groupRevisions.push(`reasoning:${objectRevision(e)}`);
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
             const reasoning = control(i, "reasoning", e);
@@ -766,11 +803,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             ) {
               groupHasPermissionReview = true;
             }
-            groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
+            groupRevisions.push(`review:${objectRevision(e)}:${attached.has(e)}`);
             if (!rendersOnToolRow(e)) {
               groupEntries.push({
                 idx: i,
-                node: <PermissionReviewStatusCard key={`permission-review-${e.toolUseId}`} entry={e} />,
+                node: <PermissionReviewStatusCard key={JSON.stringify(["review", e.groupId, e.toolUseId])} entry={e} />,
               });
             }
           } else {
@@ -781,8 +818,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
             // A review may arrive in a different turn, outside this group's own entries.
             for (const tool of e.tools) {
-              const review = permissionReviewsByToolUseId.get(tool.toolUseId);
-              if (review) groupRevisions.push(entryRenderRevision({ entry: review, idx: i, searchHighlight, starred: false }));
+              if (tool.input) groupRevisions.push(`input:${objectRevision(tool.input)}`);
+              const review = reviews.get(e)?.get(tool.toolUseId);
+              if (review) groupRevisions.push(`review:${objectRevision(review)}`);
             }
             // Commands are observed after their rows exist: a chip that arrives later must re-render the settled group.
             groupRevisions.push(`sandbox:${e.tools.map((tool) => sandboxModesByToolUseId.get(tool.toolUseId) ?? "").join(",")}`);
@@ -794,7 +832,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                   control={control(i, "tools", e)}
                   group={e}
                   sessionId={currentSessionId}
-                  permissionReviews={permissionReviewsByToolUseId}
+                  permissionReviews={reviews.get(e)}
                   sandboxModes={sandboxModesByToolUseId}
                 />
               ),

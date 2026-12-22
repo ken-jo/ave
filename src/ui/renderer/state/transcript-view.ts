@@ -321,7 +321,7 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
         const occurrence = seen.get(tool.toolUseId) ?? 0;
         seen.set(tool.toolUseId, occurrence + 1);
         return { view, prompt, input: tool.input,
-          key: JSON.stringify([key, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]) };
+          key: JSON.stringify([key, tool.sourceGroupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]) };
       });
       return calls.length === 1 ? calls[0] : { view, prompt, key, calls };
     }
@@ -329,7 +329,7 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
     return { view, prompt, key: JSON.stringify([turn, role, index]), reasoning: entry.text, growing: entry.streaming };
   }
   else if (entry?.kind === "assistant") revision = entry.messageId;
-  else if (entry?.kind === "permission_review") revision = entry.toolUseId;
+  else if (entry?.kind === "permission_review") revision = [entry.groupId, entry.toolUseId];
   else if (entry?.kind === "ask_user_answer") revision = entry.sourceToolUseId;
   else if (entry?.kind === "checkpoint") revision = entry.compactNum;
   return { view, prompt, key: JSON.stringify([turn, role, index, revision]) };

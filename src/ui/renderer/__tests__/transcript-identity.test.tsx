@@ -327,21 +327,28 @@ describe("transcript key paths and focus", () => {
     ]);
   });
 
-  it("keeps global attachment through verdict-first, duplicate calls and late upserts", () => {
+  it("attaches a late verdict only to the verified call when an id is reused", () => {
     const review = { ...call, toolName: "read_file" };
     const pending = upsertPermissionReview([prompt], { ...review, status: "reviewing" });
     const second: ChatEntry = { kind: "user", messageId: "second", text: "Again" };
-    const started = applyToolStart([...pending, answer, second], { ...call, name: "read_file" });
-    const duplicate = applyToolStart([...started, answer, prompt], { ...call, groupId: "later", name: "read_file" });
+    const started = [...applyToolStart([...pending, answer, second], { ...call, name: "read_file" }), answer];
+    const duplicate = [...applyToolStart([...started, prompt], { ...call, groupId: "later", name: "read_file" }), answer];
     const late = upsertPermissionReview(duplicate, { ...review, status: "auto_approved", verdictLevel: "low" });
-    const [, , , upsert] = compare([
-      { label: "no start", entries: pending },
-      { label: "different turn", entries: started, workGroupsForceOpen: true },
-      { label: "duplicate call", entries: duplicate, workGroupsForceOpen: true },
-      { label: "upsert", entries: late, workGroupsForceOpen: true },
-      { label: "no remaining tool", entries: late.slice(0, 3) },
-    ]);
-    expect(upsert.reviews).toEqual([["attached", "auto_approved"], ["attached", "auto_approved"]]);
+    const view = new TranscriptView(document, { tile: "left", scope: "main", lineage: "s" });
+    const tree = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer view={view}
+      entries={entries} streaming={false} currentSessionId="s" workGroupsForceOpen /></TooltipProvider>;
+    const rendered = render(tree(pending));
+    const chip = () => rendered.getByTestId("permission-review-status-card");
+    expect(chip()).toHaveAttribute("data-variant", "standalone");
+    rendered.rerender(tree(started));
+    expect(chip().closest("[data-chat-entry-index]")).toHaveAttribute("data-chat-entry-index", "4");
+    rendered.rerender(tree(duplicate));
+    expect(chip()).toHaveAttribute("data-status", "reviewing");
+    rendered.rerender(tree(late));
+    expect(chip()).toHaveAttribute("data-status", "auto_approved");
+    expect(chip().closest("[data-chat-entry-index]")).toHaveAttribute("data-chat-entry-index", "4");
+    rendered.rerender(tree(late.slice(0, 3)));
+    expect(chip()).toHaveAttribute("data-variant", "standalone");
   });
 
   it("updates the same completed tool card when its review changes in another turn", () => {
