@@ -95,3 +95,38 @@ it("ends with its subscription, and shows the last frame before the queue goes i
   await settled();
   expect(order).toHaveLength(2);
 });
+
+it("only logs a frame or a queue state whose window is gone, and still delivers the next", async () => {
+  // The delivery runs after the core's publish returned, so a throw there would end the process.
+  const uncaught = vi.fn();
+  const earlier = process.listeners("uncaughtException");
+  process.removeAllListeners("uncaughtException");
+  process.on("uncaughtException", uncaught);
+  try {
+    let gone = true;
+    const shown: unknown[] = [];
+    const show = (value: unknown) => { if (gone) throw new Error("Object has been destroyed"); shown.push(value); };
+    const timeline = createPlatformConversationTimeline();
+    const stop = desktopTurnStream("main", timeline, {}, (_channel, payload) => { show(payload.type); });
+    const queue = desktopTurnQueue("main", state => { show((state as { revision: number }).revision); });
+    const send = createPlatformConversationEventSink(timeline, { conversationId: "one", turnId: createPlatformTurnId(1) });
+    const publish = (revision: number) => queue({
+      sessionId: "one", running: false, held: false, revision, snapshot: { generation: "g", rows: [], paused: false, retired: false },
+    });
+    send({ kind: "assistant.text.delta", text: "lost" });
+    await settled();
+    expect(uncaught, "turn/event").not.toHaveBeenCalled();
+    publish(1);
+    await settled();
+    expect(uncaught, "turn/queue").not.toHaveBeenCalled();
+    gone = false;
+    send({ kind: "assistant.text.delta", text: "next" });
+    publish(2);
+    await settled();
+    expect(shown).toEqual(["text_delta", 2]);
+    stop();
+  } finally {
+    process.removeAllListeners("uncaughtException");
+    for (const listener of earlier) process.on("uncaughtException", listener);
+  }
+});
