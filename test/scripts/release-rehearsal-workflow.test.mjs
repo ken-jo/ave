@@ -226,7 +226,7 @@ test("keeps tag, dev and ordinary dispatch job definitions byte-equivalent withi
     "dev-plan": "ef437b7abffd0f9e1c34d2272d06cf76b44462e26840ff92149822cb6c05df3f",
     installers: "7083b2d700094141359e8667e61aaa4f8cc79df0398e3a8583722832b96d42f6",
     "dev-installers": "fae5affb238e604d4bf122b07db057b90fdf5e23db544cdafaa8dcb44855ccc4",
-    "publish-release": "67a4d434ca276bf7d4580063ead2b39cac92b5864b805c1bbdfbbbcd25c05449",
+    "publish-release": "7f6fcebb263b371ef6e02c99fbca1494e49191ea3d1cd2b5263620bba41f2736",
     "publish-r2": "78c70bb9064f0c62144504a173f1735b1fae1dfe7e82603b22c571cb9121f6a0",
     "installer-gate": "e6144d6f505ddb0135ef070fba605a2e8703ec5f549fd7271c393a3c30d9db10",
   };
