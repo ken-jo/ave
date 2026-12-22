@@ -311,7 +311,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   let cwd: string;
   let command: string;
   let signal: AbortController;
-  let policyEpoch: string;
   const owner = { surfaceId: "desk", generation: 1 };
   const startMxc = vi.fn(async () => "confined");
   const input = () => ({
@@ -347,9 +346,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     cwd = mkdtempSync(join(tmpdir(), "win-ext-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
-    policyEpoch = "first policy";
     configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: () => {} }),
-      surface: () => owner, policyEpoch: () => policyEpoch });
+      surface: () => owner });
     signal = new AbortController();
     runtime.ready = false;
     runtime.typedPlatformAbsence = true;
@@ -2047,7 +2045,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     });
     if (kind === "no desktop surface") {
       configureWindowsExtensionDesktop({ secrets: async () => { throw new Error("Unexpected secret read"); },
-        surface: () => undefined, policyEpoch: () => policyEpoch });
+        surface: () => undefined });
     }
     if (kind === "required isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
     const id = "ineligible-protected-name";

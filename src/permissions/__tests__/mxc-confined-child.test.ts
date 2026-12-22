@@ -497,7 +497,7 @@ describe("native confined holder admission", () => {
     const secretValues = new Map<string, string>();
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: key => secretValues.get(key) ?? null, write: (key, value) => { secretValues.set(key, value); } }),
-      surface: () => owner, policyEpoch: () => "fixture",
+      surface: () => owner,
     });
     state.useRealConsent = true;
     state.startHostJob.mockClear();
@@ -780,7 +780,7 @@ describe("native confined holder admission", () => {
     const surface = { surfaceId: "desk", generation: 1 };
     state.useRealConsent = true;
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture",
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface,
     });
     const ask = vi.fn<ExtensionStartAsker["ask"]>(async () => new Map());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -1002,7 +1002,7 @@ describe("native confined holder admission", () => {
       }));
     const surface = { surfaceId: "desk", generation: 1 };
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => kind,
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface,
     });
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -1072,7 +1072,7 @@ describe("native confined holder admission", () => {
           allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
         }));
       configureWindowsExtensionDesktop({
-        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }), policyEpoch: () => caller,
+        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }),
       });
       const ask = vi.fn(async () => new Map<string, "no">());
       setExtensionStartAsker({ ask, notify: () => {} });

@@ -104,7 +104,6 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
         const contents = ctx.host.desktop?.findSessionSurface(sessionId);
         return surfaceForContents(contents) ?? undefined;
       },
-      policyEpoch: () => permissionManager.getPolicyEpoch(),
     });
   }
 
