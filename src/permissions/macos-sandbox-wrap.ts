@@ -21,7 +21,20 @@ const GIT_MARKER_FILTER = '(regex #"/\\.[gG][iI][tT]$")';
 // below because the runtime re-allows those two operations for every write root by name, and a rule that names an operation
 // outranks a wildcard rule whatever their order.
 const EGRESS_SOCKET_DIRECTORY_FILTER = '(regex #"/srt-sock-[^/]*(/|$)")';
+// Keep the parent folders of Git control files in place, below every folder called `.git`:
+//   - submodule stores and linked worktrees, inside each other too, and `objects/info`;
+//   - submodules named with a slash (`modules/vendor/lib`). The folders Git itself removes inside a store are left out by name.
+const anyCase = (text: string): string => text.replace(/[a-z]/gu, letter => `[${letter}${letter.toUpperCase()}]`);
+const GIT_STORES = `/\\.${anyCase("git")}(/(${anyCase("modules")}|${anyCase("worktrees")})/[^/]+)*`;
+const GIT_SUBMODULE = `${GIT_STORES}/${anyCase("modules")}/[^/]+`;
+const GIT_REMOVED_FOLDERS = "refs|logs|objects|reftable|rebase-merge|rebase-apply|sequencer|rr-cache|lfs|fsmonitor--daemon|NOTES_MERGE_WORKTREE";
+const GIT_FOLDER_MOVE_RULES = [
+  `(deny file-write-create file-write-unlink (regex #"${GIT_STORES}(/(${anyCase("modules")}|${anyCase("worktrees")})|/${anyCase("objects")}(/${anyCase("info")})?)?$"))`,
+  `(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"${GIT_SUBMODULE}/.+$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(${GIT_REMOVED_FOLDERS})(/|$)"))))`,
+  `(deny file-write-create file-write-unlink (require-all (regex #"${GIT_SUBMODULE}/(.+/)?${anyCase("objects")}(/${anyCase("info")})?$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(refs|logs)/"))))`,
+];
 export const GIT_METADATA_RULES = [
+  ...GIT_FOLDER_MOVE_RULES,
   // Match the entry itself: an existing directory's children remain writable.
   `(deny file-write-create file-write-unlink ${GIT_MARKER_FILTER})`,
   // uv opens the marker in its cache for writing at every start and continues only when the file system reads as read-only.

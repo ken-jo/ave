@@ -62,6 +62,66 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     setLocale(previousLocale);
   });
 
+  // Each entry is a folder of a repository's metadata and a control file below it.
+  const CONTROL_PARENTS = [
+    [".", "config"], ["objects", "info/alternates"], ["objects/info", "alternates"],
+    ["modules", "sub/config"], ["modules/sub", "config"], ["modules/sub/objects/info", "alternates"],
+    ["modules/sub/modules", "deep/config"], ["modules/sub/modules/deep", "config"],
+    ["modules/vendor", "lib/config"], ["modules/vendor/lib", "config"], ["modules/vendor/lib/objects", "info/alternates"],
+    ["modules/vendor/lib/objects/info", "alternates"], ["modules/vendor/lib/modules/deep", "config"],
+    ["worktrees", "linked/commondir"], ["worktrees/linked", "commondir"],
+    ["worktrees/linked/modules", "sub/config"], ["worktrees/linked/modules/sub", "config"], ["worktrees/linked/modules/vendor/lib", "config"],
+  ] as const;
+
+  // Patterns cover nested repositories on macOS only.
+  it.each(process.platform === "darwin" ? ["", "packages/inner"] : [""])("keeps the parent folders of Git control files in place (repository at '%s')", async nested => {
+    const checkout = join(root, nested);
+    repository(checkout);
+    const marker = join(checkout, ".git");
+    // The project's own stores are read from disk, whatever their names.
+    const parents = [...CONTROL_PARENTS, ...(nested === "" ? [["modules/vendor/logs", "config"]] as const : [])];
+    for (const [folder, control] of parents) {
+      const path = join(marker, folder, control);
+      mkdirSync(dirname(path), { recursive: true });
+      if (!existsSync(path)) writeFileSync(path, control.endsWith("commondir") ? "../..\n" : "");
+      if (/(^|\/)config$/u.test(control)) writeFileSync(join(dirname(path), "HEAD"), "ref: refs/heads/main\n");
+    }
+    const folders = parents.map(([folder]) => join(marker, folder));
+    const before = folders.map(folder => lstatSync(folder).ino);
+    const result = await execute([
+      ...folders.flatMap((folder, index) => [
+        `if mv ${shellQuote(folder)} elsewhere 2>/dev/null; then echo ${shellQuote(`moved ${parents[index]?.[0]}`)}; mv elsewhere ${shellQuote(folder)}; fi`,
+        `mkdir replacement; if /usr/bin/perl -e 'exit(rename("replacement", $ARGV[0]) ? 0 : 1)' ${shellQuote(folder)}; then echo ${shellQuote(`replaced ${parents[index]?.[0]}`)}; fi; rmdir replacement`,
+      ]),
+      "echo ordinary > ordinary.txt && mkdir folder && mv folder renamed && echo done",
+    ].join("\n"));
+    expect(result.output.trim().split("\n")).toEqual(["done"]);
+    expect(folders.map(folder => lstatSync(folder).ino)).toEqual(before);
+  });
+
+  it.runIf(process.platform === "darwin")("runs ordinary Git in a submodule, whether or not its name has a slash", async () => {
+    const library = join(root, "library");
+    const project = join(root, "project");
+    repository(library);
+    repository(project);
+    for (const name of ["plain", "vendor/lib"]) {
+      hostGit(project, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", name, library, name.replace("/", "-"));
+    }
+    for (const checkout of ["plain", "vendor-lib"]) {
+      const git = `git ${GIT_IDENTITY}`;
+      const result = await execute([
+        "set -e", "git checkout -q -b topic",
+        ...["one", "two"].flatMap(name => [`echo ${name} > ${name}`, `git add ${name}`, `${git} commit -q -m ${name}`]),
+        `${git} rebase -q --force-rebase HEAD~1`, `${git} rebase -q --apply --force-rebase HEAD~1`,
+        "git checkout -q -b picked HEAD~2", `${git} cherry-pick topic~2..topic >/dev/null`,
+        "echo changed >> one", `${git} stash -q`, "git stash pop -q",
+        "git branch group/name", "git pack-refs --all", "git update-ref -d refs/heads/group/name", "git gc -q --prune=now 2>/dev/null",
+        "for left in rebase-merge rebase-apply sequencer; do test ! -e \"$(git rev-parse --git-path $left)\"; done",
+      ].join("\n"), join(project, checkout), [project]);
+      expect(result.status, result.output).toBe(0);
+    }
+  });
+
   it("allows commit, branch and stash writes in an existing repository", async () => {
     repository(root);
     const result = await execute(`printf '*.txt text\n' > .git/info/attributes && printf committed >> tracked.txt && git add tracked.txt && git ${GIT_IDENTITY} commit --quiet -m sandbox && git branch sandbox-branch && printf stashed >> tracked.txt && git ${GIT_IDENTITY} stash push --quiet -m sandbox-stash`);

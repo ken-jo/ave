@@ -262,7 +262,7 @@ describe("app-owned directory write rules", () => {
     const profileOf = (wrapped: { argv: string[] }) => parseSandboxWrappedWords(wrapped.argv[2] ?? "", "test")[4]?.value ?? "";
     expect(profileOf(hardenMacSandboxGitMetadata(wrap(), rules)).endsWith(`\n${rules}`)).toBe(true);
     expect(profileOf(hardenMacSandboxGitMetadata(wrap()))).toContain("(version 1)");
-    expect(profileOf(hardenMacSandboxGitMetadata(wrap()))).not.toContain("require-not");
+    expect(profileOf(hardenMacSandboxGitMetadata(wrap()))).not.toContain(rules);
   });
 });
 

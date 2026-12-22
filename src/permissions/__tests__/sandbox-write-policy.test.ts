@@ -795,7 +795,7 @@ describe("mandatory sandbox control-file writes", () => {
     expect(nativeDenyRows(policy.denyWrite)).not.toContain("/**/.[gG][iI][tT]");
   });
 
-  it.each(["linux", "win32"] as const)("protects submodule controls and leaves linked worktrees to their own checkouts on %s", platform => {
+  it.each(["linux", "win32"] as const)("protects the controls of submodules and of linked worktrees on %s", platform => {
     const marker = join(root, ".git");
     const module = join(marker, "modules", "group", "inner");
     const worktree = join(marker, "worktrees", "linked");
@@ -814,7 +814,8 @@ describe("mandatory sandbox control-file writes", () => {
         expect(nativeDenyRows(policy.denyWrite)).toContain(join(directory, entry));
       }
     }
-    expect(nativeDenyRows(policy.denyWrite)?.filter(row => typeof row === "string" && row.startsWith(join(marker, "worktrees")))).toEqual([]);
+    expect(nativeDenyRows(policy.denyWrite)).not.toContain(worktree);
+    for (const entry of ["config.worktree", "commondir", "gitdir"]) expect(nativeDenyRows(policy.denyWrite)).toContain(join(worktree, entry));
   });
 
   it.each(["linux", "win32"] as const)("keeps a run's workspace anchor and the pins of a repository off a stage that can write the repository on %s", platform => {
@@ -854,8 +855,7 @@ describe("mandatory sandbox control-file writes", () => {
     const rows = nativeDenyRows(withPlatform(platform, () => buildMandatorySandboxWritePolicy([root])).denyWrite) ?? [];
     // The macOS patterns start at "/", so a Windows host running the darwin case matches without its drive.
     const covered = (path: string) => rows.some(row => typeof row === "string" && (path === row || path.startsWith(`${row}/`) || matchesGlob(path.slice(parse(path).root.length - 1), row)));
-    // Only the macOS patterns reach the submodules of another checkout. Elsewhere each checkout holds its own.
-    expect(anchors.filter(anchor => !covered(anchor))).toEqual(platform === "darwin" ? [] : [anchors[1]]);
+    expect(anchors.filter(anchor => !covered(anchor))).toEqual([]);
   });
 
   it.each(["win32", "linux"] as const)("keeps the pins of stores under a folder named worktrees and the anchor of a stage's own admin folder on %s", platform => {
@@ -1447,9 +1447,26 @@ describe("mandatory sandbox control-file writes", () => {
         const policy = build(platform, [checkout]);
         expect(policy.allowWrite).toEqual([checkout]);
         expect(policy.rows).toEqual(expect.arrayContaining([join(common, "hooks"), join(common, "config")]));
-        for (const { admin } of siblings) expect(policy.rows.filter(row => typeof row === "string" && row.startsWith(admin))).toEqual([]);
-        if (checkout !== project) expect(policy.rows).toEqual(expect.arrayContaining([join(checkout, ".git"), join(own!.admin, "gitdir"), join(own!.admin, "commondir")]));
+        const held = (path: string) => policy.rows.includes(path) || policy.rows.includes(join(common, "worktrees"));
+        if (platform !== "darwin") for (const { admin } of siblings) for (const entry of ["gitdir", "commondir"]) expect(held(join(admin, entry)), entry).toBe(true);
+        if (checkout !== project) {
+          expect(policy.rows).toContain(join(checkout, ".git"));
+          for (const entry of ["gitdir", "commondir"]) expect(held(join(own!.admin, entry)), entry).toBe(true);
+        }
       }
+    });
+
+    it.each(["linux", "win32"] as const)("denies the whole worktrees folder instead of the project when it holds too many on %s", platform => {
+      const common = head(join(root, ".git"));
+      const admins = (count: number) => {
+        for (let index = 0; index < count; index++) mkdirSync(join(common, "worktrees", `w${index}`), { recursive: true });
+        return build(platform, [root]);
+      };
+      expect(admins(20).rows).not.toContain(join(common, "worktrees"));
+      const many = admins(300);
+      expect(many.allowWrite).toEqual([root]);
+      expect(many.rows).toContain(join(common, "worktrees"));
+      expect(many.rows.filter(row => typeof row === "string" && row.startsWith(join(common, "worktrees", sep)))).toEqual([]);
     });
 
     it.each(["linux", "win32"] as const)("denies the whole submodule folder instead of the project when it holds too many controls on %s", platform => {

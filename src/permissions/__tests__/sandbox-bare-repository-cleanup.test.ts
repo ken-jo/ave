@@ -336,6 +336,24 @@ describe("sandbox protected Git quarantine", () => {
     expect(quarantinedEntries()).toHaveLength(1);
   });
 
+  it("quarantines a new store beside existing submodules and linked worktrees, and keeps those", async () => {
+    const marker = join(root, ".git");
+    const existing = ["modules/sub", "modules/vendor/lib", "worktrees/linked"].map(name => join(marker, name));
+    for (const store of [marker, ...existing]) {
+      mkdirSync(store, { recursive: true });
+      writeFileSync(join(store, "HEAD"), "ref: refs/heads/main\n");
+    }
+    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "new-stores");
+    const added = ["modules/new", "modules/vendor/new", "modules/sub/modules/new", "worktrees/new"].map(name => join(marker, name));
+    for (const store of added) {
+      mkdirSync(store, { recursive: true });
+      writeFileSync(join(store, "HEAD"), "ref: refs/heads/main\n");
+    }
+    expect(cleanup()).toContain("moved to quarantine");
+    expect(added.filter(existsSync)).toEqual([]);
+    expect(existing.filter(store => !existsSync(join(store, "HEAD")))).toEqual([]);
+  });
+
   it("quarantines a newly created hooks-only marker of the write root and leaves nested repositories", async () => {
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "new-marker");
     const marker = join(root, ".git");

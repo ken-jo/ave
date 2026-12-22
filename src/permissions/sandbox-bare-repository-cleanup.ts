@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { errorMessage } from "../shared/error-message.js";
 import { createSandboxQuarantine } from "./sandbox-quarantine.js";
@@ -56,7 +57,9 @@ async function prepareGitControlSweep(before: SandboxGitControlSnapshot, command
       }
     }
     const withoutHead = new Set([...before.bareRoots].filter(root => gitEntryIdentity(join(root, "HEAD")) === undefined).map(root => join(root, "hooks")));
-    const appeared = [...replaced, ...before.absent].filter(path => !withoutHead.has(path) && gitEntryIdentity(path) !== undefined);
+    const added = [...before.containers].filter(([container]) => gitEntryIdentity(container)?.kind === "directory")
+      .flatMap(([container, names]) => readdirSync(container).filter(name => !names.has(name)).map(name => join(container, name)));
+    const appeared = [...replaced, ...before.absent, ...added].filter(path => !withoutHead.has(path) && gitEntryIdentity(path) !== undefined);
     const moved: string[] = [];
     try {
       for (const path of appeared.sort((left, right) => left.split(sep).length - right.split(sep).length)) {
