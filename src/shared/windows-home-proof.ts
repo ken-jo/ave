@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { resolve, sep } from "node:path";
 import type { WindowsDaclFacts } from "./windows-path-facts.js";
 
 interface Proof {
@@ -28,6 +29,7 @@ export function recordWindowsRootReply(connection: object, args: readonly string
 }
 
 let generation = 0;
+let sealedHome: string | undefined;
 let proof: Proof | undefined;
 let seeds = new WeakMap<object, Proof>();
 
@@ -43,6 +45,7 @@ export function invalidateWindowsHomeProof(): void {
 export function replaceWindowsHomeProof(seal?: object, home?: string): void {
   const seed = seal && seeds.get(seal);
   generation++;
+  sealedHome = home?.toLowerCase();
   invalidateWindowsHomeProof();
   if (seed && seed.home === home) proof = seed;
 }
@@ -80,19 +83,50 @@ export function setWindowsHomeSessionRetirement(capture: () => HomeSession): voi
 }
 
 // Repair can replace the admitting helpers without changing the boot seal.
-export function captureWindowsHomeFailure(): () => void {
+function captureFailure(retire: boolean): () => void {
   const admitted = generation;
   const session = captureSession?.();
   return () => {
     if (admitted !== generation || (session && !session.isCurrent())) return;
     invalidateWindowsHomeProof();
-    session?.retire();
+    if (retire) session?.retire();
   };
 }
 
-export function guardWindowsHomeEffect<T>(effect: () => T): T {
-  if (process.platform !== "win32") return effect();
-  const failed = captureWindowsHomeFailure();
+type Failure = () => void;
+let admission: { failed?: Failure } | undefined;
+
+// An unclassified write inside the sealed tree still requires a fresh proof on failure.
+function unclassifiedFailure(path?: string): Failure | undefined {
+  if (!sealedHome || path === undefined) return undefined;
+  const key = resolve(path).toLowerCase();
+  if (key === sealedHome || key.startsWith(sealedHome.endsWith(sep) ? sealedHome : sealedHome + sep)) return captureFailure(false);
+  return undefined;
+}
+
+// Existing guards may return void or a write ticket independently of the root check.
+// Collect only this synchronous guard's accepted observation, never the effect's later reads.
+export function captureWindowsHomeAdmission(guard: () => void, path?: string): Failure | undefined {
+  if (process.platform !== "win32") {
+    guard();
+    return undefined;
+  }
+  const previous = admission;
+  const current: { failed?: Failure } = {};
+  admission = current;
+  try {
+    guard();
+  } catch (error) {
+    (current.failed ?? unclassifiedFailure(path))?.();
+    throw error;
+  } finally {
+    admission = previous;
+  }
+  return current.failed ?? unclassifiedFailure(path);
+}
+
+export function guardWindowsHomeEffect<T>(failed: Failure | undefined, effect: () => T): T {
+  if (!failed) return effect();
   try {
     const result = effect();
     if (result instanceof Promise) void result.catch(failed);
@@ -140,7 +174,9 @@ export class WindowsHomeObservation {
   }
 
   accept(row: WindowsDaclFacts, seed?: object): void {
-    if (this.generation !== generation || row === this.previous?.row) return;
+    if (this.generation !== generation) return;
+    if (!seed && admission) admission.failed = captureFailure(true);
+    if (row === this.previous?.row) return;
     const accepted = { home: this.home, row, id: this.id };
     if (seed) seeds.set(seed, accepted);
     else proof = accepted;

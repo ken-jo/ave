@@ -1692,6 +1692,60 @@ describe("Windows desktop facts lease", () => {
       }
     });
 
+  it("preserves both helpers and the root proof when a workspace rename hits a sharing violation", async () => {
+    const { facts, home, child } = await setup(true, true);
+    const { windowsHomeProofSeal } = await import("../windows-home-proof.js");
+    const { replaceStagedFile } = await import("../../lib/atomic-file.js");
+    const runtime = new BootChild();
+    startChild(runtime);
+    const { root, reads } = serveHome(runtime);
+    const desktop = serveHome(child);
+    const target = resolve(`${root}-workspace`, "report.xlsx");
+    const failure = Object.assign(new Error("Sharing violation"), { code: "EBUSY" });
+    try {
+      home.assertAveHomeRootWritable(root);
+      facts.activateWindowsDesktopPathFacts();
+      home.assertAveHomeRootWritable(root);
+      const seal = windowsHomeProofSeal();
+      expect(seal).toBeDefined();
+      expect(() => replaceStagedFile(`${target}.stage`, target, {
+        platform: "win32", rename: () => { throw failure; }, wait: () => {},
+      }, () => {})).toThrow(failure);
+      expect(windowsHomeProofSeal()).toEqual(seal);
+      expect(runtime.killed).toBe(false);
+      expect(child.killed).toBe(false);
+      home.assertAveHomeRootWritable(root);
+      expect(reads()).toEqual([1, 0]);
+      expect(desktop.reads()).toEqual([1, 1]);
+      expect(startProcess).toHaveBeenCalledTimes(2);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
+  it("requires a full observation without replacing the helper after an unclassified home write fails", async () => {
+    const { facts, home, child } = await setup(true, true);
+    const { guardAtomicWrite } = await import("../../lib/atomic-file.js");
+    const { root, reads } = serveHome(child);
+    const failure = new Error("Write failed");
+    try {
+      facts.activateWindowsDesktopPathFacts();
+      home.assertAveHomeRootWritable(root);
+      expect(() => guardAtomicWrite(resolve(root, "target"), "", () => { throw failure; })).toThrow(failure);
+      expect(child.killed).toBe(false);
+      home.assertAveHomeRootWritable(root);
+      home.assertAveHomeRootWritable(root);
+      expect(reads()).toEqual([2, 1]);
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
   async function prepareSettingsSave() {
     const { facts, home } = await setup(false);
     const authority = await import("../ave-home-authority.js");

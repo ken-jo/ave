@@ -1,4 +1,4 @@
-import { captureWindowsHomeFailure, guardWindowsHomeEffect } from "../shared/windows-home-proof.js";
+import { captureWindowsHomeAdmission, guardWindowsHomeEffect } from "../shared/windows-home-proof.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
@@ -70,8 +70,8 @@ const boundAtomicWrite = new AsyncLocalStorage<{ path: string; admit: () => void
 /** Bind the logical destination once so staging paths and retries use the store's admission. */
 export function withBoundAtomicWrite<T>(path: string, admit: () => void, write: () => T): T {
   if (platform !== "win32") return write();
-  admit();
-  return guardWindowsHomeEffect(() => boundAtomicWrite.run({ path: resolve(path).toLowerCase(), admit }, write));
+  const failed = captureWindowsHomeAdmission(admit, path);
+  return guardWindowsHomeEffect(failed, () => boundAtomicWrite.run({ path: resolve(path).toLowerCase(), admit }, write));
 }
 
 function boundWriteAdmission(path: string): (() => void) | undefined {
@@ -101,32 +101,31 @@ export function assertAtomicWritePhase(path: string): void {
 }
 
 export function guardAtomicWritePhase<T>(path: string, write: () => T): T {
-  return guardWindowsHomeEffect(() => {
-    assertAtomicWritePhase(path);
-    return write();
-  });
+  const failed = captureWindowsHomeAdmission(() => assertAtomicWritePhase(path), path);
+  return guardWindowsHomeEffect(failed, write);
 }
 
 /** Run one whole-file write under the registered guard. A write whose rename landed but whose directory sync failed counts as committed. */
 export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Array, write: () => T): T {
-  const ticket = guardWindowsHomeEffect(() => {
+  let recorded: AtomicWriteTicket | undefined;
+  const failed = captureWindowsHomeAdmission(() => {
     boundWriteAdmission(filePath)?.();
-    return atomicWriteGuard?.(filePath, content);
-  });
-  if (ticket === undefined) return guardWindowsHomeEffect(write);
-  const failed = captureWindowsHomeFailure();
+    recorded = atomicWriteGuard?.(filePath, content);
+  }, filePath);
+  const ticket = recorded;
+  if (ticket === undefined) return guardWindowsHomeEffect(failed, write);
   let result: T;
   try {
     result = write();
   } catch (error) {
-    failed();
+    failed?.();
     if (isCommittedAtomicWriteError(error)) ticket.committed();
     else ticket.failed();
     throw error;
   }
   if (result instanceof Promise) {
     return result.then((value) => { ticket.committed(); return value; }, (error: unknown) => {
-      failed();
+      failed?.();
       if (isCommittedAtomicWriteError(error)) ticket.committed();
       else ticket.failed();
       throw error;
@@ -154,13 +153,12 @@ export function replaceStagedFile(
   // Policy (codes, curve, budget) comes from transient-fs-lock-retry.ts so this ladder and the async one in plugin-artifact-store.ts cannot drift apart again; they previously
   // disagreed 60ms vs 1750ms. The SYNC budget is the small one on purpose: this blocks the caller, and for the settings/secret/ session writers that caller is the Electron main thread.
   for (let attempt = 1; ; attempt += 1) {
-    beforeRename?.();
-    const failed = captureWindowsHomeFailure();
+    const failed = beforeRename && captureWindowsHomeAdmission(beforeRename, to);
     let renameFailed = false;
     try {
       observeDirectoryMutation(dirname(to), () => withRenameAdmission(() => {
         try { rename(from, to); }
-        catch (error) { failed(); renameFailed = true; throw error; }
+        catch (error) { failed?.(); renameFailed = true; throw error; }
       }));
       return;
     } catch (error) {

@@ -1,4 +1,4 @@
-import { captureWindowsHomeFailure } from "../shared/windows-home-proof.js";
+import { captureWindowsHomeAdmission } from "../shared/windows-home-proof.js";
 import { renameSync as fsRenameSync } from "node:fs";
 import { rename as fsRename } from "node:fs/promises";
 import { sleep } from "../shared/abortable-deadline.js";
@@ -47,8 +47,7 @@ export async function renameDirectory(
   beforeRename?: (path: string) => void,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
-    beforeRename?.(to);
-    const failed = beforeRename && captureWindowsHomeFailure();
+    const failed = beforeRename && captureWindowsHomeAdmission(() => beforeRename(to), to);
     try {
       await fsRename(from, to);
       return;
