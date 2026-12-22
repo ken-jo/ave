@@ -1006,18 +1006,18 @@ describe("pane chats are their own conversations", () => {
     const list = vi.spyOn(shellTasks, "listShellTasks").mockReturnValue([]);
     const control = vi.spyOn(shellTasks, "controlShellTask").mockReturnValue({ ok: true, shellId: "owned-shell" });
     try {
-      expect(listHandler(ev("file:///index.html"), RAIL_SESSION)).toEqual([]);
+      expect(await listHandler(ev("file:///index.html"), RAIL_SESSION)).toEqual([]);
       expect(list).toHaveBeenLastCalledWith(RAIL_SESSION, null);
-      expect(listHandler(ev("file:///index.html"), RAIL_SESSION, "owned-shell")).toEqual([]);
+      expect(await listHandler(ev("file:///index.html"), RAIL_SESSION, "owned-shell")).toEqual([]);
       expect(list).toHaveBeenLastCalledWith(RAIL_SESSION, "owned-shell");
-      expect(listHandler(ev("file:///index.html", 2), paneSessionId, "owned-shell")).toEqual([]);
+      expect(await listHandler(ev("file:///index.html", 2), paneSessionId, "owned-shell")).toEqual([]);
       expect(list).toHaveBeenCalledTimes(2);
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), paneSessionId, "background")).toEqual({ ok: true, shellId: "owned-shell" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), paneSessionId, "background")).toEqual({ ok: true, shellId: "owned-shell" });
       expect(control).toHaveBeenCalledWith(paneSessionId, "background", undefined);
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), paneSessionId, "background")).toEqual({ ok: false, error: "session-changed" });
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), paneSessionId, "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
       rail.getSessionId.mockReturnValue(OTHER_RAIL_SESSION);
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
       expect(control).toHaveBeenCalledTimes(1);
     } finally { list.mockRestore(); control.mockRestore(); }
   });
@@ -1357,7 +1357,7 @@ describe("pane chats are their own conversations", () => {
   it("reads a pane chat's sub-agent transcript by the pane's own session", async () => {
     const { pane } = setup();
     await sendFrom({ input: "page", surface: PANE_A });
-    const result = handlers.get(CHANNELS.sidechat.getSubAgentTranscript)!(ev("file:///index.html"), {
+    const result = await handlers.get(CHANNELS.sidechat.getSubAgentTranscript)!(ev("file:///index.html"), {
       originSessionId: pane(PANE_A)!.getSessionId(), childSessionId: "55555555-5555-4555-8555-555555555555",
     });
     expect(result).toEqual({ ok: false, error: "sub-agent-runner-unavailable" });

@@ -21,7 +21,7 @@ import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
-import { isRewindMode } from "../../shared/code-rewind.js";
+import { isRewindMode, type RewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
@@ -70,6 +70,7 @@ import {
   setSessionContentsLookup,
 } from "../../main/app-state.js";
 import { createPlatformConversationEventSink, createPlatformTurnId } from "../../engine/conversation-platform-protocol.js";
+import type { JsonObject } from "../../core-protocol/json.js";
 import type { CoreTurnLoop, CoreTurnAttachments, CoreTurnRequest } from "../../core-protocol/messages.js";
 import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-stream.js";
 import {
@@ -1089,6 +1090,23 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return group;
   };
 
+  // Session reads and edits: the handler checks the sender and names the group, `run` is the core's part.
+  const sessionCommands = new Map<string, (args: JsonObject) => unknown>();
+  const invokeSession = loopbackRequest("main", "app/invoke", async ({ commandId, args }) => {
+    const run = sessionCommands.get(commandId);
+    if (!run) throw new Error("Unknown chat command");
+    return wireObject({ reply: await run(args) });
+  });
+  const sessionCommand = <A extends object, R>(commandId: string, run: (args: A) => R) => {
+    sessionCommands.set(commandId, args => run(args as A));
+    return async (args: A) =>
+      ((await invokeSession({ deadlineMs: TURN_DEADLINE_MS, commandId, args: wireObject(args) })) as { reply: Awaited<R> }).reply;
+  };
+  const groupCommand = <A extends object, R>(commandId: string, run: (group: ChatGroupContext, args: A) => R) => {
+    const send = sessionCommand(commandId, ({ loop, args }: { loop: CoreTurnLoop; args: A }) => run(groupAt(loop), args));
+    return (group: ChatGroupContext, args: A) => send({ loop: group.address, args });
+  };
+
   const commandInput = desktopCalls.request("main", "turn/input", ({ loop, command, keyboard }) => {
     const { inputQueue } = groupAt(loop);
     if (!inputQueue) throw new ChatGroupAddressError("chat-group-closed");
@@ -1253,6 +1271,21 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   const conversationSurfaceRuntime = mainGroup.surfaceRuntime;
   const buildSink = mainGroup.buildSink;
 
+  const releasePrimary = groupCommand("chat.releasePrimary", async () => {
+    const admission = mainGroup.surfaceRuntime.activity.beginSessionTransitionAdmission();
+    if (admission === null) throw new Error("conversation-activity:session-transition-in-progress");
+    try {
+      await quiesce(mainGroup, "tile closed", admission.owner);
+      return await mainGroup.loop.runSessionTransition("primary-chat-group-release", async (lease) => {
+        await mainGroup.loop.newConversation("main", undefined, lease);
+        registerGroupApprovalOwner(mainGroup);
+        await memoryManager.sessions.markMainActiveFresh();
+        return { ok: true, released: true };
+      });
+    } finally {
+      admission.release();
+    }
+  });
   // Closing a tile releases its loop and leases to prevent hidden live conversations.
   ipcMain.handle(CHANNELS.chat.groupRelease, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.groupRelease)) return UNAUTHORIZED_FRAME;
@@ -1265,19 +1298,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (pageDocument) pages.invalidate(pageDocument.signal, rendererId);
     if (id === MAIN_CHAT_GROUP_ID) {
       // Keep the primary loop and stream subscription for resume, restore, and session-list consumers.
-      const admission = mainGroup.surfaceRuntime.activity.beginSessionTransitionAdmission();
-      if (admission === null) throw new Error("conversation-activity:session-transition-in-progress");
-      try {
-        await quiesce(mainGroup, "tile closed", admission.owner);
-        return await mainGroup.loop.runSessionTransition("primary-chat-group-release", async (lease) => {
-          await mainGroup.loop.newConversation("main", undefined, lease);
-          registerGroupApprovalOwner(mainGroup);
-          await memoryManager.sessions.markMainActiveFresh();
-          return { ok: true, released: true };
-        });
-      } finally {
-        admission.release();
-      }
+      return releasePrimary(mainGroup, {});
     }
     const document = watchRendererLifetime(e.sender);
     if (!lifecycle) throw new Error("chat-groups-unavailable");
@@ -1291,12 +1312,14 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     await loop.whenProviderReady();
     return loop.hasProvider();
   });
+  const customCommands = groupCommand("chat.listCustomCommands", async ({ loop }) => {
+    const { listCustomCommands } = await import("../../core/custom-commands.js");
+    return { commands: await listCustomCommands(loop.getSessionProjectContext().projectRoot) };
+  });
   // Commands read disk; validate the sender and derive the project from the tile session.
   ipcMain.handle(CHANNELS.chat.listCustomCommands, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.listCustomCommands)) return UNAUTHORIZED_FRAME;
-    const { projectRoot } = groupOf(e, chatGroupId, CHANNELS.chat.listCustomCommands).loop.getSessionProjectContext();
-    const { listCustomCommands } = await import("../../core/custom-commands.js");
-    return { commands: await listCustomCommands(projectRoot) };
+    return customCommands(groupOf(e, chatGroupId, CHANNELS.chat.listCustomCommands), {});
   });
   ipcMain.handle(CHANNELS.llm.getModelCatalog, async (e): Promise<ModelCatalogIpcResult | typeof UNAUTHORIZED_FRAME> => {
     if (!admitHostRendererSender(e, CHANNELS.llm.getModelCatalog)) return UNAUTHORIZED_FRAME;
@@ -1535,29 +1558,36 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     } finally { admission?.release(); }
   });
 
+  const listShells = groupCommand("chat.listShellTasks", ({ loop }, { expected, output }: { expected: unknown; output: string | null }) => {
+    const sessionId = loop.getSessionId();
+    return sessionId === expected ? listShellTasks(sessionId, output) : [];
+  });
   ipcMain.handle(CHANNELS.chat.listShellTasks, (e, chatGroupId: unknown, expectedSessionId: unknown, outputFor: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.listShellTasks)) return [];
-    const sessionId = groupOf(e, chatGroupId, CHANNELS.chat.listShellTasks).loop.getSessionId();
-    return sessionId === expectedSessionId ? listShellTasks(sessionId, shellTaskOutputTarget(outputFor)) : [];
+    return listShells(groupOf(e, chatGroupId, CHANNELS.chat.listShellTasks), { expected: expectedSessionId, output: shellTaskOutputTarget(outputFor) });
   });
 
+  const controlShell = groupCommand("chat.controlShellTask", (
+    { loop }, { expected, action, shellId }: { expected: unknown; action: "background" | "stop"; shellId?: string },
+  ) => {
+    const sessionId = loop.getSessionId();
+    if (sessionId !== expected) return { ok: false, error: "session-changed" };
+    const result = controlShellTask(sessionId, action, shellId);
+    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
+    return result;
+  });
   ipcMain.handle(CHANNELS.chat.controlShellTask, (e, chatGroupId: unknown, expectedSessionId: unknown, action: unknown, shellId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.controlShellTask)) return UNAUTHORIZED_FRAME;
     if ((action !== "background" && action !== "stop") ||
         (shellId !== undefined && (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128))) {
       return { ok: false, error: "invalid-shell-action" };
     }
-    const sessionId = groupOf(e, chatGroupId, CHANNELS.chat.controlShellTask).loop.getSessionId();
-    if (sessionId !== expectedSessionId) return { ok: false, error: "session-changed" };
-    const result = controlShellTask(sessionId, action, shellId as string | undefined);
-    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
-    return result;
+    return controlShell(groupOf(e, chatGroupId, CHANNELS.chat.controlShellTask), { expected: expectedSessionId, action, shellId: shellId as string | undefined });
   });
 
-  ipcMain.handle(CHANNELS.chat.listAllShellTasks, (event, outputFor: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.chat.listAllShellTasks)) return [];
+  const listAllShells = sessionCommand("chat.listAllShellTasks", ({ output }: { output: string | null }) => {
     const titles = new Map<string, string | undefined>();
-    return listAllShellTasks(shellTaskOutputTarget(outputFor)).map((task) => {
+    return listAllShellTasks(output).map((task) => {
       if (!titles.has(task.sessionId)) {
         const title = memoryManager.sessions.loadSessionMetadata(task.sessionId)?.title;
         titles.set(task.sessionId, title === undefined ? undefined : redactTerminalText(title, 256));
@@ -1565,26 +1595,60 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ...task, conversationTitle: titles.get(task.sessionId) };
     });
   });
+  ipcMain.handle(CHANNELS.chat.listAllShellTasks, (event, outputFor: unknown) => {
+    if (!admitHostRendererSender(event, CHANNELS.chat.listAllShellTasks)) return [];
+    return listAllShells({ output: shellTaskOutputTarget(outputFor) });
+  });
 
-  ipcMain.handle(CHANNELS.chat.stopShellTasks, (event, target: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.chat.stopShellTasks)) return UNAUTHORIZED_FRAME;
-    if (target === "all") stopAllShellTasks();
-    else if (typeof target === "object" && target !== null && "sessionId" in target &&
-      typeof target.sessionId === "string" && target.sessionId.length > 0 && target.sessionId.length <= 128) {
-      const shellId = "shellId" in target ? target.shellId : undefined;
-      if (shellId === undefined) stopAllShellTasks(target.sessionId);
-      else {
-        if (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128) return { ok: false, error: "invalid-shell-action" };
-        const sessionId = target.sessionId;
-        const result = controlShellTask(sessionId, "stop", shellId);
-        logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, result.ok ? "session" : "token"), action: "stop", ok: result.ok });
-        return result;
-      }
-    } else return { ok: false, error: "invalid-shell-action" };
+  const stopShells = sessionCommand("chat.stopShellTasks", ({ sessionId, shellId }: { sessionId?: string; shellId?: string }) => {
+    if (sessionId !== undefined && shellId !== undefined) {
+      const result = controlShellTask(sessionId, "stop", shellId);
+      logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, result.ok ? "session" : "token"), action: "stop", ok: result.ok });
+      return result;
+    }
+    stopAllShellTasks(sessionId);
     logPermissionEvent("shell_task_control", { action: "stop-all", ok: true });
     return { ok: true };
   });
+  ipcMain.handle(CHANNELS.chat.stopShellTasks, (event, target: unknown) => {
+    if (!admitHostRendererSender(event, CHANNELS.chat.stopShellTasks)) return UNAUTHORIZED_FRAME;
+    if (target === "all") return stopShells({});
+    const { sessionId, shellId } = (target ?? {}) as { sessionId?: unknown; shellId?: unknown };
+    const valid = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 128;
+    if (!valid(sessionId) || (shellId !== undefined && !valid(shellId))) return { ok: false, error: "invalid-shell-action" };
+    return stopShells({ sessionId, shellId });
+  });
 
+  const startThread = loopbackRequest("main", "thread/start", async ({ loop, options }) => {
+    const group = groupAt(loop);
+    const { projectRoot, projectName, preserveResumeTarget } = options as unknown as ReturnType<typeof resolveChatNewProjectPayload> & { preserveResumeTarget: boolean };
+    const conversationLoop = group.loop;
+    const mutation = group.turns.trackSessionMutation(async () => {
+      const resolved = resolveAuthorizedWorkspaceProject(projectRoot, projectName);
+      if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
+      if (group.inputQueue?.current().snapshot().rows.length) return { ok: false as const, error: "queue-not-empty" as const };
+      const { project } = resolved;
+      // Keep queue admission closed while the outgoing session is settling.
+      group.resetting = true;
+      try {
+        await conversationLoop.newConversation("main", project);
+        registerGroupApprovalOwner(group);
+        // Persist project identity only for explicit selections; default-directory access is not a project label.
+        if (!project.isDefault && (project.projectRoot || project.projectName)) {
+          await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
+            sessionKind: "main",
+            ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
+            ...(project.projectName ? { projectName: project.projectName } : {}),
+          });
+        }
+        if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
+        return { ok: true as const };
+      } finally {
+        group.resetting = false;
+      }
+    });
+    return { reply: wireObject(await (mutation ?? { ok: false as const, error: STREAMING_ACTIVE })) };
+  });
   ipcMain.handle(CHANNELS.chat.new, async (e, rawProject?: unknown, chatGroupId?: unknown, options?: unknown): Promise<ChatNewReply> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.new)) return UNAUTHORIZED_FRAME;
     if (!isNativeGroupFrame(e)) {
@@ -1601,53 +1665,26 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
     const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
     try {
-      return await allocatingGroup(e, chatGroupId, CHANNELS.chat.new, (group) => {
-        const conversationLoop = group.loop;
-        const mutation = group.turns.trackSessionMutation(async () => {
-          const resolved = resolveAuthorizedWorkspaceProject(parsed.projectRoot, parsed.projectName);
-          if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
-          if (group.inputQueue?.current().snapshot().rows.length) return { ok: false as const, error: "queue-not-empty" as const };
-          const { project } = resolved;
-          // Keep queue admission closed while the outgoing session is settling.
-          group.resetting = true;
-          try {
-            await conversationLoop.newConversation("main", project);
-            registerGroupApprovalOwner(group);
-            // Persist project identity only for explicit selections; default-directory access is not a project label.
-            if (!project.isDefault && (project.projectRoot || project.projectName)) {
-              await memoryManager.sessions.saveSessionMetadata(conversationLoop.getSessionId(), {
-                sessionKind: "main",
-                ...(project.projectRoot ? { projectRoot: project.projectRoot } : {}),
-                ...(project.projectName ? { projectName: project.projectName } : {}),
-              });
-            }
-            if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
-            return { ok: true as const };
-          } finally {
-            group.resetting = false;
-          }
-        });
-        return mutation ?? { ok: false as const, error: STREAMING_ACTIVE };
-      });
+      return await allocatingGroup(e, chatGroupId, CHANNELS.chat.new, async (group) => (await startThread({
+        deadlineMs: TURN_DEADLINE_MS, loop: group.address, options: wireObject({ ...parsed, preserveResumeTarget }),
+      })).reply as unknown as ChatNewReply);
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false as const, error: error.code };
       throw error;
     }
   });
-  ipcMain.handle(CHANNELS.chat.sessions, (e, opts?: Partial<Record<keyof SessionListQuery, unknown>>) => {
+  const listThreads = loopbackRequest("main", "thread/list", async ({ options }) => ({ reply: wireObject(await handleChatSessions(deps, options)) }));
+  ipcMain.handle(CHANNELS.chat.sessions, async (e, opts?: Partial<Record<keyof SessionListQuery, unknown>>) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessions)) return { current: conversationLoop.getSessionId(), sessions: [] };
-    return handleChatSessions(deps, opts);
+    return (await listThreads({ deadlineMs: TURN_DEADLINE_MS, options: wireObject(opts ?? {}) })).reply;
   });
 
-  ipcMain.handle(CHANNELS.chat.compact, (e, chatGroupId?: unknown, focus?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.compact)) return UNAUTHORIZED_FRAME;
-    if (focus !== undefined && typeof focus !== "string") throw new Error("invalid compact focus");
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.compact);
+  const compact = groupCommand("chat.compact", (group, { focus }: { focus?: string }) => {
     // Wire compact callbacks for slash-triggered compaction too; no stream id exists outside a turn.
     const mutation = group.turns.trackSessionMutation(async () => {
       const sink = group.buildSink();
       return group.loop.manualCompact({
-        ...(typeof focus === "string" && focus.trim().length > 0 ? { focus: focus.trim() } : {}),
+        ...(focus && focus.trim().length > 0 ? { focus: focus.trim() } : {}),
         onCompactStarted: ({ triggerSource, estimatedBefore, preflight }) =>
           sink({
             kind: "compaction.started",
@@ -1674,24 +1711,22 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     });
     return mutation ?? { error: STREAMING_ACTIVE };
   });
+  ipcMain.handle(CHANNELS.chat.compact, (e, chatGroupId?: unknown, focus?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.compact)) return UNAUTHORIZED_FRAME;
+    if (focus !== undefined && typeof focus !== "string") throw new Error("invalid compact focus");
+    return compact(groupOf(e, chatGroupId, CHANNELS.chat.compact), { focus });
+  });
 
-  ipcMain.handle(CHANNELS.chat.sessionResume, async (e, sessionId: string, chatGroupId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.sessionResume)) return UNAUTHORIZED_FRAME;
-    if (!isValidSessionId(sessionId)) {
-      return { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0 };
-    }
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.sessionResume);
+  const openThread = loopbackRequest("main", "thread/open", async ({ loop, threadId: sessionId }) => {
+    const group = groupAt(loop);
     const conversationLoop = group.loop;
     // Name the holding tile so the renderer can reveal a folded conversation.
     const holder = groupHolding(sessionId);
     if (holder && holder !== group) {
-      return {
+      return { reply: wireObject({
         ok: false, compacted: false, compactedAt: null, removedMessageCount: 0,
-        error: SESSION_OPEN_IN_OTHER_GROUP,
-        ...(isGroupActive(holder) && groupTargetContents(holder.sender ?? null) === e.sender
-          && (!holder.record || holder.record.document === watchRendererLifetime(e.sender))
-          ? { holderChatGroupId: holder.rendererGroupId } : {}),
-      };
+        error: SESSION_OPEN_IN_OTHER_GROUP, holder: isGroupActive(holder) ? holder.address : undefined,
+      }) };
     }
     const mutation = group.turns.trackSessionMutation(async () => {
       const result = await conversationLoop.resetAndResume(sessionId);
@@ -1703,38 +1738,63 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       }
       return result;
     });
-    return mutation ?? {
+    return { reply: wireObject(await (mutation ?? {
       ok: false,
       compacted: false,
       compactedAt: null,
       removedMessageCount: 0,
       error: STREAMING_ACTIVE,
+    })) };
+  });
+  ipcMain.handle(CHANNELS.chat.sessionResume, async (e, sessionId: string, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.sessionResume)) return UNAUTHORIZED_FRAME;
+    if (!isValidSessionId(sessionId)) {
+      return { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0 };
+    }
+    const { holder, ...reply } = (await openThread({
+      deadlineMs: TURN_DEADLINE_MS, loop: groupOf(e, chatGroupId, CHANNELS.chat.sessionResume).address, threadId: sessionId,
+    })).reply as JsonObject & { holder?: CoreTurnLoop };
+    if (!holder) return reply;
+    // Name the holding tile only to the document that shows it.
+    const tile = groupAt(holder);
+    return {
+      ...reply,
+      ...(groupTargetContents(tile.sender ?? null) === e.sender && (!tile.record || tile.record.document === watchRendererLifetime(e.sender))
+        ? { holderChatGroupId: tile.rendererGroupId } : {}),
     };
+  });
+  // The live conversation of a loop, or a saved one by its id.
+  const readThread = loopbackRequest("main", "thread/read", ({ loop, threadId }) => {
+    if (threadId !== undefined) return { reply: wireObject(handleChatSessionHistory(deps, threadId)) };
+    if (loop === undefined) throw new Error("Missing thread");
+    const group = groupAt(loop);
+    return { reply: wireObject(handleChatGetHistory(group.deps, group.surfaceRuntime)) };
   });
   ipcMain.handle(CHANNELS.chat.getHistory, async (e, chatGroupId?: unknown): Promise<LiveChatHistoryReply> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return { ...UNAUTHORIZED_FRAME, ok: false }; }
     try {
       const { history, isCurrent } = await allocatingGroup(e, chatGroupId, CHANNELS.chat.getHistory,
-        (group, isCurrent) => ({ history: handleChatGetHistory(group.deps, group.surfaceRuntime), isCurrent }));
-      return isCurrent() ? history : { ok: false, error: "chat-group-closed" };
+        async (group, isCurrent) => ({ history: (await readThread({ deadlineMs: TURN_DEADLINE_MS, loop: group.address })).reply, isCurrent }));
+      return isCurrent() ? history as unknown as LiveChatHistoryReply : { ok: false, error: "chat-group-closed" };
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false, error: error.code };
       throw error;
     }
   });
 
+  const mainActiveState = sessionCommand("chat.mainActiveState", () => memoryManager.sessions.loadMainActiveSessionState());
   ipcMain.handle(CHANNELS.chat.mainActiveState, (e) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.mainActiveState)) return null;
-    return memoryManager.sessions.loadMainActiveSessionState();
+    return mainActiveState({});
   });
 
-  ipcMain.handle(CHANNELS.chat.sessionHistory, (e, sessionId: string): SavedChatHistory => {
+  ipcMain.handle(CHANNELS.chat.sessionHistory, async (e, sessionId: string): Promise<SavedChatHistory> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionHistory)) {
       // Unauthorized history replies must retain messages and ok fields expected by callers.
       return { ok: false, messages: [], error: "unauthorized-frame" as const };
     }
-    return handleChatSessionHistory(deps, sessionId);
+    return (await readThread({ deadlineMs: TURN_DEADLINE_MS, threadId: String(sessionId) })).reply as unknown as SavedChatHistory;
   });
 
   const resendEdited = (
@@ -1789,11 +1849,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
    * The checks a turn-review request must pass, and keep passing while it runs: the same window group, an idle
    * conversation, the same session, working directory and extra directories, and the same latest turn.
    */
-  const turnReviewScope = (e: Electron.IpcMainInvokeEvent, expectedSessionId: unknown, chatGroupId: unknown, channel: string):
+  const turnReviewScope = (group: ChatGroupContext, expectedSessionId: string):
     | { ok: false; error: TurnReviewError }
     | { ok: true; sessionId: string; turnId: string; context: () => { cwd: string; extraAllowedDirectories: string[] }; settled: () => boolean } => {
-    if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) return { ok: false, error: "invalid-input" };
-    const group = groupOf(e, chatGroupId, channel);
     const loop = group.loop;
     if (group.surfaceRuntime.activity.isBusy()) return { ok: false, error: STREAMING_ACTIVE };
     if (expectedSessionId !== loop.getSessionId()) return { ok: false, error: "turn-review-stale" };
@@ -1830,34 +1888,39 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     };
   };
 
-  ipcMain.handle(CHANNELS.chat.getTurnReview, async (e, expectedSessionId: unknown, chatGroupId?: unknown): Promise<TurnReviewResult> => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.getTurnReview)) return { ok: false, error: "unauthorized-frame" };
-    const scope = turnReviewScope(e, expectedSessionId, chatGroupId, CHANNELS.chat.getTurnReview);
+  const readTurnReview = groupCommand("chat.getTurnReview", async (group, { sessionId }: { sessionId: string }): Promise<TurnReviewResult> => {
+    const scope = turnReviewScope(group, sessionId);
     if (!scope.ok) return scope;
     const review = await getTurnChangeReview(scope.sessionId, scope.turnId, scope.context, { currentDetails: true });
     if (!scope.settled()) return { ok: false, error: "turn-review-stale" };
     return review;
   });
+  ipcMain.handle(CHANNELS.chat.getTurnReview, async (e, expectedSessionId: unknown, chatGroupId?: unknown): Promise<TurnReviewResult> => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.getTurnReview)) return { ok: false, error: "unauthorized-frame" };
+    if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) return { ok: false, error: "invalid-input" };
+    return readTurnReview(groupOf(e, chatGroupId, CHANNELS.chat.getTurnReview), { sessionId: expectedSessionId });
+  });
 
+  const decideReview = groupCommand("chat.decideTurnReview", async (
+    group, { sessionId, decision }: { sessionId: string; decision: NonNullable<ReturnType<typeof parseTurnReviewDecision>> },
+  ): Promise<TurnReviewResult> => {
+    const scope = turnReviewScope(group, sessionId);
+    if (!scope.ok) return scope;
+    // The decision was made on one turn's review; if a later turn has become the latest since, nothing is written.
+    if (decision.turnId !== scope.turnId) return { ok: false, error: "turn-review-stale" };
+    return decideTurnChange(scope.sessionId, decision.turnId, scope.context, decision);
+  });
   // Keep or undo is the person's own action on their files: the host window sends it, and no card is shown.
   ipcMain.handle(CHANNELS.chat.decideTurnReview, async (e, expectedSessionId: unknown, decision: unknown, chatGroupId?: unknown): Promise<TurnReviewResult> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.decideTurnReview)) return { ok: false, error: "unauthorized-frame" };
     const parsed = parseTurnReviewDecision(decision);
     if (!parsed) return { ok: false, error: "invalid-input" };
-    const scope = turnReviewScope(e, expectedSessionId, chatGroupId, CHANNELS.chat.decideTurnReview);
-    if (!scope.ok) return scope;
-    // The decision was made on one turn's review; if a later turn has become the latest since, nothing is written.
-    if (parsed.turnId !== scope.turnId) return { ok: false, error: "turn-review-stale" };
-    return decideTurnChange(scope.sessionId, parsed.turnId, scope.context, parsed);
+    if (typeof expectedSessionId !== "string" || !isValidSessionId(expectedSessionId)) return { ok: false, error: "invalid-input" };
+    return decideReview(groupOf(e, chatGroupId, CHANNELS.chat.decideTurnReview), { sessionId: expectedSessionId, decision: parsed });
   });
 
-  // Restore code before history mutation; code-only restore leaves history intact and rewind persists its own truncation.
-  ipcMain.handle(CHANNELS.chat.rewindTo, async (e, messageId: string, chatGroupId?: unknown, mode: unknown = "conversation") => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.rewindTo)) return UNAUTHORIZED_FRAME;
-    if (!isRewindMode(mode)) return { ok: false, error: "invalid-rewind-mode" };
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.rewindTo);
+  const rewind = groupCommand("chat.rewindTo", (group, { messageId, mode }: { messageId: string; mode: RewindMode }) => {
     const conversationLoop = group.loop;
-    if (typeof messageId !== "string" || messageId.length === 0) return { ok: false, error: "invalid-message-id" };
     const mutation = group.turns.trackSessionMutation(async () => {
       const history = conversationLoop.getHistory().getMessages() as GenericMessage[];
       const historyIndex = historyIndexOfMessageId(history, messageId);
@@ -1899,10 +1962,16 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     });
     return mutation ?? { ok: false, error: STREAMING_ACTIVE };
   });
+  // Restore code before history mutation; code-only restore leaves history intact and rewind persists its own truncation.
+  ipcMain.handle(CHANNELS.chat.rewindTo, async (e, messageId: string, chatGroupId?: unknown, mode: unknown = "conversation") => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.rewindTo)) return UNAUTHORIZED_FRAME;
+    if (!isRewindMode(mode)) return { ok: false, error: "invalid-rewind-mode" };
+    const group = groupOf(e, chatGroupId, CHANNELS.chat.rewindTo);
+    if (typeof messageId !== "string" || messageId.length === 0) return { ok: false, error: "invalid-message-id" };
+    return rewind(group, { messageId, mode });
+  });
 
-  ipcMain.handle(CHANNELS.chat.fork, async (e, messageId: unknown, chatGroupId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.fork)) return UNAUTHORIZED_FRAME;
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.fork);
+  const forkAt = groupCommand("chat.fork", (group, { messageId }: { messageId: unknown }) => {
     const conversationLoop = group.loop;
     const mutation = group.turns.trackSessionMutation(async () => {
       const current = conversationLoop.getHistory().getMessages() as GenericMessage[];
@@ -1948,6 +2017,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ok: loaded, sessionId: loaded ? newId : null };
     });
     return mutation ?? { ok: false, sessionId: null, error: STREAMING_ACTIVE };
+  });
+  ipcMain.handle(CHANNELS.chat.fork, async (e, messageId: unknown, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.fork)) return UNAUTHORIZED_FRAME;
+    return forkAt(groupOf(e, chatGroupId, CHANNELS.chat.fork), { messageId });
   });
   ipcMain.handle(CHANNELS.chat.continueLastUser, async (e, payload: unknown, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.continueLastUser)) return UNAUTHORIZED_FRAME;
@@ -2035,6 +2108,32 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       deadlineMs: TURN_DEADLINE_MS, loop: group.address, request, ...(proof && { keyboard: proof }), ...(attachments && { attachments }),
     }))).outcome;
 
+  const exportBody = sessionCommand("chat.export", ({ format, target }: { format: "markdown" | "json"; target?: unknown }) => {
+    const loadedSessionId = conversationLoop.getSessionId();
+    let sessionId = loadedSessionId;
+    let messages: GenericMessage[];
+    if (typeof target === "string" && target !== loadedSessionId) {
+      if (!isValidSessionId(target)) return { ok: false as const, error: "invalid-session" };
+      const stored = memoryManager.sessions.loadSession(target);
+      // A missing export target must fail instead of exporting another conversation under its name.
+      if (!Array.isArray(stored)) return { ok: false as const, error: "not-found" };
+      sessionId = target;
+      messages = stored as GenericMessage[];
+    } else {
+      messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
+    }
+    if (messages.length === 0) return { ok: false as const, error: "empty" };
+    let body: string;
+    if (format === "json") {
+      body = JSON.stringify({ sessionId, exportedAt: new Date().toISOString(), messages }, null, 2);
+    } else {
+      const exportedAt = new Date().toISOString();
+      const lines: string[] = [t("be_chatDomain.exportHeading"), ``, t("be_chatDomain.exportSessionLine", { sessionId }), t("be_chatDomain.exportTimeLine", { exportedAt }), ``];
+      lines.push(...transcriptMarkdownLines(messages));
+      body = lines.join("\n");
+    }
+    return { ok: true as const, sessionId, body };
+  });
   // Export the named session, never whichever conversation happens to be loaded.
   ipcMain.handle(CHANNELS.chat.export, async (
     e,
@@ -2045,20 +2144,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const { writeFile } = await import("node:fs/promises");
     const win = mainWindowForContents(e.sender) ?? getMainWindow();
     if (format !== "markdown" && format !== "json") return { ok: false, error: "invalid-format" };
-    const loadedSessionId = conversationLoop.getSessionId();
-    let sessionId = loadedSessionId;
-    let messages: GenericMessage[];
-    if (typeof targetSessionId === "string" && targetSessionId !== loadedSessionId) {
-      if (!isValidSessionId(targetSessionId)) return { ok: false, error: "invalid-session" };
-      const stored = memoryManager.sessions.loadSession(targetSessionId);
-      // A missing export target must fail instead of exporting another conversation under its name.
-      if (!Array.isArray(stored)) return { ok: false, error: "not-found" };
-      sessionId = targetSessionId;
-      messages = stored as GenericMessage[];
-    } else {
-      messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
-    }
-    if (messages.length === 0) return { ok: false, error: "empty" };
+    const exported = await exportBody({ format, target: targetSessionId });
+    if (!exported.ok) return exported;
+    const { sessionId, body } = exported;
 
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const defaultName = `ave-chat-${sessionId.slice(0, 8)}-${stamp}.${format === "markdown" ? "md" : "json"}`;
@@ -2074,21 +2162,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       : await pickNativeSavePath(dialogOptions);
     if (res.canceled || !res.filePath) return { ok: false, canceled: true };
 
-    let body: string;
-    if (format === "json") {
-      body = JSON.stringify({ sessionId, exportedAt: new Date().toISOString(), messages }, null, 2);
-    } else {
-      const exportedAt = new Date().toISOString();
-      const lines: string[] = [t("be_chatDomain.exportHeading"), ``, t("be_chatDomain.exportSessionLine", { sessionId }), t("be_chatDomain.exportTimeLine", { exportedAt }), ``];
-      lines.push(...transcriptMarkdownLines(messages));
-      body = lines.join("\n");
-    }
     await writeFile(res.filePath, body, "utf-8");
     return { ok: true, filePath: res.filePath };
   });
 
   registerSkillMemoryHandlers(deps);
 
+  const updateRow = sessionCommand("chat.sessionUpdate", (
+    { sessionId, fields }: { sessionId: string; fields: Parameters<typeof memoryManager.sessions.updateSessionRowFields>[1] },
+  ) => memoryManager.sessions.updateSessionRowFields(sessionId, fields));
   // Row edits share one channel so title, archive, and other row changes address the same conversation.
   ipcMain.handle(CHANNELS.chat.sessionUpdate, async (e, payload: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionUpdate)) return UNAUTHORIZED_FRAME;
@@ -2118,7 +2200,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         channel: CHANNELS.chat.sessionUpdate,
         payload: { sessionId, archived: true },
       });
-    await memoryManager.sessions.updateSessionRowFields(sessionId, fields);
+    await updateRow({ sessionId, fields });
     if (archiveAuthority && projectRoot && fields.archivedAt
       && memoryManager.sessions.loadSessionMetadata(sessionId)?.archivedAt === fields.archivedAt) {
       const { sender, senderFrame } = e;
@@ -2179,6 +2261,13 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       || holder?.surfaceRuntime.activity.isBusy() === true;
   };
 
+  type LinkedSchedules = Array<[sessionId: string, scheduleIds: readonly string[]]>;
+  const deleteTargets = sessionCommand("chat.deleteTargets", ({ sessionIds }: { sessionIds: [string, ...string[]] }) => ({
+    title: memoryManager.sessions.getSessionListEntry(sessionIds[0])?.title,
+    linked: sessionIds.map((id) => [id, deps.routinesStore?.listChatScheduleIds(id) ?? []]) as LinkedSchedules,
+  }));
+  const deleteSessions = sessionCommand("chat.sessionDelete", ({ sessionIds, linked }: { sessionIds: string[]; linked?: LinkedSchedules }) =>
+    deleteConversationsCore(sessionIds, linked ? { schedulesToDelete: new Map(linked) } : {}));
   ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown): Promise<ChatSessionDeleteResult | ChatSessionBulkDeleteResult> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionDelete)) return { ok: false, error: UNAUTHORIZED_FRAME.error };
     const request = payload as { sessionId?: unknown; sessionIds?: unknown } | null;
@@ -2188,12 +2277,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!isValidSessionId(firstId) || !requestedIds.every(isValidSessionId)) return { ok: false, error: "invalid-session" };
     const sessionIds = new Set(requestedIds);
     // Name the one conversation being deleted, as the sidebar shows it, so the user can check the target before confirming.
-    const deleteConversationMessage = (sessionId: string) => {
-      const title = memoryManager.sessions.getSessionListEntry(sessionId)?.title;
-      return title ? t("mainDialog.deleteNamedConversationMessage", { title }) : t("mainDialog.deleteConversationMessage");
-    };
-    const linked = new Map([...sessionIds].map((id) => [id, deps.routinesStore?.listChatScheduleIds(id) ?? []]));
-    const linkedCount = new Set([...linked.values()].flat()).size;
+    const { title, linked } = await deleteTargets({ sessionIds: [firstId, ...[...sessionIds].slice(1)] });
+    const oneMessage = title ? t("mainDialog.deleteNamedConversationMessage", { title }) : t("mainDialog.deleteConversationMessage");
+    const linkedCount = new Set(linked.flatMap(([, schedules]) => schedules)).size;
     // The choice comes from main's confirmation. Only the schedules covered by that confirmation can be removed.
     const win = mainWindowForContents(e.sender) ?? getMainWindow();
     const confirmOptions = {
@@ -2203,7 +2289,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         : [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
       defaultId: 0,
       cancelId: 0,
-      message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : deleteConversationMessage(firstId),
+      message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : oneMessage,
       detail: linkedCount > 0
         ? t("mainDialog.deleteChatSchedulesDetail", { count: linkedCount })
         : t("mainDialog.deleteConversationDetail"),
@@ -2214,7 +2300,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const deleteSchedules = linkedCount > 0 && confirmation?.response === 2;
     if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
 
-    const results = await deleteConversationsCore([...sessionIds], deleteSchedules ? { schedulesToDelete: linked } : {});
+    const results = await deleteSessions({ sessionIds: [...sessionIds], ...(deleteSchedules ? { linked } : {}) });
     const [first] = results;
     if (!bulk && first) {
       const { sessionId: _sessionId, ...result } = first;
@@ -2223,6 +2309,24 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return { ok: true, results };
   });
 
+  const importSession = sessionCommand("chat.import", async ({ text }: { text: string }) => {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return { ok: false, error: "invalid-json" };
+    }
+
+    const validated = validateImportedSessionJson(raw);
+    if (!validated.ok) {
+      return { ok: false, error: validated.error ?? "invalid-file-shape" };
+    }
+
+    const newSessionId = createDlpSafeUuid();
+    await memoryManager.sessions.saveImportedSession(newSessionId, validated.messages);
+    logPermissionEvent("chat_imported", { sessionId: permissionLogId(newSessionId, "session") });
+    return { ok: true, sessionId: newSessionId, messageCount: validated.messages.length };
+  });
   // Import is internal and always creates a fresh DLP-safe session id.
   ipcMain.handle(CHANNELS.chat.import, async (e) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.import)) return UNAUTHORIZED_FRAME;
@@ -2256,24 +2360,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       await fileHandle?.close().catch(() => {});
     }
 
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      return { ok: false, error: "invalid-json" };
-    }
-
-    const validated = validateImportedSessionJson(raw);
-    if (!validated.ok) {
-      return { ok: false, error: validated.error ?? "invalid-file-shape" };
-    }
-
-    const newSessionId = createDlpSafeUuid();
-    await memoryManager.sessions.saveImportedSession(newSessionId, validated.messages);
-    logPermissionEvent("chat_imported", { sessionId: permissionLogId(newSessionId, "session") });
-    return { ok: true, sessionId: newSessionId, messageCount: validated.messages.length };
+    return importSession({ text });
   });
 
+  type CheckpointArgs = { sessionId: string; compactNum: number };
+  const viewCheckpoint = groupCommand("chat.enterCheckpointView", ({ loop }, { sessionId, compactNum }: CheckpointArgs) =>
+    sessionId === loop.getSessionId() ? loop.enterViewMode(compactNum) ?? { error: "checkpoint-not-found" } : { error: "session-mismatch" });
   ipcMain.handle(CHANNELS.chat.enterCheckpointView, (e, payload: unknown, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.enterCheckpointView)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.enterCheckpointView);
@@ -2281,21 +2373,32 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (typeof p?.sessionId !== "string" || !Number.isSafeInteger(p?.compactNum) || (p.compactNum as number) < 0) {
       return { error: "invalid-args" };
     }
-    if (p.sessionId !== group.loop.getSessionId()) {
-      return { error: "session-mismatch" };
-    }
-    const result = group.loop.enterViewMode(p.compactNum as number);
-    if (!result) return { error: "checkpoint-not-found" };
-    return result;
+    return viewCheckpoint(group, { sessionId: p.sessionId, compactNum: p.compactNum as number });
   });
 
+  const leaveCheckpoint = groupCommand("chat.exitCheckpointView", ({ loop }) => { loop.exitViewMode(); return { ok: true }; });
   ipcMain.handle(CHANNELS.chat.exitCheckpointView, (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.exitCheckpointView)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.exitCheckpointView);
-    group.loop.exitViewMode();
-    return { ok: true };
+    return leaveCheckpoint(group, {});
   });
 
+  type Branched = Awaited<ReturnType<ConversationLoop["branchFromCheckpoint"]>>;
+  const branchAt = groupCommand("chat.branchFromCheckpoint", async (
+    { loop, turns }, { sessionId, compactNum }: CheckpointArgs,
+  ): Promise<(Branched | { error: string }) & { sourceEpoch?: number }> => {
+    if (sessionId !== loop.getSessionId()) return { error: "session-mismatch" };
+    const sourceEpoch = loop.getSessionEpoch();
+    const mutation = turns.trackSessionMutation(async () => loop.branchFromCheckpoint(compactNum));
+    if (!mutation) return { error: STREAMING_ACTIVE };
+    try {
+      const branched = await mutation;
+      // A fork does not change the loop's session; one that did would leave nothing to bind the auto-continue grant to.
+      return branched.shouldAutoContinue && loop.getSessionEpoch() === sourceEpoch ? { ...branched, sourceEpoch } : branched;
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  });
   ipcMain.handle(CHANNELS.chat.branchFromCheckpoint, async (e, payload: unknown, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.branchFromCheckpoint)) return UNAUTHORIZED_FRAME;
     const p = payload as { sessionId?: unknown; compactNum?: unknown; intent?: unknown };
@@ -2308,24 +2411,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (typeof p?.sessionId !== "string" || !Number.isSafeInteger(p?.compactNum) || (p.compactNum as number) < 0) {
       return { error: "invalid-args" };
     }
-    if (p.sessionId !== group.loop.getSessionId()) {
-      return { error: "session-mismatch" };
-    }
-    const sourceSessionId = p.sessionId;
-    const sourceEpoch = group.loop.getSessionEpoch();
-    const mutation = group.turns.trackSessionMutation(async () =>
-      group.loop.branchFromCheckpoint(p.compactNum as number));
-    if (!mutation) return { error: STREAMING_ACTIVE };
-    let branched: Awaited<ReturnType<ConversationLoop["branchFromCheckpoint"]>>;
-    try {
-      branched = await mutation;
-    } catch (err) {
-      return { error: (err as Error).message };
-    }
-    // A fork does not change the loop's session; one that did would leave nothing to bind the grant to.
-    if (!branched.shouldAutoContinue || clickIntent === undefined || group.loop.getSessionEpoch() !== sourceEpoch) return branched;
+    const { sourceEpoch, ...branched } = await branchAt(group, { sessionId: p.sessionId, compactNum: p.compactNum as number });
+    if (sourceEpoch === undefined || clickIntent === undefined || !("newSessionId" in branched)) return branched;
     const continuation: BranchContinuation = {
-      id: createDlpSafeUuid(), sourceSessionId, targetSessionId: branched.newSessionId, issuedAt: Date.now(), sourceEpoch, intent: clickIntent,
+      id: createDlpSafeUuid(), sourceSessionId: p.sessionId, targetSessionId: branched.newSessionId, issuedAt: Date.now(), sourceEpoch, intent: clickIntent,
     };
     branchContinuations.set(group, continuation);
     return { ...branched, branchContinuation: continuation.id };
@@ -2576,75 +2665,80 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   });
 
   // Lazy verbatim results exist only in the active session; session switching must not read stale content.
+  const verbatimResult = groupCommand("chat.getVerbatimToolResult", (group, { sessionId, toolUseId }: { sessionId: string; toolUseId: string }) => {
+    if (sessionId !== group.loop.getSessionId()) return null;
+    const messages = group.loop.getHistory().getMessages() as GenericMessage[];
+    const msg = messages.find(
+      (m): m is Extract<GenericMessage, { role: "tool_result" }> =>
+        m.role === "tool_result" && m.toolUseId === toolUseId,
+    );
+    if (!msg) return null;
+    const content = msg.content;
+    if (typeof content !== "string") return null;
+    const artifact = isToolResultStubContent(content) && !msg.meta?.artifactUnavailable
+      ? memoryManager.sessions.loadToolResultArtifact(sessionId, toolUseId)
+      : null;
+    if (!artifact && msg.meta?.compactedAt === undefined && msg.meta?.truncated === undefined) return null;
+    if (msg.meta?.serializedStub === true && isToolResultStubContent(content) && !artifact) return null;
+    const verbatim = artifact?.content ?? content;
+    let lineCount = 1;
+    for (let i = 0; i < verbatim.length; i++) {
+      if (verbatim.charCodeAt(i) === 10) lineCount++;
+    }
+    return { content: verbatim, lineCount };
+  });
   ipcMain.handle(
     CHANNELS.chat.getVerbatimToolResult,
     (e, { sessionId, toolUseId }: { sessionId: string; toolUseId: string }, chatGroupId?: unknown) => {
       if (!admitHostRendererSender(e, CHANNELS.chat.getVerbatimToolResult)) return null;
-      const group = groupOf(e, chatGroupId, CHANNELS.chat.getVerbatimToolResult);
-      if (sessionId !== group.loop.getSessionId()) return null;
-      const messages = group.loop.getHistory().getMessages() as GenericMessage[];
-      const msg = messages.find(
-        (m): m is Extract<GenericMessage, { role: "tool_result" }> =>
-          m.role === "tool_result" && m.toolUseId === toolUseId,
-      );
-      if (!msg) return null;
-      const content = msg.content;
-      if (typeof content !== "string") return null;
-      const artifact = isToolResultStubContent(content) && !msg.meta?.artifactUnavailable
-        ? memoryManager.sessions.loadToolResultArtifact(sessionId, toolUseId)
-        : null;
-      if (!artifact && msg.meta?.compactedAt === undefined && msg.meta?.truncated === undefined) return null;
-      if (msg.meta?.serializedStub === true && isToolResultStubContent(content) && !artifact) return null;
-      const verbatim = artifact?.content ?? content;
-      let lineCount = 1;
-      for (let i = 0; i < verbatim.length; i++) {
-        if (verbatim.charCodeAt(i) === 10) lineCount++;
-      }
-      return { content: verbatim, lineCount };
+      return verbatimResult(groupOf(e, chatGroupId, CHANNELS.chat.getVerbatimToolResult), { sessionId, toolUseId });
     },
   );
 
   // Resolve child transcript handles from isolated storage; never expose host paths.
+  const childTranscript = groupCommand("chat.getSubAgentTranscript", (group, p: Record<string, unknown>) => {
+    const originSessionId = typeof p.originSessionId === "string" && isValidSessionId(p.originSessionId)
+      ? p.originSessionId
+      : "";
+    if (!originSessionId) return { ok: false, error: "invalid-origin-session-id" };
+    const sidebarRead = p.scope === "sidebar";
+    if (p.scope !== undefined && !sidebarRead) return { ok: false, error: "invalid-read-scope" };
+    if (!sidebarRead && originSessionId !== group.loop.getSessionId()) {
+      return { ok: false, error: "origin-session-not-active" };
+    }
+    const runner = deps.getSubAgentRunner?.();
+    if (!runner) return { ok: false, error: "sub-agent-runner-unavailable" };
+    const childSessionId = typeof p.childSessionId === "string" && isValidSessionId(p.childSessionId)
+      ? p.childSessionId
+      : undefined;
+    if (!childSessionId) return { ok: false, error: "invalid-child-session-id" };
+    // Sidebar reads require persisted ownership, including children of inactive or deleted parents.
+    const ownedByOrigin = runner.isPersistedSpawnOfOrigin?.(originSessionId, childSessionId) === true;
+    if (!ownedByOrigin) {
+      if (sidebarRead) return { ok: false, error: "sub-agent-reference-not-found" };
+      const messages = memoryManager.sessions.rehydrateToolResultArtifacts(
+        originSessionId,
+        group.loop.getHistory().getMessages(),
+      ) as GenericMessage[];
+      if (!hasParentSubAgentReference(messages, childSessionId)) {
+        return { ok: false, error: "sub-agent-reference-not-found" };
+      }
+    }
+    return runner.getPersistedTranscript({
+      originSessionId,
+      childSessionId,
+    });
+  });
   ipcMain.handle(
     CHANNELS.chat.getSubAgentTranscript,
     (e, payload: unknown, chatGroupId?: unknown) => {
       if (!admitHostRendererSender(e, CHANNELS.chat.getSubAgentTranscript)) return { ok: false, error: "unauthorized-frame" };
-      const group = groupOf(e, chatGroupId, CHANNELS.chat.getSubAgentTranscript);
-      const p = (payload ?? {}) as Record<string, unknown>;
-      const originSessionId = typeof p.originSessionId === "string" && isValidSessionId(p.originSessionId)
-        ? p.originSessionId
-        : "";
-      if (!originSessionId) return { ok: false, error: "invalid-origin-session-id" };
-      const sidebarRead = p.scope === "sidebar";
-      if (p.scope !== undefined && !sidebarRead) return { ok: false, error: "invalid-read-scope" };
-      if (!sidebarRead && originSessionId !== group.loop.getSessionId()) {
-        return { ok: false, error: "origin-session-not-active" };
-      }
-      const runner = deps.getSubAgentRunner?.();
-      if (!runner) return { ok: false, error: "sub-agent-runner-unavailable" };
-      const childSessionId = typeof p.childSessionId === "string" && isValidSessionId(p.childSessionId)
-        ? p.childSessionId
-        : undefined;
-      if (!childSessionId) return { ok: false, error: "invalid-child-session-id" };
-      // Sidebar reads require persisted ownership, including children of inactive or deleted parents.
-      const ownedByOrigin = runner.isPersistedSpawnOfOrigin?.(originSessionId, childSessionId) === true;
-      if (!ownedByOrigin) {
-        if (sidebarRead) return { ok: false, error: "sub-agent-reference-not-found" };
-        const messages = memoryManager.sessions.rehydrateToolResultArtifacts(
-          originSessionId,
-          group.loop.getHistory().getMessages(),
-        ) as GenericMessage[];
-        if (!hasParentSubAgentReference(messages, childSessionId)) {
-          return { ok: false, error: "sub-agent-reference-not-found" };
-        }
-      }
-      return runner.getPersistedTranscript({
-        originSessionId,
-        childSessionId,
-      });
+      return childTranscript(groupOf(e, chatGroupId, CHANNELS.chat.getSubAgentTranscript), (payload ?? {}) as Record<string, unknown>);
     },
   );
 
+  const writeDiff = sessionCommand("chat.getWriteDiff", ({ sessionId, toolUseId }: { sessionId: string; toolUseId: string }) =>
+    readDiffSidecar(sessionId, toolUseId));
   // Load oversized write diffs from the sidecar instead of truncated tool content.
   ipcMain.handle(
     CHANNELS.chat.getWriteDiff,
@@ -2656,7 +2750,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (!sessionId || !toolUseId || !isSafeId(sessionId) || !isSafeId(toolUseId)) {
         return null;
       }
-      return readDiffSidecar(sessionId, toolUseId);
+      return writeDiff({ sessionId, toolUseId });
     },
   );
 

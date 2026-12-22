@@ -15,13 +15,13 @@ export interface MainToCoreRequests {
   /** Runs the core's teardown and answers with its receipt before the core exits. */
   "core/shutdown": { params: M.CoreShutdownParams; result: M.CoreShutdownResult };
   /** Lists threads, as today's session channel does. */
-  "thread/list": { params: M.CoreRequestParams; result: M.ThreadListResult };
+  "thread/list": { params: M.ThreadListParams; result: M.ThreadReplyResult };
   /** Reads one thread. */
-  "thread/read": { params: M.ThreadIdParams; result: M.ThreadRecordResult };
+  "thread/read": { params: M.ThreadReadParams; result: M.ThreadReplyResult };
   /** Starts a new thread. */
-  "thread/start": { params: M.ThreadStartParams; result: M.ThreadStartResult };
+  "thread/start": { params: M.ThreadStartParams; result: M.ThreadReplyResult };
   /** Opens an existing thread. */
-  "thread/open": { params: M.ThreadIdParams; result: M.ThreadRecordResult };
+  "thread/open": { params: M.ThreadOpenParams; result: M.ThreadReplyResult };
   /** Archives a thread. */
   "thread/archive": { params: M.ThreadIdParams; result: null };
   /** Replays a bounded run of a thread's events after a seq. */

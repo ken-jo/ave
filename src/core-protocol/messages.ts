@@ -113,25 +113,33 @@ export interface CoreShutdownResult {
 
 // ── Threads and turns ───────────────────────────────────────────────────────
 
-export interface ThreadListResult {
-  readonly threads: JsonObject[];
+/** What a thread request answers, as its channel gives it to the window. A refusal is a reply, not an error. */
+export interface ThreadReplyResult {
+  readonly reply: JsonObject;
+}
+
+export interface ThreadListParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+/** Reads the live conversation of a loop, or a saved one by its id. */
+export interface ThreadReadParams extends CoreRequestParams {
+  readonly loop?: CoreTurnLoop;
+  readonly threadId?: string;
 }
 
 export interface ThreadIdParams extends CoreRequestParams {
   readonly threadId: string;
 }
 
-export interface ThreadRecordResult {
-  readonly thread: JsonObject;
+export interface ThreadOpenParams extends ThreadIdParams {
+  readonly loop: CoreTurnLoop;
 }
 
 export interface ThreadStartParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
   /** The session options today's session channel takes. */
   readonly options: JsonObject;
-}
-
-export interface ThreadStartResult {
-  readonly threadId: string;
 }
 
 /**
