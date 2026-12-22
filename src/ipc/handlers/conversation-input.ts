@@ -1,3 +1,4 @@
+import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
@@ -81,7 +82,7 @@ interface ConversationInputOwner {
   isResetting?(): boolean;
   isBusy(): boolean;
   isTurnRunning(): boolean;
-  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboard: boolean): boolean;
+  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboardSurface?: SurfaceRef): boolean;
   stop?(): void;
   steer?(queue: ConversationInputQueue): void;
   publish(state: ConversationInputState): void;
@@ -128,7 +129,7 @@ function queueRefusal(result: unknown): string | undefined {
 export class ConversationInputBinding {
   private queue = new ConversationInputQueue();
   private epoch: number;
-  private intent: { ids: ReadonlySet<string>; keyboard: boolean; interrupting: boolean } | undefined;
+  private intent: { ids: ReadonlySet<string>; keyboardSurface?: SurfaceRef; interrupting: boolean } | undefined;
   private stopRequested = false;
   private settlementStopRequested = false;
   private cleanup: (() => void)[] = [];
@@ -233,7 +234,7 @@ export class ConversationInputBinding {
             if (selected && this.intent === selected) {
               const remaining = new Set(selected.ids);
               for (const row of claim.rows) remaining.delete(row.id);
-              this.intent = remaining.size > 0 ? { ids: remaining, keyboard: false, interrupting: false } : undefined;
+              this.intent = remaining.size > 0 ? { ids: remaining, interrupting: false } : undefined;
             }
             this.publish();
           },
@@ -247,7 +248,7 @@ export class ConversationInputBinding {
           }
           this.publish();
           if (refusal === "queue-blocked") this.reconcile();
-        }, selected?.keyboard ?? false);
+        }, selected?.keyboardSurface);
         return result;
       }, selected ?? {});
       if (!intent) claimNext();
@@ -274,7 +275,7 @@ export class ConversationInputBinding {
     return state;
   };
 
-  command(raw: unknown, allowAppSource: boolean, keyboard = false) {
+  command(raw: unknown, allowAppSource: boolean, keyboardSurface?: SurfaceRef) {
     const parsed = ConversationInputCommandSchema.safeParse(raw);
     if (!parsed.success) return { ok: false as const, error: "invalid-input" };
     const command = parsed.data;
@@ -308,7 +309,7 @@ export class ConversationInputBinding {
       case "resume": queue.resume(); break;
       case "clear": queue.clear(); break;
       case "interrupt": {
-        if (!keyboard || !this.owner.stop) return { ok: false as const, error: "user-keyboard-required" };
+        if (!keyboardSurface || !this.owner.stop) return { ok: false as const, error: "user-keyboard-required" };
         if (this.intent || !this.canDispatch(queue)) return { ok: false as const, error: "queue-blocked" };
         const ids = new Set(command.ids);
         if (command.draft !== undefined) {
@@ -322,7 +323,7 @@ export class ConversationInputBinding {
           && (row.delivery.state === "pending" || row.delivery.state === "paused"))) {
           return { ok: false as const, error: "invalid-input" };
         }
-        this.intent = { ids, keyboard, interrupting: this.owner.isBusy() };
+        this.intent = { ids, keyboardSurface, interrupting: this.owner.isBusy() };
         if (this.owner.isBusy()) this.owner.stop();
         break;
       }

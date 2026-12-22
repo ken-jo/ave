@@ -5,7 +5,7 @@ import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
 import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
-import { streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
+import { keyboardSurface, streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import { createConversationActivityCoordinator } from "../../src/engine/conversation-activity-coordinator.js";
@@ -836,7 +836,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       case TerminalPath.HostExecutionThrow:
         break;
       case TerminalPath.QueueInterrupt:
-        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, true)).toMatchObject({ ok: true });
+        expect(queue.command({ kind: "interrupt", generation: queue.current().generation, ids: [], draft: { text: NEXT_PROMPT } }, false, keyboardSurface)).toMatchObject({ ok: true });
         expect(abortController.signal.aborted).toBe(true);
         break;
       case TerminalPath.PlainStop:

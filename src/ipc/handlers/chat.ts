@@ -331,16 +331,13 @@ function resolvePluginPromptScope(
   return new Set([template.packageName]);
 }
 
-export interface PreparedOutgoingTurn {
+export type PreparedOutgoingTurn = ReturnType<typeof redactOutgoingContent> & {
   userKeyboardIntent?: VerifiedUserKeyboardIntent;
-  input: string;
-  attachments: UserContentPart[] | undefined;
-}
+};
 
 /** Bind the final redacted input before publishing any notice or changing replay history. */
 export function prepareOutgoingTurn(
   settingsService: IpcDeps["settingsService"],
-  sink: ConversationStreamEventSink,
   input: string,
   attachments: UserContentPart[] | undefined,
   keyboard?: {
@@ -362,8 +359,7 @@ export function prepareOutgoingTurn(
       throw error;
     }
   }
-  reportRedaction(sink, redacted);
-  return { input: redacted.input, attachments: redacted.attachments, userKeyboardIntent };
+  return { ...redacted, userKeyboardIntent };
 }
 
 // Redact input and text attachments as separate DLP spans immediately before provider work.
@@ -413,7 +409,7 @@ function redactOutgoingContent(
   return { input: effectiveInput, attachments: effectiveAttachments, totalCount, counts };
 }
 
-function reportRedaction(sink: ConversationStreamEventSink, result: ReturnType<typeof redactOutgoingContent>): void {
+export function reportRedaction(sink: ConversationStreamEventSink, result: ReturnType<typeof redactOutgoingContent>): void {
   if (result.totalCount > 0) sink({ kind: "privacy.redacted", count: result.totalCount, byKind: result.counts });
 }
 
@@ -552,10 +548,11 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const sanitized = prepareOutgoingTurn(settingsService, sink, expanded.input, validated, inputOrigin === "user-keyboard" ? {
+      const sanitized = prepareOutgoingTurn(settingsService, expanded.input, validated, inputOrigin === "user-keyboard" ? {
         gesture: { inputOrigin, userActivation }, sessionId: expectedSessionId, loop: conversationLoop, surface: ctx.keyboardSurface,
       } : undefined);
       if ("error" in sanitized) return sanitized;
+      reportRedaction(sink, sanitized);
       const queueDisplayText = ctx.queueAdmission?.displayText;
       const displayText = queueDisplayText !== undefined
         ? redactOutgoingDisplayText(settingsService, queueDisplayText)

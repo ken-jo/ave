@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
-import { attachApprovalSurface } from "../../main/approval-surfaces.js";
+import { attachApprovalSurface, captureKeyboardSurface } from "../../main/approval-surfaces.js";
 import { mintUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 
@@ -73,23 +73,22 @@ it.each(["direct", "forwarded"])("checks %s native receipts against the allowed 
   }
 });
 
-it.each(["render-process-gone", "destroyed"])("refuses keyboard issuance after %s", event => {
+it.each(["render-process-gone", "destroyed"])("refuses keyboard capture after %s", event => {
   const contents = recipient();
   const ref = testSurface(contents);
   if (event === "destroyed") updateApprovalSurface({ kind: "surface/process", surface: ref, state: "destroyed" });
   else contents.emit(event);
-  expect(() => mintUserKeyboardIntent(KEYBOARD, "one", "question", ref))
-    .toThrow(expect.objectContaining({ code: "attestation-surface-mismatch" }));
+  expect(captureKeyboardSurface(contents)).toBeNull();
 });
 
-it.each(["render-process-gone", "destroyed"])("burns a pending keyboard handoff after %s", event => {
+it.each(["render-process-gone", "destroyed"])("accepts one captured keyboard handoff after %s", event => {
   const contents = recipient();
   const ref = testSurface(contents);
   const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", ref);
   if (event === "destroyed") updateApprovalSurface({ kind: "surface/process", surface: ref, state: "destroyed" });
   else contents.emit(event);
   const receive = () => receiveUserKeyboardIntent(record, "one", "question", ref);
-  expect(receive).toThrow(expect.objectContaining({ code: "attestation-surface-mismatch" }));
+  expect(spendUserKeyboardIntent(receive())).toBe(true);
   expect(receive).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
 });
 
@@ -115,7 +114,7 @@ it("refuses a keyboard record on a different surface or generation and burns the
   }
 });
 
-it("refuses both outstanding records after the same window id is reattached", () => {
+it("keeps the captured generation for keyboard input while native redemption requires the current one", () => {
   const surface = recipient();
   const first = attachApprovalSurface(surface, 493);
   securitySettingsGestures.observe(surface);
@@ -129,8 +128,8 @@ it("refuses both outstanding records after the same window id is reattached", ()
   const next = attachApprovalSurface(surface, 493);
   try {
     expect(securitySettingsGestures.redeemSurface(native, OPERATION)).toMatchObject({ code: "attestation-surface-mismatch" });
-    expect(() => receiveUserKeyboardIntent(keyboard, "one", "question", first.surface))
-      .toThrow(expect.objectContaining({ code: "attestation-surface-mismatch" }));
+    expect(captureKeyboardSurface(surface)).toEqual(next.surface);
+    expect(spendUserKeyboardIntent(receiveUserKeyboardIntent(keyboard, "one", "question", first.surface))).toBe(true);
   } finally {
     next.detach();
   }

@@ -937,13 +937,57 @@ describe("pane chats are their own conversations", () => {
   const endPane = (tab: { tabId: string }, reason: string) =>
     handlers.get(CHANNELS.sidechat.endPaneChat)!(ev("file:///index.html"), { tabId: tab.tabId, reason });
 
-  it("returns a stable refusal for an offline keyboard sender", async () => {
-    const { rail } = setup();
-    const sender = rendererContents();
+  const keyboardSend = { input: "hello", sessionId: OTHER_RAIL_SESSION, inputOrigin: "user-keyboard", userActivation: true };
+
+  it.each([false, true])("runs after window loss during rail load with takeover %s", async takeover => {
+    const { rail } = setup({ [OTHER_RAIL_SESSION]: [] });
+    const owner = rendererContents();
+    const sender = takeover ? rendererContents(2) : owner;
+    await sendFrom({ input: "previous" }, owner);
+    const loading = deferred<void>();
+    const load = rail.loadSession.getMockImplementation();
+    if (!load) throw new Error("Missing rail session loader");
+    rail.loadSession.mockImplementationOnce(async (...args) => {
+      await loading.promise;
+      return load(...args);
+    });
+    const pending = sendFrom(keyboardSend, sender);
+    expect(rail.loadSession).toHaveBeenCalledOnce();
     sender.emit("render-process-gone");
-    expect(await sendFrom({ input: "hello", inputOrigin: "user-keyboard", userActivation: true }, sender))
-      .toEqual({ ok: false, error: "input-attestation-refused" });
-    expect(rail.runTurn).not.toHaveBeenCalled();
+    loading.resolve();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(rail.sessionOfTurn).toEqual([RAIL_SESSION, OTHER_RAIL_SESSION]);
+    expect(setSideChatOwnerContents).toHaveBeenLastCalledWith(sender);
+    expect(rail.runTurn.mock.calls.at(-1)?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+  });
+
+  it.each(["offline", "unknown"])("keeps rail ownership and pending input for an %s sender at entry", async state => {
+    const { rail } = setup({ [OTHER_RAIL_SESSION]: [] });
+    const owner = rendererContents();
+    await sendFrom({ input: "previous" }, owner);
+    rail.hasProvider.mockReturnValue(false);
+    const queueInput = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!queueInput) throw new Error("Missing side chat queue handler");
+    const queue = (command: ConversationInputCommand) => queueInput(
+      ev("file:///index.html", 1, owner), command, RAIL_SESSION,
+    ) as ConversationInputReply;
+    const initial = queue({ kind: "snapshot" });
+    if (!initial.ok) throw new Error(initial.error);
+    const before = queue({ kind: "add", generation: initial.snapshot.generation, mode: "queue", text: "pending" });
+    expect(before).toMatchObject({ ok: true, snapshot: { rows: [{ text: "pending" }] } });
+    const sender = state === "offline" ? rendererContents(2) : Object.assign(rendererContents(9), { id: 2 });
+    if (state === "offline") sender.emit("render-process-gone");
+    try {
+      expect(await sendFrom(keyboardSend, sender)).toEqual({ ok: false, error: "input-attestation-refused" });
+      expect(rail.loadSession).not.toHaveBeenCalled();
+      expect(rail.getSessionId()).toBe(RAIL_SESSION);
+      expect(rail.runTurn).toHaveBeenCalledOnce();
+      expect(setSideChatOwnerContents).toHaveBeenLastCalledWith(owner);
+      expect(approvalSurfaceRegistry.resolve(RAIL_SESSION)).toBe(testSurface(owner));
+      expect(queue({ kind: "snapshot" })).toEqual(before);
+    } finally {
+      owner.emit("did-navigate");
+    }
   });
 
   it("binds command controls to the exact side session and its renderer owner", async () => {
