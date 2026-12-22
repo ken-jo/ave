@@ -455,7 +455,9 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   });
   lifecycle.defer(() => transport.release());
   assertAdmission();
-  markTiming?.(transport.args[0] === "--config" ? "policy-pipe-ready" : "inline-policy-ready");
+  // The pipe checks the seal before each policy write. An inline policy leaves with the spawn, so activation is its last check.
+  const piped = transport.args[0] === "--config";
+  markTiming?.(piped ? "policy-pipe-ready" : "inline-policy-ready");
   let watchedNotice: string | undefined;
   const claim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: token });
   // Command end is a detection point: this launch's own names first, then every watched name and the receipts no result carried yet.
@@ -484,7 +486,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
       const assertStillValid = (): void => pathFacts(() => {
-        assertDispatch(true);
+        assertDispatch(!piped);
         assertSpawnDirectory?.();
       });
       if (claim === undefined) withLocalityDecision(assertStillValid);
