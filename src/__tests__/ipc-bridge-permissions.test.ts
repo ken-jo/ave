@@ -2,7 +2,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { answeringRequestAndWait } from "./support/answering-approval-gate.js";
 import { fakeLlmSettings } from "../shared/__tests__/fake-llm-settings.js";
-import { t } from "../i18n/runtime.js";
 import { invokeRegisteredHandler, invokeRegisteredHandlerWithEvent } from "./test-helpers.js";
 import { setupCommittedAveHome } from "./support/committed-ave-home.js";
 import { PolicyWriteError } from "../permissions/policy-store.js";
@@ -375,7 +374,7 @@ describe("ave:memory:entries:*", () => {
 });
 
 describe("ave:plugins:config:*", () => {
-  it("returns an explicit message for unauthorized plugin-config reads", async () => {
+  it("refuses unauthorized plugin-config reads", async () => {
     await setupHandlers();
 
     const result = await invokeRegisteredHandlerWithEvent(handlers,
@@ -384,14 +383,10 @@ describe("ave:plugins:config:*", () => {
       "meeting",
     );
 
-    expect(result).toEqual({
-      ok: false,
-      error: "unauthorized-frame",
-      message: t("mainDialog.unauthorizedFrame"),
-    });
+    expect(result).toEqual({ ok: false, error: "unauthorized-frame" });
   });
 
-  it("returns an explicit message for unauthorized plugin-config writes", async () => {
+  it("refuses unauthorized plugin-config writes", async () => {
     await setupHandlers();
 
     const result = await invokeRegisteredHandlerWithEvent(handlers,
@@ -402,11 +397,7 @@ describe("ave:plugins:config:*", () => {
       { apiKey: "secret" },
     );
 
-    expect(result).toEqual({
-      ok: false,
-      error: "unauthorized-frame",
-      message: t("mainDialog.unauthorizedFrame"),
-    });
+    expect(result).toEqual({ ok: false, error: "unauthorized-frame" });
   });
 
   it("restarts the plugin runtime after a successful plugin-config save", async () => {
