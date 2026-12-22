@@ -2387,25 +2387,26 @@
             "properties": {
               "deadlineMs": {
                 "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "deadlineMs"
+              "deadlineMs",
+              "options"
             ],
             "type": "object"
           },
           "result": {
             "additionalProperties": false,
             "properties": {
-              "threads": {
-                "items": {
-                  "$ref": "#/$defs/types/JsonObject"
-                },
-                "type": "array"
+              "reply": {
+                "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "threads"
+              "reply"
             ],
             "type": "object"
           }
@@ -2418,12 +2419,16 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "threadId": {
                 "type": "string"
               }
             },
             "required": [
               "deadlineMs",
+              "loop",
               "threadId"
             ],
             "type": "object"
@@ -2431,12 +2436,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
-              "thread": {
+              "reply": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "thread"
+              "reply"
             ],
             "type": "object"
           }
@@ -2449,25 +2454,27 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "threadId": {
                 "type": "string"
               }
             },
             "required": [
-              "deadlineMs",
-              "threadId"
+              "deadlineMs"
             ],
             "type": "object"
           },
           "result": {
             "additionalProperties": false,
             "properties": {
-              "thread": {
+              "reply": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "thread"
+              "reply"
             ],
             "type": "object"
           }
@@ -2518,12 +2525,16 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "options": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
               "deadlineMs",
+              "loop",
               "options"
             ],
             "type": "object"
@@ -2531,12 +2542,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
-              "threadId": {
-                "type": "string"
+              "reply": {
+                "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "threadId"
+              "reply"
             ],
             "type": "object"
           }
