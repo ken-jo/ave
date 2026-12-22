@@ -414,24 +414,17 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
-  it("pins the working directory and both images together again at creation", async () => {
-    const input = spec();
-    const facts = await import("../../shared/windows-path-facts.js");
-    const spawn = state.spawn.getMockImplementation();
-    if (!spawn) throw new Error("Missing holder fixture");
-    state.spawn.mockImplementationOnce(async (request, options) => {
-      const pin = vi.spyOn(facts, "pinWindowsPaths");
-      try {
-        options.beforeSupervisor();
-        await Promise.resolve();
-        const child = await spawn(request, options);
-        const batches = pin.mock.calls.map(([paths]) => paths).filter(paths => paths.includes(BOOTSTRAP));
-        expect(batches).toEqual([expect.arrayContaining([input.cwd, input.command]), expect.arrayContaining([input.cwd, input.command])]);
-        return child;
-      } finally { pin.mockRestore(); }
+  it("rechecks the original cwd spelling after filesystem validation before supervisor startup", async () => {
+    const cwd = "D:\\work\\project";
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      state.validate.mockImplementationOnce(() => { state.junctions.set(cwd, "D:\\work\\other"); });
+      options.beforeSupervisor();
+      throw new Error("Supervisor preparation accepted the redirected working directory");
     });
-    const holder = await spawnMxcConfinedChild(input);
-    await holder.release();
+    await expect(spawnMxcConfinedChild({ ...spec(), cwd })).rejects.toMatchObject({
+      name: "MxcProcessContractError", message: "Container working directory admission changed or could not be held",
+    });
+    expect(state.spawn).toHaveBeenCalledOnce();
   });
 
   it("passes the measured inner image identity and grants only the helper leaf", async () => {
