@@ -50,10 +50,10 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(
       if (y >= rect.height) break;
       const anchor = { index, row, entry, y, top };
       if (y >= 0 && bounds.bottom - moved <= rect.bottom) return anchor;
-      if (bounds.bottom - moved > rect.top && y <= 0) fallback = anchor;
+      if (bounds.bottom - moved > rect.top && (y <= 0 || !fallback)) fallback = anchor;
     }
   }
-  if (fallback) {
+  if (fallback && fallback.y <= 0) {
     const text = root.ownerDocument.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
     if (text && root.contains(text.startContainer) && text.startContainer.nodeType === Node.TEXT_NODE) {
       fallback.text = text;
@@ -166,8 +166,9 @@ export function useTranscriptWindow(
         && state.origin + root.scrollHeight >= state.heights.top(state.turns.length) - CHAT_BOTTOM_THRESHOLD_PX;
       state.top = state.origin + root.scrollTop;
       // Any mounted row still in view holds its place while the rows around it are measured. A jump past
-      // the mounted rows finds none and keeps the requested position.
-      state.anchor = capture(root, state.turns);
+      // the mounted rows finds none and keeps the requested position. The very top stays the top while the
+      // turns above are still to be mounted.
+      state.anchor = state.top > 0 || state.previous?.first === 0 ? capture(root, state.turns) : undefined;
       state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
       time = now;
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
