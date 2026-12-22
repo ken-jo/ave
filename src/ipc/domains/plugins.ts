@@ -1,3 +1,4 @@
+import { isMcpAccessScope } from "../../mcp/stdio-access.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
@@ -169,8 +170,10 @@ function sanitizeNotificationContextRef(value: unknown): NotificationContextRef 
 
 function isMcpRouteChange(value: unknown): value is import("../../mcp/types.js").McpSettingsRouteChange {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "mode")) return false;
-  const { mode, image, reviewId } = value as Record<string, unknown>;
-  if (mode === "on" || mode === "inherit") return Object.keys(value).length === 1;
+  const { mode, image, reviewId, access, accessRevision } = value as Record<string, unknown>;
+  if (mode === "inherit") return Object.keys(value).length === 1;
+  if (mode === "on") return Object.keys(value).length === 1 || (Object.keys(value).length === 3
+    && isMcpAccessScope(access) && typeof accessRevision === "string" && /^[a-f0-9]{64}$/u.test(accessRevision));
   return mode === "off" && Object.keys(value).length === 3 && typeof reviewId === "string" && typeof image === "string" && /^[a-f0-9]{64}$/u.test(image);
 }
 
@@ -271,6 +274,7 @@ export function pluginLifecycleServices(deps: IpcDeps) {
       emitHostEvent,
       // Its MCP sign-ins go the moment the registry stops naming it, whatever is reinstalled under the same id later.
       onRegistryRemovalCommitted: (removed) => {
+        deps.pluginBundleLifecycle?.mcpTrust?.clearAccess(removed);
         void deps.mcpManager.reconcileBundledCredentials("plugin", { removed });
         // A reinstall under the same id, from any source, asks again.
         deps.pluginBackgroundEffects?.revoke(removed);

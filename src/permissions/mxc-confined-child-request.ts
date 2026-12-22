@@ -12,6 +12,8 @@ export interface MxcConfinedChildRequestInput {
   readonly command: string;
   readonly bootstrap: string;
   readonly imageIdentity: string;
+  readonly ownerApprovedMcp?: boolean;
+  readonly profileHome?: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly home: string;
@@ -28,13 +30,13 @@ export interface MxcConfinedChildRequestInput {
 
 /** Build only the SDK public contract; no shell, account mutation or compatibility retry. */
 export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput): ContainerRequest {
-  const request = buildMxcRequest(input, { bootstrap: input.bootstrap, imageIdentity: input.imageIdentity });
+  const request = buildMxcRequest(input, input);
   requireMxcHolderRequest(request);
   return request;
 }
 
-type MxcHolderImage = Pick<MxcConfinedChildRequestInput, "bootstrap" | "imageIdentity">;
-type MxcChildRequestInput = Omit<MxcConfinedChildRequestInput, keyof MxcHolderImage>;
+type MxcHolderImage = Pick<MxcConfinedChildRequestInput, "bootstrap" | "imageIdentity" | "ownerApprovedMcp">;
+type MxcChildRequestInput = Omit<MxcConfinedChildRequestInput, "bootstrap" | "imageIdentity">;
 
 /** Direct control for native verification of the underlying primitive. */
 export function buildMxcDiagnosticChildRequest(input: MxcChildRequestInput): ContainerRequest {
@@ -54,7 +56,8 @@ function buildMxcRequest(input: MxcChildRequestInput, holderImage?: MxcHolderIma
   if (input.args.some((arg) => /[\0\r\n]/.test(arg))) throw new Error("Container arguments contain a forbidden control character");
   const originalLine = windowsCommandLine(input.command, input.args);
   const command = holderImage === undefined ? originalLine :
-    mxcHolderCommand(holderImage.bootstrap, holderImage.imageIdentity, originalLine);
+    mxcHolderCommand(holderImage.bootstrap, holderImage.imageIdentity, originalLine,
+      holderImage.ownerApprovedMcp ? "owner-mcp" : input.profileHome ? "mcp-profile" : undefined);
   if (command.length + 1 > WINDOWS_COMMAND_LINE_LIMIT) throw new Error("Container command line exceeds the process limit");
   const safeKeys = new Set<string>(FORWARD_ENV_KEYS.map((key) => key.toUpperCase()));
   const environment: Record<string, string> = {};
@@ -80,6 +83,9 @@ function buildMxcRequest(input: MxcChildRequestInput, holderImage?: MxcHolderIma
     HOME: input.home, USERPROFILE: input.home, APPDATA: input.home, LOCALAPPDATA: input.home,
     HOMEDRIVE: winPath.parse(input.home).root.slice(0, 2), HOMEPATH: input.home.slice(2),
     TEMP: input.temp, TMP: input.temp, TMPDIR: input.temp, PWD: input.cwd,
+  });
+  if (input.ownerApprovedMcp || input.profileHome) Object.assign(environment, {
+    HTTP_PROXY: input.proxyUrl, HTTPS_PROXY: input.proxyUrl, ALL_PROXY: input.proxyUrl,
   });
   assertMxcFilesystemPolicy(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory);
   const request: ContainerRequest = {

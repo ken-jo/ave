@@ -94,3 +94,11 @@ it("records the owner's one-line exception for the host run-failure report tool"
     "An all-read-only version has envelope-bound local reads only, plus the host run-failure report tool.");
   expect(lines).toContain('  KU -->|"호스트 실패 보고 (자기 단계 종료만)"| ALLOW');
 });
+
+it("records the owner-reviewed stdio MCP scope and Windows launch rule", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  expect(tree).toContain("An off-list destination is denied; the worker never opens a shell, tool or background approval card.");
+  expect(tree).toContain("Revocation retires every holder carrying the grant");
+  expect(tree).toContain("A previous holder whose release cannot be proved bars profile reuse.");
+  expect(tree).toContain("An MCP server that the owner configured and approved in Settings may run confined from any local path, as on macOS and Linux. The host checks the executable's identity immediately before launch and does not check its location or folder permissions. The protected install requirement stays for Ave's own images and for plugin images.");
+});

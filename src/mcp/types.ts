@@ -419,7 +419,14 @@ export type McpUiToolCallOutcome =
   | { ok: true; result: unknown }
   | { ok: false; error: string; message?: string };
 
-export type McpRouteChange = { mode: "on" | "inherit" } | { mode: "off"; image: string };
+export interface McpAccessScope {
+  sites: string[];
+  deniedSites: string[];
+  folders: string[];
+}
+
+export type McpRouteChange = { mode: "on"; access?: McpAccessScope; accessRevision?: string }
+  | { mode: "inherit" } | { mode: "off"; image: string };
 export type McpSettingsRouteChange = Exclude<McpRouteChange, { mode: "off" }>
   | (Extract<McpRouteChange, { mode: "off" }> & { reviewId: string });
 export type McpLaunchRoute = "contained" | "unconfined" | "checking" | "restart" | "denied" | "approval";
@@ -427,6 +434,10 @@ export type McpLaunchRoute = "contained" | "unconfined" | "checking" | "restart"
 interface McpServerLaunchSummary {
   route?: McpLaunchRoute;
   offReviewId?: string;
+  access?: McpAccessScope;
+  accessRevision?: string;
+  inheritedSites?: readonly string[];
+  blockedSite?: string;
   image?: { path: string; identity: string };
   fingerprint: string;
   trusted: boolean;

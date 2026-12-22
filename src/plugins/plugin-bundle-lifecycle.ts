@@ -1,3 +1,4 @@
+import { pluginMcpContributionTrustFile } from "./plugin-contribution-trust.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, readdir } from "node:fs/promises";
@@ -212,7 +213,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       resolve(deps.receiptCacheRoot, "plugin-contribution-trust", "hooks.json"),
     );
     this.mcpTrust = deps.mcpTrust ?? new PluginMcpTrustStore(
-      resolve(deps.receiptCacheRoot, "plugin-contribution-trust", "mcp-servers.json"),
+      pluginMcpContributionTrustFile(deps.receiptCacheRoot),
     );
     this.retirementJournal = new PluginRetirementJournal(pluginRetirementJournalPath(deps.receiptCacheRoot));
     this.healthJournal = new PluginGenerationHealthJournal(

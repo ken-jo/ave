@@ -17,5 +17,5 @@ export function createEgressAskCallback(deps: EgressAskDeps) {
   const manager = new PermissionManager(join(tmpdir(), `egress-mechanics-${randomUUID()}.json`));
   manager.setMode("strict");
   vi.spyOn(manager, "networkRuleDecision").mockImplementation(networkRule);
-  return createCallback({ ...callbacks, evaluateShellPermission: evaluateShellPermission ?? createShellNetworkPermissionEvaluator(manager) });
+  return createCallback({ ...callbacks, mcpNetworkRule: networkRule, evaluateShellPermission: evaluateShellPermission ?? createShellNetworkPermissionEvaluator(manager) });
 }

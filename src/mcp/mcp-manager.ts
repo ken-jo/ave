@@ -1,3 +1,8 @@
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { runWithCeiling } from "../tools/executor-ceiling.js";
+import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess } from "./stdio-access.js";
+import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
 import { HostProgramNotFoundError } from "../shared/host-program-path.js";
 import { MCP_DIAGNOSTIC_MESSAGES } from "../shared/agent-plugin-mcp-diagnostic.js";
@@ -68,6 +73,17 @@ function isStopFailure(error: unknown): boolean {
 }
 
 type OAuthSessionEntry = { fingerprint: string; session: McpOAuthSession };
+
+interface BundledAccessReview {
+  readonly projection: PreparedPluginMcpProjection;
+  readonly trust: PluginMcpTrustStore;
+  readonly current?: () => boolean;
+}
+
+function bundledAccessFingerprint(projection: PreparedPluginMcpProjection): string {
+  const { pluginId, generationId, localId, fingerprint, localExecution } = projection.owner;
+  return sha256Hex(JSON.stringify([pluginId, generationId, localId, fingerprint, localExecution?.sourceId, projection.approvalDigest]));
+}
 
 interface BundledCredentialDeclaration {
   packageName: string;
@@ -255,6 +271,8 @@ export class McpManager {
   private readonly admitConfigEffect: ReturnType<typeof bindAveHomeAuthority>;
   /** Serialize config read-modify-write operations to prevent races. */
   private configOpLock: Promise<void> = Promise.resolve();
+  private readonly blockedSites = new Map<string, string>();
+  private readonly bundledAccessReviews = new Map<string, BundledAccessReview>();
   private removedUserServer: { config: McpServerConfig; trust: string | null; packageRevision?: McpPackageRevision } | undefined;
   private configRecoveryBlocked = false;
 
@@ -352,6 +370,12 @@ export class McpManager {
       return ref?.packageRef.kind === packageRef.kind && ref.packageRef.name === packageRef.name;
     };
     const keys = new Set<string>();
+    for (const stableId of this.bundledAccessReviews.keys()) {
+      if (ofPackage(stableId)) {
+        this.bundledAccessReviews.delete(stableId);
+        this.blockedSites.delete(stableId);
+      }
+    }
     for (const stableId of [...this.bundledOAuthSessions.keys()]) {
       if (ofPackage(stableId)) keys.add(this.retireBundledSession(stableId));
     }
@@ -489,7 +513,9 @@ export class McpManager {
   private async readUserServerTrust(config: McpServerConfig): Promise<string | null> {
     const key = userServerTrustSecretId(config.id);
     if (!usesWindowsMcpSelection(this.configPath)) {
-      return config.sandboxEnabled === undefined ? await this.bundledSecrets?.getSecret(key) ?? null : this.readEncryptedMcpSecret(key);
+      if (config.sandboxEnabled !== undefined) return this.readEncryptedMcpSecret(key);
+      const legacy = await this.bundledSecrets?.getSecret(key) ?? null;
+      return legacy?.startsWith("{") ? this.readEncryptedMcpSecret(key) : legacy;
     }
     const selection = await readMcpSelection(this.configPath);
     return selection ? this.readSelectedSecret(selection, key) : null;
@@ -520,7 +546,7 @@ export class McpManager {
           }
         }
         const fingerprint = server.sandboxEnabled === undefined ? await this.bundledSecrets?.getSecret(trust) : await this.readEncryptedMcpSecret(trust);
-        if (fingerprint != null && fingerprint === userServerFingerprint(server)) {
+        if (fingerprint != null && mcpTrustValue(fingerprint) === userServerFingerprint(server)) {
           changes.set(trust, fingerprint);
           keysToRetire.add(trust);
         }
@@ -553,7 +579,7 @@ export class McpManager {
         const verify = (encrypted: string | null) => {
           if (encrypted === null) return null;
           if (key === serverApiKeySecretId(server.id)) return readBoundSelectedMcpApiKey(server, encrypted);
-          return encrypted === userServerFingerprint(server) ? encrypted : null;
+          return mcpTrustValue(encrypted) === userServerFingerprint(server) ? encrypted : null;
         };
         const verified = verify(await this.readEncryptedMcpSecret(evidence));
         if (verified === null || (current !== revision
@@ -768,7 +794,7 @@ export class McpManager {
     const stageWindows = process.platform === "win32";
     // The receipt and the eventual create must name the same selected credential revision.
     const selected = windowsSelection ? readMcpSelectionSync(this.configPath, config) : undefined;
-    const approval = await this.installUserServerApproval(config, stageWindows, selected, image?.identity);
+    const { approval, storedTrust } = await this.installUserServerApproval(config, stageWindows, selected, image?.identity);
     if (image) requireLocalOwner(owner);
     if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
     let existing = this.clients.get(config.id);
@@ -778,7 +804,7 @@ export class McpManager {
       return;
     }
 
-    if (existing && (!stageWindows || image || handoff || existing.getState().status !== "connected")) {
+    if (existing && (!stageWindows || image || readMcpAccess(storedTrust) || handoff || existing.getState().status !== "connected")) {
       await this.processes.retire(existing);
       if (this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
       this.clients.delete(config.id);
@@ -791,6 +817,14 @@ export class McpManager {
       ? await verifyInstalledMcpFiles(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected)
       : undefined;
     const marketplacePayloadRoot = marketplacePackage?.root;
+    this.blockedSites.delete(config.id);
+    const receipt = config.sandboxEnabled === true ? readMcpAccess(storedTrust) : undefined;
+    if (receipt && receipt.installation !== (marketplacePackage?.digest ?? "")) {
+      throw new Error("mcp-trust-stale: Server installation changed");
+    }
+    const access = receipt ? await openMcpAccess(receipt, host => this.blockedSites.set(config.id, host)) : undefined;
+    const ownerApprovedMcp = config.transport === "stdio" && storedTrust !== null
+      && mcpTrustValue(storedTrust) === userServerFingerprint(config);
     if (needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
     if (selected && config.auth === "api-key") {
       const key = serverApiKeySecretId(config.id);
@@ -806,7 +840,7 @@ export class McpManager {
     };
     const connectConfig =
       managedConfig.transport === "stdio"
-        ? { ...managedConfig, sandboxRoot: await this.ensureStdioSandboxRoot(config.id),
+        ? { ...managedConfig, sandboxRoot: access?.home ?? await this.ensureStdioSandboxRoot(config.id),
             ...(process.platform === "win32" && marketplacePayloadRoot ? { marketplacePayloadRoot } : {}) }
         : managedConfig;
 
@@ -867,6 +901,8 @@ export class McpManager {
         retire: () => this.processes.retire(client),
         onClose: () => { void this.processes.retire(client).catch(() => undefined); },
       } : undefined,
+      undefined,
+      config.transport === "stdio" ? { access, ownerApprovedMcp } : undefined,
     );
     if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
     this.processes.reserve(client, config);
@@ -874,7 +910,10 @@ export class McpManager {
     let finalizePublication: Promise<void> | undefined;
     try {
       if (image && owner) await client.connect(undefined, { hostChoice: { owner, image: image.identity } });
-      else await client.connect();
+      else if (access) {
+        const result = await runWithCeiling(signal => client.connect(signal), TOOL_TIMEOUT_POLICY.mcpRequestMaxMs, undefined, "MCP startup");
+        if (!result.ok) throw result.error;
+      } else await client.connect();
       if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       if (config.transport === "stdio") this.processes.assertCurrent(client);
       if (oauthSession && oauthSession.getStatus() !== "authenticated") throw new Error("MCP authentication required");
@@ -1509,6 +1548,13 @@ export class McpManager {
           continue;
         }
         if ("sandboxEnabled" in projection.config) throw new Error("invalid-mcp-route: Bundled servers cannot select a route");
+        const stableId = bundledEntry && bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server);
+        const scopeRecord = projection.config.transport === "stdio" ? trust.record(inputProjection)?.mcpAccess : undefined;
+        if (stableId && projection.config.transport === "stdio" && trust.isApproved(inputProjection)) {
+          const prior = this.bundledAccessReviews.get(stableId);
+          this.bundledAccessReviews.set(stableId, { projection: inputProjection, trust,
+            current: options?.isGenerationCurrent ?? (prior?.projection.serverId === inputProjection.serverId ? prior.current : undefined) });
+        }
         const existing = this.clients.get(projection.serverId);
         const reuse = !replacingConnection && existing && this.activeBundledServerIds.has(projection.serverId);
         let oauthSession: McpOAuthSession | undefined;
@@ -1568,10 +1614,14 @@ export class McpManager {
           continue;
         }
 
+        const candidateScope = readMcpAccess(scopeRecord ?? null);
+        const access = candidateScope?.trust === bundledAccessFingerprint(inputProjection)
+          ? await openMcpAccess(candidateScope, host => this.blockedSites.set(stableId ?? projection.serverId, host)) : undefined;
+        if (stableId) this.blockedSites.delete(stableId);
         const scopedGovernance = this.governance.scopedRuntimeApproval(projection.approval);
         const stagingRegistry = new ToolRegistry();
         const connectConfig = projection.config.transport === "stdio"
-          ? { ...projection.config, ...(credential ? { apiKey: credential } : {}), sandboxRoot: await this.ensureStdioSandboxRoot(projection.serverId) }
+          ? { ...projection.config, ...(credential ? { apiKey: credential } : {}), sandboxRoot: access?.home ?? await this.ensureStdioSandboxRoot(projection.serverId), ...(access ? { sandboxEnabled: true } : {}) }
           : { ...projection.config, ...(credential ? { apiKey: credential } : {}) };
         const local = projection.owner.localExecution;
         const signal = options?.signal ?? local?.signal;
@@ -1600,6 +1650,7 @@ export class McpManager {
             this.processes.assertCurrent(client);
             admitStart?.();
             assertLaunchCurrent?.();
+            if (access && trust.record(inputProjection)?.mcpAccess !== scopeRecord) throw new Error("mcp-trust-stale: Bundled server access changed");
           } : assertLaunchCurrent ? () => { admitStart?.(); assertLaunchCurrent(); } : admitStart,
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
@@ -1611,12 +1662,16 @@ export class McpManager {
             onClose: () => { void this.processes.retire(client).catch(() => undefined); },
           } : undefined,
           windowsStdio ? local?.componentLaunchEvidence("mcp", projection.owner.localId) : undefined,
+          access ? { access, ownerApprovedMcp: false } : undefined,
         );
         if (shutdown !== this.oauthShutdownGeneration) throw new Error("MCP connection retired");
         this.processes.reserve(client, connectConfig,
           bundledEntry && bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server), projection.owner);
         try {
-          await client.connect(signal, portable ? { requireVerifiedCleanup: true } : undefined);
+          if (access) {
+            const result = await runWithCeiling(startSignal => client.connect(startSignal), TOOL_TIMEOUT_POLICY.mcpRequestMaxMs, signal, "MCP startup");
+            if (!result.ok) throw result.error;
+          } else await client.connect(signal, portable ? { requireVerifiedCleanup: true } : undefined);
           signal?.throwIfAborted();
           if (local) logPermissionEvent("local_component_started", {
             component: "mcp", source: local.source, scope: local.scope,
@@ -2023,6 +2078,8 @@ export class McpManager {
     for (const id of this.bundledOwners.keys()) this.governance.unregisterRuntimeApproval?.(id);
     this.bundledOwners.clear();
     this.bundledStableIds.clear();
+    this.bundledAccessReviews.clear();
+    this.blockedSites.clear();
     this.activeBundledServerIds.clear();
     this.bundledDegraded.clear();
     const results = await Promise.allSettled([...retirements, this.oauthStoreWork]);
@@ -2365,28 +2422,30 @@ export class McpManager {
     }
   }
 
-  private async installUserServerApproval(config: McpServerConfig, stage: boolean, selected: McpSelection | undefined, image?: string): Promise<ReturnType<typeof userServerApproval> | undefined> {
+  private async installUserServerApproval(config: McpServerConfig, stage: boolean, selected: McpSelection | undefined, image?: string):
+    Promise<{ approval?: ReturnType<typeof userServerApproval>; storedTrust: string | null }> {
     const approval = this.governance.getApproval(config.id);
     const managed = approval && approval.userConfigFingerprint === undefined;
     if (managed && config.sandboxEnabled === undefined) {
       if (!this.governance.validateServer(config).valid) throw new Error("mcp-policy-refused: Server startup is refused by policy");
-      return;
+      return { storedTrust: null };
     }
-    const fingerprint = userServerFingerprint(config);
     const stored = selected ? await this.readSelectedSecret(selected, userServerTrustSecretId(config.id)) : await this.readUserServerTrust(config);
-    if (stored !== (image ? `host:${image}` : fingerprint)) {
+    const fingerprint = userServerFingerprint(config);
+    if (mcpTrustValue(stored) !== (image ? `host:${image}` : fingerprint)) {
       if (!stage) this.governance.unregisterRuntimeApproval(config.id);
       throw new Error("mcp-trust-required: Review the server command and arguments before starting");
     }
     if (managed) {
       if (!this.governance.validateServer(config).valid) throw new Error("mcp-policy-refused: Server startup is refused by policy");
-      return;
+      return { storedTrust: stored };
     }
     const userApproval = userServerApproval(config);
-    if (stage) return userApproval;
+    if (stage) return { approval: userApproval, storedTrust: stored };
     this.admitConfigEffect();
     this.governance.unregisterRuntimeApproval(config.id);
     this.governance.registerRuntimeApproval(userApproval);
+    return { storedTrust: stored };
   }
 
   async getManagementState(): Promise<McpManagementState> {
@@ -2405,13 +2464,19 @@ export class McpManager {
         catch { /* An unresolved image cannot be reviewed for a host start. */ }
       }
       const expected = config.sandboxEnabled === false ? image && `host:${image.identity}` : fingerprint;
+      const stored = await this.readUserServerTrust(config);
+      const scope = readMcpAccess(stored);
       const trusted = managed && config.sandboxEnabled === undefined
-        || (managed || policy.userServersAllowed) && expected !== undefined && await this.readUserServerTrust(config) === expected;
+        || (managed || policy.userServersAllowed) && expected !== undefined && mcpTrustValue(stored) === expected;
       const route = config.transport !== "stdio" ? undefined
         : this.clients.get(config.id)?.getState().status === "connected"
           ? isMcpServerWrapped(config.id) ? "contained" : "unconfined"
           : stdioRoute(config.sandboxEnabled, trusted);
-      servers[config.id] = { fingerprint, trusted, ...(route ? { route, image } : {}),
+      servers[config.id] = { fingerprint, trusted, ...(route ? {
+        route, image, accessRevision: sha256Hex(stored ?? ""), inheritedSites: workerEgressAllowedDomains(undefined),
+        ...(scope && scope.trust === expected ? { access: scope.scope } : {}),
+        blockedSite: this.blockedSites.get(config.id),
+      } : {}),
         arguments: (config.args ?? []).map((argument) => secrets.some((secret) => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
         argumentCount: config.args?.length ?? 0,
         environmentKeys: Object.keys(config.env ?? {}) };
@@ -2421,11 +2486,28 @@ export class McpManager {
       if (!config.bundled) continue;
       if (!this.bundledSecrets) throw new Error("MCP credential store is unavailable");
       hasApiKey[config.id] = await this.bundledSecrets.getSecret(bundledCredentialKey(config.bundled, config.bundled.server)) !== null;
+      const stableId = bundledConfigId(config.bundled, config.bundled.server);
+      const review = this.bundledAccessReviews.get(stableId);
+      if (!review || review.current?.() === false) continue;
+      const record = review.trust.record(review.projection);
+      if (!record) continue;
+      const definition = review.projection.config;
+      const fingerprint = bundledAccessFingerprint(review.projection);
+      const access = readMcpAccess(record.mcpAccess ?? null);
+      servers[config.id] = { fingerprint, trusted: true, accessRevision: sha256Hex(record.mcpAccess ?? ""),
+        inheritedSites: workerEgressAllowedDomains(undefined), blockedSite: this.blockedSites.get(stableId),
+        ...(access?.trust === fingerprint ? { access: access.scope } : {}),
+        arguments: (definition.args ?? []).map(argument => secrets.some(secret => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
+        argumentCount: definition.args?.length ?? 0, environmentKeys: Object.keys(definition.env ?? {}) };
     }
     return { ...policy, servers, hasApiKey };
   }
 
   async startServer(serverId: string, approvedFingerprint?: string, change?: McpRouteChange, owner?: () => boolean): Promise<McpConfigMutationResult> {
+    const bundled = this.bundledCredentialRefForConfigId(serverId);
+    if (bundled && change?.mode === "on" && change.access) {
+      return this.reviewBundledAccess(bundled, approvedFingerprint, change, owner);
+    }
     let epoch = this.oauthEpoch(serverId);
     const assertCurrent = () => {
       if (epoch !== this.oauthEpoch(serverId)) throw new Error("MCP connection retired");
@@ -2446,8 +2528,19 @@ export class McpManager {
         const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath, found) : undefined;
         if (selection && !selectedMcpPackageMatchesLaunch(selection, found)) throw new Error("mcp-trust-stale: Server package changed");
         const revision = selection?.packages[serverId];
+        const oldTrust = selection ? await this.readSelectedSecret(selection, userServerTrustSecretId(serverId)) : await this.readUserServerTrust(found);
+        const previousAccess = readMcpAccess(oldTrust);
+        const trust = change.mode === "off" ? `host:${change.image}` : userServerFingerprint(next);
+        const { sandboxEnabled: _route, ...definition } = found;
+        const definitionFingerprint = userServerFingerprint(definition);
+        let access = previousAccess?.definition === definitionFingerprint ? { ...previousAccess, trust } : undefined;
+        if (change.mode === "on" && change.access) {
+          if (change.accessRevision !== sha256Hex(oldTrust ?? "")) throw new Error("mcp-trust-stale: Server access changed");
+          const installed = await verifyInstalledMcpFiles(aveHome(), serverId, selection ? found : undefined, this.configPath, selection);
+          access = prepareMcpAccess(change.access, trust, definitionFingerprint, installed?.digest ?? "", previousAccess);
+        }
         const changes = new Map<string, string>();
-        if (selection && found.apiKey) changes.set(serverApiKeySecretId(serverId), found.apiKey);
+        if (selection && found.apiKey && next.sandboxEnabled !== found.sandboxEnabled) changes.set(serverApiKeySecretId(serverId), found.apiKey);
         const assertReviewCurrent = () => {
           assertCurrent();
           checkRevision();
@@ -2459,7 +2552,7 @@ export class McpManager {
           }
         };
         assertReviewCurrent();
-        changes.set(userServerTrustSecretId(serverId), change.mode === "off" ? `host:${change.image}` : userServerFingerprint(next));
+        changes.set(userServerTrustSecretId(serverId), access ? JSON.stringify(access) : trust);
         logPermissionEvent("mcp_server_trust_requested", { serverId: permissionLogId(serverId, "token"), route: change.mode });
         const commit = () => this.commitServerMutation(servers.map(server => server === found ? next : server), changes, undefined,
           revision && { id: serverId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(next, revision) } }, () => {
@@ -2510,6 +2603,36 @@ export class McpManager {
       }
       throw error;
     }
+  }
+
+  private async reviewBundledAccess(
+    bundled: { packageRef: BundledPackageRef; server: string }, fingerprint: string | undefined,
+    change: Extract<McpRouteChange, { mode: "on" }>, owner?: () => boolean,
+  ): Promise<McpConfigMutationResult> {
+    const stableId = bundledConfigId(bundled.packageRef, bundled.server);
+    return this.withBundledCredentialLock(stableId, async () => {
+      requireLocalOwner(owner);
+      const review = this.bundledAccessReviews.get(stableId);
+      const source = this.bundledCredentialSources.get(bundled.packageRef.kind);
+      if (!review || !source || !change.access || review.current?.() === false
+        || fingerprint !== bundledAccessFingerprint(review.projection)
+        || !this.governance.isRuntimeApprovalAdmitted(review.projection.approval)) {
+        throw new Error("mcp-trust-stale: Bundled server definition changed");
+      }
+      const { trust, projection } = review;
+      const record = trust.record(projection);
+      if (!record || change.accessRevision !== sha256Hex(record.mcpAccess ?? "")) {
+        throw new Error("mcp-trust-stale: Bundled server access changed");
+      }
+      const access = prepareMcpAccess(change.access, fingerprint, fingerprint, projection.owner.generationId, readMcpAccess(record.mcpAccess ?? null));
+      this.admitConfigEffect();
+      trust.setAccess(projection, JSON.stringify(access));
+      await this.disconnectBundledServer(projection.serverId);
+      const route = stdioRoute(true, false);
+      if (route === "restart" || route === "checking") return { connected: false, pending: route };
+      await this.reconnectBundled(source, bundled.packageRef, bundled.server);
+      return { connected: [...this.bundledStableIds.values()].includes(stableId) };
+    });
   }
 
   async undoRemove(serverId: string): Promise<void> {
@@ -2715,7 +2838,7 @@ export class McpManager {
         let validation = this.governance.validateServer(candidate);
         if (!validation.valid && validation.reasonCode === "mcp-governance-unapproved-server") {
           validation = this.governance.validateUserConfig(candidate);
-          requiresTrust = validation.valid && await this.readUserServerTrust(candidate) !== userServerFingerprint(candidate);
+          requiresTrust = validation.valid && mcpTrustValue(await this.readUserServerTrust(candidate)) !== userServerFingerprint(candidate);
         }
         if (!validation.valid) {
           throw new Error(

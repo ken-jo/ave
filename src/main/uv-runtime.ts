@@ -19,6 +19,7 @@ export interface BundledUvRuntimeOptions {
   uvRuntimeDir?: string;
   requireDevBinary?: boolean;
   requireManagedPython?: boolean;
+  confined?: boolean;
   platform?: NodeJS.Platform;
   arch?: string;
 }
@@ -37,6 +38,14 @@ export function resolveBundledUvBinaryPath(options: BundledUvRuntimeOptions = {}
   const uvTarget = currentUvTarget(options);
   if (!isPackagedUvRuntime(options)) {
     return resolveDevUvBinaryPath(uvTarget, options);
+  }
+  if (uvTarget.platform === "win32" && (options.confined || fs.existsSync(path.join(packagedUvDirectory(uvTarget, options), uvTarget.bin)))) {
+    const directory = packagedUvDirectory(uvTarget, options);
+    const binary = path.join(directory, uvTarget.bin);
+    if (sha256Hex(fs.readFileSync(binary)) !== readPackagedUvMetadata(directory, uvTarget, options.requireManagedPython === true)) {
+      throw new Error("Packaged uv binary SHA mismatch");
+    }
+    return binary;
   }
   return materializePackagedUvBinary(uvTarget, options);
 }

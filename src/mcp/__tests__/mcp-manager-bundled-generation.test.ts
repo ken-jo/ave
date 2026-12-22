@@ -1002,3 +1002,39 @@ it.each(["plugin", "agent-plugin"] as const)("clears a host-stored %s key throug
   expect(missing.degraded).toMatchObject([{ code: "credential_required" }]);
   await manager.discardBundledGeneration(missing);
 });
+
+it("binds browser automation access in Settings to its exact bundled projection and retires before reconnect", async () => {
+  const configPath = join(root, "browser-scope-servers.json");
+  const trustPath = join(root, "browser-scope-trust.json");
+  const manager = new McpManager(new McpGovernance(join(root, "browser-scope-policy.json")), new ToolRegistry(), unusedNetworkFetch, configPath, undefined, undefined, {
+    getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},
+  });
+  const owner = { pluginId: "browser-kit", generationId: "browser-scope-activation" };
+  const declaration = { transport: "stdio", command: "fixture-browser", env: { PROFILE: "local" } } as const;
+  const projection = prepareBundledMcpProjection({
+    pluginId: owner.pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64),
+    activationId: owner.generationId, localId: "browser", fingerprint: "b".repeat(64),
+  }, declaration, "d".repeat(64));
+  const trust = new PluginMcpTrustStore(trustPath);
+  trust.approve(projection);
+  const reconnect = async () => {
+    manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+  };
+  manager.registerBundledCredentialSource("plugin", {
+    list: () => [{ ...declaration, packageName: owner.pluginId, serverName: "browser" }],
+    installedPackages: async () => new Set([owner.pluginId]), reconnect,
+  });
+  try {
+    await reconnect();
+    const review = (await manager.getManagementState()).servers[projection.serverId];
+    expect(review).toMatchObject({ accessRevision: expect.any(String), trusted: true });
+    const access = { sites: ["assets.example.test"], deniedSites: [], folders: [] };
+    const result = await manager.startServer(projection.serverId, review.fingerprint, { mode: "on", access, accessRevision: review.accessRevision }, () => true);
+    if (result.pending) await reconnect();
+    expect(disconnect.mock.invocationCallOrder[0]).toBeLessThan(beforeConnect.mock.invocationCallOrder[1]);
+    expect(constructedConfigs.at(-1)).toMatchObject({ sandboxEnabled: true });
+    const reloaded = new PluginMcpTrustStore(trustPath);
+    expect(reloaded.record(projection)?.mcpAccess).toContain("assets.example.test");
+    expect(reloaded.record({ ...projection, owner: { ...projection.owner, generationId: "e".repeat(64) } })).toBeUndefined();
+  } finally { await manager.disconnectAll(); }
+});

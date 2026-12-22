@@ -6,10 +6,11 @@ import { collectPermissionEvents, watchPermissionEvents } from "../../__tests__/
 import { hasMcpHolderDemand } from "../holder-demand.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promises as fileSystem } from "node:fs";
+import { realpathSync, promises as fileSystem } from "node:fs";
+import { openMcpAccess, readMcpAccess } from "../stdio-access.js";
 import { userServerApproval, userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { bundledCredentialKey } from "../bundled-credential.js";
 import type { McpServerConfig } from "../types.js";
@@ -76,7 +77,7 @@ describe("user server launch trust", () => {
     expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ servers: [config] });
     expect(await owner.getManagementState()).toEqual({ policyPath, policyStatus: "absent", userServersAllowed: true, managedServerIds: [], hasApiKey: { [config.id]: false }, servers: {
       [config.id]: { fingerprint: userServerFingerprint(config), trusted: false, arguments: config.args,
-        route: "unconfined", argumentCount: 2, environmentKeys: ["PROFILE"] } } });
+        route: "unconfined", argumentCount: 2, environmentKeys: ["PROFILE"], accessRevision: expect.any(String), inheritedSites: [] } } });
     await expect(owner.startServer(config.id)).rejects.toThrow("mcp-trust-required");
   });
 
@@ -660,4 +661,53 @@ describe("local route review", () => {
     await writeFile(configPath, JSON.stringify({ servers: [{ ...saved, args: [] }] }));
     await expect(restarted.startServer(local.id, undefined, undefined, () => true)).rejects.toThrow("mcp-trust-required");
   });
+});
+
+it("keeps one reviewed filesystem folder and rejects an older access review for an npx server", async () => {
+  const owner = manager();
+  const server = { ...config, command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", root] };
+  await owner.addConfig(server);
+  const initial = (await owner.getManagementState()).servers[server.id];
+  const folder = realpathSync.native(root);
+  const access = { sites: ["REGISTRY.NPMJS.ORG."], deniedSites: [], folders: [folder] };
+  await owner.startServer(server.id, initial.fingerprint, { mode: "on", access, accessRevision: initial.accessRevision }, () => true);
+  const reviewed = (await manager().getManagementState()).servers[server.id];
+  expect(reviewed.access).toEqual({ sites: ["registry.npmjs.org"], deniedSites: [], folders: [folder] });
+  expect(await hasMcpHolderDemand(secrets.getSecret, configPath)).toBe(true);
+  await owner.startServer(server.id, reviewed.fingerprint, { mode: "on", access: { ...access, folders: [] }, accessRevision: reviewed.accessRevision }, () => true);
+  await expect(owner.startServer(server.id, reviewed.fingerprint, { mode: "on", access, accessRevision: reviewed.accessRevision }, () => true))
+    .rejects.toThrow("mcp-trust-stale");
+});
+
+it("keeps a private profile through a host-route change and removal while pinning the approved folder", async () => {
+  const owner = manager();
+  const server = { ...config, command: process.execPath };
+  const folder = join(realpathSync.native(root), "approved");
+  await mkdir(folder);
+  await owner.addConfig(server);
+  const review = (await owner.getManagementState()).servers[server.id];
+  const scope = { sites: [], deniedSites: [], folders: [folder] };
+  const approve = (current: typeof review) => owner.startServer(server.id, current.fingerprint,
+    { mode: "on", access: scope, accessRevision: current.accessRevision }, () => true);
+  await approve(review);
+  const trustKey = userServerTrustSecretId(server.id);
+  const receipt = readMcpAccess(stored.get(trustKey) ?? null);
+  if (!receipt) throw new Error("Expected a confined access receipt");
+  const profile = await openMcpAccess(receipt, () => {});
+  const cacheFile = join(profile.home, "cache-marker");
+  await writeFile(cacheFile, "keep");
+  await rename(folder, `${folder}-old`);
+  await mkdir(folder);
+  expect(() => profile.assertCurrent()).toThrow("invalid-mcp-access");
+  const on = (await owner.getManagementState()).servers[server.id];
+  if (!on.image) throw new Error("Expected an executable identity");
+  await owner.startServer(server.id, on.fingerprint, { mode: "off", image: on.image.identity }, () => true);
+  const off = (await owner.getManagementState()).servers[server.id];
+  await approve(off);
+  expect(readMcpAccess(stored.get(trustKey) ?? null)?.key).toBe(receipt.key);
+  await owner.removeConfig(server.id);
+  await owner.addConfig(server);
+  await approve((await owner.getManagementState()).servers[server.id]);
+  expect(readMcpAccess(stored.get(trustKey) ?? null)?.key).not.toBe(receipt.key);
+  expect(await readFile(cacheFile, "utf8")).toBe("keep");
 });

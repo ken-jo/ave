@@ -1,3 +1,4 @@
+import type { McpStdioAccess } from "./stdio-access.js";
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { validMcpRoute } from "./user-server-trust.js";
@@ -65,7 +66,7 @@ import {
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
 import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
-import { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
+import { resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
 export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -464,6 +465,7 @@ export class McpClient {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly lifecycle?: StdioLifecycle,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean },
   ) {
     this.state = {
       id: config.id,
@@ -521,7 +523,7 @@ export class McpClient {
             openWindowsExtensionAttempt(key, this.lifecycle),
             admitSpawn, startup.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject, this.marketplacePackage, this.localWindowsEvidence, options?.hostChoice)
+            }, this.windowsProject, this.marketplacePackage, this.localWindowsEvidence, options?.hostChoice, this.stdioAccess)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, portableHttp, startup.signal));
 
@@ -541,7 +543,7 @@ export class McpClient {
         const discover = await this.sendRequest<McpDiscoverResult>(
           "server/discover",
           {},
-          HANDSHAKE_TIMEOUT_MS,
+          this.stdioAccess?.access ? TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs : HANDSHAKE_TIMEOUT_MS,
         );
         this.mode = "final";
         // The snapshot (§6a.2) is the one authority every later "did the server advertise X" read
@@ -1785,9 +1787,8 @@ export class McpClient {
       for (const tool of tools) {
         const namespacedName = this.governance.applyToolNamespace(serverId, tool.name);
         this.toolRegistry.register(
-          mcpToolToTool(serverId, namespacedName, tool, (toolName, args) =>
-            this.callTool(toolName, args),
-          ),
+          mcpToolToTool(serverId, namespacedName, tool, (toolName, args) => this.callTool(toolName, args),
+            this.stdioAccess?.access !== undefined),
         );
         this.state.registeredTools.push(namespacedName);
         newlyRegistered.push(namespacedName);
@@ -1866,6 +1867,7 @@ class StdioTransport implements McpTransport {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
     private readonly hostChoice?: { owner: () => boolean; image: string },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean },
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1901,7 +1903,7 @@ class StdioTransport implements McpTransport {
         `[mcp-client] stdio MCP server '${this.config.id}' cannot start before the OS sandbox gate has decided this boot's confinement`,
       );
     }
-    const spawnCommand = this.resolveSpawnCommand();
+    const spawnCommand = this.resolveSpawnCommand(this.config.sandboxEnabled === true);
     if (isRelativeHostProgram(spawnCommand.command)) {
       throw new Error(`${MCP_COMMAND_RELATIVE_PATH}: ${HOST_PROGRAM_PATH_GUIDANCE}`);
     }
@@ -1941,7 +1943,7 @@ class StdioTransport implements McpTransport {
         const result = await start({
           mxc: admission => {
             const variables = this.launchVariables();
-            return this.prepareContained(this.resolveSpawnCommand(), this.safeLaunchEnvironment(variables), variables, admission);
+            return this.prepareContained(this.resolveSpawnCommand(true), this.safeLaunchEnvironment(variables), variables, admission);
           },
           readDefinition: () => {
             if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
@@ -1974,11 +1976,11 @@ class StdioTransport implements McpTransport {
     return this.config.bundledPayloadRoot !== undefined && this.config.pluginDataDir !== undefined;
   }
 
-  private resolveSpawnCommand(): StdioSpawnCommand {
+  private resolveSpawnCommand(confined = false): StdioSpawnCommand {
     const { command, args = [] } = this.config;
     // Portable commands are one token. Only the exact bare launcher uses the packaged adapter.
     if (this.isPortable && command !== "uvx") return { command, args };
-    return resolveStdioSpawnCommand(command, args);
+    return resolveStdioSpawnCommand(command, args, confined ? { confined } : undefined);
   }
 
   private overlayEnvironment<T extends string | undefined>(
@@ -2005,6 +2007,7 @@ class StdioTransport implements McpTransport {
 
   private readonly assertLaunchCurrent = (): void => {
     this.admitStart?.();
+    this.stdioAccess?.access?.assertCurrent();
     this.startSignal?.throwIfAborted();
     if (this.closedExternally || isSandboxGateUndecidedAtBoot()) throw new Error("MCP start retired");
     this.assertWindowsLaunchAllowed?.();
@@ -2111,7 +2114,11 @@ class StdioTransport implements McpTransport {
     this.attempt.assertPrepare("mxc", true);
     // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
-    const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
+    const access = this.stdioAccess?.access;
+    const ownerApprovedMcp = process.platform === "win32" && this.stdioAccess?.ownerApprovedMcp === true;
+    const launch = ownerApprovedMcp ? resolveWindowsNpx(spawnCommand, baseEnv) : spawnCommand;
+    const script = "script" in launch && typeof launch.script === "string" ? launch.script : undefined;
+    const allowWrite = [...(access?.scope.folders ?? []), ...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
     const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
     const payload = payloadRoot ? [payloadRoot] : [];
@@ -2120,20 +2127,23 @@ class StdioTransport implements McpTransport {
     return await spawnMxcBundledHolder({
       label,
       ...(this.config.sandboxEnabled === true ? { requiresMcpHolder: true } : {}),
-      command: spawnCommand.command,
-      args: spawnCommand.args,
+      command: launch.command,
+      args: launch.args,
       baseEnv,
       holderEnv,
+      ...(ownerApprovedMcp ? { ownerApprovedMcp: true } : {}),
+      ...(script ? { interpretedFiles: [script] } : {}),
+      ...(access ? { profileHome: access.home, approvedWrites: access.scope.folders } : {}),
       ...(cwd ? { cwd } : {}),
       allowRead: ownedReads,
       allowWrite,
       ownedReadRoots: ownedReads,
       ...(dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory }),
       ...(this.startSignal ? { signal: this.startSignal } : {}),
-      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id,
+        ...(access ? { mcpAccess: { sites: access.scope.sites, deniedSites: access.scope.deniedSites, onBlocked: access.onBlocked } } : {}) },
       ...(process.platform === "win32" ? {
         ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
-        ...(admission.allowExternalImageLimitation ? { allowExternalImageLimitation: true } : {}),
         ...(this.config.sandboxEnabled === true || this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
         windowsAttempt: this.attempt,
         ...(admission.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
