@@ -207,8 +207,10 @@ describe("StdioTransport ordinary route", () => {
         await vi.advanceTimersByTimeAsync(10_000);
         expect(await Promise.race([result, "pending"])).toContain("mcp-stop-timeout");
         expect(manager.listServers()).toMatchObject([{ status: "error", registeredTools: [] }]);
-        signal.mockRestore();
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
         await manager.killSwitch(config.id);
+        expect(signal.mock.calls.filter(([name]) => name === "SIGTERM")).toHaveLength(1);
       } else {
         child.exitCode = 0;
         child.emit("exit", 0, null);

@@ -14,18 +14,24 @@ import { bundledCredentialKey } from "../bundled-credential.js";
 import type { McpServerConfig } from "../types.js";
 
 const { connect, disconnect, constructed } = vi.hoisted(() => ({ connect: vi.fn(async () => undefined),
-  disconnect: vi.fn(async () => undefined), constructed: [] as McpServerConfig[] }));
+  disconnect: vi.fn(async (_wait?: boolean | "stop") => undefined), constructed: [] as McpServerConfig[] }));
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     connect = connect;
-    disconnect = disconnect;
+    private status = "connected";
+    async disconnect(wait?: boolean | "stop") {
+      await disconnect(wait);
+      this.status = "disconnected";
+    }
     setPublicationTargets() {}
     constructor(config: McpServerConfig, ...rest: unknown[]) {
+      this.isStdio = config.transport === "stdio";
       constructed.push(config);
       this.admit = rest[6] as () => void;
     }
+    readonly isStdio: boolean;
     readonly admit: () => void;
-    getState() { return { id: "local-notes", status: "connected", registeredTools: [] }; }
+    getState() { return { id: "local-notes", status: this.status, registeredTools: [] }; }
   },
   scrubSecrets: (value: string) => value,
 }));
@@ -207,20 +213,26 @@ describe("user server configuration transactions", () => {
     } finally { rename.mockRestore(); }
   });
 
-  it.each(["secret", "config"] as const)("restores key, trust, file and runtime after remove %s failure", async (failure) => {
+  it.each(["secret", "config"] as const)("restores key, trust and file for a fresh start after remove %s failure", async (failure) => {
     const owner = await connectedOwner();
     const before = await readFile(configPath, "utf8");
     const trust = stored.get(userServerTrustSecretId(keyed.id));
-    const rename = failure === "config" ? vi.spyOn(fileSystem, "rename").mockRejectedValueOnce(new Error("Configuration write refused")) : undefined;
+    const open = fileSystem.open;
+    const stage = failure === "config" ? vi.spyOn(fileSystem, "open").mockImplementation(async (path, flags, mode) => {
+      if (String(path).startsWith(`${configPath}.`) && String(path).endsWith(".tmp")) throw new Error("Configuration write refused");
+      return open(path, flags, mode);
+    }) : undefined;
     if (failure === "secret") secrets.deleteSecret.mockImplementationOnce(async (key) => { stored.delete(key); throw new Error("Secret delete refused"); });
     try {
       await expect(owner.removeConfig(keyed.id)).rejects.toThrow(failure === "config" ? "Configuration write refused" : "Secret delete refused");
       expect(await readFile(configPath, "utf8")).toBe(before);
       expect(stored.get(apiKeyId)).toBe(keyed.apiKey);
       expect(stored.get(userServerTrustSecretId(keyed.id))).toBe(trust);
-      expect(disconnect).not.toHaveBeenCalled();
-      expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "connected" }]);
-    } finally { rename?.mockRestore(); }
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith("stop");
+      expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "disconnected" }]);
+      await expect(owner.startServer(keyed.id)).resolves.toEqual({ connected: true });
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally { stage?.mockRestore(); }
   });
 
   it.each(["secret", "config"] as const)("leaves a removed server removed after undo %s failure", async (failure) => {
@@ -256,8 +268,10 @@ describe("user server configuration transactions", () => {
       expect(await readFile(configPath, "utf8")).toBe(before);
       expect(stored.get(apiKeyId)).toBe(keyed.apiKey);
       expect(stored.get(userServerTrustSecretId(keyed.id))).toBe(trust);
-      expect(disconnect).not.toHaveBeenCalled();
-      expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "connected" }]);
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith("stop");
+      expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "disconnected" }]);
+      await expect(owner.startServer(keyed.id)).resolves.toEqual({ connected: true });
+      expect(connect).toHaveBeenCalledTimes(2);
     } finally { spy.mockRestore(); }
   });
 
@@ -393,6 +407,38 @@ describe("local route review", () => {
     } finally { stage.mockRestore(); }
   });
 
+  it("removes the same definition when Stop clears the client first", async () => {
+    const { owner, approve } = await reviewOff();
+    await approve();
+    const exit = deferred<void>();
+    const stopping = deferred<void>();
+    disconnect.mockImplementationOnce(async () => { stopping.resolve(); await exit.promise; });
+    const stop = owner.killSwitch(local.id);
+    await stopping.promise;
+    const remove = owner.removeConfig(local.id);
+    exit.resolve();
+    await Promise.all([stop, remove]);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(owner.listServers()).toEqual([]);
+    expect(await owner.getConfigs()).toEqual([]);
+  });
+
+  it("keeps a replacement that took the slot while Remove waited for exit", async () => {
+    const { owner, approve } = await reviewOff();
+    await approve();
+    const exit = deferred<void>();
+    const stopping = deferred<void>();
+    disconnect.mockImplementationOnce(async () => { stopping.resolve(); await exit.promise; });
+    const remove = owner.removeConfig(local.id);
+    await stopping.promise;
+    try {
+      await expect(owner.startServer(local.id, undefined, undefined, () => true)).resolves.toEqual({ connected: true });
+    } finally { exit.resolve(); }
+    await expect(remove).rejects.toThrow("mcp-trust-stale");
+    expect(owner.listServers()).toMatchObject([{ status: "connected" }]);
+    expect(await owner.getConfigs()).toMatchObject([{ id: local.id }]);
+  });
+
   it("waits for host exit before Remove without locking other config changes", async () => {
     const { owner, approve } = await reviewOff();
     await approve();
@@ -475,7 +521,7 @@ describe("local route review", () => {
     const stopping = deferred<void>();
     disconnect.mockImplementationOnce(async (...args: unknown[]) => {
       stopping.resolve();
-      if (args[0] === true) await exit.promise;
+      if (args[0] === "stop") await exit.promise;
     });
     const stop = owner.killSwitch(local.id);
     await stopping.promise;
@@ -483,7 +529,7 @@ describe("local route review", () => {
     try {
       await new Promise(resolve => setImmediate(resolve));
       expect(owner.listServers()).toHaveLength(1);
-      expect(disconnect).toHaveBeenCalledWith(true);
+      expect(disconnect).toHaveBeenCalledWith("stop");
     } finally { exit.resolve(); await stop; await edit; }
     expect(owner.listServers()).toHaveLength(0);
   });

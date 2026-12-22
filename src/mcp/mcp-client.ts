@@ -427,7 +427,7 @@ export class McpClient {
   private readonly bufferedResponses = new Map<number, JsonRpcResponse>();
   private healthTimer: NodeJS.Timeout | null = null;
   private transport: McpTransport | null = null;
-  private closingHost?: Promise<void>;
+  private retirement?: Promise<void>;
   /** Protocol era resolved at connect: "final" (the current 2026-07-28 stateless revision, per-request `_meta`) or "legacy" (the documented dual-era exception for an EXTERNAL
    * pre-final server). Defaults to "final" so the initial `server/discover` probe carries the stateless `_meta`; flips to "legacy" only when the probe signals a pre-final server. */
   private mode: "final" | "legacy" = "final";
@@ -485,6 +485,12 @@ export class McpClient {
       );
     }
 
+    if (this.retirement) {
+      assertContainedNotQuarantined(this.config.id);
+      await this.retirement;
+      signal?.throwIfAborted();
+      this.retirement = undefined;
+    }
     this.state.status = "connecting";
     const startup = signal ? new AbortController() : undefined;
     let closing: Promise<void> | undefined;
@@ -1055,8 +1061,12 @@ export class McpClient {
     this.governance = governance;
   }
 
-  /** 서버 연결 해제 + 도구 제거 */
-  async disconnect(waitForExit = false): Promise<void> {
+  get isStdio(): boolean {
+    return this.config.transport === "stdio";
+  }
+
+  /** Only an interactive stop or shutdown bounds its wait. Handoff and cleanup join the actual exit. */
+  async disconnect(waitForExit: boolean | "stop" = false): Promise<void> {
     this.stopHealthCheck();
     this.rejectAllPending(t("be_mcpClient.serverDisconnected"));
 
@@ -1065,7 +1075,11 @@ export class McpClient {
 
     delete this.state.connectedAt;
     try {
-      await this.closeTransport(waitForExit);
+      const bounded = waitForExit === "stop" && this.isStdio;
+      const closing = this.closeTransport(bounded || waitForExit === true);
+      if (bounded) {
+        await raceWithTimeout(closing, TOOL_TIMEOUT_POLICY.mcpStdioStopMs, stopTimeout);
+      } else await closing;
     } catch (error) {
       this.state.status = "error";
       this.state.lastError = errorMessage(error);
@@ -1691,25 +1705,19 @@ export class McpClient {
     this.stopHealthCheck();
   }
 
-  private async closeTransport(waitForExit = false): Promise<void> {
-    if (this.config.sandboxEnabled !== false) return this.releaseTransport(waitForExit);
-    // Stop and startup failure can race for the same transport. Both must observe its exit proof.
-    this.closingHost ??= this.releaseTransport(true).finally(() => { this.closingHost = undefined; });
-    return this.closingHost;
-  }
-
-  private async releaseTransport(waitForExit: boolean): Promise<void> {
+  private async closeTransport(waitForExit: boolean): Promise<void> {
     const transport = this.transport;
-    if (!transport) return;
     this.transport = null;
+    // Retries, failed startup and handoff observe the same terminal result, including lost proof.
+    if (transport?.kind === "stdio") this.retirement = transport.close(true);
     try {
-      await transport.close(waitForExit);
+      if (this.retirement) await this.retirement;
+      else await transport?.close(waitForExit);
     } catch (error) {
       if (waitForExit) {
-        this.transport ??= transport;
+        if (!this.retirement) this.transport ??= transport;
         throw error;
       }
-      // 이미 종료됨
     }
   }
 
@@ -1820,6 +1828,10 @@ const quarantinedContainedMcpServers = new Set<string>();
 /** The pending termination of each server's last contained incarnation; a replacement starts only after it settles. */
 const terminatingContainedMcpServers = new Map<string, Promise<void>>();
 
+function assertContainedNotQuarantined(id: string): void {
+  if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(`mcp:${id}`);
+}
+
 function stopTimeout(): Error {
   return new Error("mcp-stop-timeout: Server exit is not confirmed. Retry Stop.");
 }
@@ -1896,13 +1908,13 @@ class StdioTransport implements McpTransport {
         const holder = await this.prepareContained(spawnCommand, this.safeLaunchEnvironment(holderEnv), holderEnv, {});
         this.attachContained(holder);
         if (this.closedExternally) {
-          await this.close(true);
+          await this.close();
           throw new Error("MCP transport is closing");
         }
         return;
       }
       await terminatingContainedMcpServers.get(this.config.id);
-      this.assertContainedNotQuarantined();
+      assertContainedNotQuarantined(this.config.id);
       return this.openOrdinary(spawnCommand, baseEnv, false);
     }
     const identity = mcpStdioStartIdentity(this.config);
@@ -1949,7 +1961,7 @@ class StdioTransport implements McpTransport {
         });
         this.attachContained(result.route === "mxc" ? result.process : windowsExtensionJobHolder(result.process));
         if (result.route === "ordinary-windows" && this.closedExternally) {
-          await this.close(true);
+          await this.close();
           throw new Error("MCP transport is closing");
         }
       },
@@ -2048,7 +2060,7 @@ class StdioTransport implements McpTransport {
       });
       this.attachContained(windowsExtensionJobHolder(job));
       if (this.closedExternally) {
-        await this.close(true);
+        await this.close();
         throw new Error("MCP transport is closing");
       }
       return;
@@ -2098,7 +2110,7 @@ class StdioTransport implements McpTransport {
     const id = this.config.id;
     const label = `mcp:${id}`;
     await terminatingContainedMcpServers.get(id);
-    this.assertContainedNotQuarantined();
+    assertContainedNotQuarantined(this.config.id);
     this.attempt.assertPrepare("mxc", true);
     // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
@@ -2131,10 +2143,6 @@ class StdioTransport implements McpTransport {
         ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),
       } : this.config.sandboxEnabled === true || this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
     });
-  }
-
-  private assertContainedNotQuarantined(): void {
-    if (quarantinedContainedMcpServers.has(this.config.id)) throw new MxcHolderQuarantinedError(`mcp:${this.config.id}`);
   }
 
   private attachContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
@@ -2221,7 +2229,7 @@ class StdioTransport implements McpTransport {
     }
   }
 
-  async close(waitForExit = false): Promise<void> {
+  async close(): Promise<void> {
     this.closedExternally = true;
     const contained = this.native;
     if (contained !== null) {
@@ -2239,19 +2247,15 @@ class StdioTransport implements McpTransport {
         this.nativeEnded = true;
         this.releaseContained(contained);
       }
-      try {
-        if (contained.confinement === "unconfined") {
-          const exit = contained.process.completion.catch((cause: unknown) => {
-            throw new Error("mcp-stop-unverified: Cannot verify job termination. Restart Ave.", { cause });
-          });
-          await raceWithTimeout(exit, TOOL_TIMEOUT_POLICY.mcpStdioStopMs, stopTimeout);
-        } else if (waitForExit) {
-          await terminatingContainedMcpServers.get(this.config.id);
-          if (contained.quarantined) throw new Error("MCP holder teardown could not be verified");
+      if (contained.confinement === "unconfined") {
+        await contained.process.completion.catch((cause: unknown) => {
+          throw new Error("mcp-stop-unverified: Cannot verify job termination. Restart Ave.", { cause });
+        });
+      } else {
+        await terminatingContainedMcpServers.get(this.config.id);
+        if (contained.quarantined || quarantinedContainedMcpServers.has(this.config.id)) {
+          throw new Error("mcp-stop-unverified: MCP holder teardown could not be verified. Restart Ave.");
         }
-      } catch (error) {
-        this.native = contained;
-        throw error;
       }
       return;
     }
@@ -2267,20 +2271,24 @@ class StdioTransport implements McpTransport {
     if (proc.exitCode === null && proc.signalCode === null) {
       // A descendant can keep the pipes open after the server exits. A signal alone proves nothing.
       const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
-      if (waitForExit && proc.pid !== undefined) {
-        let onExit!: () => void;
-        const exited = new Promise<void>(resolve => { onExit = resolve; });
-        proc.once("exit", onExit);
+      if (proc.pid !== undefined) {
+        const exited = new Promise<void>((resolve, reject) => {
+          const onExit = () => { proc.off("close", onClose); resolve(); };
+          const onClose = () => {
+            proc.off("exit", onExit);
+            reject(new Error("mcp-stop-unverified: No server exit record. Restart Ave."));
+          };
+          proc.once("exit", onExit);
+          proc.once("close", onClose);
+        });
         const timer = this.attempt.stop(stop);
         try {
-          await raceWithTimeout(exited, TOOL_TIMEOUT_POLICY.mcpStdioStopMs, stopTimeout);
+          await exited;
         } finally {
           clearTimeout(timer);
-          proc.off("exit", onExit);
         }
       } else {
-        const timer = this.attempt.stop(stop);
-        proc.once("exit", () => clearTimeout(timer));
+        this.attempt.stop(stop);
       }
     }
     this.process = null;

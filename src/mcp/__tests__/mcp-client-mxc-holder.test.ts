@@ -1,8 +1,15 @@
 /** MCP stdio servers as extension container holders (design row 5): initialize over native pipes, calls, cancellation by
  * disconnect, reconnect after verified termination, quarantine after unverified termination, env parity with the legacy
  * route and the 0.0.80 fallback. The holder adapter is mocked; its layout has its own tests. */
+import * as home from "../../shared/ave-home.js";
+import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
+import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import * as programs from "../../shared/host-program-path.js";
+import * as routes from "../stdio-route.js";
+import * as jobs from "../../permissions/windows-extension-job.js";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -436,6 +443,141 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
   });
 });
 
+const retirementCases = (["darwin", "linux", "win32"] as const).flatMap(platform =>
+  (["Off", "Inherit", "On"] as const).flatMap(route =>
+    (["in time", "late", "lost"] as const).flatMap(outcome =>
+      (["Stop", "Remove", "Quit", "replacement"] as const).map(caller => ({ platform, route, outcome, caller })))));
+
+it.each(retirementCases)("$platform $route $caller with exit proof $outcome", async ({ platform, route, outcome, caller }) => {
+  const id = [platform, route, caller, outcome.replace(" ", "-")].join("-");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-retire-")));
+  vi.stubEnv("AVE_HOME", root);
+  const path = join(root, "servers.json");
+  const config = { id, transport: "stdio" as const, command: "fixture-server", args: ["fixture lifecycle gate"],
+    ...(route === "Inherit" ? {} : { sandboxEnabled: route === "On" }) };
+  writeFileSync(path, JSON.stringify({ servers: [config] }));
+  const fingerprint = userServerFingerprint(config);
+  const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+    getSecret: async key => key === userServerTrustSecretId(id) ? route === "Off" ? "host:fixture" : fingerprint : null,
+    setSecret: vi.fn(), deleteSecret: vi.fn(),
+  });
+  const start = () => manager.startServer(id, undefined, undefined, () => true);
+  const proof = deferred<"verified" | "unconfirmed">();
+  const stopping = deferred<void>();
+  const release = vi.fn(() => { stopping.resolve(); return proof.promise; });
+  const first = containedServer(LEGACY_HANDSHAKE);
+  const next = containedServer(LEGACY_HANDSHAKE);
+  const created = vi.fn(() => next).mockReturnValueOnce(first);
+  const child = Object.assign(new EventEmitter(), first.holder.process, {
+    pid: 12345, exitCode: null as number | null, signalCode: null,
+    kill: vi.fn((_signal: string) => { stopping.resolve(); return true; }),
+  });
+  setProcessPlatform(platform);
+  vi.spyOn(home, "assertAveHomePrivacyForConfinement").mockImplementation(() => {});
+  state.selected = route === "On";
+  vi.spyOn(programs, "resolveHostProgram").mockReturnValue(platform === "win32" ? "C:/fixture/server.exe" : process.execPath);
+  vi.spyOn(routes, "reviewedHostImage").mockReturnValue({ path: process.execPath, identity: "fixture" });
+  vi.spyOn(routes, "stdioRoute").mockReturnValue("contained");
+  state.legacyTarget = () => {
+    const server = created();
+    if (server === first) return child as unknown as import("node:child_process").ChildProcess;
+    const successor = new EventEmitter();
+    return Object.assign(successor, next.holder.process, {
+      pid: 12346, exitCode: null, signalCode: null, kill() { successor.emit("exit", 0); return true; },
+    }) as unknown as import("node:child_process").ChildProcess;
+  };
+  state.holderSpawn.mockImplementation(async () => {
+    const server = created();
+    if (server === first) first.holder.release.mockImplementation(async () => {
+      if (await release() === "unconfirmed") {
+        first.holder.quarantined = true;
+        throw new MxcProcessCleanupError("Missing holder receipt");
+      }
+    });
+    return server.holder;
+  });
+  const job = async (attempt: WindowsExtensionAttempt) => {
+    await attempt.handoff("host");
+    const server = attempt.commitCreate({ route: "host", create: () => created(),
+      bindExit: createdServer => createdServer === first ? proof.promise : next.holder.process.completion.then(() => "verified" as const) });
+    const exit = (server === first ? proof.promise : next.holder.process.completion.then(() => "verified" as const))
+      .then(kind => kind === "verified" ? { kind, code: 0 } : { kind });
+    return { ...server.holder.process, pid: 123, exit, stop: async () => {
+      if (server === first) void release();
+      else next.exit(0);
+      return exit;
+    } };
+  };
+  vi.spyOn(jobs, "startWindowsExtensionJob").mockImplementation(({ attempt }) => job(attempt));
+  if (platform === "win32") state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+    attempt.enterHost();
+    return { route: "ordinary-windows", process: await job(attempt) };
+  });
+  const ordinary = platform !== "win32" && route !== "On";
+  const finish = () => {
+    proof.resolve(outcome === "lost" ? "unconfirmed" : "verified");
+    if (ordinary) {
+      if (outcome === "lost") child.emit("close", null, null);
+      else { child.exitCode = 0; child.emit("exit", 0, null); }
+    }
+  };
+  // A route edit exercises verified predecessor retirement even when two isolated holders may otherwise stage together.
+  const invoke = () => caller === "Stop" ? manager.killSwitch(id) : caller === "Remove" ? manager.removeConfig(id)
+    : caller === "Quit" ? manager.disconnectAll() : route === "On" && platform === "win32"
+      ? manager.startServer(id, fingerprint, { mode: "on" }, () => true) : start();
+  try {
+    await expect(start()).resolves.toMatchObject({ connected: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const expiresDuringHandoff = platform === "win32" && route === "Inherit" && caller === "replacement" && outcome === "late";
+    const result = invoke().then(() => "ok", (error: Error) => error.message);
+    await Promise.race([stopping.promise, result.then(value => { throw new Error(value); })]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await Promise.race([result, "pending"])).toBe("pending");
+    expect(manager.listServers()).toHaveLength(1);
+    expect(created).toHaveBeenCalledOnce();
+    if (outcome === "late") {
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
+      expect(await Promise.race([result, "pending"])).toEqual(caller === "replacement" ? "pending" : expect.stringContaining("mcp-stop-timeout"));
+      if (expiresDuringHandoff) {
+        await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsHoldStopMs - TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
+        expect(await result).toMatch(/refused/i);
+        expect(created).toHaveBeenCalledOnce();
+      }
+      expect(manager.getServerState(id)?.containedQuarantined).toBeFalsy();
+      expect(manager.listServers()).toHaveLength(1);
+      expect(JSON.parse(readFileSync(path, "utf8")).servers).toEqual([config]);
+    }
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    vi.useRealTimers();
+    if (outcome === "lost") {
+      expect(await result).toContain("mcp-stop-unverified");
+      if (!ordinary) expect(manager.getServerState(id)?.containedQuarantined).toBe(true);
+      await expect(manager.killSwitch(id)).rejects.toThrow();
+      expect(manager.listServers()).toHaveLength(1);
+      expect(await manager.getConfigs()).toHaveLength(1);
+      expect(created).toHaveBeenCalledOnce();
+    } else {
+      if (expiresDuringHandoff || (outcome === "late" && caller !== "replacement")) await invoke();
+      else expect(await result).toBe("ok");
+      expect(manager.listServers()).toHaveLength(caller === "replacement" ? 1 : 0);
+      expect(await manager.getConfigs()).toHaveLength(caller === "Remove" ? 0 : 1);
+      expect(created).toHaveBeenCalledTimes(caller === "replacement" ? 2 : 1);
+      if (caller === "replacement") await manager.killSwitch(id);
+    }
+    if (ordinary) expect(child.kill.mock.calls.filter(([signal]) => signal === "SIGTERM")).toHaveLength(1);
+    else expect(release).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    next.exit(0);
+    child.emit("close", null, null);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    setProcessPlatform(REAL_PLATFORM);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it.each(["late", "missing", "delayed after an unconfirmed stop"])("keeps Windows job evidence when the terminal report is %s", async timing => {
   const { startWindowsExtensionJob } = await import("../../permissions/windows-extension-job.js");
   const programs = await import("../../shared/host-program-path.js");
@@ -474,8 +616,10 @@ it.each(["late", "missing", "delayed after an unconfirmed stop"])("keeps Windows
   try {
     await current.connect();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const stop = current.disconnect(true).then(() => "done", (error: Error) => error.message);
-    await vi.advanceTimersByTimeAsync(10_000);
+    const stop = current.disconnect("stop").then(() => "done", (error: Error) => error.message);
+    const joining = current.disconnect(true).then(() => "verified", (error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
+    expect(await Promise.race([joining, "pending"])).toBe("pending");
     const first = await Promise.race([stop, "pending"]);
     if (timing !== "missing") record(2);
     report.end();
@@ -483,9 +627,11 @@ it.each(["late", "missing", "delayed after an unconfirmed stop"])("keeps Windows
     await vi.advanceTimersByTimeAsync(1);
     expect(first).toContain("mcp-stop-timeout");
     if (timing !== "missing") {
+      expect(await joining).toBe("verified");
       await expect(current.disconnect(true)).resolves.toBeUndefined();
       expect(current.getState().status).toBe("disconnected");
     } else {
+      expect(await joining).toContain("mcp-stop-unverified");
       await expect(current.disconnect(true)).rejects.toThrow(/mcp-stop-unverified:.*restart Ave/i);
       expect(current.getState().containedQuarantined).toBe(true);
     }

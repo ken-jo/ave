@@ -222,7 +222,6 @@ export class McpManager {
   private readonly bundledOAuthClients = new Map<McpClient, McpOAuthSession>();
   private readonly bundledClientLeases = new Map<McpClient, { count: number; onDrain?: () => Promise<void> }>();
   private readonly retiredBundledClients = new WeakSet<McpClient>();
-  private readonly hostClients = new WeakSet<McpClient>();
   private readonly retiredUserClients = new WeakSet<McpClient>();
   private oauthStoreWork: Promise<void> = Promise.resolve();
   /** Unreadable credential indexes pause cleanup until a successful rebuild. */
@@ -784,7 +783,7 @@ export class McpManager {
     }
 
     if (existing && !stageWindows) {
-      await existing.disconnect(explicit || this.hostClients.has(existing));
+      await existing.disconnect(explicit || existing.isStdio);
       if (this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
       this.clients.delete(config.id);
     }
@@ -884,7 +883,6 @@ export class McpManager {
       marketplacePackage,
       windowsLifecycle,
     );
-    if (image) this.hostClients.add(client);
     if (!stageWindows) {
       if (this.clients.has(config.id)) throw new Error("MCP connection retired");
       this.clients.set(config.id, client);
@@ -2104,16 +2102,12 @@ export class McpManager {
     }
     const closing = [...this.clients];
     await Promise.all(closing.map(async ([id, client]) => {
-      const host = this.hostClients.has(client);
       try {
-        if (host) await client.disconnect(true);
-        else await client.disconnect();
+        await client.disconnect("stop");
       } catch (error) {
         log.error(`${id} shutdown failed: %s`, error);
-        if (host) {
-          pendingCleanupError ??= error instanceof Error ? error : new Error(String(error));
-          return;
-        }
+        pendingCleanupError ??= error instanceof Error ? error : new Error(String(error));
+        return;
       }
       if (this.clients.get(id) === client) this.clients.delete(id);
     }));
@@ -2162,9 +2156,9 @@ export class McpManager {
 
     const client = this.clients.get(serverId);
     if (client) {
-      if (verifyExit || this.hostClients.has(client)) await client.disconnect(true);
-      else await client.disconnect();
-      if (this.clients.get(serverId) !== client) throw new Error("MCP connection retired");
+      await client.disconnect(verifyExit ? true : "stop");
+      const current = this.clients.get(serverId);
+      if (current && current !== client) throw new Error("MCP connection retired");
       this.clients.delete(serverId);
     }
 
@@ -2819,7 +2813,7 @@ export class McpManager {
     this.forgetUnconfinedStart(id);
     const existingClient = this.clients.get(id);
     if (existingClient && process.platform !== "win32") {
-      if (this.hostClients.has(existingClient)) await existingClient.disconnect(true);
+      if (existingClient.isStdio) await existingClient.disconnect(true);
       else await existingClient.disconnect().catch((err) => {
         log.warn(`setApiKey: existing client disconnect failed (${id}): %s`, err);
       });
@@ -2890,20 +2884,23 @@ export class McpManager {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
-    // Retire pending publication immediately. A host process must exit before its definition disappears.
+    // Retire pending publication immediately. A local process must exit before its definition disappears.
     this.oauthRetirements.set(serverId, retirement);
     let committed = false;
     const predecessor = this.clients.get(serverId);
-    const retiring = predecessor && this.hostClients.has(predecessor)
+    const retiring = predecessor?.isStdio
       ? this.withServerLifecycleLock(serverId, async () => {
-          if (this.clients.get(serverId) === predecessor) await predecessor.disconnect(true);
+          if (this.clients.get(serverId) === predecessor) await predecessor.disconnect("stop");
         })
       : undefined;
-    const commitRemoval = () => this.withConfigLock(async () => {
+    const assertNotReplaced = () => {
       const current = this.clients.get(serverId);
-      if (current !== predecessor && (retiring || (current && this.hostClients.has(current)))) {
+      if (current && current !== predecessor) {
         throw new Error("mcp-trust-stale: Server changed during removal");
       }
+    };
+    const commitRemoval = () => this.withConfigLock(async () => {
+      assertNotReplaced();
       let removedKey: string | undefined;
       const remove = async () => {
         const existing = await this.loadConfigForWrite();
@@ -2919,7 +2916,7 @@ export class McpManager {
         const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
         const committedSelection = await this.commitServerMutation(updated, new Map([
           [serverApiKeySecretId(serverId), null], [userServerTrustSecretId(serverId), null],
-        ]));
+        ]), undefined, undefined, assertNotReplaced);
         if (removedConfig) {
           this.removedUserServer = { config: removedConfig, trust: removedTrust, packageRevision: selection?.packages[serverId] };
         }
@@ -2944,7 +2941,7 @@ export class McpManager {
       this.oauthSessions.delete(serverId);
       const client = this.clients.get(serverId);
       if (client) {
-        if (client !== predecessor || !retiring) await client.disconnect().catch((e) => log.warn(`removeConfig disconnect failed (${serverId}): %s`, e));
+        if (client !== predecessor || !retiring) await client.disconnect("stop");
         if (this.clients.get(serverId) === client) this.clients.delete(serverId);
       }
       this.toolRegistry.unregisterByMcp(serverId);

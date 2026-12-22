@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 
@@ -163,32 +164,14 @@ export function openWindowsExtensionAttempt(
       const others = predecessors();
       if (others.length && strict(route, others)) {
         if (others.some(other => other.state === "quarantined" || (other.state !== "closing" && !other.retire))) throw refusal();
-        let deadline: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            Promise.all(others.map(async other => {
-              if (other.state !== "closing") {
-                other.state = "closing";
-                await other.retire?.();
-              }
-              await other.settled;
-            })),
-            new Promise<never>((_, reject) => {
-              deadline = setTimeout(() => reject(refusal()), TOOL_TIMEOUT_POLICY.windowsHoldStopMs);
-            }),
-          ]);
-        } catch (error) {
-          const current = predecessors();
-          for (const other of others) {
-            if (current.includes(other)) {
-              other.state = "quarantined";
-              other.signalSettled();
-            }
+        // A deadline refuses this start. Only the bound exit evidence can quarantine a predecessor.
+        await raceWithTimeout(Promise.all(others.map(async other => {
+          if (other.state !== "closing") {
+            other.state = "closing";
+            await other.retire?.();
           }
-          throw error;
-        } finally {
-          clearTimeout(deadline);
-        }
+          await other.settled;
+        })), TOOL_TIMEOUT_POLICY.windowsHoldStopMs, refusal);
         if (predecessors().length) throw refusal();
       }
       entry.state = "gated";
