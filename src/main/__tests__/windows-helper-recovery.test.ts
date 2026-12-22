@@ -8,7 +8,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { queryDriveIdentity } from "../../shared/windows-drive-locality.js";
-import { attachWindowsHelper } from "../../shared/windows-native-host.js";
+import { attachWindowsHelper, windowsHelper } from "../../shared/windows-native-host.js";
+import { isWindowsHelperReplyOverflow } from "../../shared/windows-path-kind-errors.js";
 import { pinWindowsPaths, readWindowsDaclSnapshot } from "../../shared/windows-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { heldFileOperations } from "../browser/browser-download-files.js";
@@ -53,6 +54,18 @@ function receipt(kind: string, data: string) {
   const auth = createHmac("sha256", Buffer.alloc(32)).update(JSON.stringify({ ...header, result })).digest("hex");
   return Buffer.from(`${JSON.stringify({ ...header, result: { ...result, auth } })}\n`);
 }
+
+it.each(["out", "err"])("distinguishes an oversized %s stream during a synchronous helper read", kind => {
+  const child = connect(() => receipt(kind, "0102"));
+  try {
+    windowsHelper?.read(TOOL_TIMEOUT_POLICY.windowsAclRequestMs).sync(["--pin", file], 1);
+    throw new Error("Expected the helper output limit");
+  } catch (error) {
+    expect(error).toMatchObject({ code: "ENOBUFS" });
+    expect(isWindowsHelperReplyOverflow(error, 1)).toBe(kind === "out");
+  }
+  expect(child.abort).toHaveBeenCalledOnce();
+});
 
 describe.runIf(process.platform === "win32")("read recovery after dispatch", () => {
   beforeEach(() => configureHostResources({ resourcePath: resources, isPackaged: false }));

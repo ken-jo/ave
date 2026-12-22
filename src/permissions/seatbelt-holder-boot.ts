@@ -13,7 +13,7 @@ import type { SandboxMacExtensionReason } from "../shared/sandbox-capability-inf
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertHolderSweepHelperUnchanged, HOLDER_CONTROL_LABEL, HolderSweepUnavailableError, newHolderLabels, runHolderSweep, verifyHolderSweepHelper,
-  type HolderSweepHelper,
+  type HolderSweepHelper, type HolderSweepOutcome,
 } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
 import {
@@ -112,7 +112,7 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
     process.kill(-a.holder.process.pid, "SIGKILL");
     await a.holder.process.completion;
     if (!alive(a.job)) return unproven("the canary's background job left with its group, so the check proves nothing");
-    const c1 = await runHolderSweep(helper, "sweep", a.holder.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
+    const c1 = await runHolderSweep(helper, "sweep", a.holder.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs, a.holder.exitBaseline);
     if (!c1.verified || c1.signalled < 1 || !await goneWithin(a.job, 1_000)) return unproven(`C1: the sweep did not end an escaped member (${c1.verified ? `signalled ${c1.signalled}` : c1.reason})`);
     await a.holder.dispose("holder boot check");
     // C2: the other holder and an unsandboxed process are untouched.
@@ -141,7 +141,7 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
 let bootSweepRan = false;
 
 /** End what an earlier run of this instance left. Once per app run, with the host instance lock held. */
-export async function runHolderBootSweep(helper: HolderSweepHelper, home?: string): Promise<boolean> {
+export async function runHolderBootSweep(helper: HolderSweepHelper, home?: string): Promise<HolderSweepOutcome> {
   if (!isAveHomeConfigurationOwner()) throw new Error("The holder boot sweep requires the host instance lock");
   if (bootSweepRan) throw new Error("The holder boot sweep already ran this app run");
   bootSweepRan = true;
@@ -149,7 +149,7 @@ export async function runHolderBootSweep(helper: HolderSweepHelper, home?: strin
   // Leftovers are not this run's holders: the route stays proven, and the earlier run's cleanup is recorded as unverified.
   if (!outcome.verified) log.warn({ reason: outcome.reason }, "holder boot sweep: cleanup of an earlier run is unverified");
   else if (outcome.signalled > 0) log.warn({ signalled: outcome.signalled }, "holder boot sweep ended processes an earlier run left");
-  return outcome.verified;
+  return outcome;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

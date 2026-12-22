@@ -131,7 +131,7 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
 
   expect(unaudited, AUDIT).toEqual([]);
   expect(transportCalls, AUDIT).toEqual([`${ROWS}:requestNative`]);
-  expect(nativeCalls, AUDIT).toEqual([`${ROWS}:request`, `${ROWS}:readWindowsFileDacls`]);
+  expect(nativeCalls, AUDIT).toEqual([`${ROWS}:read`, `${ROWS}:readWindowsFileDacls`]);
   expect(rowCalls, AUDIT).toEqual([`${ROWS}:pinWindowsPaths`, `${ROWS}:readWindowsDacls`]);
   expect(desktopReads, AUDIT).toEqual([`${BOOT}:${TRANSPORT}`]);
   expect(leaseAccesses, AUDIT).toEqual([

@@ -92,6 +92,7 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
     expect((await import("node:fs")).readFileSync(secret, "utf8")).toBe("host-only");
     try {
       await mcp.disconnect(true);
+      expect(mcp.getState().containedQuarantined).toBeUndefined();
     } finally {
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
       expect(isMcpServerWrapped(config.id)).toBe(false);
