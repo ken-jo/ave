@@ -47,8 +47,8 @@ export async function renameDirectory(
   beforeRename?: (path: string) => void,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
-    const failed = beforeRename && captureWindowsHomeFailure();
     beforeRename?.(to);
+    const failed = beforeRename && captureWindowsHomeFailure();
     try {
       await fsRename(from, to);
       return;

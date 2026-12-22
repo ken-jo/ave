@@ -68,19 +68,25 @@ export function conflictsWithWindowsHomeProof(row: WindowsDaclFacts): boolean {
 
 // Keep filesystem guards independent of the worker transport. Ordinary proof refreshes
 // (including fresh reads) must not tear down the connection.
-let retireHomeSessions: (() => void) | undefined;
-
-export function setWindowsHomeSessionRetirement(retire: () => void): void {
-  retireHomeSessions = retire;
+interface HomeSession {
+  isCurrent(): boolean;
+  retire(): void;
 }
 
-// A late failure belongs to the seal that admitted the effect, even after a retry or restart.
+let captureSession: (() => HomeSession) | undefined;
+
+export function setWindowsHomeSessionRetirement(capture: () => HomeSession): void {
+  captureSession = capture;
+}
+
+// Repair can replace the admitting helpers without changing the boot seal.
 export function captureWindowsHomeFailure(): () => void {
   const admitted = generation;
+  const session = captureSession?.();
   return () => {
-    if (admitted !== generation) return;
+    if (admitted !== generation || (session && !session.isCurrent())) return;
     invalidateWindowsHomeProof();
-    retireHomeSessions?.();
+    session?.retire();
   };
 }
 

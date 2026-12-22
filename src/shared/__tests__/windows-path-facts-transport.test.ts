@@ -1634,7 +1634,7 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
-  it.each(["rename", "item repair", "inheritance repair", "late failure"])(
+  it.each(["rename", "item repair", "inheritance repair", "late failure", "late failure after item repair", "late failure after inheritance repair"])(
     "retires only the admitting home sessions on %s and reuses the replacement", async action => {
       const { facts, home, child } = await setup(true, true);
       const { windowsHomeProofSeal } = await import("../windows-home-proof.js");
@@ -1652,18 +1652,20 @@ describe("Windows desktop facts lease", () => {
         admit();
         expect(reads()).toEqual([1, 1]);
         vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+        if (action.startsWith("late failure")) {
+          pending = publishAveHomeAuthority(admit, () => late.promise.then(() => { throw failure; }));
+        }
         if (action === "rename") {
           expect(() => replaceStagedFile(resolve(root, "stage"), resolve(root, "target"), {
             platform: "win32", rename: () => { throw failure; },
           }, admit)).toThrow(failure);
         } else if (action === "late failure") {
-          pending = publishAveHomeAuthority(admit, () => late.promise.then(() => { throw failure; }));
           home.setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: root, sid: allowed.currentUserSid,
             rootIdentity: `${allowed.volumeSerial}:${allowed.fileId}` });
         } else {
           verifyHelper.mockImplementationOnce(() => { throw failure; });
           const unavailable = expect.objectContaining({ code: "helper-unavailable" });
-          if (action === "item repair") expect(() => home.repairWindowsItemAccess(root, ["item"])).toThrow(unavailable);
+          if (action.endsWith("item repair")) expect(() => home.repairWindowsItemAccess(root, ["item"])).toThrow(unavailable);
           else await expect(home.repairWindowsHomeInheritance(root)).rejects.toThrow(unavailable);
         }
         expect(windowsHomeProofSeal()).toBeUndefined();
@@ -1673,6 +1675,7 @@ describe("Windows desktop facts lease", () => {
         startChild(next);
         const replacement = serveHome(next);
         admit();
+        expect(replacement.reads()).toEqual([1, 0]);
         if (pending) {
           late.resolve();
           await expect(pending).rejects.toBe(failure);

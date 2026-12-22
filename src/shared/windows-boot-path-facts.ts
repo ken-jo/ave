@@ -689,12 +689,24 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
   return result;
 }
 
+// A repair also ends outstanding admissions while a retired worker drains or no worker exists.
+let homeRetirement = 0;
+
 export function retireWindowsHomePathFacts(): void {
+  homeRetirement++;
   retireWindowsDesktopPathFacts();
   runtimePathFacts?.retireRuntime();
 }
 
-setWindowsHomeSessionRetirement(retireWindowsHomePathFacts);
+setWindowsHomeSessionRetirement(() => {
+  const retired = homeRetirement;
+  const runtime = runtimePathFacts;
+  const lease = desktopLease;
+  return {
+    isCurrent: () => retired === homeRetirement && runtime === runtimePathFacts && lease === desktopLease,
+    retire: retireWindowsHomePathFacts,
+  };
+});
 
 function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
