@@ -6,6 +6,7 @@ import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { ChatLinkField, useProjectChats } from "./schedule/chat-link.js";
+import { INPUT_ATTESTATION_REFUSED } from "../../../shared/chat-origin.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { Textarea } from "../../../components/ui/textarea.js";
 import {
@@ -272,7 +273,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
       const fencedInput = naturalInput.trim().slice(0, 1000);
       const result = await api.sendRoutineRequest(fencedInput, userIntent);
       if (result && typeof result === "object" && "error" in result) {
-        setNaturalError(t("routinePanel.errorNaturalParseFailed"));
+        setNaturalError(result.error === INPUT_ATTESTATION_REFUSED.error ? formatIpcError(result.error, undefined) : t("routinePanel.errorNaturalParseFailed"));
         return;
       }
       onAdded();

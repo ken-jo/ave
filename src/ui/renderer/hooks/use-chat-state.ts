@@ -26,11 +26,16 @@ import {
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { isMissingStagedEnvelopeErrorMessage } from "../../../shared/staged-origins.js";
+import { formatIpcError } from "../format-ipc-error.js";
 import type { AveApi } from "../types.js";
-import { RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
+import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
+
+function formatReplayError(error?: string): string {
+  return error === INPUT_ATTESTATION_REFUSED.error ? formatIpcError(error, undefined) : error ?? t("useChatState.unknownError");
+}
 
 function isMissingStagedEnvelopeIpcError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -513,7 +518,7 @@ export function useChatState(
           setEntries(
             setAssistantError(
               prevEntries,
-              t("useChatState.editFailedError", { error: res?.error ?? t("useChatState.unknownError") }),
+              t("useChatState.editFailedError", { error: formatReplayError(res?.error) }),
               thoughtRef.current,
             ),
           );
@@ -571,7 +576,7 @@ export function useChatState(
         setEntries(
           setAssistantError(
             prevEntries,
-            t("useChatState.retryFailedError", { error: res?.error ?? t("useChatState.unknownError") }),
+            t("useChatState.retryFailedError", { error: formatReplayError(res?.error) }),
             thoughtRef.current,
           ),
         );
@@ -691,7 +696,7 @@ export function useChatState(
       const res = await api.chatContinueLastUser(sessionId, authority);
       if (!res?.ok) {
         if (opts?.userBubble) dropUnannouncedUserBubble(opts.userBubble);
-        setErrorWithThought(t("useChatState.continueGenerationFailedError", { error: res?.error ?? t("useChatState.unknownError") }));
+        setErrorWithThought(t("useChatState.continueGenerationFailedError", { error: formatReplayError(res?.error) }));
         return false;
       }
       return true;

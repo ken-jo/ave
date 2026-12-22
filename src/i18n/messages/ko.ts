@@ -2544,6 +2544,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.cannotRemoveDefaultRoot": "기본 프로젝트 폴더는 제거할 수 없습니다.",
   "formatIpcError.notAnAdditionalRoot": "제거할 수 있는 프로젝트 폴더가 아닙니다.",
   "formatIpcError.removalPreviewFailed": "이 프로젝트를 제거하면 무엇이 사라지는지 확인하지 못해 제거하지 않았습니다.",
+  "formatIpcError.inputAttestationRefused": "입력을 확인할 수 없습니다. 활성 창에서 다시 시도해 주세요.",
   "formatIpcError.userKeyboardRequired": "이 권한 변경은 활성 사용자 입력에서만 실행할 수 있습니다.",
   "formatIpcError.transcriptPagesDisabled": "대화 기록을 페이지별로 보는 기능이 꺼져 있습니다.",
   "formatIpcError.unauthorized": "권한이 없습니다.",

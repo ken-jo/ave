@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHANNELS, PUBLIC_CHANNELS } from "../../contract/app-contract.js";
@@ -29,6 +30,7 @@ afterEach(() => vi.restoreAllMocks());
 function fixture() {
   const frame = { url: "file:///renderer.html" };
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   const event = { sender: contents, senderFrame: frame };
   const list = vi.fn<() => SkillMemoryGroup[]>(() => []);
