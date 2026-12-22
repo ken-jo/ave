@@ -709,7 +709,7 @@ type AbsenceProof = { complete: boolean; synthesized: boolean; missing: boolean;
 type AbsenceRequest =
   | { purpose: "seal"; settingsPath: string; stagedFile?: string }
   | { purpose: "release-retained"; retiring: readonly RetiredPayload[]; settings?: MarketplaceContentSelection }
-  | { purpose: "inventory" | "prune" | "sweep" | "migration"; retiring?: readonly RetiredPayload[]; settings?: MarketplaceContentSelection; retainedOAuth?: boolean };
+  | { purpose: "absence" | "inventory" | "prune" | "sweep" | "migration"; retiring?: readonly RetiredPayload[]; settings?: MarketplaceContentSelection; retainedOAuth?: boolean };
 
 function directoryEntries(path: string) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -804,6 +804,8 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       synthesized = false;
     }
     const established = !missing && !synthesized;
+    // Stored content cannot make an established ledger absent.
+    if (established && request.purpose === "absence") return { complete: false, synthesized, missing, entries };
     const root = dirname(path);
     const namespace = established && lstatSync(root, { throwIfNoEntry: false }) ? realpathSync(root) : root;
     const retiring = request.purpose === "seal" ? [] : request.retiring ?? [];
@@ -847,7 +849,7 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
     const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath))
       : "retainedOAuth" in request && request.retainedOAuth;
     const complete = !payload && !source && (established || !retainedOAuth)
-      && (request.purpose === "inventory" || !unresolvedSettings)
+      && (request.purpose === "absence" || request.purpose === "inventory" || !unresolvedSettings)
       && (!sealing || recovery.size === 0)
       && (request.purpose !== "prune" || !ledger?.retiredPayloads.length)
       && (request.purpose !== "sweep" && request.purpose !== "release-retained" || !ledger?.pendingInstall)
@@ -866,7 +868,7 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
 }
 
 export function absentLedgerInventory(path: string, settings?: MarketplaceContentSelection): boolean | undefined {
-  const proof = proveContentAbsence(path, { purpose: "inventory", settings });
+  const proof = proveContentAbsence(path, { purpose: "absence", settings });
   return proof.missing || proof.synthesized && !proof.complete ? !proof.complete : undefined;
 }
 
