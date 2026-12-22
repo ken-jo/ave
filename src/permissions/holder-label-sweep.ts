@@ -129,7 +129,7 @@ const OUTPUT_LIMIT = 64 * 1024;
  * Run the helper once. `verified` only for exit 0 with a last line that says the same thing; any other exit, a last line
  * that disagrees, a timeout, a signal, a spawn failure or a changed helper is unverified, with the reason.
  */
-export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | "prove", label: string, timeoutMs: number): Promise<HolderSweepOutcome> {
+export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | "prove", label: string, timeoutMs: number, exitBaseline?: string): Promise<HolderSweepOutcome> {
   try {
     assertHolderSweepHelperUnchanged(helper);
   } catch (error) {
@@ -148,7 +148,8 @@ export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | 
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(helper.path, [mode, label, HOLDER_CONTROL_LABEL], { env: {}, stdio: ["ignore", "pipe", "ignore"], shell: false });
+      const env = mode === "sweep" && exitBaseline !== undefined ? { AVE_HOLDER_BASELINE: exitBaseline } : {};
+      child = spawn(helper.path, [mode, label, HOLDER_CONTROL_LABEL], { env, stdio: ["ignore", "pipe", "ignore"], shell: false });
     } catch (error) {
       finish({ verified: false, reason: `the helper did not start: ${errorMessage(error)}` });
       return;

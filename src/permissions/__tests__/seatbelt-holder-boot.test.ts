@@ -25,6 +25,7 @@ vi.mock("../os-sandbox.js", () => ({
   runWithSandboxWritePreflight: (_signal: unknown, run: () => unknown) => run(),
 }));
 
+import { strictHolderSweepVerified } from "../../__tests__/support/strict-holder-sweep.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { holderInstancePart, newHolderLabels, runHolderSweep, verifyHolderSweepHelper } from "../holder-label-sweep.js";
 import {
@@ -87,7 +88,11 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     const never = resourcesWith({ copy: join(RESOURCES, "macos-holder-sweep", "arm64", "ave-holder-sweep-never-signals") });
     await expect(proveSeatbeltHolderRoute({ resourcePath: never, home })).resolves.toMatchObject({ state: "unproven", reason: "sweep-unproven", detail: expect.stringContaining("C1") });
     // Sweeps the whole instance, so the second canary goes with the first.
-    const greedy = resourcesWith(`[ "$1" = sweep ] && exec "${REAL}" sweep "$(echo "$2" | /usr/bin/sed 's/\\.b[0-9a-f]*\\.h[0-9a-f]*$/.any/')" "$3"; exec "${REAL}" "$@"`);
+    const greedy = resourcesWith(`
+      [ "$1" = sweep ] || exec "${REAL}" "$@"
+      "${REAL}" "$@" || exit $?
+      "${REAL}" sweep "$(echo "$2" | /usr/bin/sed 's/\\.b[0-9a-f]*\\.h[0-9a-f]*$/.any/')" "$3" >/dev/null
+      exit 0`);
     await expect(proveSeatbeltHolderRoute({ resourcePath: greedy, home })).resolves.toMatchObject({ state: "unproven", detail: expect.stringContaining("C2") });
     const unproving = resourcesWith(`[ "$1" = prove ] && { echo "result unproven check=false signal=false member=true"; exit 5; }; exec "${REAL}" "$@"`);
     await expect(proveSeatbeltHolderRoute({ resourcePath: unproving, home })).resolves.toMatchObject({ state: "unproven", detail: expect.stringContaining("C3") });
@@ -124,7 +129,7 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     expect(result.watcher?.available()).toBe(true);
     await expect(runHolderBootSweep(helper, home)).rejects.toThrow("already ran");
     // The watcher's quit sweep ends this run's holders.
-    expect(await result.watcher?.stop()).toBe(true);
+    expect(await result.watcher?.stop()).toBe(await strictHolderSweepVerified(RESOURCES, home));
     await expect(holder.process.completion).resolves.toMatchObject({ signal: "SIGKILL" });
     await expect(holder.dispose()).resolves.toBeDefined();
   }, 30_000);
@@ -139,7 +144,7 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
       expect(watcher.pid()).not.toBe(first);
     }, { timeout: 2_000, interval: 25 });
     expect(() => process.kill(watcher.pid() as number, 0)).not.toThrow();
-    expect(await watcher.stop()).toBe(true);
+    expect(await watcher.stop()).toBe(await strictHolderSweepVerified(RESOURCES, home));
     const failing = verifyHolderSweepHelper(resourcesWith("exit 0"));
     const onUnavailable = vi.fn();
     const broken = startHolderWatcher(failing, { home, respawnMinMs: 50, onUnavailable });

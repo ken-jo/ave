@@ -28,7 +28,8 @@ import {
   seatbeltHolderLaunchDigest, startSeatbeltHolderNow, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput,
 } from "../seatbelt-holder-launch.js";
 
-const gate = vi.hoisted(() => ({ spawn: vi.fn(), confirmExit: vi.fn() }));
+const gate = vi.hoisted(() => ({ spawn: vi.fn(), confirmExit: vi.fn(), census: vi.fn() }));
+vi.mock("../holder-exit-baseline.js", () => ({ captureHolderExitBaseline: gate.census }));
 vi.mock("../../main/managed-child-processes.js", async importOriginal => ({
   ...await importOriginal<typeof import("../../main/managed-child-processes.js")>(),
   spawnGatedManagedProcess: gate.spawn,
@@ -82,8 +83,22 @@ describe.runIf(process.platform === "darwin")("macOS holder launch gate cleanup"
     });
   });
   afterEach(() => {
+    gate.census.mockReset();
     gate.spawn.mockReset();
     gate.confirmExit.mockReset();
+  });
+
+  it("takes a fresh exit census for each label before entering the spawn gate", async () => {
+    gate.confirmExit.mockResolvedValue({});
+    await expect(start()).rejects.toBe(refusal);
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.census).toHaveBeenCalledTimes(2);
+    expect(gate.census.mock.calls[0]?.[0]).not.toBe(gate.census.mock.calls[1]?.[0]);
+    for (const index of [0, 1]) {
+      const label = gate.census.mock.calls[index]?.[0];
+      expect(gate.spawn.mock.calls[index]?.[1][1]).toContain(label);
+      expect(gate.census.mock.invocationCallOrder[index]).toBeLessThan(gate.spawn.mock.invocationCallOrder[index] as number);
+    }
   });
 
   it("reports unverified cleanup when a post-spawn refusal has no stop receipt", async () => {

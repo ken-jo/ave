@@ -180,7 +180,7 @@ describe.runIf(NATIVE)("macOS holder start and stop", () => {
     expect(heldUnverifiedHolderLeaseCount()).toBe(before + 1);
     expect(sweeps()).toEqual([`sweep ${launch.labels.holder}`]);
     // The scripted sweep ended nothing; the real one ends what is left of this holder's label.
-    await expect(runHolderSweep(helper, "sweep", launch.labels.holder, 2_000)).resolves.toMatchObject({ verified: true });
+    await expect(runHolderSweep(helper, "sweep", launch.labels.holder, 2_000, holder.exitBaseline)).resolves.toMatchObject({ verified: true });
   }, 15_000);
 
   it("reports cleanup unverified when the helper cannot start", async () => {

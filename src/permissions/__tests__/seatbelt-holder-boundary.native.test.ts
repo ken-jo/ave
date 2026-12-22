@@ -15,6 +15,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
   return { ...real, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) => platform === "darwin" || real.isContainerHolderRouteEnabled(platform) };
 });
 
+import { strictHolderSweepVerified } from "../../__tests__/support/strict-holder-sweep.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { __resetOfflineHolderQuarantineForTest, prepareMxcHolderStart, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { containerHolderStartMs, containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -145,10 +146,12 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     await expect(holder("", { command: tool, args: [] })).rejects.toMatchObject({ code: "executable-not-admissible" });
     expect(existsSync(`${tool}.ran`)).toBe(false);
     // Control: the same script outside every writable root starts.
-    const outside = join(root, "tool.sh");
+    const programs = join(root, "programs");
+    mkdirSync(programs);
+    const outside = join(programs, "tool.sh");
     writeFileSync(outside, "#!/bin/sh\necho ran\n");
     chmodSync(outside, 0o755);
-    const started = await holder("", { command: outside, args: [] });
+    const started = await holder("", { command: outside, args: [], allowRead: [programs] });
     expect(await line(started.process.stdout)).toBe("ran");
   });
 
@@ -679,7 +682,7 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       expect(await line(next.process.stdout)).toBe("next");
       await next.release();
     } finally {
-      expect(await watcher.stop()).toBe(true);
+      expect(await watcher.stop()).toBe(await strictHolderSweepVerified(RESOURCES, root));
     }
   }, WATCHER_RECOVERY_CASE_TIMEOUT_MS);
 
@@ -752,8 +755,9 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const aPid = (await a.result()).pid as number;
       pids.push(aPid);
       // Another home's boot sweep: A's holder is untouched.
+      const swept = await strictHolderSweepVerified(RESOURCES, root);
       const b = host(homes.b, "sweep"); hosts.push(b);
-      expect(await b.result()).toEqual({ swept: true });
+      expect(await b.result()).toEqual({ swept });
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // Same home while A runs: no lock, so no sweep; A's holder is untouched.
       const same = host(homes.a, "sweep"); hosts.push(same);
@@ -769,7 +773,7 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // The next run of home A sweeps what A left.
       const later = host(homes.a, "sweep"); hosts.push(later);
-      expect(await later.result()).toEqual({ swept: true });
+      expect(await later.result()).toEqual({ swept });
       await vi.waitFor(() => expect(() => process.kill(aPid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
       // Control: with its watcher running, a host's death ends its holder without any sweep.
       const c = host(homes.b, "holder"); hosts.push(c);

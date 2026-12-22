@@ -112,7 +112,7 @@ export async function proveSeatbeltHolderRoute(deps: SeatbeltHolderBootDependenc
     process.kill(-a.holder.process.pid, "SIGKILL");
     await a.holder.process.completion;
     if (!alive(a.job)) return unproven("the canary's background job left with its group, so the check proves nothing");
-    const c1 = await runHolderSweep(helper, "sweep", a.holder.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
+    const c1 = await runHolderSweep(helper, "sweep", a.holder.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs, a.holder.exitBaseline);
     if (!c1.verified || c1.signalled < 1 || !await goneWithin(a.job, 1_000)) return unproven(`C1: the sweep did not end an escaped member (${c1.verified ? `signalled ${c1.signalled}` : c1.reason})`);
     await a.holder.dispose("holder boot check");
     // C2: the other holder and an unsandboxed process are untouched.
