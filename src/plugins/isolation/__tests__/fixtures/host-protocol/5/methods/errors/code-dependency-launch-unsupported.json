@@ -29,5 +29,5 @@
     "id": 1,
     "jsonrpc": "2.0"
   },
-  "trigger": "the holder cannot launch a sealed dependency by descriptor"
+  "trigger": "this platform does not support declared dependency commands"
 }

@@ -1,6 +1,6 @@
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ import { liveMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
 import { assertHostWxcExecPin, getHostWxcExecIdentity } from "../mxc-windows.js";
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
-import { WindowsDependencyWorker } from "../sealed-dependency-worker.js";
+import { resolveDependencyCommand, type WindowsDependencyWorker } from "../sealed-dependency-worker.js";
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
 
@@ -49,8 +49,6 @@ async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
   const archive = new AdmZip();
   archive.addFile("bin/node.exe", readFileSync(executable));
   archive.addFile("bin/probe.dll", readFileSync(library));
-  // Never mapped. Its rename probe distinguishes a supervisor hold from a loader lock.
-  archive.addFile("bin/late.dll", readFileSync(library));
   const bytes = archive.toBuffer();
   const artifact = { url: "https://example.org/probe.zip", sha256: createHash("sha256").update(bytes).digest("hex"),
     size: bytes.length, archive: "zip" as const, executables: { probe: "bin/node.exe" } };
@@ -60,7 +58,26 @@ async function sealProbe(executable: string): Promise<WindowsDependencyWorker> {
   const store = pluginDependencyStore();
   const record = await store.seal(PLUGIN_ID, selection.selected, async () => bytes);
   await store.commit(PLUGIN_ID, [record]);
-  return WindowsDependencyWorker.resolve(PLUGIN_ID, declaration, "probe");
+  const dependency = await resolveDependencyCommand(PLUGIN_ID, {
+    runtimeDependencies: [declaration], requires: { minAppVersion: "0.17.0" },
+  }, { dependency: "probe", executable: "probe" });
+  expect(dependency.pin.treeDigest).toBe(record.treeDigest);
+  expect(dependency.pin.image).toBe(join(store.rootOf(PLUGIN_ID, "probe", record.sealKey), "bin", "node.exe"));
+  return dependency;
+}
+
+function flipLastByte(image: string): void {
+  chmodSync(image, 0o644);
+  try {
+    const fd = openSync(image, "r+");
+    try {
+      const offset = fstatSync(fd).size - 1;
+      const byte = Buffer.alloc(1);
+      expect(readSync(fd, byte, 0, 1, offset)).toBe(1);
+      byte[0] ^= 1;
+      expect(writeSync(fd, byte, 0, 1, offset)).toBe(1);
+    } finally { closeSync(fd); }
+  } finally { chmodSync(image, 0o555); }
 }
 
 class MxcUnavailableError extends Error {}
@@ -135,7 +152,7 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
     }
   });
 
-  it("loads a sealed sibling library inside a container and holds libraries until exit", async context => {
+  it("loads a sealed sibling library inside a container and refuses an executable changed after resolution", async context => {
     if (mxc instanceof MxcUnavailableError) return context.skip(mxc.message);
     establishMxcRuntimeRoot();
     process.execPath = fixture.executable;
@@ -164,9 +181,10 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
     mark("parent ready");
     const parent = liveMxcPluginChildHolder(PLUGIN_ID);
     if (parent?.confinement !== "windows-mxc") throw new Error("Missing confined parent");
-    worker = await runWithWindowsMxcWorkerParent(parent, () => spawnWorker({
+    const launchProbe = () => runWithWindowsMxcWorkerParent(parent, () => spawnWorker({
       pluginId: PLUGIN_ID, workerId: "probe", control: "output-only-v1", command: dependency.pin.image, args: ["-e", PROBE],
     }), undefined, undefined, dependency);
+    worker = await launchProbe();
     mark("worker ready");
     const running = worker;
     await new Promise<void>((resolve, reject) => {
@@ -177,37 +195,20 @@ describe.runIf(process.platform === "win32")("sealed dependency worker", () => {
       });
       running.onExit(() => reject(new Error("Worker exited before loading the sibling library")));
     });
-    const late = join(dependency.pin.root, "bin", "late.dll");
-    const moved = `${late}.moved`;
-    const libraries = [join(dependency.pin.root, "bin", "probe.dll"), late];
-    const ffi = createRequire(import.meta.url)("koffi") as typeof import("koffi");
-    const kernel = ffi.load("kernel32.dll");
-    const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
-    const lastError = kernel.func("uint32_t __stdcall GetLastError()");
-    const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
-    const checkAccess = (expected: number) => {
-      for (const dll of libraries) {
-        for (const access of [0x0004, 0x10000]) { // FILE_APPEND_DATA, DELETE
-          const handle = open(dll, access, 7, null, 3, 0, null); // Share all, open existing without changing bytes.
-          const error = handle === -1 || handle === -1n ? lastError() : 0;
-          if (handle !== -1 && handle !== -1n) close(handle);
-          expect(error, `${dll} access ${access}`).toBe(expected);
-        }
-      }
-    };
+    worker.stop();
+    await waitForPluginWorkersStopped(PLUGIN_ID);
+    worker = undefined;
+    mark("worker stopped");
+
+    // Reuse the resolved binding. Keep the file identity, length and read-only attribute so the
+    // launch must check the installed bytes against the original digest.
+    flipLastByte(dependency.pin.image);
+    mark("installed executable changed");
     try {
-      // The seal's read-only bit alone would block append access with ERROR_ACCESS_DENIED.
-      for (const dll of libraries) chmodSync(dll, 0o644);
-      checkAccess(32); // ERROR_SHARING_VIOLATION
-      expect(() => renameSync(late, moved)).toThrow();
-      worker.stop();
-      await waitForPluginWorkersStopped(PLUGIN_ID);
-      worker = undefined;
-      checkAccess(0);
-      renameSync(late, moved);
-      renameSync(moved, late);
-    } finally {
-      for (const dll of libraries) chmodSync(dll, 0o444);
-    }
+      await expect(launchProbe().then(result => { worker = result; })).rejects.toMatchObject({
+        code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
+      });
+      mark("mismatch refused");
+    } finally { flipLastByte(dependency.pin.image); }
   });
 });
