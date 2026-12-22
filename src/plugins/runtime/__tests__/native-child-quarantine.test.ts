@@ -1504,7 +1504,7 @@ describe("native plugin child quarantine through the runtime", () => {
           deletePluginConfig: vi.fn(async () => undefined),
           deletePluginSecrets: vi.fn(async () => 0),
         },
-        clearAuthPartitionService: vi.fn(async () => undefined),
+        pluginWindows: { clear: vi.fn(async () => undefined) },
         listPluginAuthPartitionsService: () => [],
         forgetPluginAuthPartitionsService: vi.fn(),
         drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,

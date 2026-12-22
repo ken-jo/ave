@@ -1,4 +1,4 @@
-import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { createDesktopHostFixture, createPluginWindowsFixture, createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
 /** Auth surfaces require capability checks; partition clearing is limited to the caller’s own partitions. */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +24,7 @@ afterAll(() => cleanupTmpDir(fixture.root));
 
 const runtimeTestState = vi.hoisted(() => ({
   capturedRuntimeOptions: null as Record<string, unknown> | null,
-  clearAuthPartitionService: vi.fn(async (_partition: string) => {}),
+  clearNativePartition: vi.fn(async () => {}),
   runtime: {
     // Install partition policy for every loaded plugin before starting any plugin.
     load: vi.fn(async () => {}),
@@ -126,7 +126,9 @@ const ACTIVE_INCARNATION = {
 async function initAndGetFactory(): Promise<CreateHostApi> {
   runtimeTestState.capturedRuntimeOptions = null;
   await initPluginRuntime({
-    host: createBootHostFixture(),
+    host: createBootHostFixture({ desktop: createDesktopHostFixture({
+      pluginWindows: createPluginWindowsFixture({ clear: runtimeTestState.clearNativePartition }),
+    }) }),
     projectRoot: fixture.path("project"),
     settingsService: {
       get: vi.fn((key: string) => {
@@ -152,11 +154,6 @@ async function initAndGetFactory(): Promise<CreateHostApi> {
     pythonPath: undefined,
     mainWindow: {} as never,
     networkFetch: directHostFetchTransport(vi.fn() as unknown as typeof fetch),
-    openAuthWindowService: vi.fn(async () => []),
-    openLinkWindowService: vi.fn(),
-    openAuthPartitionViewerService: vi.fn(),
-    clearAuthPartitionService: runtimeTestState.clearAuthPartitionService,
-    shellOpenExternal: vi.fn(),
     approvalGate: { requestAndWait: vi.fn() } as never,
     routinesStore: { list: () => [] } as never,
     getAlertsService: () => undefined,
@@ -171,7 +168,7 @@ async function initAndGetFactory(): Promise<CreateHostApi> {
 }
 
 beforeEach(() => {
-  runtimeTestState.clearAuthPartitionService.mockClear();
+  runtimeTestState.clearNativePartition.mockClear();
 });
 
 afterEach(() => tmpDirs.cleanup());
@@ -233,7 +230,7 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
     await expect(
       api.clearAuthPartition("persist:plugin-auth:plugin-a"),
     ).rejects.toThrow(/capability not declared: external-auth-consumer/);
-    expect(runtimeTestState.clearAuthPartitionService).not.toHaveBeenCalled();
+    expect(runtimeTestState.clearNativePartition).not.toHaveBeenCalled();
   });
 
   it("rejects a partition outside the plugin's own auth namespace", async () => {
@@ -248,10 +245,10 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
     await expect(
       api.clearAuthPartition("persist:plugin-auth:other-plugin"),
     ).rejects.toThrow(/partition must be 'persist:plugin-auth:plugin-a'/);
-    expect(runtimeTestState.clearAuthPartitionService).not.toHaveBeenCalled();
+    expect(runtimeTestState.clearNativePartition).not.toHaveBeenCalled();
   });
 
-  it("delegates a valid own-namespace partition to the injected clearAuthPartitionService", async () => {
+  it("delegates a valid own-namespace partition to the injected clearNativePartition", async () => {
     const createHostApi = await initAndGetFactory();
     const api = createHostApi(
       "plugin-a",
@@ -261,8 +258,9 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
       "plugin-a",
     );
     await api.clearAuthPartition("persist:plugin-auth:plugin-a:tenant-1");
-    expect(runtimeTestState.clearAuthPartitionService).toHaveBeenCalledWith(
+    expect(runtimeTestState.clearNativePartition).toHaveBeenCalledWith(
       "persist:plugin-auth:plugin-a:tenant-1",
+      expect.any(AbortSignal), expect.any(Function),
     );
   });
 });

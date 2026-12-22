@@ -913,6 +913,7 @@ interface PendingEntry {
   explicitAskRule?: true;
   stagedAllowSave?: StagedAllowSave;
   turnSignal?: AbortSignal;
+  presentationSignal: AbortSignal;
   /** Unattributed cards stay with their recipient until that window leaves. */
   unattributedOwner?: SurfaceRef;
   projectDelivery?: { project: WorkBoardApprovalProject; recipient: SurfaceRef | null };
@@ -1142,11 +1143,11 @@ const MAX_REQUESTED_OUTPUT_PAGES = 256;
 const MAX_REQUESTED_OUTPUT_RESOLUTIONS = 256;
 const REQUESTED_OUTPUT_OFFER_TTL_MS = 30_000;
 
-type DesktopAnswerer = Pick<import("../core-protocol/messages.js").ApprovalAnswerParams["answerer"], "surface" | "frame">;
+type DesktopAnswerer = { surface: SurfaceRef; frame: "main" };
 
 type OutputAnswerResult = "accepted" | "approval-already-resolved" | "requested-output-card-unavailable";
 type OutputAnswer = [handle: string, choice: RequestedOutputCardChoice, page: RequestedOutputPage];
-type SignedAnswer = [requestId: string, decision: ApprovalDecision, answerer: ApprovalAnswerer | DesktopAnswerer];
+type SignedAnswer = [requestId: string, decision: ApprovalDecision, answerer: ApprovalAnswerer | DesktopAnswerer, signal?: AbortSignal];
 
 // Page handles carry their own deadline and authority. Keep their verification separate from signed card answers.
 function isOutputAnswer(args: OutputAnswer | SignedAnswer): args is OutputAnswer {
@@ -1599,7 +1600,7 @@ export class ApprovalGate implements ApprovalPort {
     }
     const settlements = new Map([[requestId, resolvedBy]]);
     this.settlementsOnRecovery.set(target, settlements);
-    approvalCardDelivery().onRecovery(target, recovered => {
+    void approvalCardDelivery().waitForRecovery(target, this.lifetime.signal).catch(() => false).then(recovered => {
       this.settlementsOnRecovery.delete(target);
       if (!recovered || this.lifetime.signal.aborted) return;
       for (const [id, resolution] of settlements) this.announceSettledToRenderer(id, [target], resolution);
@@ -1657,13 +1658,14 @@ export class ApprovalGate implements ApprovalPort {
     const card = { ...entry.rendererRequest, workBoardProjectApproval: { ...delivery.project, parked } };
     delivery.recipient = recipient;
     entry.rendererRequest = card;
-    try {
-      requireApprovalCardPresenters().presentApprovalCard(recipient, card);
-    } catch (error) {
+    const failed = (error: unknown) => {
       // Keep the signed request parked if its renderer disappears during delivery.
-      delivery.recipient = null;
+      if (delivery.recipient === recipient) delivery.recipient = null;
       this.settleUnattendedPresentationFailure(card.id, entry, error);
-    }
+    };
+    try {
+      void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(recipient, card, entry.presentationSignal)).catch(failed);
+    } catch (error) { failed(error); }
   }
 
   /** Reconcile after a main window changes its selected project. */
@@ -2240,8 +2242,10 @@ export class ApprovalGate implements ApprovalPort {
       let outputEntry: PendingEntry["requestedOutput"];
       // The renderer the card was sent to; the settle announcement reaches it and whichever renderer shows the session by then.
       let sentTo: SurfaceRef | null = null;
+      const presentation = new AbortController();
       const projectDelivery: PendingEntry["projectDelivery"] = deliveryProject === undefined ? undefined : { project: deliveryProject, recipient: null };
       const settle = (decision: ApprovalDecision, refusedRecipient?: SurfaceRef): void => {
+        presentation.abort();
         clearInterval(checkRecipients);
         detachAbortListener?.();
         detachAbortListener = undefined;
@@ -2351,6 +2355,7 @@ export class ApprovalGate implements ApprovalPort {
         remoteControllerOrigin,
         remoteControllerAuthority,
         turnSignal: req.abortSignal,
+        presentationSignal: presentation.signal,
         toolName: fullReq.toolName,
         args: fullReq.args,
         category: fullReq.category,
@@ -2537,14 +2542,16 @@ export class ApprovalGate implements ApprovalPort {
               parked.unattributedOwner = next;
               this.announceSettledToRenderer(fullReq.id, [previous]);
               sentTo = next;
-              requireApprovalCardPresenters().presentApprovalCard(next, maskedSignedReq);
+              void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(next, maskedSignedReq, presentation.signal))
+                .catch(error => denySendFailure(error, true));
             } catch (error) { denySendFailure(error, true); }
           };
           parked.unattributedOwner = surface;
           detachOwnerRelease = observeRelease(handoff);
         }
         sentTo = surface;
-        requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq);
+        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq, presentation.signal))
+          .catch(error => { if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(error, true); });
       } catch (sendErr) {
         if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
       }
@@ -2589,12 +2596,12 @@ export class ApprovalGate implements ApprovalPort {
   resolveWithFreshIdentity(...args: SignedAnswer): Promise<ApprovalDecision | null>;
   async resolveWithFreshIdentity(...args: OutputAnswer | SignedAnswer): Promise<OutputAnswerResult | ApprovalDecision | null> {
     if (isOutputAnswer(args)) return this.answerRequestedOutputCard(...args);
-    const [requestId, decision, answerer] = args;
+    const [requestId, decision, answerer, signal] = args;
     const entry = this.pending.get(requestId);
     if (!entry) return null;
     if (typeof answerer !== "string" && (answerer.frame !== "main" || !this.canAccessRendererRequest(requestId, answerer.surface, "desk"))) return null;
     const identityCurrent = await refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId);
-    if (this.pending.get(requestId) !== entry) return null;
+    if (signal?.aborted || this.pending.get(requestId) !== entry) return null;
     if (!identityCurrent) return this.refuseRevokedController(requestId, entry);
     return typeof answerer === "string"
       ? this.resolveDecision(requestId, decision, answerer, false, undefined, true)
@@ -2670,7 +2677,10 @@ export class ApprovalGate implements ApprovalPort {
       const delivery = entry.projectDelivery;
       const surface = delivery ? delivery.recipient : this.liveSurfaceFor(entry.sessionId);
       if (delivery && (!surface || !this.ownsProjectDelivery(delivery, surface))) return;
-      if (isSurfaceAttached(surface)) requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest);
+      if (isSurfaceAttached(surface)) {
+        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest, entry.presentationSignal))
+          .catch(error => { this.settleUnattendedPresentationFailure(requestId, entry, error); });
+      }
     } catch (error) {
       // If the window went away, the next owner receives the card with the answers.
       return this.settleUnattendedPresentationFailure(requestId, entry, error);

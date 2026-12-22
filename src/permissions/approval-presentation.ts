@@ -28,9 +28,9 @@ export function presentRequiredApproval<T>(present: () => T): T {
 export interface ApprovalCardPresenters {
   retireApproval(target: SurfaceRef, requestId: string, resolvedBy?: RequestedOutputCardResolution): void;
   retireQuestion(target: SurfaceRef, requestId: string): void;
-  onRecovery(target: SurfaceRef, listener: (recovered: boolean) => void): void;
-  presentApprovalCard(target: SurfaceRef, card: ApprovalRequest): void;
-  presentQuestionCard(target: SurfaceRef, card: AskUserQuestionRequest): void;
+  waitForRecovery(target: SurfaceRef, signal?: AbortSignal): Promise<boolean>;
+  presentApprovalCard(target: SurfaceRef, card: ApprovalRequest, signal?: AbortSignal): void | Promise<void>;
+  presentQuestionCard(target: SurfaceRef, card: AskUserQuestionRequest, signal?: AbortSignal): void | Promise<void>;
 }
 
 let cardPresentation: { presenters: ApprovalCardPresenters } | undefined;

@@ -351,12 +351,6 @@ function productionHost(installed: Installed, config: Record<string, unknown>): 
       transportCalls.push(String(input));
       throw new Error("the transport is not reachable from this suite");
     }) as unknown as typeof fetch,
-    mainWindow: null,
-    openAuthWindowService: async () => [],
-    openLinkWindowService: async () => undefined,
-    openAuthPartitionViewerService: async () => undefined,
-    clearAuthPartitionService: async () => undefined,
-    shellOpenExternal: async () => undefined,
     approvalGate: {},
     routinesStore: {},
     getWorkBoardStore: () => undefined,

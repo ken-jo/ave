@@ -41,7 +41,7 @@ export interface PluginUninstallLifecycleDeps {
     "deletePluginConfig" | "deletePluginSecrets"
   >;
   pluginPaths: Pick<PluginPaths, "cacheRoot">;
-  clearAuthPartitionService: (partition: string) => Promise<void>;
+  pluginWindows?: Pick<import("../boot/desktop-plugin-windows.js").DesktopPluginWindows, "clear">;
   listPluginAuthPartitionsService: (pluginId: string) => string[];
   forgetPluginAuthPartitionsService: (pluginId: string) => void | Promise<void>;
   drainPluginInstallLockOperationsService: (pluginId: string) => Promise<void>;
@@ -57,7 +57,6 @@ type RequiredPluginStateCleanupDeps = PluginStateCleanupDeps & {
     "deletePluginConfig" | "deletePluginSecrets"
   >;
   pluginPaths: Pick<PluginPaths, "cacheRoot">;
-  clearAuthPartitionService: (partition: string) => Promise<void>;
   listPluginAuthPartitionsService: (pluginId: string) => string[];
   forgetPluginAuthPartitionsService: (pluginId: string) => void | Promise<void>;
   drainPluginInstallLockOperationsService: (pluginId: string) => Promise<void>;
@@ -112,7 +111,6 @@ function requirePluginStateCleanupDeps(
     !deps.settingsService?.deletePluginConfig
     || !deps.settingsService.deletePluginSecrets
     || !deps.pluginPaths?.cacheRoot
-    || !deps.clearAuthPartitionService
     || !deps.listPluginAuthPartitionsService
     || !deps.forgetPluginAuthPartitionsService
     || !deps.drainPluginInstallLockOperationsService
@@ -177,7 +175,8 @@ async function cleanupRecordedPluginState(
     const current = journal.find(record.pluginId);
     if (current?.completedAuthPartitions.includes(partition)) continue;
     try {
-      await deps.clearAuthPartitionService(partition);
+      if (!deps.pluginWindows) throw new Error("Desktop partition service unavailable");
+      await deps.pluginWindows.clear(partition, undefined, () => {});
       journal.completeAuthPartition(record.pluginId, partition);
     } catch (error) {
       failures.push(

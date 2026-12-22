@@ -254,9 +254,11 @@ const CHUNK_UNITS = Math.floor(CORE_FRAME_BYTES_MAX / 8);
  * A private loopback pair knows the exact size before delivery. Never allocate from a peer-supplied length.
  * In-process delivery assumes no lost or corrupted fragments, so a process transport must revisit deadlines and integrity checks.
  */
-export function prepareLoopbackMessage(frame: CoreOutboundFrame, from: CoreSender) {
+export function prepareLoopbackMessage(frame: CoreOutboundFrame, from: CoreSender, maxBytes = Infinity) {
   const text = serializeMessage(frame, from);
-  if (utf8ByteLength(text) <= CORE_FRAME_BYTES_MAX) {
+  const bytes = utf8ByteLength(text);
+  if (bytes > maxBytes) throw new CoreProtocolError("payload-too-large", "Loopback message exceeds its byte limit");
+  if (bytes <= CORE_FRAME_BYTES_MAX) {
     return { first: text, next: () => undefined, accept: (part: DecodedCoreFrame) => part };
   }
 

@@ -22,12 +22,12 @@ function run(capabilities: string[]) {
 }
 
 describe("triggerConversation overlay capability gate", () => {
-  it("accepts host:overlay as the canonical capability", () => {
-    expect(run(["host:overlay"]).kind).toBe("allow");
+  it("accepts host:overlay as the canonical capability", async () => {
+    expect((await run(["host:overlay"])).kind).toBe("allow");
   });
 
-  it("rejects non-overlay capability labels", () => {
-    const outcome = run(["mail-source"]);
+  it("rejects non-overlay capability labels", async () => {
+    const outcome = await run(["mail-source"]);
     expect(outcome.kind).toBe("deny");
     expect(outcome.result.reason).toBe("capability_denied");
   });

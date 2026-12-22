@@ -68,6 +68,7 @@ export interface AudioCaptureSurface {
   // nothing was started, so the service does not have to unwind a half-open session.
   open(options: {
     readonly request: ReturnType<typeof validateAudioCaptureRequest>;
+    readonly signal?: AbortSignal;
     readonly onFrame: (frame: AudioCaptureFrame) => void;
     readonly onEnd: (end: AudioCaptureEnd) => void;
   }): Promise<{ readonly microphone: boolean; readonly systemAudio: boolean }>;
@@ -95,7 +96,8 @@ export class AudioCaptureService {
     return await this.#surface.listInputDevices();
   }
 
-  async start(request: AudioCaptureRequest): Promise<AudioCaptureHandle> {
+  async start(request: AudioCaptureRequest, signal?: AbortSignal): Promise<AudioCaptureHandle> {
+    signal?.throwIfAborted();
     const validated = validateAudioCaptureRequest(request);
     if (this.#active) {
       throw new AudioCaptureError(
@@ -124,6 +126,7 @@ export class AudioCaptureService {
     try {
       opened = await this.#surface.open({
         request: validated,
+        signal,
         onFrame: (frame) => {
           if (ended) return;
           for (const listener of frameListeners) {

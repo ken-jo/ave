@@ -26,7 +26,6 @@ import {
 } from "../tools.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
-import { promptSurfaceResolver } from "../host-runtime.js";
 import type { MemoryManager } from "../../memory/memory-manager.js";
 import { fanOutToAllWindows } from "../../ipc/window-fanout.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
@@ -105,9 +104,9 @@ export async function setupWorkflowStores(
   });
   // Broadcast to all main windows; each renderer filters by session.
   const appWindows = () => ctx.host.desktop?.getAppWindows() ?? [getMainWindow()];
+  const resolveQuestionSurface = ctx.host.desktop?.resolveQuestionSurface;
   const askUserQuestionGate = new AskUserQuestionGate(
-    // Resolve the requesting session's live window per send so reloads and closed windows cannot strand cards.
-    promptSurfaceResolver(ctx.host, getMainWindow),
+    resolveQuestionSurface ?? (() => null),
     undefined,
     notificationService,
   );

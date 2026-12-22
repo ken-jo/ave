@@ -141,6 +141,11 @@ export function findSessionMainWindowContents(sessionId: string | undefined): We
   return holder && !holder.isDestroyed() && mainWindowForContents(holder) ? holder : null;
 }
 
+/** The question gate receives only the registered address of the current recipient. */
+export function resolveQuestionSurface(sessionId: string | undefined) {
+  return surfaceForContents(findSessionMainWindowContents(sessionId) ?? getMainWindow()?.webContents);
+}
+
 // The renderer that last sent the side chat a turn. The side chat is one conversation drawn in whichever window's panel the user typed it in; its
 // workspace tools (terminal_read, the browser tools) reach that window.
 let sideChatOwnerContents: WebContents | null = null;

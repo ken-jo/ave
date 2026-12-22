@@ -68,9 +68,9 @@ const thrown = thrownCoreError;
 
 describe("core protocol version", () => {
   it("accepts only the exact version string", () => {
-    expect(CORE_PROTOCOL_VERSION).toBe("1");
-    expect(() => assertCoreProtocolVersion("1", "v")).not.toThrow();
-    for (const value of ["2", "1.0", " 1", 1, undefined, null]) {
+    expect(CORE_PROTOCOL_VERSION).toBe("2");
+    expect(() => assertCoreProtocolVersion("2", "v")).not.toThrow();
+    for (const value of ["1", "2.0", " 2", 2, undefined, null]) {
       expect(() => assertCoreProtocolVersion(value, "v")).toThrow(/protocol-version-mismatch/u);
     }
   });
@@ -86,13 +86,13 @@ describe("core protocol version", () => {
   });
 
   it("fails main's older or newer version on the core: error reply, then the channel ends", async () => {
-    const { main, replies, closed, served } = await handshake("2");
+    const { main, replies, closed, served } = await handshake("1");
     expect(served).toBe(false);
     expect(replies).toHaveLength(1);
     const [reply] = replies;
     if (reply?.kind !== "error") throw new Error(`expected an error reply, got ${reply?.kind}`);
     expect(reply.frame.error.data.code).toBe("protocol-version-mismatch");
-    expect(reply.frame.error.message).toMatch(/"2".*"1"/u);
+    expect(reply.frame.error.message).toMatch(/"1".*"2"/u);
     expect(closed.core).toEqual([expect.objectContaining({ code: "protocol-version-mismatch" })]);
     expect(closed.main).toEqual([expect.objectContaining({ code: "protocol-version-mismatch" })]);
     expect(thrown(() => acceptInitializeReply(main, 1, reply)).code).toBe("protocol-version-mismatch");
@@ -102,11 +102,11 @@ describe("core protocol version", () => {
     const { main, closed } = connect();
     const reply: DecodedCoreFrame = {
       kind: "result",
-      frame: { jsonrpc: "2.0", id: 1, result: { ...RESULT, protocolVersion: "2" } },
+      frame: { jsonrpc: "2.0", id: 1, result: { ...RESULT, protocolVersion: "1" } },
     };
     const error = thrown(() => acceptInitializeReply(main, 1, reply));
     expect(error.code).toBe("protocol-version-mismatch");
-    expect(error.message).toMatch(/initialize result protocolVersion is "2"/u);
+    expect(error.message).toMatch(/initialize result protocolVersion is "1"/u);
     await settle();
     expect(closed.main).toEqual([expect.objectContaining({ code: "protocol-version-mismatch" })]);
   });

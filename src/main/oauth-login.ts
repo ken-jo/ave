@@ -14,6 +14,7 @@ export interface OAuthLoginOptions {
   onCancel(reason?: OAuthLoginEndReason): void;
   timeoutMs: number;
   admitPresentation?: () => void;
+  presentationConfigPath?: string;
 }
 
 export type OpenOAuthLogin = (url: string, options: OAuthLoginOptions) => Promise<void> | void;

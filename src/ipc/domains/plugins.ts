@@ -224,14 +224,14 @@ export function pluginLifecycleServices(deps: IpcDeps) {
     pluginMarketplace,
     settingsService,
     pluginPaths,
-    clearAuthPartitionService,
+    pluginWindows,
     listPluginAuthPartitionsService,
     forgetPluginAuthPartitionsService,
   } = deps;
   const requireCleanupServices = () => {
     if (
       !pluginPaths
-      || !clearAuthPartitionService
+      || !pluginWindows
       || !listPluginAuthPartitionsService
       || !forgetPluginAuthPartitionsService
     ) {
@@ -239,7 +239,7 @@ export function pluginLifecycleServices(deps: IpcDeps) {
     }
     return {
       pluginPaths,
-      clearAuthPartitionService,
+      pluginWindows,
       listPluginAuthPartitionsService,
       forgetPluginAuthPartitionsService,
     };

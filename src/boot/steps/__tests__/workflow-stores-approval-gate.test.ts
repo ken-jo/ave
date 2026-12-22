@@ -1,5 +1,5 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
-import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 /** Drive setupWorkflowStores to verify first-use approval shares the executor’s gate instance. */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -194,10 +194,10 @@ describe("setupWorkflowStores — ask_user_question on a headless turn", () => {
       send: (channel: string) => sent.push(channel),
       ...(registered && { isDestroyed: () => false }),
     };
-    if (registered) testSurface(webContents);
+    const surface = registered ? testSurface(webContents) : null;
     const window = { webContents };
     const ctx = {
-      host: createBootHostFixture(),
+      host: createBootHostFixture({ desktop: createDesktopHostFixture({ resolveQuestionSurface: () => surface }) }),
       getMainWindow: () => window,
       approvalGate: { setConversationTitleResolver: vi.fn(), requestAndWait: answeringRequestAndWait(() => ({ choice: "allow-once" })) },
       toolRegistry: registry,

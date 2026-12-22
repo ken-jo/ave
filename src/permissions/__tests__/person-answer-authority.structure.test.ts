@@ -430,8 +430,9 @@ describe("authority from a person's answer", () => {
     const sends = calls("send").filter(({ node }) => channels.includes(node.arguments[0]?.getText().replace(/["']/g, "") ?? ""));
     expect(sends.map(({ where }) => where)).toEqual(["main/desktop-approval-presentation.ts#presentApprovalCard"]);
     const presenters = calls("presentApprovalCard");
-    expect(presenters).toHaveLength(4);
-    expect(presenters.every(({ where }) => where.startsWith(`${gate}#`))).toBe(true);
+    expect(presenters.filter(({ where }) => where.startsWith(gate))).toHaveLength(4);
+    expect(presenters.filter(({ where }) => !where.startsWith(gate)).map(({ where }) => where))
+      .toEqual(["boot/desktop-loopback.ts#desktopCardPresenters"]);
 
     for (const field of ["humanOnlyFloor", "manualRerunApproval"]) {
       const projection = nodesMentioning(field).filter(({ node }) =>
