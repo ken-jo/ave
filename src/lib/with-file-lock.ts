@@ -62,7 +62,8 @@ export interface FileLockOptions {
   stale?: number;
   retries?: number;
   createTarget?: boolean;
-  beforeCoordination?: () => void;
+  /** Return a failure handler for this operation only, including attempts retried internally. */
+  beforeCoordination?: () => (() => void) | undefined;
 }
 
 /** The callback completed but release is unconfirmed; durable writers may reconcile their exact output. */
@@ -79,41 +80,51 @@ export class FileLockReleaseError<T> extends Error {
   }
 }
 
-function admittedLockFilesystem(admit: () => void) {
+function admittedLockFilesystem(admit: NonNullable<FileLockOptions["beforeCoordination"]>) {
   type Callback = (error: NodeJS.ErrnoException | null) => void;
   let ownedDirectory = false;
   let acquired = false;
   let refusal: { error: unknown } | undefined;
-  const mutate = (operation: () => void, done: Callback) => {
+  const mutate = (operation: (complete: Callback) => void, done: Callback) => {
+    let failed: (() => void) | undefined;
     try {
       if (refusal) throw refusal.error;
-      admit();
+      failed = admit();
     } catch (error) {
       if (!acquired) refusal = { error };
       done(error as NodeJS.ErrnoException);
       return;
     }
-    operation();
+    try {
+      operation(error => {
+        // A held lock is an expected answer, not a failed write.
+        if (error && error.code !== "EEXIST") failed?.();
+        done(error);
+      });
+    } catch (error) {
+      failed?.();
+      throw error;
+    }
   };
   return {
     fs: {
       stat,
       mkdir(path: string, done: Callback) {
-        mutate(() => createLockDirectory(path, (error) => {
+        mutate(complete => createLockDirectory(path, (error) => {
           if (!error) ownedDirectory = true;
-          done(error);
+          complete(error);
         }), done);
       },
       utimes(path: string, atime: Date, mtime: Date, done: Callback) {
-        mutate(() => utimes(path, atime, mtime, done), done);
+        mutate(complete => utimes(path, atime, mtime, complete), done);
       },
       rmdir(path: string, done: Callback) {
-        const remove = () => rmdir(path, (error) => {
+        const remove = (complete: Callback) => rmdir(path, (error) => {
           if (!error || error.code === "ENOENT") ownedDirectory = false;
-          done(error);
+          complete(error);
         });
         // Release and failed-probe cleanup may remove only the lock directory this caller created.
-        if (ownedDirectory) remove();
+        if (ownedDirectory) remove(done);
         else mutate(remove, done);
       },
       rmdirSync(path: string) {
@@ -141,14 +152,20 @@ export async function withFileLock<T>(
 ): Promise<T> {
   const lockPath = resolve(targetPath);
   const parent = dirname(lockPath);
-  opts.beforeCoordination?.();
-  await mkdir(parent, { recursive: true });
-  const canonicalParent = await new Promise<string>((resolve, reject) => {
-    realpath.native(parent, (error, canonicalPath) => {
-      if (error) reject(error);
-      else resolve(canonicalPath);
+  const failed = opts.beforeCoordination?.();
+  let canonicalParent: string;
+  try {
+    await mkdir(parent, { recursive: true });
+    canonicalParent = await new Promise<string>((resolve, reject) => {
+      realpath.native(parent, (error, canonicalPath) => {
+        if (error) reject(error);
+        else resolve(canonicalPath);
+      });
     });
-  });
+  } catch (error) {
+    failed?.();
+    throw error;
+  }
   const leaf = basename(lockPath);
   const platform = process.platform;
   const queueLeaf = platform === "darwin" || platform === "win32"
@@ -169,6 +186,7 @@ async function withCrossProcessFileLock<T>(
   // Ignore compromise only after release starts; loss of exclusion during the callback must reject its caller, never crash from a filesystem callback.
   let releasing = false;
   let compromised: { readonly error: unknown } | undefined;
+  // Recheck after the queue wait. Each mutation during acquisition has its own admission.
   opts.beforeCoordination?.();
   const authority = opts.beforeCoordination && admittedLockFilesystem(opts.beforeCoordination);
   const release = await lockfile.lock(targetPath, {
@@ -196,9 +214,14 @@ async function withCrossProcessFileLock<T>(
   try {
     // Opening an unlocked target in append mode can block replacement on Windows.
     if (opts.createTarget !== false) {
-      opts.beforeCoordination?.();
-      const handle = await open(targetPath, "a", 0o600);
-      await handle.close();
+      const failed = opts.beforeCoordination?.();
+      try {
+        const handle = await open(targetPath, "a", 0o600);
+        await handle.close();
+      } catch (error) {
+        failed?.();
+        throw error;
+      }
     }
     result = await fn();
   } catch (callbackError) {

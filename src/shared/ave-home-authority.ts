@@ -220,13 +220,9 @@ export function bindAveHomeFilesSync(destination: string) {
 export function withAveHomeAuthorityLock<T>(path: string, work: () => Promise<T>, options?: Omit<FileLockOptions, "beforeCoordination">): Promise<T> {
   if (process.platform !== "win32") return withFileLock(path, work, options);
   const admit = bindAveHomeAuthority(path);
-  let failed: (() => void) | undefined;
   return withFileLock(path, work, {
     ...options, createTarget: false,
-    beforeCoordination: () => { failed = captureWindowsHomeAdmission(admit, path); },
-  }).catch(error => {
-    failed?.();
-    throw error;
+    beforeCoordination: () => captureWindowsHomeAdmission(admit, path),
   });
 }
 

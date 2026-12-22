@@ -1694,6 +1694,93 @@ describe("Windows desktop facts lease", () => {
       }
     });
 
+  it("keeps the heartbeat helper and proof when earlier protected work rejects after repair", async () => {
+    const target = resolve(makeResources(), "coordination");
+    const { facts, home } = await setup(true, true);
+    const { withAveHomeAuthorityLock } = await import("../ave-home-authority.js");
+    const { default: lockfile } = await import("proper-lockfile");
+    const lock = vi.spyOn(lockfile, "lock");
+    const runtime = new BootChild();
+    startChild(runtime);
+    const { root } = serveHome(runtime);
+    vi.stubEnv("AVE_HOME", root);
+    const next = new BootChild();
+    const replacement = serveHome(next);
+    const failure = new Error("Protected work failed");
+    try {
+      await expect(withAveHomeAuthorityLock(target, async () => {
+        vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+        verifyHelper.mockImplementationOnce(() => { throw new Error("Repair unavailable"); });
+        expect(() => home.repairWindowsItemAccess(root, ["item"])).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+        expect(runtime.killed).toBe(true);
+        startChild(next);
+        // Drive the library's admitted heartbeat while the original work is still pending.
+        const fs = lock.mock.calls[0]?.[1]?.fs;
+        const now = new Date();
+        await new Promise<void>((resolve, reject) => {
+          fs.utimes(`${target}.lock`, now, now, (error: NodeJS.ErrnoException | null) => error ? reject(error) : resolve());
+        });
+        expect(replacement.reads()).toEqual([1, 0]);
+        throw failure;
+      })).rejects.toBe(failure);
+      expect(next.killed).toBe(false);
+      home.assertAveHomeRootWritable(root);
+      expect(replacement.reads()).toEqual([1, 1]);
+      expect(startProcess).toHaveBeenCalledTimes(3);
+    } finally {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
+  it.each([
+    { name: "retires the helper for a failed lock mkdir", first: ["missing", "lock"], retired: true },
+    { name: "keeps the helper when another process holds the lock", first: [], retired: false },
+  ])("$name before the library retries successfully", async ({ first, retired }) => {
+    const dir = makeResources();
+    const target = resolve(dir, "coordination");
+    const { facts, home } = await setup(true, true);
+    const { withAveHomeAuthorityLock } = await import("../ave-home-authority.js");
+    const { default: lockfile } = await import("proper-lockfile");
+    const acquire = lockfile.lock;
+    let attempts = 0;
+    vi.spyOn(lockfile, "lock").mockImplementationOnce((file, options) => {
+      const fs = options?.fs;
+      return acquire(file, {
+        ...options,
+        fs: {
+          ...fs,
+          mkdir(path: string, done: (error: NodeJS.ErrnoException | null) => void) {
+            // Fail the first admitted mkdir and leave retry to the library. The existing directory answers EEXIST.
+            fs.mkdir(++attempts === 1 ? resolve(dir, ...first) : path, done);
+          },
+        },
+      });
+    });
+    const runtime = new BootChild();
+    startChild(runtime);
+    const { root } = serveHome(runtime);
+    vi.stubEnv("AVE_HOME", root);
+    const next = new BootChild();
+    startChild(next);
+    const replacement = serveHome(next);
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+    try {
+      const work = vi.fn(async () => "completed");
+      await expect(withAveHomeAuthorityLock(target, work, { retries: 1 })).resolves.toBe("completed");
+      expect(attempts).toBe(2);
+      expect(work).toHaveBeenCalledOnce();
+      expect(runtime.killed).toBe(retired);
+      expect(next.killed).toBe(false);
+      // After a retirement the retry observes the full root, then the timestamp probe reuses it.
+      expect(replacement.reads()).toEqual(retired ? [1, 1] : [0, 0]);
+      expect(startProcess).toHaveBeenCalledTimes(retired ? 3 : 2);
+    } finally {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+  });
+
   it("preserves both helpers and the root proof when a workspace rename hits a sharing violation", async () => {
     const { facts, home, child } = await setup(true, true);
     const { windowsHomeProofSeal } = await import("../windows-home-proof.js");
