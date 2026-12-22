@@ -9,23 +9,32 @@ const PROVIDER_SETTINGS = {
   catalogModel: true, imageInput: true, baseUrl: true, wire: true, vertexProject: true, vertexLocation: true, presetModels: true,
 } as const satisfies Record<keyof LLMVendorSettings, true>;
 
+/** The provider form sends these two as `undefined` when it does not change them, and the store reads that as "leave alone". */
+const LEFT_ALONE = new Set(["provider", "marketplaceProviderPresetId"]);
+
 /**
- * The settings a window's patch clears by naming them with `undefined`. The store gives that a meaning for a section's own
- * settings and for a provider's. For a member of `llm` itself it means "leave alone", the same as not naming it.
+ * The settings a window's patch names with `undefined`, at every level the store merges: a section's settings, the groups inside
+ * `appearance`, and each provider's settings. Deeper, `undefined` sits inside one stored value, where it means the same as absent.
  */
 export function clearedSettings(patch: unknown): string[][] {
   if (!isMembers(patch)) return [];
   const cleared: string[][] = [];
-  const collect = (members: unknown, path: string[], deep: boolean) => {
-    if (!isMembers(members)) return;
+  const collect = (members: unknown, path: string[], levels: number) => {
+    if (!isMembers(members) || levels === 0) return;
     for (const [name, value] of Object.entries(members)) {
       if (value === undefined) cleared.push([...path, name]);
-      else if (deep) collect(value, [...path, name], true);
+      else collect(value, [...path, name], levels - 1);
     }
   };
   for (const [section, members] of Object.entries(patch)) {
-    if (section !== "llm") collect(members, [section], false);
-    else if (isMembers(members) && isMembers(members.vendors)) collect(members.vendors, ["llm", "vendors"], true);
+    if (section === "llm" && isMembers(members)) {
+      const { vendors, ...own } = members;
+      collect(Object.fromEntries(Object.entries(own).filter(([name]) => !LEFT_ALONE.has(name))), ["llm"], 1);
+      // A provider, its settings, and the models inside one of them.
+      collect(vendors, ["llm", "vendors"], 3);
+    } else {
+      collect(members, [section], section === "appearance" ? 2 : 1);
+    }
   }
   return cleared;
 }

@@ -34,8 +34,16 @@ describe("clearing a setting across the protocol", () => {
     expect(restoreClearedSettings(patch, [path])).toBeNull();
   });
 
-  it("names a cleared member of another section, so the core refuses it instead of losing it", () => {
-    expect(clearedSettings({ features: { osToolSandbox: undefined } })).toEqual([["features", "osToolSandbox"]]);
-    expect(crossed({ system: { sidebarWidth: undefined } })).toBeNull();
+  it.each([
+    ["a section's setting", { features: { osToolSandbox: undefined } }, ["features", "osToolSandbox"]],
+    ["a setting of llm itself", { llm: { pinnedModels: undefined } }, ["llm", "pinnedModels"]],
+    ["a group inside appearance", { appearance: { terminalFont: { family: undefined } } }, ["appearance", "terminalFont", "family"]],
+  ])("names %s, so the core refuses it instead of losing it", (_name, patch, path) => {
+    expect(clearedSettings(patch)).toEqual([path]);
+    expect(crossed(patch)).toBeNull();
+  });
+
+  it("does not name what is inside one stored value", () => {
+    expect(clearedSettings({ system: { sidebarState: { pinned: undefined } } })).toEqual([]);
   });
 });
