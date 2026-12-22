@@ -74,7 +74,7 @@ describe("judge settings host boundary", () => {
   });
 
   it("requires a user gesture before persisting or refreshing runtime", async () => {
-    expect(await handlers.get(PERMISSIONS.judgeSet)!(hostFrameEvent(), { settings: { chain: [] } })).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(await handlers.get(PERMISSIONS.judgeSet)!(hostFrameEvent(), { settings: { chain: [] } })).toMatchObject({ ok: false, error: "user-keyboard-required" });
     expect(deps.rewireReviewerAgent).not.toHaveBeenCalled();
   });
 

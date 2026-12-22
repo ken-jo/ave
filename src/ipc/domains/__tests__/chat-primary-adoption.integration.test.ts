@@ -163,7 +163,7 @@ describe("cached primary conversation adoption", () => {
     expect(write).not.toHaveBeenCalled();
     expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(replacement.contents));
     expect(card.sessionId).toBe(sessionId);
-    expect(callNative(PERMISSIONS.approvalPending, replacement.event)).toHaveLength(1);
+    expect(await callNative(PERMISSIONS.approvalPending, replacement.event)).toHaveLength(1);
     // The response handler awaits a fresh owner-identity check before answering, so it settles asynchronously like every ipcRenderer.invoke.
     expect(await callNative(PERMISSIONS.approvalRespond, replacement.event, allowOnceCardAnswer(card))).toEqual({ ok: true });
     expect(await running).toMatchObject({

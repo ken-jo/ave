@@ -181,6 +181,8 @@ export interface CoreToMainNotifications {
   "turn/completed": M.TurnCompletedParams;
   /** The settings the core owns changed. */
   "settings/changed": M.SettingsChangedParams;
+  /** A permission state that windows show changed. */
+  "permission/changed": M.PermissionChangedParams;
   /** An MCP server disconnected. */
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
   /** Cancels a request the core sent earlier. */
@@ -287,6 +289,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "turn/queue": true,
   "turn/completed": true,
   "settings/changed": true,
+  "permission/changed": true,
   "mcp/serverDisconnected": true,
   "$/cancelRequest": true,
   "$/chunk": true,

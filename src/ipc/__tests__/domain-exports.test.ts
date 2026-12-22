@@ -134,7 +134,6 @@ describe("IPC domain runtime named-export lock", () => {
           "registerDiagnosticsHandlers",
         ],
         "permissions": [
-          "broadcastPermissionConfigChanged",
           "registerPermissionsHandlers",
         ],
         "plugin-studio": [

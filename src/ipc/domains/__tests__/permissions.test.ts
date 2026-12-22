@@ -1306,6 +1306,13 @@ describe("state-mutating permission channels refuse non-host frames", () => {
     expect(recordApprovalMock).not.toHaveBeenCalled();
   });
 
+  it("sandboxCapability, a read, refuses the same frames as its neighbours", async () => {
+    await setup();
+    for (const event of [isolatedAppFrameEvent(), framelessEvent()]) {
+      expect(await invokeRegisteredHandlerWithEvent(handlers, PERMISSIONS.sandboxCapability, event, undefined)).toEqual(UNAUTHORIZED_FRAME);
+    }
+  });
+
   it("still accepts the host renderer frame on the same channels", async () => {
     useOwnedAveHome();
     const { permissionManager } = await setup();
@@ -1633,7 +1640,7 @@ it("lists and revokes in-memory sessions through IPC while the persistent file s
     mkdirSync(join(home, "permissions"));
     const path = join(home, "permissions", "user-approvals.json");
     writeFileSync(path, "{broken");
-    await expect(invoke(PERMISSIONS.userApprovalList)).rejects.toBeInstanceOf(store.UserApprovalStoreCorruptError);
+    await expect(invoke(PERMISSIONS.userApprovalList)).rejects.toThrow(`Saved approvals file ${path} is corrupt`);
     const rows = await invoke(PERMISSIONS.userApprovalList, { scope: "session" }) as Awaited<ReturnType<typeof store.listApprovals>>;
     expect(rows).toEqual([expect.objectContaining({ sessionId: "live-conversation", scope: "session" })]);
     expect(await invoke(PERMISSIONS.userApprovalRevoke, { key: rows[0].key, intent: USER_INTENT })).toMatchObject({ ok: true });
@@ -1944,7 +1951,7 @@ describe("upstream proxy in Settings", () => {
     const mainFrame = (appWindows[0].webContents as unknown as { mainFrame: { url: string } }).mainFrame;
     // A host-renderer URL in a subframe of the window, or in another webContents.
     expect(await handler({ sender: appWindows[0].webContents, senderFrame: { url: mainFrame.url } }, payload)).toEqual(UNAUTHORIZED_FRAME);
-    expect(await handler({ sender: { mainFrame }, senderFrame: mainFrame }, payload)).toEqual(UNAUTHORIZED_FRAME);
+    expect(await handler({ sender: { mainFrame, isDestroyed: () => false }, senderFrame: mainFrame }, payload)).toEqual(UNAUTHORIZED_FRAME);
     expect(await invoke(PERMISSIONS.upstreamProxySet, payload)).toEqual(UNAUTHORIZED_FRAME);
     expect(service.set).not.toHaveBeenCalled();
     expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, payload)).toMatchObject({ ok: true });

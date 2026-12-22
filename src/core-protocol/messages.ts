@@ -555,7 +555,15 @@ export interface AppInvokeParams extends CoreRequestParams {
   /** An app command id from the shared app command table. */
   readonly commandId: string;
   readonly args: JsonObject;
+  /** Present for a command only the user may give; its digest covers the command id and the arguments. */
+  readonly keyboard?: CoreKeyboardProof;
 }
+
+/** A permission state windows show has changed. Except for the mode and the suggestion it is a hint: windows read again. */
+export type PermissionChangedParams =
+  | { readonly change: "config" | "sandbox" | "home-trust" }
+  | { readonly change: "mode"; readonly mode: string }
+  | { readonly change: "review-suggestion"; readonly suggestion: JsonObject };
 
 // ── Flow control ────────────────────────────────────────────────────────────
 
