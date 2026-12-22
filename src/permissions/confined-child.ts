@@ -255,9 +255,9 @@ function holderPaths(): HolderPaths {
 
 /** Rechecked before spawn using object identity, size and timestamps. Refusing executables inside any holder's writable
  * root prevents a confined co-holder from making a same-size rewrite and restoring the timestamps. */
-function measureExecutableIdentity(command: string): { digest: string; held: MxcHeldImageEntry } {
+function measureExecutableIdentity(command: string, lookup: ReturnType<typeof admitWindowsLookupPaths>): { digest: string; held: MxcHeldImageEntry } {
   return withLocalityDecision(() => {
-    const executable = admitWindowsLookupPaths([command], "mxc-launch").get(command);
+    const executable = lookup.get(command);
     if (executable?.kind !== "file" || executable.identity === null || executable.changeTime === null) {
       throw new MxcProcessContractError("Container executable is not a regular file");
     }
@@ -391,15 +391,20 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   }
   const paths = holderPaths();
   const bootstrap = posixHolder ? undefined : resolveMxcHolderBootstrap();
-  const measureWindowsImages = () => {
+  // A managed image must first pass its own current-installation check.
+  const lookupWithImages = (paths: readonly string[]) => {
+    if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
+    return admitWindowsLookupPaths([...paths, bootstrap.path, ...(managedPython ? [] : [spec.command])], "mxc-launch");
+  };
+  const measureWindowsImages = (lookup: ReturnType<typeof admitWindowsLookupPaths>) => {
     if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
     assertMxcBootstrapDigest(bootstrap.path, bootstrap.sha256);
-    const outer = measureExecutableIdentity(bootstrap.path);
+    const outer = measureExecutableIdentity(bootstrap.path, lookup);
     const inner = (() => {
-      if (!managedPython) return measureExecutableIdentity(spec.command);
+      if (!managedPython) return measureExecutableIdentity(spec.command, lookup);
       try {
         managedPython.assertCurrent();
-        return measureExecutableIdentity(spec.command);
+        return measureExecutableIdentity(spec.command, admitWindowsLookupPaths([spec.command], "mxc-launch"));
       } catch (error) {
         if (error instanceof ManagedPythonUnverifiedError) throw error;
         throw new ManagedPythonUnverifiedError();
@@ -503,7 +508,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
   const composeFilesystem = (logNotices: boolean) => withLocalityDecision(() => {
-    let admitted: { assertStillValid(): void };
+    let admitted: { assertStillValid(lookup?: ReturnType<typeof admitWindowsLookupPaths>): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
     let rankedPolicy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] } | undefined;
     let assertWindowsPolicy: (() => void) | undefined;
@@ -557,9 +562,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           throw new PluginDirectoryReadGrantError("plugin-read-root-protected");
         }
       }
-      admitted = { assertStillValid: () => {
+      admitted = { assertStillValid: lookup => {
         windows.assertStillValid();
-        assertMxcNoWritableDenyAncestorExposure(ranked);
+        assertMxcNoWritableDenyAncestorExposure(ranked, lookup);
       } };
     }
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
@@ -637,7 +642,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
       const cwd = windowsCwd().realpath;
       assertNoCoHolderNesting(prepared.ownRoots);
-      const lookup = admitWindowsLookupPaths([spec.home, spec.temp], "mxc-launch");
+      const lookup = lookupWithImages([spec.home, spec.temp]);
       const home = lookup.get(spec.home), temp = lookup.get(spec.temp);
       if (home?.kind !== "dir" || temp?.kind !== "dir"
         || (spec.stagingRoot !== undefined && (
@@ -645,7 +650,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
         throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
       }
-      const measured = measureWindowsImages();
+      const measured = measureWindowsImages(lookup);
       const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path,
         imageIdentity: measured.images[1].identity, cwd,
         grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
@@ -805,12 +810,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     } catch (error) { egress.release(); throw error; }
     try {
       spec.onLifetimeRegistered?.(lifetime.released);
-      const assertHolder = (phase?: "create") => {
+      const assertHolder = (phase?: "create", lookup?: ReturnType<typeof admitWindowsLookupPaths>) => {
         signal.throwIfAborted();
         spec.assertStillValid?.(phase);
         spec.assertDirectoryReadAuthorityCurrent?.();
         assertParent();
-        admitted.assertStillValid();
+        admitted.assertStillValid(lookup);
         if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
       };
       const assertDataHold = (): void => {
@@ -930,18 +935,20 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         }
       } else {
         const { request, admissionInput, admission, images } = admitWindowsRequest(windowsLaunch, proxyUrl, signal);
-        const currentIdentity = () => {
-          const measured = measureWindowsImages();
+        // Each callback owns one observation. Never carry it over a wait or into another authorization.
+        const observePreparation = () => lookupWithImages([...grants.readwrite, ...grants.denied, spec.cwd, windowsCwd().realpath]);
+        const currentIdentity = (lookup: ReturnType<typeof admitWindowsLookupPaths>) => {
+          const measured = measureWindowsImages(lookup);
           if (managedPython && measured.innerDigest !== windowsLaunch?.innerDigest) throw new ManagedPythonUnverifiedError();
           return { ...admissionInput, executableIdentity: measured.executableIdentity };
         };
-        const assertPreparation = (phase?: "create") => {
-          assertHolder(phase);
+        const assertPreparation = (lookup: ReturnType<typeof admitWindowsLookupPaths>, phase?: "create") => {
+          assertHolder(phase, lookup);
           assertManagedChildProcessAdmissionOpen(spec.label);
           if (!cwdHold?.isHeld()) throw cwdRefusal();
           assertDataHold();
           for (const hold of approvedReadHolds) hold.assertCurrent();
-          assertCwd();
+          assertCwd(lookup);
         };
         let spent = false;
         let owned!: OwnedMxcExtensionProcess;
@@ -957,8 +964,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           if (spec.beforeCreate) {
             withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
               recheck("before native creation");
-              assertPreparation();
-              assertMxcExtensionAdmission(admission, currentIdentity());
+              const lookup = observePreparation();
+              assertPreparation(lookup);
+              assertMxcExtensionAdmission(admission, currentIdentity(lookup));
             }));
             startSignal.throwIfAborted();
             await spec.beforeCreate();
@@ -999,17 +1007,21 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             paths: windowsFootprint(),
             supervisorPins: pins,
             beforeSupervisor: () => withLocalityDecision(() => {
-              assertPreparation();
+              const lookup = observePreparation();
+              assertPreparation(lookup);
               assertNesting();
-              assertMxcExtensionAdmission(admission, currentIdentity());
+              assertMxcExtensionAdmission(admission, currentIdentity(lookup));
             }),
             beforeSpawn: () => {
               const assertBeforeSpawn = () => {
-                const create = () => consumeMxcExtensionAdmission(admission, currentIdentity(), () => {
-                  assertPreparation("create");
-                  assertNesting();
-                  assertHomeOutsideState();
-                });
+                const create = () => {
+                  const lookup = observePreparation();
+                  consumeMxcExtensionAdmission(admission, currentIdentity(lookup), () => {
+                    assertPreparation(lookup, "create");
+                    assertNesting();
+                    assertHomeOutsideState();
+                  });
+                };
                 const attempt = spec.windowsAttempt;
                 if (attempt) {
                   attempt.commitCreate({
@@ -1032,9 +1044,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
               const check = () => {
                 try {
                   withLocalityDecision(() => {
-                    assertPreparation();
+                    const lookup = observePreparation();
+                    assertPreparation(lookup);
                     assertNesting();
-                    assertMxcExtensionAdmission(admission, currentIdentity(), spent);
+                    assertMxcExtensionAdmission(admission, currentIdentity(lookup), spent);
                   });
                 } catch { revoke(); }
               };

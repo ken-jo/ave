@@ -414,6 +414,26 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it("pins the working directory and both images together again at creation", async () => {
+    const input = spec();
+    const facts = await import("../../shared/windows-path-facts.js");
+    const spawn = state.spawn.getMockImplementation();
+    if (!spawn) throw new Error("Missing holder fixture");
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      const pin = vi.spyOn(facts, "pinWindowsPaths");
+      try {
+        options.beforeSupervisor();
+        await Promise.resolve();
+        const child = await spawn(request, options);
+        const batches = pin.mock.calls.map(([paths]) => paths).filter(paths => paths.includes(BOOTSTRAP));
+        expect(batches).toEqual([expect.arrayContaining([input.cwd, input.command]), expect.arrayContaining([input.cwd, input.command])]);
+        return child;
+      } finally { pin.mockRestore(); }
+    });
+    const holder = await spawnMxcConfinedChild(input);
+    await holder.release();
+  });
+
   it("passes the measured inner image identity and grants only the helper leaf", async () => {
     const input = spec();
     const holder = await spawnMxcConfinedChild(input);
