@@ -1305,13 +1305,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return { ok: true, released: await lifecycle.release(document, rendererId, id, "tile closed") };
   });
 
-  ipcMain.handle(CHANNELS.chat.hasProvider, async (e, chatGroupId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.hasProvider)) return false;
-    if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.hasProvider); return false; }
-    const { loop } = groupOf(e, chatGroupId, CHANNELS.chat.hasProvider);
-    await loop.whenProviderReady();
-    return loop.hasProvider();
-  });
   const customCommands = groupCommand("chat.listCustomCommands", async ({ loop }) => {
     const { listCustomCommands } = await import("../../core/custom-commands.js");
     return { commands: await listCustomCommands(loop.getSessionProjectContext().projectRoot) };
@@ -2614,7 +2607,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
   });
 
-  ipcMain.handle(CHANNELS.starred.list, () => {
+  ipcMain.handle(CHANNELS.starred.list, (event) => {
+    if (!admitHostRendererSender(event, CHANNELS.starred.list)) return UNAUTHORIZED_FRAME;
     if (!starredStore) return [];
     return starredStore.list();
   });

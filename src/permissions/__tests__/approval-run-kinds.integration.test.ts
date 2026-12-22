@@ -240,9 +240,9 @@ async function setup() {
       chatGroupLifecycle: createChatGroupLifecycle(() => loop),
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     if (grouped) {
-      const checkProvider = handlers.get(CHANNELS.chat.hasProvider);
-      if (!checkProvider) throw new Error("Chat group ownership channel was not registered");
-      checkProvider(ownerEvent, "approval-tile");
+      const listCommands = handlers.get(CHANNELS.chat.listCustomCommands);
+      if (!listCommands) throw new Error("Chat group ownership channel was not registered");
+      listCommands(ownerEvent, "approval-tile");
     }
     expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(owner));
   };

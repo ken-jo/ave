@@ -9,9 +9,15 @@ import { refreshWindowsBackgroundAdmission } from "../../permissions/windows-bac
 import { isWebSearchProvider } from "../../data/settings-normalization.js";
 /** Settings domain IPC handlers. Covers: ave:settings:*, ave:shell:open-external */
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { app, ipcMain, type WebContents } from "electron";
+import { app, ipcMain } from "electron";
+import { getIsPackaged } from "../../boot/dev-flags.js";
+import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import type { JsonObject } from "../../core-protocol/json.js";
+import { loopbackNotice } from "../../core-protocol/loopback-method.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
+import { clearedSettings, restoreClearedSettings } from "../settings-clearing.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
-import type { OpenOAuthLogin } from "../../main/oauth-login.js";
+import { openOAuthLogin, type OpenOAuthLogin } from "../../main/oauth-login.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { SETTINGS } from "../../shared/ipc-channels.js";
 import { envForcedSettingsPaths } from "../../shared/env-backed-settings.js";
@@ -151,7 +157,9 @@ export async function broadcastSettingsSnapshot(
     return;
   }
   if (localeLoaded) setLocale(nextLocale);
-  broadcastToAppWindows(deps, SETTINGS.updated, rendererSnapshot);
+  loopbackNotice("core", "settings/changed", ({ snapshot: changed }) => broadcastToAppWindows(deps, SETTINGS.updated, changed))({
+    snapshot: wireObject(rendererSnapshot),
+  });
 }
 
 /** Stable signature of the shortcut + startup-launch inputs so the `settings.update` handler can detect when a patch actually changed them and only
@@ -345,6 +353,15 @@ function llmSecretKeyForDeleteInput(deps: IpcDeps, vendor: unknown): string | un
   return isLLMVendor(vendor) ? `llm.apiKey.${vendor}` : undefined;
 }
 
+/** Main brings the global shortcut and the login item in line with what the core saved. */
+const announceStartup = loopbackNotice("core", "app/startup", ({ shortcuts, launchAtStartup, launchMinimized }) => {
+  // Registration failure is surfaced inside reconcileGlobalShortcuts (No-Fallback: notified, not swallowed).
+  reconcileGlobalShortcuts(shortcuts as unknown as ShortcutSettings);
+  const launchInput = { launchAtStartup, launchMinimized };
+  // A login-item registration the OS did not apply is surfaced to the user, mirroring the shortcut-conflict path, instead of the `applied:false` result being silently dropped.
+  notifyStartupLaunchFailureIfNeeded(launchInput, reconcileStartupLaunch(launchInput));
+});
+
 export interface SettingsHandlerHooks {
   /** A `settings:update` wrote `marketplace`: update notices and skips apply from now, not the next tick. */
   marketplaceSettingsChanged(): void;
@@ -376,12 +393,14 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   let activeChatRuntimeTransitionRevision = 0;
   // Handler-start ownership prevents a slow verify/model lookup from applying an older subscription choice after a newer provider/API selection.
   let activeChatRuntimeSelectionIntentRevision = 0;
+  const announceSubscription = loopbackNotice("core", "subscription/changed", event =>
+    broadcastToAppWindows(deps, CHANNELS.settings.subscriptionRuntimeStatusUpdated, event));
   const publishSubscriptionRuntimeStatusUpdated = (provider: SubscriptionRuntimeId): void => {
     const event: SubscriptionRuntimeStatusUpdatedEvent = {
       provider,
       revision: ++subscriptionRuntimeStatusRevision,
     };
-    broadcastToAppWindows(deps, CHANNELS.settings.subscriptionRuntimeStatusUpdated, event);
+    announceSubscription(event);
   };
   const stopStatusChangedListener = onSubscriptionRuntimeStatusChanged(publishSubscriptionRuntimeStatusUpdated);
 
@@ -398,10 +417,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     if (!validated.ok) {
       throw new SubscriptionRuntimeServiceError("subscription-verification-url-unavailable");
     }
-    const parent = deps.getMainWindow();
-    if (!parent || parent.isDestroyed()) throw new Error("OAuth login requires a main window");
-    const { openOAuthInAuthWindow } = await import("../../main/auth-window-service.js");
-    await openOAuthInAuthWindow(parent, validated.url, options);
+    await openOAuthLogin(validated.url, options);
   };
   let knownSubscriptionRuntime: SubscriptionRuntimeService | null = null;
   // A chat-selection change also drops the settings-read cache, so the status refresh it announces is live.
@@ -664,6 +680,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
   };
 
+  const coreCommands = createCoreCommands();
   const authorizeSettingsEditorAction = (event: import("electron").IpcMainInvokeEvent, payload: unknown, channel: string) => {
     const windows = deps.getAppWindows?.() ?? [deps.getMainWindow?.()];
     const mainFrame = event.senderFrame !== null && event.senderFrame === event.sender?.mainFrame
@@ -674,16 +691,17 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return null;
   };
 
-  ipcMain.handle(SETTINGS.defaults, (event) => {
-    if (!admitHostRendererSender(event, SETTINGS.defaults)) return UNAUTHORIZED_FRAME;
-    return rendererSettingsSnapshot(settingsService, DEFAULT_SETTINGS);
-  });
+  const { command } = coreCommands;
+  const { handleRead, handleCall } = createCoreChannels(coreCommands);
+  handleRead(SETTINGS.defaults, () => rendererSettingsSnapshot(settingsService, DEFAULT_SETTINGS));
+
+  const settingsFile = command(SETTINGS.openFile, () => settingsService.getSettingsFilePath());
 
   ipcMain.handle(SETTINGS.openFile, async (event, payload: unknown) => {
     const refused = authorizeSettingsEditorAction(event, payload, SETTINGS.openFile);
     if (refused) return refused;
     const { shell } = await import("electron");
-    const error = await shell.openPath(settingsService.getSettingsFilePath());
+    const error = await shell.openPath(await settingsFile({}));
     return error ? { ok: false, error: "settings-file-open-failed" } : { ok: true };
   });
 
@@ -695,9 +713,12 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return { ok: true, path: result.canceled ? null : result.filePaths[0] };
   });
 
-  ipcMain.handle(CHANNELS.settings.get, (event) => {
+  const readSettings = desktopCalls.request("main", "settings/get", async () => ({
+    snapshot: wireObject(await rendererSettingsSnapshot(settingsService, undefined, deps.isSubscriptionConnected)),
+  }));
+  ipcMain.handle(CHANNELS.settings.get, async (event) => {
     if (!admitHostRendererSender(event, CHANNELS.settings.get)) return UNAUTHORIZED_FRAME;
-    return rendererSettingsSnapshot(settingsService, undefined, deps.isSubscriptionConnected);
+    return (await readSettings({ deadlineMs: Number.MAX_SAFE_INTEGER })).snapshot;
   });
 
   // Read-only, and presence only: the answer is a list of settings paths the environment is forcing ON, never the value of any variable. A control that
@@ -708,13 +729,13 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   // The whole update pipeline (main-owned refusals, validation, merge, LLM/reviewer rewire, OS reconcile, broadcast), shared by the
-  // renderer channel and the app-control API so an outside write takes exactly the same path. `sender` is the asking renderer;
-  // the app-control API has none, and the one branch that needs a window (the main layout) then refuses.
+  // renderer channel and the app-control API so an outside write takes exactly the same path. `mainLayout` is what main checked and
+  // bound for the asking window; the app-control API has none, and a layout inside the patch itself is refused.
   // biome-ignore lint/suspicious/noExplicitAny: the renderer patch is untyped until the checks below narrow it.
-  const applySettingsPatch = async (sender: WebContents | null, partial: any) => {
+  const applySettingsPatch = async (partial: any, mainLayout?: JsonObject) => {
     if (partial?.chat?.subAgentMaxRounds !== undefined && !isSubAgentMaxRounds(partial.chat.subAgentMaxRounds)) return { ok: false, error: "invalid-subagent-max-rounds" };
     if (partial?.telemetry !== undefined) {
-      const error = telemetryPatchError(partial.telemetry, { isPackaged: app.isPackaged, allowlistEnv: process.env.AVE_TELEMETRY_ALLOWLIST });
+      const error = telemetryPatchError(partial.telemetry, { isPackaged: getIsPackaged(), allowlistEnv: process.env.AVE_TELEMETRY_ALLOWLIST });
       if (error) return { ok: false, error };
     }
     if (containsSecuritySettings(partial)) return { ok: false, error: "security-settings-main-owned" };
@@ -842,14 +863,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       settingsService.get("shortcuts"),
       settingsService.get("system"),
     );
-    const layoutPatch = partial?.system?.mainLayout;
-    if (layoutPatch !== undefined) {
-      const window = sender ? mainWindowForContents(sender) : undefined;
-      if (!window || getPrimaryMainWindow()?.id !== window.id) return { ok: false, error: "bad-request" };
-      const parsed = parseMainLayout(layoutPatch);
-      if (!parsed.ok) return { ok: false, error: "invalid-input" };
-      partial = { ...partial, system: { ...partial.system, mainLayout: browserTabRegistry.prepareLayoutBindings(window.id, parsed.layout) } };
-    }
+    if (partial?.system?.mainLayout !== undefined) return { ok: false, error: "bad-request" };
+    if (mainLayout) partial = { ...partial, system: { ...partial.system, mainLayout } };
     let switchRefused = false;
     const persistSettings = switchAdmission === undefined
       ? settingsService.patch(partial)
@@ -859,7 +874,6 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         switchRefused = true;
         return settingsService.getAll();
       });
-    if (layoutPatch !== undefined) browserTabRegistry.trackBindingWrite(persistSettings);
     // SettingsService applies its merge before awaiting disk persistence. Capture this request's exact LLM snapshot before another renderer can supersede it.
     const appliedLlm = settingsService.get("llm");
     const result = await persistSettings;
@@ -874,15 +888,11 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       const newShortcuts = settingsService.get("shortcuts");
       const newSystem = settingsService.get("system");
       if (shortcutStartupSignature(newShortcuts, newSystem) === prevShortcutStartupSig) return;
-      // Registration failure is surfaced inside reconcileGlobalShortcuts (No-Fallback: notified, not swallowed).
-      reconcileGlobalShortcuts(newShortcuts);
-      const launchInput = {
+      announceStartup({
+        shortcuts: wireObject(newShortcuts),
         launchAtStartup: newSystem.launchAtStartup ?? false,
         launchMinimized: newSystem.launchMinimized ?? false,
-      };
-      // A login-item registration the OS did not apply is surfaced to the user, mirroring the shortcut-conflict path, instead of the `applied:false` result being silently dropped.
-      const launchState = reconcileStartupLaunch(launchInput);
-      notifyStartupLaunchFailureIfNeeded(launchInput, launchState);
+      });
     };
     const newLlm = appliedLlm;
     const ownsAppliedLlm = sameLlmSettings(settingsService.get("llm"), appliedLlm);
@@ -957,15 +967,31 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     if (switchRefused) return { ok: false, error: "invalid-input" };
     return rendererSettingsSnapshot(settingsService, result, deps.isSubscriptionConnected);
   };
+  const patchSettings = desktopCalls.request("main", "settings/patch", async ({ patch, cleared, mainLayout }) => {
+    const partial = restoreClearedSettings(patch, cleared);
+    if (!partial) return { reply: { ok: false, error: "invalid-input" } };
+    return { reply: wireObject(await applySettingsPatch(partial, mainLayout)) };
+  });
   ipcMain.handle(CHANNELS.settings.update, async (e, partial) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.update)) return UNAUTHORIZED_FRAME;
-    return applySettingsPatch(e.sender, partial);
+    const request = { deadlineMs: Number.MAX_SAFE_INTEGER, cleared: clearedSettings(partial) };
+    const layoutPatch = partial?.system?.mainLayout;
+    if (layoutPatch === undefined) return (await patchSettings({ ...request, patch: wireObject(partial) })).reply;
+    const window = mainWindowForContents(e.sender);
+    if (!window || getPrimaryMainWindow()?.id !== window.id) return { ok: false, error: "bad-request" };
+    const parsed = parseMainLayout(layoutPatch);
+    if (!parsed.ok) return { ok: false, error: "invalid-input" };
+    const { mainLayout: _bound, ...system } = partial.system;
+    const write = patchSettings({
+      ...request, patch: wireObject({ ...partial, system }), mainLayout: wireObject(browserTabRegistry.prepareLayoutBindings(window.id, parsed.layout)),
+    });
+    browserTabRegistry.trackBindingWrite(write);
+    return (await write).reply;
   });
-  settingsPatchApplier = (partial) => applySettingsPatch(null, partial);
+  settingsPatchApplier = applySettingsPatch;
   settingsBroadcaster = () => broadcastSettingsSnapshot(deps);
 
-  ipcMain.handle(CHANNELS.settings.setApiKey, async (e, vendor: string, apiKey: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.setApiKey)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.setApiKey, ["vendor", "apiKey"], async ({ vendor, apiKey }: { vendor: string; apiKey: string }) => {
     const secretKey = llmSecretKeyForInput(deps, vendor);
     if (!secretKey) {
       return {
@@ -985,16 +1011,14 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return { ok: true };
   });
 
-  // read-only; sender guard optional
-  ipcMain.handle(CHANNELS.settings.hasApiKey, async (_e, vendor?: string) => {
+  handleCall(CHANNELS.settings.hasApiKey, ["vendor"], async ({ vendor }: { vendor?: string }) => {
     const secretKey = llmSecretKeyForInput(deps, vendor);
     if (!secretKey) return false;
     // Presence only, never decrypted. A retired profile can still choose a provider with a saved key; the credential itself stays fenced.
     return await settingsService.hasStoredSecret(secretKey);
   });
 
-  ipcMain.handle(CHANNELS.settings.deleteApiKey, async (e, vendor: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.deleteApiKey)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.deleteApiKey, ["vendor"], async ({ vendor }: { vendor: string }) => {
     const secretKey = llmSecretKeyForDeleteInput(deps, vendor);
     if (!secretKey) {
       return {
@@ -1013,8 +1037,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.settings.listLlmModels, async (e, request: LlmModelListRequest) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.listLlmModels)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.listLlmModels, ["request"], async ({ request }: { request: LlmModelListRequest }) => {
     const vendor = request && typeof request.vendor === "string"
       ? request.vendor
       : settingsService.get("llm").provider;
@@ -1086,8 +1109,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
 
   // All providers pass through this host-only boundary. The renderer can name only a static provider
   // id; executable paths, verification URLs, credentials, and raw runtime output remain main-owned.
-  ipcMain.handle(CHANNELS.settings.subscriptionRuntimeStatus, async (e, providerValue: unknown, optionsValue?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionRuntimeStatus)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionRuntimeStatus, ["provider", "options"], async ({ provider: providerValue, options: optionsValue }: { provider: unknown; options?: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
     }
@@ -1102,6 +1124,18 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     const current = publishActiveSubscriptionStatus(providerValue, request, result, true);
     const reply: SubscriptionRuntimeStatusResult = refresh && !current ? { ...result, superseded: true } : result;
     return reply;
+  });
+  const chooseRuntime = command(CHANNELS.settings.subscriptionChooseRuntime, async ({ provider: chosen, executable }: { provider: SubscriptionRuntimeId; executable?: string }) => {
+    const result = executable === undefined
+      ? await runSubscriptionMutation(chosen, (runtime, provider) => runtime.getStatus(provider))
+      : await runSubscriptionMutation(chosen, (runtime, provider) => runtime.chooseExecutable(provider, executable));
+    auditSubscriptionMutation(
+      "choose-runtime",
+      chosen,
+      executable === undefined && result.ok ? "cancelled" : result.ok ? "succeeded" : "failed",
+      result.ok ? undefined : result.error,
+    );
+    return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionChooseRuntime, async (e, providerValue: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionChooseRuntime)) return UNAUTHORIZED_FRAME;
@@ -1121,20 +1155,10 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         ? { filters: [{ name: "Executable", extensions: ["exe"] }] }
         : {}),
     });
-    const executable = selected.filePaths[0];
-    const result = selected.canceled || !executable
-      ? await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.getStatus(provider))
-      : await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.chooseExecutable(provider, executable));
-    auditSubscriptionMutation(
-      "choose-runtime",
-      providerValue,
-      (selected.canceled || !executable) && result.ok ? "cancelled" : result.ok ? "succeeded" : "failed",
-      result.ok ? undefined : result.error,
-    );
-    return result;
+    const executable = selected.canceled ? undefined : selected.filePaths[0] || undefined;
+    return chooseRuntime({ provider: providerValue, executable });
   });
-  ipcMain.handle(CHANNELS.settings.subscriptionForgetRuntime, async (e, providerValue: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionForgetRuntime)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionForgetRuntime, ["provider"], async ({ provider: providerValue }: { provider: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("forget-runtime", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1147,8 +1171,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     auditSubscriptionMutation("forget-runtime", providerValue, result.ok ? "succeeded" : "failed", result.ok ? undefined : result.error);
     return result;
   });
-  ipcMain.handle(CHANNELS.settings.subscriptionVerifyRuntime, async (e, providerValue: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionVerifyRuntime)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionVerifyRuntime, ["provider"], async ({ provider: providerValue }: { provider: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("verify-runtime", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1157,10 +1180,10 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     auditSubscriptionMutation("verify-runtime", providerValue, result.ok ? "succeeded" : "failed", result.ok ? undefined : result.error);
     return result;
   });
-  ipcMain.handle(
+  handleCall(
     CHANNELS.settings.subscriptionStartLogin,
-    async (e, providerValue: unknown, methodValue: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionStartLogin)) return UNAUTHORIZED_FRAME;
+    ["provider", "method"],
+    async ({ provider: providerValue, method: methodValue }: { provider: unknown; method: unknown }) => {
       if (!isSubscriptionRuntimeId(providerValue)) {
         auditSubscriptionMutation("start-login", "invalid", "rejected", "subscription-provider-not-supported");
         return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1178,8 +1201,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       return result;
     },
   );
-  ipcMain.handle(CHANNELS.settings.subscriptionOpenLoginBrowser, async (e, providerValue: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionOpenLoginBrowser)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionOpenLoginBrowser, ["provider"], async ({ provider: providerValue }: { provider: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("open-login-browser", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1191,8 +1213,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     auditSubscriptionMutation("open-login-browser", providerValue, result.ok ? "succeeded" : "failed", result.ok ? undefined : result.error);
     return result;
   });
-  ipcMain.handle(CHANNELS.settings.subscriptionCancelLogin, async (e, providerValue: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionCancelLogin)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionCancelLogin, ["provider"], async ({ provider: providerValue }: { provider: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("cancel-login", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1201,13 +1222,17 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     auditSubscriptionMutation("cancel-login", providerValue, result.ok ? "succeeded" : "failed", result.ok ? undefined : result.error);
     return result;
   });
-  ipcMain.handle(CHANNELS.settings.subscriptionAcknowledgeNotice, async (e, providerValue: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionAcknowledgeNotice)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionAcknowledgeNotice, ["provider"], async ({ provider: providerValue }: { provider: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
     }
     // Dismissing a notice changes no credential or selection; it is not audited as a mutation.
     return runSubscriptionMutation(providerValue, (runtime, provider) => runtime.acknowledgeNotice(provider));
+  });
+  const logout = command(CHANNELS.settings.subscriptionLogout, async ({ provider: leaving, confirmed }: { provider: SubscriptionRuntimeId; confirmed: boolean }) => {
+    const result = await runSubscriptionMutation(leaving, (runtime, provider) => confirmed ? runtime.logout(provider) : runtime.getStatus(provider));
+    auditSubscriptionMutation("logout", leaving, !result.ok ? "failed" : confirmed ? "succeeded" : "cancelled", result.ok ? undefined : result.error);
+    return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionLogout, async (e, providerValue: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionLogout)) return UNAUTHORIZED_FRAME;
@@ -1228,27 +1253,20 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         message: "Sign out of Grok Build?",
         detail: "This clears only Ave's isolated Grok Build session. Other provider sessions are unchanged.",
       });
-      if (confirmation?.response !== 1) {
-        const status = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.getStatus(provider));
-        auditSubscriptionMutation("logout", providerValue, status.ok ? "cancelled" : "failed", status.ok ? undefined : status.error);
-        return status;
-      }
+      if (confirmation?.response !== 1) return logout({ provider: providerValue, confirmed: false });
     }
-    const result = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.logout(provider));
-    auditSubscriptionMutation("logout", providerValue, result.ok ? "succeeded" : "failed", result.ok ? undefined : result.error);
-    return result;
+    return logout({ provider: providerValue, confirmed: true });
   });
-  ipcMain.handle(CHANNELS.settings.subscriptionListModels, async (e, providerValue: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionListModels)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionListModels, ["provider"], async ({ provider: providerValue }: { provider: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
     }
     return runSubscriptionModels(providerValue);
   });
-  ipcMain.handle(
+  handleCall(
     CHANNELS.settings.subscriptionUseForChat,
-    async (e, providerValue: unknown, modelValue: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionUseForChat)) return UNAUTHORIZED_FRAME;
+    ["provider", "model"],
+    async ({ provider: providerValue, model: modelValue }: { provider: unknown; model?: unknown }) => {
       if (!isSubscriptionRuntimeId(providerValue)) {
         auditSubscriptionMutation("use-for-chat", "invalid", "rejected", "subscription-provider-not-supported");
         return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1330,8 +1348,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       }
     },
   );
-  ipcMain.handle(CHANNELS.settings.subscriptionUseApiForChat, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionUseApiForChat)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.subscriptionUseApiForChat, [], async () => {
     // API and subscription selections share one handler-start intent order.
     ++activeChatRuntimeSelectionIntentRevision;
     try {
@@ -1358,8 +1375,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
   });
 
-  ipcMain.handle(CHANNELS.settings.setWebApiKey, async (e, provider: string, apiKey: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.setWebApiKey)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.setWebApiKey, ["provider", "apiKey"], async ({ provider, apiKey }: { provider: string; apiKey: string }) => {
     if (!isWebSearchProvider(provider) || typeof apiKey !== "string" || apiKey.trim() === "") {
       return { ok: false, error: "invalid-input" };
     }
@@ -1368,14 +1384,12 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.settings.hasWebApiKey, async (e, provider: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.hasWebApiKey)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.hasWebApiKey, ["provider"], async ({ provider }: { provider: string }) => {
     if (!isWebSearchProvider(provider)) throw new Error("Unsupported web search provider.");
     return settingsService.hasStoredSecret(`web.apiKey.${provider}`);
   });
 
-  ipcMain.handle(CHANNELS.settings.deleteWebApiKey, async (e, provider: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.settings.deleteWebApiKey)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.settings.deleteWebApiKey, ["provider"], async ({ provider }: { provider: string }) => {
     if (!isWebSearchProvider(provider)) return { ok: false, error: "invalid-input" };
     await settingsService.deleteSecret(`web.apiKey.${provider}`);
     await broadcastSettingsSnapshot(deps);

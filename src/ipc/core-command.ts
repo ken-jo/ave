@@ -80,6 +80,13 @@ export function createCoreChannels({ command, gestureCommand } = createCoreComma
         return change(event.sender, intent, body);
       });
     },
+    /** A channel that takes positional values. Each crosses under its name; one the window left out does not cross. */
+    handleCall<A extends object, R>(channel: string, names: readonly (keyof A & string)[], run: (args: A) => R) {
+      const call = command(channel, run);
+      ipcMain.handle(channel, (event, ...values: unknown[]) => admitHostRendererSender(event, channel)
+        ? call(Object.fromEntries(names.map((name, index) => [name, values[index]])) as A)
+        : UNAUTHORIZED_FRAME);
+    },
     /** One command line, of which some forms only read. The core refuses a change that arrives without the user's gesture. */
     handleCommandLine<R>(channel: string, run: (rawArgs: string, mayChange: boolean) => R) {
       const lineOf = ({ rawArgs }: CommandBody) => typeof rawArgs === "string" ? rawArgs : "";

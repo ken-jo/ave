@@ -421,12 +421,32 @@ export interface SettingsSnapshotResult {
 
 export interface SettingsPatchParams extends CoreRequestParams {
   readonly patch: JsonObject;
-  readonly caller: string;
+  /** Paths of the settings this patch clears. JSON has no "undefined", so a cleared member is named here and left out of the patch. */
+  readonly cleared: readonly string[][];
+  /** The window layout. Main checks which window sent it and binds its tabs, so it never travels inside the patch. */
+  readonly mainLayout?: JsonObject;
+}
+
+/** The new snapshot, or the refusal. */
+export interface SettingsPatchResult {
+  readonly reply: JsonValue;
 }
 
 export interface SettingsChangedParams {
-  readonly sections: string[];
   readonly snapshot: JsonObject;
+}
+
+/** What the operating system holds for Ave: the global shortcut and the login item. */
+export interface AppStartupParams {
+  readonly shortcuts: JsonObject;
+  readonly launchAtStartup: boolean;
+  readonly launchMinimized: boolean;
+}
+
+/** A hint that a subscription runtime's status changed: windows read it again. */
+export interface SubscriptionChangedParams {
+  readonly provider: string;
+  readonly revision: number;
 }
 
 export interface ResolveProxyParams extends CoreRequestParams {
