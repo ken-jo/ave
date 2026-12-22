@@ -56,7 +56,7 @@ vi.mock("../../../boot/dev-flags.js", async (importOriginal) => ({
   isDevModeUnlocked: vi.fn(() => false),
 }));
 vi.mock("../../../lib/logger.js", () => ({
-  createLogger: vi.fn(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() })),
+  createLogger: vi.fn(() => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() })),
 }));
 vi.mock("../../../shared/chat-history.js", () => ({
   serializeHistoryMessage: vi.fn((m: unknown, i: number) => ({ ...m as object, index: i })),
@@ -2815,9 +2815,9 @@ describe("keyboard attestation at chat IPC", () => {
           const keyboard = await import("../../../shared/keyboard-intent.js");
           const { testSurface } = await import("../../../__tests__/support/approval-surface.js");
           const other = testSurface({ isDestroyed: () => false });
-          const mint = keyboard.mintUserKeyboardIntent;
-          const issuance = vi.spyOn(keyboard, "mintUserKeyboardIntent").mockImplementationOnce((gesture, session, input) =>
-            mint(gesture, session, input, other));
+          const sendProof = keyboard.sendWithKeyboardProof;
+          const issuance = vi.spyOn(keyboard, "sendWithKeyboardProof").mockImplementationOnce((use, input, request) =>
+            sendProof(use, input, proof => request(proof && { ...proof, surface: other })));
           onTestFinished(() => issuance.mockRestore());
         }
       }
@@ -2829,7 +2829,10 @@ describe("keyboard attestation at chat IPC", () => {
           : action === "edit"
             ? invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, question.meta.messageId, command ? text : "replacement", "main", KEYBOARD_GESTURE)
             : invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
-      if (exit === "Stop") runtime.activity.abortActiveTurn();
+      if (exit === "Stop") {
+        while (!runtime.activity.activeTurn()) await Promise.resolve();
+        runtime.activity.abortActiveTurn();
+      }
       if (exit === "crash") {
         await expect(pending).rejects.toThrow("crash before save");
         expect(truncate).toHaveBeenCalledWith(1);
@@ -3179,7 +3182,7 @@ describe("an interrupt send while a turn is running", () => {
     const replacement = invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
       ...KEYBOARD_GESTURE, input: "second", interrupt: true,
     }, "main");
-    expect(loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(loop.abortCurrentTurn).toHaveBeenCalledOnce());
     expect(loop.runTurn).toHaveBeenCalledOnce();
     if (scenario === "window loss") contents.emit("render-process-gone");
     else {
@@ -3375,13 +3378,13 @@ describe("host input queue through the main chat adapter", () => {
       approvalGate: gate as unknown as IpcDeps["approvalGate"],
     });
     const invoke = (command: ConversationInputCommand, gesture = false) =>
-      invokeRegisteredHandler<ConversationInputReply>(handlers, CHANNELS.chat.queueInput, command, "main", gesture);
-    const readQueue = () => {
-      const reply = invoke({ kind: "snapshot" });
+      invokeRegisteredHandler<Promise<ConversationInputReply>>(handlers, CHANNELS.chat.queueInput, command, "main", gesture);
+    const readQueue = async () => {
+      const reply = await invoke({ kind: "snapshot" });
       if (!reply.ok) throw new Error(reply.error);
       return reply;
     };
-    const generation = readQueue().snapshot.generation;
+    const generation = (await readQueue()).snapshot.generation;
     const add = (text: string, mode: "queue" | "steer" = "queue", appSource?: string) =>
       invoke({ kind: "add", text, mode, generation, appSource });
     const send = (input: string) => invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, { input, inputOrigin: "queue-auto" }, "main");
@@ -3408,11 +3411,11 @@ describe("host input queue through the main chat adapter", () => {
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
     try {
       if (timing === "before") offline();
-      const result = f.invoke({ kind: "interrupt", ids: [], generation: f.generation, draft: { text: "next" } }, true);
+      const result = await f.invoke({ kind: "interrupt", ids: [], generation: f.generation, draft: { text: "next" } }, true);
       if (timing === "before") {
         expect(result).toEqual({ ok: false, error: "input-attestation-refused" });
         expect(f.loop.abortCurrentTurn).not.toHaveBeenCalled();
-        expect(f.readQueue().snapshot.rows).toEqual([]);
+        expect((await f.readQueue()).snapshot.rows).toEqual([]);
         return;
       }
       expect(result.ok).toBe(true);
@@ -3440,7 +3443,7 @@ describe("host input queue through the main chat adapter", () => {
     try {
       expect(f.loop.runTurn).not.toHaveBeenCalled();
       const sessionId = f.loop.getSessionId();
-      expect(f.readQueue()).toMatchObject({ sessionId, running: true });
+      expect(await f.readQueue()).toMatchObject({ sessionId, running: true });
       expect(publish).toHaveBeenCalledWith(CHANNELS.chat.queueUpdated, expect.objectContaining({ sessionId, running: true }));
     } finally {
       const stopping = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
@@ -3459,7 +3462,7 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.runTurn.mockReturnValueOnce(running.promise);
     f.setTurnActivated(false);
     const previous = f.send("original");
-    f.add("steer during preparation", "steer");
+    await f.add("steer during preparation", "steer");
     expect(f.guide).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
     f.setTurnActivated(true);
@@ -3469,7 +3472,7 @@ describe("host input queue through the main chat adapter", () => {
     receipt.onInjected();
     running.resolve(clean);
     await previous;
-    expect(f.readQueue().snapshot.rows).toEqual([]);
+    expect((await f.readQueue()).snapshot.rows).toEqual([]);
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
   });
 
@@ -3479,19 +3482,19 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.runTurn.mockReturnValueOnce(running.promise);
     const first = f.send("Start the first response");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
-    const queued = f.add("끝나면 요약");
+    const queued = await f.add("끝나면 요약");
     expect(queued).toMatchObject({ ok: true, running: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
     expect(f.guide).not.toHaveBeenCalled();
     running.resolve(clean);
     await first;
     await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["Start the first response", "끝나면 요약"]));
-    await vi.waitFor(() => expect(f.readQueue()).toMatchObject({ running: false, snapshot: { rows: [] } }));
+    await vi.waitFor(async () => expect((await f.readQueue())).toMatchObject({ running: false, snapshot: { rows: [] } }));
   });
 
   it("delivers when the hold clears during an unadmitted session lookup", async () => {
     const f = await fixture();
     f.hold(true);
-    f.add("waited for approval");
+    await f.add("waited for approval");
     const transport = deferred<void>();
     const lookup = invokeRegisteredHandler<Promise<{ sessions: unknown[] }>>(handlers, CHANNELS.chat.sessions, { kind: "main" });
     const pendingPreflight = transport.promise.then(() => lookup);
@@ -3507,7 +3510,7 @@ describe("host input queue through the main chat adapter", () => {
     transport.resolve();
     await expect(pendingPreflight).resolves.toMatchObject({ sessions: [] });
     await f.activity.activeTurn();
-    expect(f.readQueue().snapshot.rows).toEqual([]);
+    expect((await f.readQueue()).snapshot.rows).toEqual([]);
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
   });
 
@@ -3518,13 +3521,13 @@ describe("host input queue through the main chat adapter", () => {
     const order: string[] = [];
     f.loop.runTurn.mockImplementation(async (input: string) => { order.push(input); return clean; });
     const off = f.activity.onIdle(() => order.push("background"));
-    f.add("B");
-    expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
+    await f.add("B");
+    expect((await f.readQueue()).snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
     expect(f.loop.runTurn).not.toHaveBeenCalled();
     release.resolve();
     await mutation;
     await vi.waitFor(() => expect(order).toEqual(["B", "background"]));
-    expect(f.readQueue().snapshot.rows).toEqual([]);
+    expect((await f.readQueue()).snapshot.rows).toEqual([]);
     off();
   });
 
@@ -3544,7 +3547,7 @@ describe("host input queue through the main chat adapter", () => {
     const first = f.send("first");
     try {
       await vi.waitFor(() => expect(acknowledgeParentMailbox).toHaveBeenCalledOnce());
-      expect(f.add("queued earlier")).toMatchObject({ ok: true });
+      expect(await f.add("queued earlier")).toMatchObject({ ok: true });
       const urgent = invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.send, {
         input: "urgent image", interrupt: true, inputOrigin: "user-keyboard", userActivation: true,
         expectedSessionId: f.loop.getSessionId(),
@@ -3554,10 +3557,10 @@ describe("host input queue through the main chat adapter", () => {
       ack.resolve(1);
       await first;
       await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["first", "urgent image"]));
-      expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "queued earlier", delivery: { state: "pending" } }]);
+      expect((await f.readQueue()).snapshot.rows).toMatchObject([{ text: "queued earlier", delivery: { state: "pending" } }]);
       interrupt.resolve(clean);
       await expect(urgent).resolves.toMatchObject({ text: "answer" });
-      await vi.waitFor(() => expect(f.readQueue()).toMatchObject({ running: false, snapshot: { rows: [] } }));
+      await vi.waitFor(async () => expect((await f.readQueue())).toMatchObject({ running: false, snapshot: { rows: [] } }));
       expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["first", "urgent image", "queued earlier"]);
     } finally {
       ack.resolve(1);
@@ -3571,15 +3574,15 @@ describe("host input queue through the main chat adapter", () => {
     const f = await fixture();
     f.ready(false);
     f.hold(true);
-    f.add("pending during hydration");
+    await f.add("pending during hydration");
     f.ready(true);
-    expect(f.readQueue()).toMatchObject({ held: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
+    expect(await f.readQueue()).toMatchObject({ held: true, snapshot: { rows: [{ delivery: { state: "pending" } }] } });
     expect(f.loop.runTurn).not.toHaveBeenCalled();
     f.hold(false);
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(1));
     f.ready(true);
     f.hold(false);
-    expect(f.readQueue().snapshot.rows).toHaveLength(0);
+    expect((await f.readQueue()).snapshot.rows).toHaveLength(0);
   });
 
   it("returns an unadmitted row through a readiness refusal and retries once on host recovery", async () => {
@@ -3590,21 +3593,21 @@ describe("host input queue through the main chat adapter", () => {
       return { input };
     });
     try {
-      f.add("B");
+      await f.add("B");
       await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
       const attempt = f.activity.activeTurn();
       if (!attempt) throw new Error("Missing admission attempt");
       f.ready(false);
       release.resolve();
       await expect(attempt).resolves.toEqual({ ok: false, error: "queue-blocked" });
-      expect(f.readQueue().snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
+      expect((await f.readQueue()).snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
       expect(expansion).toHaveBeenCalledOnce();
       expect(f.loop.runTurn).not.toHaveBeenCalled();
 
       f.ready(true);
       await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["B"]));
       expect(expansion).toHaveBeenCalledTimes(2);
-      expect(f.readQueue().snapshot.rows).toEqual([]);
+      expect((await f.readQueue()).snapshot.rows).toEqual([]);
     } finally {
       release.resolve();
       expansion.mockRestore();
@@ -3620,22 +3623,22 @@ describe("host input queue through the main chat adapter", () => {
       : action === "edit"
         ? invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", KEYBOARD_GESTURE)
         : invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
-    expect(f.add("follow-up")).toMatchObject({ ok: true, running: true });
+    expect(await f.add("follow-up")).toMatchObject({ ok: true, running: true });
     const [outcome] = await Promise.allSettled([pending]);
     expect.soft(outcome).toEqual({ status: "rejected", reason: failure });
-    expect.soft(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: "follow-up" }] });
+    expect.soft((await f.readQueue()).snapshot).toMatchObject({ paused: true, rows: [{ text: "follow-up" }] });
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
   });
 
   it("retires queued input when the project is revoked before admission", async () => {
     const f = await fixture();
     f.hold(true);
-    f.add("discard with this project");
+    await f.add("discard with this project");
     Object.assign(f.loop, {
       runTurn: async () => ({ text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true }),
     });
     await expect(f.send("start")).resolves.toMatchObject({ stopReason: "interrupted", projectWorkRevoked: true });
-    expect(f.readQueue().snapshot).toMatchObject({ retired: true, rows: [] });
+    expect((await f.readQueue()).snapshot).toMatchObject({ retired: true, rows: [] });
   });
 
   it("keeps an admission with an unknown result paused until an explicit retry", async () => {
@@ -3643,8 +3646,8 @@ describe("host input queue through the main chat adapter", () => {
     const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext")
       .mockRejectedValueOnce(new Error("fixture transport closed"));
     try {
-      f.add("retry only by request");
-      await vi.waitFor(() => expect(f.readQueue().snapshot).toMatchObject({
+      await f.add("retry only by request");
+      await vi.waitFor(async () => expect((await f.readQueue()).snapshot).toMatchObject({
         paused: true, rows: [{ text: "retry only by request", delivery: { state: "paused" } }],
       }));
       f.ready(false);
@@ -3652,9 +3655,9 @@ describe("host input queue through the main chat adapter", () => {
       expect(expansion).toHaveBeenCalledOnce();
       expect(f.loop.runTurn).not.toHaveBeenCalled();
 
-      f.invoke({ kind: "resume", generation: f.generation });
+      await f.invoke({ kind: "resume", generation: f.generation });
       await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
-      expect(f.readQueue().snapshot).toMatchObject({ paused: false, rows: [] });
+      expect((await f.readQueue()).snapshot).toMatchObject({ paused: false, rows: [] });
     } finally {
       expansion.mockRestore();
     }
@@ -3666,9 +3669,9 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.runTurn.mockReturnValueOnce(old.promise);
     const first = f.send("old turn");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(1));
-    f.add("A", "steer");
+    await f.add("A", "steer");
     expect(f.guide.mock.calls[0]?.[0]).toBe("A");
-    f.add("B");
+    await f.add("B");
     old.resolve(clean);
     await first;
     await f.send("newer turn");
@@ -3680,7 +3683,7 @@ describe("host input queue through the main chat adapter", () => {
     receipt.onDropped();
     const expected = disposition === "injected" ? ["old turn", "newer turn", "B"] : ["old turn", "newer turn", "A", "B"];
     await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(expected));
-    expect(f.readQueue().snapshot.rows).toHaveLength(0);
+    expect((await f.readQueue()).snapshot.rows).toHaveLength(0);
   });
 
   it("pauses after a plain cancel and a terminal error until explicit resume", async () => {
@@ -3689,12 +3692,12 @@ describe("host input queue through the main chat adapter", () => {
       const running = deferred<typeof clean>();
       f.loop.runTurn.mockReturnValueOnce(running.promise);
       const turn = f.send("original");
-      f.add(stopReason);
+      await f.add(stopReason);
       running.resolve({ ...clean, stopReason });
       await turn;
-      expect(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: stopReason }] });
-      f.invoke({ kind: "resume", generation: f.generation });
-      await vi.waitFor(() => expect(f.readQueue().snapshot.rows).toHaveLength(0));
+      expect((await f.readQueue()).snapshot).toMatchObject({ paused: true, rows: [{ text: stopReason }] });
+      await f.invoke({ kind: "resume", generation: f.generation });
+      await vi.waitFor(async () => expect((await f.readQueue()).snapshot.rows).toHaveLength(0));
       await f.activity.activeTurn();
     }
   });
@@ -3706,8 +3709,8 @@ describe("host input queue through the main chat adapter", () => {
     f.setTurnActivated(state !== "pending");
     const turn = f.send("original");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
-    f.add("first steer", "steer");
-    f.add("second steer", "steer");
+    await f.add("first steer", "steer");
+    await f.add("second steer", "steer");
     const receipt = f.guide.mock.calls[0]?.[1];
     expect(f.guide).toHaveBeenCalledTimes(state === "pending" ? 0 : 1);
     if (state === "committed") void running.promise.then(() => receipt?.onInjected());
@@ -3719,12 +3722,12 @@ describe("host input queue through the main chat adapter", () => {
     await stopping;
     await turn;
     const expected = state === "committed" ? ["second steer"] : ["first steer", "second steer"];
-    expect(f.readQueue()).toMatchObject({ running: false, snapshot: { paused: true,
+    expect(await f.readQueue()).toMatchObject({ running: false, snapshot: { paused: true,
       rows: expected.map(text => ({ text, delivery: { state: "pending" } })),
     } });
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
     receipt?.onDropped();
-    f.invoke({ kind: "resume", generation: f.generation });
+    await f.invoke({ kind: "resume", generation: f.generation });
     await f.activity.activeTurn();
     const inputs = f.loop.runTurn.mock.calls.map(([text]) => text);
     expect(inputs).toHaveLength(2);
@@ -3733,7 +3736,7 @@ describe("host input queue through the main chat adapter", () => {
       expect(f.loop.runTurn.mock.calls[1]?.[3]).toMatchObject({ displayText: expected.join("\n\n") });
       expect(inputs[1]).toContain("- first steer\n- second steer");
     }
-    expect(f.readQueue().snapshot.rows).toEqual([]);
+    expect((await f.readQueue()).snapshot.rows).toEqual([]);
   });
 
   it.each(["edit", "remove"] as const)("reports stale-row for a late %s after admission", async kind => {
@@ -3742,15 +3745,15 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.runTurn.mockReturnValueOnce(running.promise);
     const first = f.send("original");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
-    f.add("original pending text");
-    const id = f.readQueue().snapshot.rows[0]?.id;
+    await f.add("original pending text");
+    const id = (await f.readQueue()).snapshot.rows[0]?.id;
     if (!id) throw new Error("Missing pending row");
     running.resolve(clean);
     await first;
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(2));
     const target = { id, generation: f.generation };
     const command = kind === "edit" ? { ...target, kind, text: "late edit" } : { ...target, kind };
-    expect(f.invoke(command)).toEqual({ ok: false, error: "stale-row" });
+    expect(await f.invoke(command)).toEqual({ ok: false, error: "stale-row" });
   });
 
   it.each(["readiness", "hold", "admission"] as const)("keeps an accepted Send Now ahead of older rows through %s", async blocker => {
@@ -3760,9 +3763,9 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.runTurn.mockReturnValueOnce(running.promise);
     const previous = f.send("original");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
-    f.add("older");
-    f.add("selected");
-    const id = f.readQueue().snapshot.rows.find(row => row.text === "selected")?.id;
+    await f.add("older");
+    await f.add("selected");
+    const id = (await f.readQueue()).snapshot.rows.find(row => row.text === "selected")?.id;
     if (!id) throw new Error("Missing selected row");
     const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext");
     if (blocker === "admission") expansion.mockImplementationOnce(async (_loop, input) => {
@@ -3770,7 +3773,7 @@ describe("host input queue through the main chat adapter", () => {
       return { input };
     });
     try {
-      expect(f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
+      expect(await f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
       expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
       if (blocker === "hold") f.hold(true);
       else if (blocker === "readiness") f.ready(false);
@@ -3805,20 +3808,20 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.abortCurrentTurn.mockImplementation(() => running.resolve({ ...clean, stopReason: "interrupted" }));
     const turn = f.send("original");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
-    f.add("keep paused");
-    f.add("send now");
+    await f.add("keep paused");
+    await f.add("send now");
     await invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
     await turn;
-    const { paused, rows } = f.readQueue().snapshot;
+    const { paused, rows } = (await f.readQueue()).snapshot;
     expect(paused).toBe(true);
     expect(f.loop.runTurn).toHaveBeenCalledOnce();
     const id = rows.find(row => row.text === "send now")?.id;
     if (!id) throw new Error("Missing queued row");
-    expect(f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
+    expect(await f.invoke({ kind: "interrupt", ids: [id], generation: f.generation }, true)).toMatchObject({ ok: true });
     await f.activity.activeTurn();
     expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "send now"]);
-    expect(f.readQueue().snapshot).toMatchObject({ paused: true, rows: [{ text: "keep paused" }] });
-    f.invoke({ kind: "resume", generation: f.generation });
+    expect((await f.readQueue()).snapshot).toMatchObject({ paused: true, rows: [{ text: "keep paused" }] });
+    await f.invoke({ kind: "resume", generation: f.generation });
     await f.activity.activeTurn();
     expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "send now", "keep paused"]);
   });
@@ -3830,13 +3833,13 @@ describe("host input queue through the main chat adapter", () => {
     f.loop.abortCurrentTurn.mockImplementation(() => running.resolve({ ...clean, stopReason: "interrupted" }));
     const previous = f.send("old turn");
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(1));
-    f.add("red origin", "queue", "app:red");
-    f.add("blue origin", "queue", "app:blue");
-    const ids = f.readQueue().snapshot.rows.map(row => row.id);
+    await f.add("red origin", "queue", "app:red");
+    await f.add("blue origin", "queue", "app:blue");
+    const ids = (await f.readQueue()).snapshot.rows.map(row => row.id);
     const command = { kind: "interrupt" as const, generation: f.generation, ids, draft: { text: "plain draft" } };
-    expect(f.invoke(command)).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(await f.invoke(command)).toEqual({ ok: false, error: "user-keyboard-required" });
     expect(f.loop.abortCurrentTurn).not.toHaveBeenCalled();
-    expect(f.invoke(command, true)).toMatchObject({ ok: true });
+    expect(await f.invoke(command, true)).toMatchObject({ ok: true });
     await previous;
     await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(3));
     const [first, second] = f.loop.runTurn.mock.calls.slice(1);

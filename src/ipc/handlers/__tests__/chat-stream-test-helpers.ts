@@ -19,3 +19,6 @@ export function turnOptions(
 ): Record<string, unknown> {
   return (runTurn.mock.calls[0] as unknown[])[3] as Record<string, unknown>;
 }
+
+/** Outgoing redaction off. */
+export const settingsService = { get: () => undefined } as never;

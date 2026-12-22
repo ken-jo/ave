@@ -18,7 +18,7 @@ describe("runStreamedTurn loop.decision emission", () => {
     const { loop, runTurn } = makeLoop();
     runTurn.mockResolvedValue({ text: "", toolCalls: [], route: "default", stopReason: "interrupted", projectWorkRevoked: true });
     const sink = vi.fn();
-    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop, "go"));
+    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop));
     expect(sink).toHaveBeenCalledWith({ kind: "turn.completed", projectWorkRevoked: true, interrupted: true });
     expect(projectSharedConversationEvent({ kind: "turn.completed", projectWorkRevoked: true }))
       .toEqual({ kind: "turn.completed" });
@@ -31,7 +31,7 @@ describe("runStreamedTurn loop.decision emission", () => {
     });
     const sink = vi.fn();
 
-    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop, "go"));
+    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop));
 
     const events = sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
     expect(events).toContainEqual({ kind: "loop.decision", decision: DECISION });
@@ -53,7 +53,7 @@ describe("runStreamedTurn loop.decision emission", () => {
     });
     const sink = vi.fn();
 
-    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop, "go"));
+    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop));
 
     const events = sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
     expect(events).toContainEqual(expect.objectContaining({
@@ -83,7 +83,7 @@ describe("nonterminal compaction failure delivery", () => {
       return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
     });
     const sink = vi.fn();
-    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop, "go"));
+    await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop));
     const events = sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
     expect(events).toContainEqual({ kind: "compaction.failed" });
     expect(events.some((event) => event.kind === "turn.error")).toBe(false);

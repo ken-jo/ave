@@ -41,6 +41,8 @@ const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 let senderFrame: { url: string } | null = { url: "file:///index.html" };
 const replies: Array<{ channel: string; result: unknown }> = [];
+// jsdom's structuredClone answers with objects of Node's realm, which the core's frame check refuses. The app has one realm.
+vi.stubGlobal("structuredClone", (value: unknown) => JSON.parse(JSON.stringify(value)));
 function publish(channel: string, payload: unknown) {
   for (const listener of listeners.get(channel) ?? []) listener({}, payload);
 }
@@ -324,6 +326,8 @@ describe("side-chat child transcript across host and renderer", () => {
       const live: { surface: ApprovalSurfaceContextValue | null } = { surface: null };
       let ownerAtTurnStart: string | null = null;
       sideLoop.runTurn.mockImplementation(async () => {
+        // A turn's first card or child follows a model round trip, so its start has reached the window.
+        await act(async () => { await Promise.resolve(); });
         ownerAtTurnStart = (live.surface ?? surface).claims.ownerOf(sideSessionId);
         if (eventKind === "spawn") {
           const event: AgentSpawnEvent = {

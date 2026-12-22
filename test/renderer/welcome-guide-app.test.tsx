@@ -196,7 +196,7 @@ describe("Welcome and Getting Started in the App", () => {
       frames.push(frame);
       emitChatStream(frame);
     }, {
-      streamId: 1, sessionId: MOCK_DEFAULT_SESSION_ID, answerConversationId: MOCK_DEFAULT_SESSION_ID,
+      streamId: 1, conversationId: MOCK_DEFAULT_SESSION_ID, includeSessionId: true, includeAnswerSucceeded: true,
     }, undefined, "Question");
     try {
       await act(async () => { await hook.entered; });

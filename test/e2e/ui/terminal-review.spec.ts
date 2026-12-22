@@ -335,7 +335,9 @@ if (process.platform !== "win32") test("a host terminal keeps its output, focus,
     expect(jumped.lines.join("\n")).toContain("SCROLL-1-END");
     await expect(pane.getByTestId("terminal-sticky-command")).toHaveCount(0);
     await view.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+ArrowDown");
-    await expect.poll(async () => (await probe(view)).viewportY).toBe(bottom);
+    // Back at the live bottom: Enter's new prompt may have added its row after `bottom` was read.
+    await expect.poll(async () => { const state = await probe(view); return state.viewportY - state.baseY; }).toBe(0);
+    expect((await probe(view)).viewportY).toBeGreaterThanOrEqual(bottom);
     await expect(pane.getByTestId("terminal-sticky-command")).toContainText("seq 1 120");
 
     // The card shows the exact command above its choices and handles the accept shortcut locally.
@@ -417,6 +419,8 @@ if (process.platform !== "win32") test("a host terminal keeps its output, focus,
     // A shell that ended says so, and Restart starts a new one in the same tab with the old output still there.
     // The browser tab took half the window and the chat now floats over the whole terminal, so the user closes the chat to get at the shell.
     await view.getByTestId("pane-panel-slot").getByRole("button", { name: "Close side panel" }).click();
+    // With the terminal in full view its first-use guide may open over it, as it does only while the window has the focus. The user closes it.
+    await view.addLocatorHandler(view.getByTestId("surface-guide"), guide => guide.getByTestId("surface-guide:close").click());
     await pane.locator(".xterm").click();
     await view.keyboard.type("exit");
     await view.keyboard.press("Enter");
