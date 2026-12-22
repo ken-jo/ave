@@ -2329,7 +2329,7 @@ function assertPageAuthority(live: LiveTab, guest: WebContents, input: boolean):
   }
 }
 
-async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget & { releaseSnapshotObject(): Promise<void> }> {
+async function targetFor(live: LiveTab, attribution: InputAttribution, hostContentOrigin: HostContentOrigin, input = false, pageSession?: PageSession): Promise<ActionTarget & { releaseSnapshotObject(): void }> {
   const guest = live.tab.guest;
   if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");
   const approval = live.approval;
@@ -2504,12 +2504,12 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     url: () => guest.getURL(),
     title: () => guest.getTitle(),
     cdp,
-    releaseSnapshotObject: async () => {
+    releaseSnapshotObject: () => {
       const objectId = snapshotObjectId;
       snapshotObjectId = undefined;
       if (!objectId || guest.isDestroyed() || live.tab.guest !== guest) return;
-      // Only the original debugger session can dispose of its own handle.
-      await session.send("Runtime.releaseObject", { objectId }).catch(() => {});
+      // Ask the original session to release its handle without delaying cancellation.
+      void session.send("Runtime.releaseObject", { objectId }).catch(() => {});
     },
     injectInput: (inject) => attribution.withAgentInput(guest.id, inject),
     press: async (run) => {

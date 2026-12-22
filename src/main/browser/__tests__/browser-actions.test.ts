@@ -329,6 +329,27 @@ describe("snapshot select ordering", () => {
     expect(calls.filter(c => c.params?.functionDeclaration === READ_NATIVE_OPTIONS)).toHaveLength(method === "DOM.resolveNode" ? 0 : 1);
   });
 
+  it.each(["DOM.resolveNode", "Runtime.callFunctionOn"] as const)("reports cancellation during %s without waiting for the release reply", async method => {
+    const { cdp, actions, approve } = adapterFixture();
+    cdp.nodes = choices();
+    const live = await approve("browser_snapshot");
+    const controller = new AbortController();
+    const release = deferred<void>();
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (name, params) => {
+      const result = await send(name, params);
+      if (name === method) controller.abort();
+      if (name === "Runtime.releaseObject") await release.promise;
+      return result;
+    };
+    const outcome = actions.snapshot({ ...live, signal: controller.signal }, {}).catch((err: unknown) => err);
+    await afterQueuedCallbacks();
+    const beforeReply = await Promise.race([outcome, Promise.resolve("pending")]);
+    release.resolve();
+    expect(await outcome).toMatchObject({ code: "cancelled" });
+    expect(beforeReply).toMatchObject({ code: "cancelled" });
+  });
+
   it("does not release a snapshot handle through a replacement debugger session", async () => {
     const { cdp, actions, approve, guest } = adapterFixture();
     cdp.nodes = choices();
