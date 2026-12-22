@@ -4254,6 +4254,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "messageQueuePanel.tooLongCount": "대기열에 넣기에는 너무 깁니다: {count} / {max}자",
   "messageQueuePanel.draftCount": "{count} / {max}자",
   "messageQueuePanel.noRunningResponse": "반영할 진행 중인 응답이 없습니다.",
+  "messageQueuePanel.attachmentAfterResponse": "이미지나 리소스가 포함된 메시지는 응답이 끝난 뒤 보낼 수 있습니다.",
   "messageQueuePanel.steerFileReference": "파일 참조가 포함된 메시지는 응답이 끝난 뒤 보낼 수 있습니다.",
   "messageQueuePanel.sendFailed": "메시지를 보내지 못했습니다. 다시 시도하세요.",
   "messageQueuePanel.restoreDraft": "작성 내용 복원",

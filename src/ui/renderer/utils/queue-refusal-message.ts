@@ -7,6 +7,8 @@ export function queueRefusalMessage(error?: string, mode?: "steer"): string {
       return t(mode === "steer" ? "messageQueuePanel.steeringFull" : "messageQueuePanel.fullNotice");
     case "too-long":
       return t(mode === "steer" ? "messageQueuePanel.steeringTooLong" : "messageQueuePanel.tooLong");
+    case "attachment-while-running":
+      return t("messageQueuePanel.attachmentAfterResponse");
     case "no-active-turn":
       return t("messageQueuePanel.noRunningResponse");
     case "file-reference-unsupported":

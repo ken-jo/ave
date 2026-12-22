@@ -13,7 +13,6 @@ import { discardDeletedSessionDrafts } from "../state/refused-conversation-draft
 import type { AveApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
-import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 import { CONVERSATION_INPUT_MAX_CHARS } from "../../../shared/conversation-input-limits.js";
 
 /** The shortcut guide's Enter and Alt+Enter rows, read from the popover it opens. */
@@ -215,30 +214,23 @@ describe("main chat busy Enter mode", () => {
     expect(within(app.container).queryByTestId("chat-header-queue-count")).toBeNull();
   });
 
-  it("holds a pasted image through a delayed queue refusal and manual restore", async () => {
+  it("keeps a pasted image in the composer and says that it can be sent after the response", async () => {
     const app = await renderApp({ hasApiKey: true });
     const textarea = await waitFor(() => byTestId<HTMLTextAreaElement>(app.container, TEST_IDS.composerTextarea));
     await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
     const main = within(byTestId(app.container, "chat-main-column"));
-    const refusal = deferred<ConversationInputReply>();
-    app.api.chatQueueInput.mockReturnValueOnce(refusal.promise);
     const { release, path } = pasteComposerImage(textarea);
     await main.findByTestId("attachment-chip");
     const original = textarea.value;
-    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
-    expect(textarea.value).toBe("");
-    expect(main.queryByTestId("attachment-chip")).toBeNull();
-    expect(release).not.toHaveBeenCalled();
-
-    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
-    expect(release).not.toHaveBeenCalled();
-    fireEvent.click(main.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
+    expect(main.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.attachmentAfterResponse"));
     expect(textarea.value).toBe(original);
     expect(main.getByTestId("attachment-chip")).toBeVisible();
     expect(release).not.toHaveBeenCalled();
 
     await act(async () => { fireEvent.change(textarea, { target: { value: "" } }); });
     expect(release).toHaveBeenCalledExactlyOnceWith([path]);
+    expect(main.queryByTestId("message-queue-notice")).toBeNull();
   });
 
   it("queues on Enter when the setting says so and steers with Alt+Enter", async () => {

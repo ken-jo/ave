@@ -4252,6 +4252,7 @@ export const en = {
   "messageQueuePanel.tooLongCount": "Too long to queue: {count} / {max} characters",
   "messageQueuePanel.draftCount": "{count} / {max}",
   "messageQueuePanel.noRunningResponse": "There is no running response to steer.",
+  "messageQueuePanel.attachmentAfterResponse": "A message with an image or resource can be sent after the response.",
   "messageQueuePanel.steerFileReference": "A message with a file reference can be sent after the response.",
   "messageQueuePanel.sendFailed": "Could not send the message. Try again.",
   "messageQueuePanel.restoreDraft": "Restore draft",

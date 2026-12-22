@@ -1,7 +1,7 @@
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { t } from "../../../../i18n/runtime.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import type { ConversationInputCommand } from "../../../../shared/conversation-input-command.js";
@@ -52,7 +52,11 @@ describe("queue Send Now with composer attachments", () => {
   });
 });
 
-describe("busy drafts with a pasted text", () => {
+describe("busy drafts with attachments", () => {
+  const release = vi.fn();
+  beforeEach(() => { vi.stubGlobal("ave", { attach: { release } }); });
+  afterEach(() => { vi.unstubAllGlobals(); release.mockClear(); });
+
   it.each(["queue", "steer", "guide"] as const)("%s hands over the same text as a normal send, however long", async action => {
     const textarea = document.createElement("textarea");
     document.body.append(textarea);
@@ -85,6 +89,58 @@ describe("busy drafts with a pasted text", () => {
     } finally {
       textarea.remove();
     }
+  });
+
+  it.each(["queue", "steer", "guide"] as const)("keeps a %s draft with an image or a resource and says so", async action => {
+    const textarea = document.createElement("textarea");
+    document.body.append(textarea);
+    try {
+      const resource: Attachment = { kind: "resource", id: "resource", n: 1, uri: "note://1", serverId: "notes", label: "Note", text: "body", truncated: false };
+      for (const attachment of [cases[0].attachment, resource]) {
+        const snapshot = { ok: true as const, sessionId: "session", snapshot: new ConversationInputQueue().snapshot(), held: false, running: true, revision: 1 };
+        const command = vi.fn(async (_input: ConversationInputCommand) => snapshot);
+        const guide = { inject: vi.fn(async () => ({ ok: true })) };
+        const setQuestion = vi.fn();
+        const setAttachments = vi.fn();
+        const attachments = [attachment];
+        const { result, unmount } = renderHook(() => useConversationInput({
+          command, composerRef: { current: { textarea: () => textarea } as ComposerHandle }, currentSessionId: "session",
+          question: "What is this?", attachments, busyEnterMode: action === "queue" ? "queue" : "steer", setQuestion, setAttachments,
+          onAsk: vi.fn(), onAbort: vi.fn(), guide,
+        }));
+        await act(async () => {});
+        await act(async () => {
+          if (action === "guide") {
+            fireEvent.keyDown(textarea, { key: "k", code: "KeyK", ...(rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true }) });
+          } else result.current.handleComposerSend({} as Parameters<typeof result.current.handleComposerSend>[0]);
+        });
+        expect(command.mock.calls.map(([input]) => input.kind)).toEqual(["snapshot"]);
+        expect(guide.inject).not.toHaveBeenCalled();
+        expect(setQuestion).not.toHaveBeenCalled();
+        expect(setAttachments).not.toHaveBeenCalled();
+        expect(result.current.notice).toBe(t("messageQueuePanel.attachmentAfterResponse"));
+        unmount();
+      }
+    } finally {
+      textarea.remove();
+    }
+  });
+
+  it("holds the file of a queued draft until the host refuses it, for a restore", async () => {
+    const queue = new ConversationInputQueue();
+    const attachments: Attachment[] = [{ kind: "file", id: "file", n: 1, path: "/work/example.ts", name: "example.ts", ext: "ts", bytes: 0 }];
+    const refusal = deferred<{ ok: false; error: string }>();
+    const command = vi.fn(async (input: ConversationInputCommand) => input.kind === "add" ? refusal.promise
+      : { ok: true as const, sessionId: "refused", snapshot: queue.snapshot(), held: false, running: true, revision: 1 });
+    const { result } = renderHook(() => useConversationInput({
+      command, composerRef: { current: null }, currentSessionId: "refused", question: "See [File #1]", attachments,
+      busyEnterMode: "queue", setQuestion: vi.fn(), setAttachments: vi.fn(), onAsk: vi.fn(), onAbort: vi.fn(),
+    }));
+    await act(async () => {});
+    await act(async () => { result.current.handleComposerSend({} as Parameters<typeof result.current.handleComposerSend>[0]); });
+    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
+    expect(result.current.refusedDrafts).toMatchObject([{ question: "See [File #1]", attachments }]);
+    expect(release).not.toHaveBeenCalled();
   });
 });
 

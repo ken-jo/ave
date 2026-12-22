@@ -629,15 +629,8 @@ describe("SideChatView — the main composer's input system", () => {
     expect(textarea.value).toBe("next unsent draft");
   });
 
-  it("holds a pasted image when a delayed after-turn enqueue is refused", async () => {
+  it("keeps a pasted image in the composer and says that it can be sent after the response", async () => {
     const { api, acceptTurn } = makeApi();
-    const side = api.sideChat;
-    if (!side) throw new Error("Expected the side chat API");
-    const enqueue = side.queueInput;
-    if (!enqueue) throw new Error("Expected the side queue API");
-    const refusal = deferred<Awaited<ReturnType<typeof enqueue>>>();
-    side.queueInput = vi.fn<typeof enqueue>((command, sessionId, intent) =>
-      command.kind === "add" ? refusal.promise : enqueue(command, sessionId, intent));
     renderView(api, { hasApiKey: true });
     await startTurn("side turn");
     await acceptTurn(1);
@@ -645,14 +638,8 @@ describe("SideChatView — the main composer's input system", () => {
     const { release, path } = pasteComposerImage(textarea);
     await view.findByTestId("attachment-chip");
     const original = textarea.value;
-    fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
-    expect(textarea.value).toBe("");
-    expect(view.queryByTestId("attachment-chip")).toBeNull();
-    expect(release).not.toHaveBeenCalled();
-
-    await act(async () => { refusal.resolve({ ok: false, error: "invalid-input" }); });
-    expect(release).not.toHaveBeenCalled();
-    fireEvent.click(view.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", altKey: true }); });
+    expect(view.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.attachmentAfterResponse"));
     expect(textarea.value).toBe(original);
     expect(view.getByTestId("attachment-chip")).toBeVisible();
     expect(release).not.toHaveBeenCalled();
@@ -709,21 +696,18 @@ describe("SideChatView — the main composer's input system", () => {
     await startTurn("turn in A");
     await acceptTurn(1);
     const { textarea, view } = sideComposer();
-    const { release, path } = pasteComposerImage(textarea);
-    await view.findByTestId("attachment-chip");
     const text = "Draft for A";
-    const restoredText = textarea.value + text;
-    fireEvent.change(textarea, { target: { value: restoredText } });
+    fireEvent.change(textarea, { target: { value: text } });
     fireEvent.keyDown(textarea, { key: "Enter", altKey: true });
     const restore = await view.findByRole("button", { name: t("messageQueuePanel.restoreDraft") });
     expect(side.queueInput).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "add", mode: "queue", text: restoredText }), "side-1", undefined,
+      expect.objectContaining({ kind: "add", mode: "queue", text }), "side-1", undefined,
     );
     expect(textarea.value).toBe("");
-    expect(release).not.toHaveBeenCalled();
     fireEvent.click(restore);
-    expect(textarea.value).toBe(restoredText);
-    expect(view.getByTestId("attachment-chip")).toBeVisible();
+    expect(textarea.value).toBe(text);
+    const { release, path } = pasteComposerImage(textarea);
+    await view.findByTestId("attachment-chip");
     expect(release).not.toHaveBeenCalled();
     emit({ type: "done", streamId: 1 });
 

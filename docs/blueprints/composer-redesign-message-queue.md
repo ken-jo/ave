@@ -69,8 +69,9 @@ behavior is wired by `useMessageQueue` (`src/ui/renderer/hooks/use-message-queue
 Store rules:
 
 - Text only. A pasted text is part of that text, as in a normal send, and a file
-  marker carries its path. Images are never queued; a busy-turn `Enter` clears
-  pending attachments so they do not ride along with a later send.
+  marker carries its path. Images and resources are never queued: the draft stays
+  in the composer with them, and a notice says that it can be sent after the
+  response.
 - Caps: 50 items, 524,288 characters per item, a sanity bound. `add` and `update`
   refuse past either cap and on empty text; the composer keeps its text when `add`
   fails. A steer longer than the running turn accepts (8,000 characters) stays in
