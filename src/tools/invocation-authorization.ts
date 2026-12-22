@@ -194,6 +194,7 @@ export interface AuthorizedInvocation {
   permissionRecheckResult?: PermissionCheckResult;
   checkCurrentPermission?: () => PermissionCheckResult;
   authorizeGrepCandidate?: ToolExecutionContext["authorizeGrepCandidate"];
+  hostTerminalRuleVersions?: () => readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined;
   checkCurrentHostTerminalPermission?: () => PermissionCheckResult;
   permissionResult: PermissionCheckResult | undefined;
   /** The standing answer to the card that carried the explicit host shell binding. */
@@ -395,6 +396,7 @@ export async function authorizeToolInvocation(
     code: "other-principal" as const,
     reason: "another principal's request requires local allow-once approval",
   } : undefined);
+  let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let checkCurrentPermission: (() => PermissionCheckResult) | undefined;
   let authorizeGrepCandidate: AuthorizedInvocation["authorizeGrepCandidate"];
@@ -547,6 +549,7 @@ export async function authorizeToolInvocation(
     }
     if (hostTerminalScope && services.permissionManager) {
       const manager = services.permissionManager;
+      hostTerminalRuleVersions = () => manager.loadedPermissionRuleVersions(projectRulesCwd);
       checkCurrentHostTerminalPermission = () => {
         if (!manager.areLoadedPermissionRulesCurrent(projectRulesCwd)) {
           return refusal("Permission rules changed before typing.", RULE_PROVENANCE);
@@ -1442,6 +1445,7 @@ export async function authorizeToolInvocation(
     checkCurrentPermission,
     authorizeGrepCandidate,
     checkCurrentHostTerminalPermission,
+    hostTerminalRuleVersions,
     permissionResult,
     hostShellAnswer,
     // Only while no later lane replaced the rule decision: a reviewer, hook or

@@ -215,8 +215,8 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
     putFile(join(resources, relative), readFileSync(join("resources", relative)));
   }
   const uv = Buffer.from("executable");
-  const uvName = platform === "win32" ? "uv.exe" : "uv";
-  putFile(join(resources, "uv", target, `${uvName}.gz`), gzipSync(uv));
+  if (platform === "win32") putFile(join(resources, "uv", target, "uv.exe"), uv);
+  else putFile(join(resources, "uv", target, "uv.gz"), gzipSync(uv));
   putFile(join(resources, "uv", target, "uv.meta.json"), JSON.stringify({
     binarySha256: createHash("sha256").update(uv).digest("hex"),
   }));

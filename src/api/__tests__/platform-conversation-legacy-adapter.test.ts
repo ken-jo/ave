@@ -1,17 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { createPlatformConversationTimeline, createPlatformConversationEventSink } from "../../engine/conversation-platform-protocol.js";
+import { createPlatformConversationTimeline, createPlatformConversationEventSink, createPlatformTurnId } from "../../engine/conversation-platform-protocol.js";
+import { legacyChatSink } from "../../__tests__/support/legacy-chat-sink.js";
 import { applyToolStart, applyTranscriptFrame, type ChatStreamEvent } from "../../lib/chat-stream-state.js";
 import {
   createPlatformConversationLegacyStreamAdapter,
-  createPlatformTurnId,
-  createLegacyChatStreamEventSink,
 } from "../platform-conversation-legacy-adapter.js";
 
 describe("platform conversation legacy adapter", () => {
   it("delivers replay decisions in stream order without announcing refused input", () => {
     const frames: unknown[] = [];
-    const send = createLegacyChatStreamEventSink((_channel, payload) => frames.push(payload), { streamId: 8 });
+    const send = legacyChatSink((_channel, payload) => frames.push(payload), { streamId: 8 });
     send({ kind: "turn.started", replayState: "pending" });
     send({ kind: "guidance.dropped", text: "go north", reason: "turn-ended" });
     send({ kind: "turn.completed", interrupted: true, replayState: "refused" });
@@ -30,7 +29,7 @@ describe("platform conversation legacy adapter", () => {
   it("tracks renderer round indices independently for each timeline turn", () => {
     const timeline = createPlatformConversationTimeline();
     const sink = vi.fn();
-    createPlatformConversationLegacyStreamAdapter(timeline, { includeAnswerSucceeded: true }).subscribe(sink);
+    createPlatformConversationLegacyStreamAdapter(timeline).subscribe(sink);
     const first = createPlatformConversationEventSink(timeline, { conversationId: "first", turnId: createPlatformTurnId(8) });
     const second = createPlatformConversationEventSink(timeline, { conversationId: "second", turnId: createPlatformTurnId(9) });
     const tool = { name: "read_file", groupId: "draft-tools", toolUseId: "tool-1", displayOrder: 0 };
@@ -56,19 +55,13 @@ describe("platform conversation legacy adapter", () => {
 
   it("sends answer identity on desktop completion frames and omits it from the public stream", () => {
     const timeline = createPlatformConversationTimeline();
-    const chat = vi.fn();
     const publicStream = vi.fn();
     const sideChat = vi.fn();
-    createPlatformConversationLegacyStreamAdapter(timeline, { includeAnswerSucceeded: true }).subscribe(chat);
     createPlatformConversationLegacyStreamAdapter(timeline).subscribe(publicStream);
     const event = { kind: "turn.completed", ownerDetail: { answerMessageId: "answer-row" } } as const;
     timeline.publish({ conversationId: "chat-session", turnId: createPlatformTurnId(8), event });
-    createLegacyChatStreamEventSink(sideChat, { streamId: 9, answerConversationId: "side-session", streamChannel: CHANNELS.sidechat.stream })(event);
+    legacyChatSink(sideChat, { streamId: 9, conversationId: "side-session", includeAnswerSucceeded: true, streamChannel: CHANNELS.sidechat.stream })(event);
 
-    expect(chat).toHaveBeenCalledWith(CHANNELS.chat.stream, {
-      type: "done", streamId: 8,
-      answerSucceeded: { conversationId: "chat-session", turnId: "local-stream/8", messageId: "answer-row" },
-    });
     expect(publicStream).toHaveBeenCalledWith(CHANNELS.chat.stream, { type: "done", streamId: 8 });
     expect(sideChat).toHaveBeenCalledWith(CHANNELS.sidechat.stream, {
       type: "done", streamId: 9,
@@ -78,7 +71,7 @@ describe("platform conversation legacy adapter", () => {
 
   it("preserves project work revocation in the terminal owner frame", () => {
     const sink = vi.fn();
-    const send = createLegacyChatStreamEventSink(sink, { streamId: 7 });
+    const send = legacyChatSink(sink, { streamId: 7 });
     send({ kind: "turn.completed", projectWorkRevoked: true, interrupted: true });
     expect(sink).toHaveBeenCalledWith(CHANNELS.chat.stream, { type: "done", streamId: 7, projectWorkRevoked: true, interrupted: true });
     const timeline = createPlatformConversationTimeline();
@@ -238,14 +231,14 @@ describe("platform conversation legacy adapter", () => {
 
   it("announces the host's side-chat session on the existing user prelude only", () => {
     const send = vi.fn();
-    const sink = createLegacyChatStreamEventSink(send, {
+    const sink = legacyChatSink(send, {
       streamId: 9,
-      sessionId: "side-session",
-      sendRequestId: "side-request",
+      conversationId: "side-session",
+      includeSessionId: true,
       streamChannel: CHANNELS.sidechat.stream,
       fallbackChannel: CHANNELS.sidechat.fallback,
     });
-    sink({ kind: "user.message", origin: "user-keyboard", ownerDetail: { text: "hello", messageId: "row-1", sendRequestId: "semantic-request" } });
+    sink({ kind: "user.message", origin: "user-keyboard", ownerDetail: { text: "hello", messageId: "row-1", sendRequestId: "side-request" } });
     sink({ kind: "assistant.text.delta", text: "answer" });
     sink({ kind: "model.fallback", from: "primary/model-a", to: "secondary/model-b" });
 

@@ -41,10 +41,23 @@ export function assertLocalExtensionStart(binding: LocalExtensionStartBinding): 
 
 export type PluginContributionTrustKind = "hook" | "mcpServer" | "extensionEntry";
 
+const agentPluginTrust = openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" });
+
+function contributionTrustDirectory(kind: PluginContributionTrustKind): string {
+  return kind === "hook" ? "hooks" : kind === "mcpServer" ? "mcp" : "extensions";
+}
+
+export function agentPluginContributionTrustFile(kind: PluginContributionTrustKind, local = false): string {
+  return join(agentPluginTrust.dir, contributionTrustDirectory(kind), local ? "local-approvals.json" : "approvals.json");
+}
+
+export function pluginMcpContributionTrustFile(cacheRoot: string): string {
+  return join(cacheRoot, "plugin-contribution-trust", "mcp-servers.json");
+}
+
 export async function contributionTrustPath(kind: PluginContributionTrustKind, local = false): Promise<string> {
-  const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" })
-    .childDir(kind === "hook" ? "hooks" : kind === "mcpServer" ? "mcp" : "extensions");
-  return join(dir, local ? "local-approvals.json" : "approvals.json");
+  await agentPluginTrust.childDir(contributionTrustDirectory(kind));
+  return agentPluginContributionTrustFile(kind, local);
 }
 
 export interface PluginContributionTrustIdentity {
@@ -73,6 +86,7 @@ export interface PluginContributionTrustRecord extends PluginContributionTrustId
   approvalDigest: string | null;
   declarationDigest?: string;
   carriedFrom?: string;
+  mcpAccess?: string;
   localScope?: LocalReceiptScope;
 }
 
@@ -154,8 +168,9 @@ export class PluginContributionTrustStore {
           if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field))) throw new Error(`invalid ${kind} plugin contribution trust record`);
           record = { ...identityOf(raw), approvalDigest: null };
         } else {
-          if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field) && field !== "approvalDigest" && field !== "carriedFrom" && field !== "localScope" && field !== "declarationDigest")
+          if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field) && field !== "approvalDigest" && field !== "carriedFrom" && field !== "localScope" && field !== "declarationDigest" && field !== "mcpAccess")
             || !(raw.approvalDigest === null || (typeof raw.approvalDigest === "string" && SHA256.test(raw.approvalDigest)))
+            || (raw.mcpAccess !== undefined && (kind !== "mcpServer" || typeof raw.mcpAccess !== "string"))
             || (raw.localScope !== undefined && !validLocalScope(raw.localScope))
             || (raw.declarationDigest !== undefined && (kind !== "mcpServer" || !raw.localScope
               || typeof raw.declarationDigest !== "string" || !SHA256.test(raw.declarationDigest)))
@@ -164,7 +179,8 @@ export class PluginContributionTrustStore {
           }
           record = { ...identityOf(raw), approvalDigest: raw.approvalDigest, ...(raw.carriedFrom ? { carriedFrom: raw.carriedFrom } : {}),
             ...(raw.localScope ? { localScope: Object.freeze(raw.localScope) } : {}),
-            ...(raw.declarationDigest ? { declarationDigest: raw.declarationDigest } : {}) };
+            ...(raw.declarationDigest ? { declarationDigest: raw.declarationDigest } : {}),
+            ...(raw.mcpAccess ? { mcpAccess: raw.mcpAccess } : {}) };
         }
         this.approvals.set(key(record), Object.freeze(record));
       }
@@ -177,9 +193,48 @@ export class PluginContributionTrustStore {
     this.save({ ...identityOf(identity), approvalDigest, ...(carriedFrom ? { carriedFrom } : {}) });
   }
 
+  hasMcpAccess(): boolean {
+    return this.kind === "mcpServer" && [...this.approvals.values()].some(record => record.mcpAccess !== undefined);
+  }
+
+  /** The scope belongs to the server's name in its package, so every generation reads the one record that holds it. */
+  mcpAccess(owner: LocalContributionOwner): string | undefined {
+    const { pluginId, localId } = localContributionReceiptIdentity(owner);
+    return [...this.approvals.values()].find(record => record.pluginId === pluginId && record.localId === localId && record.mcpAccess)?.mcpAccess;
+  }
+
+  setMcpAccess(owner: LocalContributionOwner, access: string): void {
+    const identity = localContributionReceiptIdentity(owner);
+    const current = this.record(identity);
+    if (this.kind !== "mcpServer" || !current || (owner.localExecution && !this.localRecord(owner))) {
+      throw new Error("mcp-trust-stale: Bundled server approval changed");
+    }
+    const next = this.withoutMcpAccess(record => record.pluginId === identity.pluginId && record.localId === identity.localId);
+    next.set(key(current), Object.freeze({ ...current, mcpAccess: access }));
+    this.persist(next);
+    this.approvals = next;
+  }
+
+  clearMcpAccess(pluginId: string, localId?: string): void {
+    if (this.kind !== "mcpServer") throw new Error("Expected MCP contribution trust");
+    const selects = (record: PluginContributionTrustRecord) => record.pluginId === pluginId && (localId === undefined || record.localId === localId);
+    if (![...this.approvals.values()].some(record => selects(record) && record.mcpAccess)) return;
+    const next = this.withoutMcpAccess(selects);
+    this.persist(next);
+    this.approvals = next;
+  }
+
+  private withoutMcpAccess(selects: (record: PluginContributionTrustRecord) => boolean): typeof this.approvals {
+    return new Map([...this.approvals].map(([id, record]) => {
+      const { mcpAccess: _access, ...approval } = record;
+      return [id, selects(record) ? Object.freeze(approval) : record];
+    }));
+  }
+
   private save(record: PluginContributionTrustRecord): void {
     const next = new Map(this.approvals);
-    next.set(key(record), Object.freeze(record));
+    const mcpAccess = next.get(key(record))?.mcpAccess;
+    next.set(key(record), Object.freeze({ ...record, ...(mcpAccess ? { mcpAccess } : {}) }));
     this.persist(next);
     this.approvals = next;
   }

@@ -32,7 +32,7 @@ import { prepareHostShellIntegration } from "./host-shell-integration.js";
 import { resolveManualShell } from "./manual-shell.js";
 import { isTerminalPurpose, sameTerminalSession, terminalLaneKey, TERMINAL_INPUT_MAX_BYTES, TERMINAL_REPLAY_MAX_BYTES, type HostTerminalAgentInput, type HostTerminalControlState, type TerminalControlAction, type TerminalControlEvent, type TerminalControlResult, type TerminalPurpose, type TerminalSessionRef, type TerminalSessionInfo, type TerminalSpawnRequest, type TerminalSpawnResult, type TerminalMutationResult, type TerminalDataEvent, type TerminalExitEvent } from "../../shared/terminal-session.js";
 import { HostTerminalControl, type HostAgentLease, type HostTerminalDisclosure } from "./host-terminal-control.js";
-import type { HostTerminalTurn } from "../../tools/host-terminal-turn.js";
+import type { HostTerminalTurnEnd } from "../../tools/host-terminal-turn.js";
 
 const log = createLogger("ave");
 
@@ -569,7 +569,7 @@ function stopHostAgentCommand(session: TerminalSession, control: HostTerminalCon
 }
 
 /** The user turn each live host lease types for, so a deferred Stop interrupt ends with that turn. */
-const leaseTurns = new WeakMap<HostAgentLease, HostTerminalTurn>();
+const leaseTurns = new WeakMap<HostAgentLease, HostTerminalTurnEnd>();
 
 function hostAgentInput(command: string, integrationUnavailable: string | undefined): HostTerminalAgentInput {
   const shell = basename(command).replace(/\.exe$/iu, "").toLowerCase();
@@ -698,7 +698,7 @@ export async function typeHostTerminalCommand(
 /** One approved command for a workspace host terminal, bound to the user turn that asked for it. */
 export interface HostTerminalTypingRequest {
   readonly requestingSessionId: string;
-  readonly turn: HostTerminalTurn;
+  readonly turn: HostTerminalTurnEnd;
   readonly line: string;
   readonly expectedCwd: string;
   /** The requesting conversation is still this tab's own pane chat, in its workspace placement; asked before every agent byte. */

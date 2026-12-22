@@ -182,6 +182,30 @@ describe("executeBrowserPageFetch", () => {
     }
   });
 
+  it("asks core after connecting, then checks the document again before sending", async () => {
+    const origin = "http://app.example:8080";
+    const { tab } = fakeTab(origin);
+    let requests = 0;
+    requestHandler = (_req, res) => { requests++; res.end("unexpected"); };
+    const options = { url: origin, method: "GET" as const, approvedOrigin: origin, timeoutMs: 5000 };
+    let connected = false;
+    interceptState.onConnect = () => { connected = true; };
+    try {
+      await expect(executeBrowserPageFetch(tab, { ...options, checkBeforeExchange: async () => {
+        expect(connected).toBe(true);
+        throw new Error("grant revoked");
+      } })).rejects.toThrow("grant revoked");
+      let live = true;
+      await expect(executeBrowserPageFetch(tab, { ...options,
+        checkBeforeExchange: async () => { live = false; },
+        assertAuthorized: () => { if (!live) throw new Error("document changed"); },
+      })).rejects.toThrow("document changed");
+      expect(requests).toBe(0);
+    } finally {
+      delete interceptState.onConnect;
+    }
+  });
+
   it("redacts reflected cookie values from the status, headers and body", async () => {
     const origin = "http://app.example:8080";
     const { tab } = fakeTab(origin, { cookies: [{ name: "sid", value: SENTINEL_COOKIE }] });

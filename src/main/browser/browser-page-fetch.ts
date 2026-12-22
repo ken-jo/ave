@@ -189,7 +189,11 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
 
   let finalHref = checked.url;
   const seenSecrets: string[] = [];
-  const pinnedFetch = createPinnedFetch({ resolveProxy: async () => "DIRECT", beforeRequest: () => options.assertAuthorized?.() });
+  const pinnedFetch = createPinnedFetch({
+    resolveProxy: async () => "DIRECT",
+    ...(options.checkBeforeExchange && { checkBeforeRequest: options.checkBeforeExchange }),
+    beforeRequest: () => options.assertAuthorized?.(),
+  });
   const addressPolicy: AddressPolicy = (address, hop) =>
     classifyAddress(address) === "public"
       ? "allow"

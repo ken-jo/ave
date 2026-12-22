@@ -1469,9 +1469,15 @@ export class PermissionManager {
   }
 
   areLoadedPermissionRulesCurrent(projectCwd?: string): boolean {
-    const versions = [this.userRulesVersion];
-    if (projectCwd !== undefined) versions.push(this.projectRuleScopes.policyVersionFor(projectCwd));
-    return versions.every(version => version !== undefined && isPersistedPolicyVersionCurrent(version));
+    return this.loadedPermissionRuleVersions(projectCwd)?.every(isPersistedPolicyVersionCurrent) === true;
+  }
+
+  loadedPermissionRuleVersions(projectCwd?: string): readonly PersistedPolicyVersion[] | undefined {
+    const user = this.userRulesVersion;
+    if (!user) return undefined;
+    if (projectCwd === undefined) return [user];
+    const project = this.projectRuleScopes.policyVersionFor(projectCwd);
+    return project === undefined ? undefined : [user, project];
   }
 
   // Re-evaluate the live scopes at the resolved connection boundary, without another wait.

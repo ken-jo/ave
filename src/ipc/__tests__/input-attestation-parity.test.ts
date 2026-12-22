@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import { attachApprovalSurface, captureKeyboardSurface } from "../../main/approval-surfaces.js";
-import { mintUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import { issuedKeyboardProof } from "../../__tests__/support/user-keyboard-turn.js";
+import { bindUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 
 const KEYBOARD = { inputOrigin: "user-keyboard", userActivation: true };
@@ -20,9 +21,9 @@ it("preserves the keyboard gesture predicate through a JSON handoff for every or
     "llm-tool-arg", "agent-message", "file-content", "surface-user", "tailnet-surface", "platform-bridge", "queue-auto", undefined]) {
     for (const userActivation of [true, false, "true", undefined]) {
       const payload = { inputOrigin, userActivation };
-      const record = mintUserKeyboardIntent(payload, "one", "question", surface);
+      const record = issuedKeyboardProof("question", surface, payload);
       const admitted = record !== undefined && spendUserKeyboardIntent(
-        receiveUserKeyboardIntent(JSON.parse(JSON.stringify(record)), "one", "question", structuredClone(surface)),
+        bindUserKeyboardIntent(receiveUserKeyboardIntent(JSON.parse(JSON.stringify(record)), "question")),
       );
       expect(admitted, JSON.stringify(payload)).toBe(inputOrigin === "user-keyboard" && userActivation === true);
     }
@@ -84,10 +85,10 @@ it.each(["render-process-gone", "destroyed"])("refuses keyboard capture after %s
 it.each(["render-process-gone", "destroyed"])("accepts one captured keyboard handoff after %s", event => {
   const contents = recipient();
   const ref = testSurface(contents);
-  const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", ref);
+  const record = issuedKeyboardProof("question", ref, KEYBOARD);
   if (event === "destroyed") updateApprovalSurface({ kind: "surface/process", surface: ref, state: "destroyed" });
   else contents.emit(event);
-  const receive = () => receiveUserKeyboardIntent(record, "one", "question", ref);
+  const receive = () => bindUserKeyboardIntent(receiveUserKeyboardIntent(record, "question"));
   expect(spendUserKeyboardIntent(receive())).toBe(true);
   expect(receive).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
 });
@@ -95,8 +96,8 @@ it.each(["render-process-gone", "destroyed"])("accepts one captured keyboard han
 it("spends the core proof once even if the issuing renderer has since exited", () => {
   const contents = recipient();
   const ref = testSurface(contents);
-  const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", ref);
-  const intent = receiveUserKeyboardIntent(record, "one", "question", ref);
+  const record = issuedKeyboardProof("question", ref, KEYBOARD);
+  const intent = bindUserKeyboardIntent(receiveUserKeyboardIntent(record, "question"));
   contents.emit("render-process-gone");
   expect(spendUserKeyboardIntent(intent)).toBe(true);
   contents.emit("dom-ready");
@@ -105,11 +106,11 @@ it("spends the core proof once even if the issuing renderer has since exited", (
 
 it("refuses a keyboard record on a different surface or generation and burns the attempted handoff", () => {
   const surface = testSurface(recipient());
-  for (const other of [testSurface(recipient()), { ...surface, generation: surface.generation + 1 }, null]) {
-    const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", surface);
-    expect(() => receiveUserKeyboardIntent(record, "one", "question", other))
+  for (const other of [testSurface(recipient()), { ...surface, generation: surface.generation + 1 }]) {
+    const record = issuedKeyboardProof("question", surface, KEYBOARD);
+    expect(() => receiveUserKeyboardIntent(record && { ...record, surface: other }, "question"))
       .toThrow(expect.objectContaining({ name: "InputAttestationError", code: "attestation-surface-mismatch" }));
-    expect(() => receiveUserKeyboardIntent(record, "one", "question", surface))
+    expect(() => receiveUserKeyboardIntent(record, "question"))
       .toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
   }
 });
@@ -123,13 +124,13 @@ it("keeps the captured generation for keyboard input while native redemption req
   if (!proof) throw new Error("Missing native proof");
   const native = securitySettingsGestures.attest({ surface, proof }, OPERATION);
   if (!native) throw new Error("Missing native record");
-  const keyboard = mintUserKeyboardIntent(KEYBOARD, "one", "question", first.surface);
+  const keyboard = issuedKeyboardProof("question", first.surface, KEYBOARD);
   first.detach();
   const next = attachApprovalSurface(surface, 493);
   try {
     expect(securitySettingsGestures.redeemSurface(native, OPERATION)).toMatchObject({ code: "attestation-surface-mismatch" });
     expect(captureKeyboardSurface(surface)).toEqual(next.surface);
-    expect(spendUserKeyboardIntent(receiveUserKeyboardIntent(keyboard, "one", "question", first.surface))).toBe(true);
+    expect(spendUserKeyboardIntent(bindUserKeyboardIntent(receiveUserKeyboardIntent(keyboard, "question")))).toBe(true);
   } finally {
     next.detach();
   }

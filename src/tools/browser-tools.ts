@@ -62,12 +62,13 @@ interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
   /** The pane a pane chat is bound to, if any. */
   conversationSurface(windowId: number, sessionId: string): { kind: "browser" | "terminal"; tabId: string } | undefined;
   emptyBrowserPaneTab(windowId: number, sessionId: string): string | undefined;
-  requestTabOp(
-    windowId: number,
-    op: { op: "new"; url: string; sessionId?: string; inTabId?: string; actor: BrowserSessionActor; active?: boolean } | { op: "select" | "close"; tabId: string; actor: BrowserSessionActor },
-    options?: { signal?: AbortSignal },
-  ): Promise<BrowserTabOpOutcome>;
 }
+
+export type RequestBrowserTabOp = (
+  windowId: number,
+  op: { op: "new"; url: string; sessionId?: string; inTabId?: string; actor: BrowserSessionActor; active?: boolean } | { op: "select" | "close"; tabId: string; actor: BrowserSessionActor },
+  options?: { signal?: AbortSignal },
+) => Promise<BrowserTabOpOutcome>;
 
 export interface BrowserSnapshotOptions {
   interactive?: boolean;
@@ -81,11 +82,13 @@ export interface BrowserActionTab<G extends BrowserGuest = BrowserGuest> {
   readonly tab: BrowserTabRecord<G>;
   readonly signal: AbortSignal;
   readonly leaseId?: string;
+  readonly actor?: BrowserSessionActor;
   readonly callerSignal?: AbortSignal;
   readonly authorizeSite?: (url: string, signal?: AbortSignal) => Promise<void>;
   readonly openSitePopup?: (url: string) => Promise<void>;
   readonly approval?: { readonly tabId: string; readonly origin: string; readonly documentId: number; readonly controlGeneration: number };
-  readonly assertGrantCurrent?: () => void;
+  /** Ask core once more, right before a page script runs, whether its grant still stands. */
+  readonly confirmGrant?: () => Promise<void>;
   readonly onObservationTarget?: (element: BrowserObservationElement, downloadUrl?: string) => void;
 }
 
@@ -119,6 +122,16 @@ export interface BrowserPageActions<G extends BrowserGuest = BrowserGuest> {
   fetchPage(target: BrowserActionTab<G>, options: BrowserPageFetchOptions): Promise<BrowserPageFetchResult>;
 }
 
+type BrowserInputAction = "hover" | "drag" | "select" | "scroll" | "click" | "clickAt" | "type" | "pressKey" | "evalPage" | "navigate";
+/** An input action's own value, and where it left the page once that settled. */
+interface BrowserActed<V> { readonly value: V; readonly page: BrowserPageReadiness & { readonly title: string } }
+
+/** What core can ask of main's page actions. Settling, popups and the file picker belong to the action. */
+export type BrowserActionPort<G extends BrowserGuest = BrowserGuest> = Omit<BrowserPageActions<G>, BrowserInputAction | "upload" | "settle"> & {
+  [K in BrowserInputAction]: BrowserPageActions<G>[K] extends (target: BrowserActionTab<G>, ...args: infer A) => Promise<infer V>
+    ? (target: BrowserActionTab<G>, ...args: A) => Promise<BrowserActed<V>> : never;
+} & { upload(target: BrowserActionTab<G>, ref: string): Promise<BrowserActed<BrowserUploadResult>> };
+
 export interface BrowserEvalResult {
   readonly url: string;
   readonly title: string;
@@ -133,6 +146,7 @@ export interface BrowserPageFetchOptions {
   readonly approvedOrigin: string;
   readonly timeoutMs: number;
   readonly assertAuthorized?: () => void;
+  readonly checkBeforeExchange?: (signal?: AbortSignal) => Promise<void>;
   readonly authorizeHop?: (url: URL, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -148,8 +162,8 @@ export interface BrowserPageFetchResult {
 
 export interface BrowserToolDeps<G extends BrowserGuest = BrowserGuest> extends SessionWindowScopeDeps {
   readonly tabs: BrowserTabsAccess<G>;
-  readonly pickUploadFiles: (request: BrowserUploadPickerRequest) => Promise<readonly string[] | null>;
-  readonly loadActions: () => Promise<BrowserPageActions<G>>;
+  readonly requestTabOp: RequestBrowserTabOp;
+  readonly loadActions: () => Promise<BrowserActionPort<G>>;
   /** False for a hosted conversation no renderer opens agent tabs for (side and pane chats); they act in their attached page. */
   readonly opensAgentTabs: (hostSessionId: string) => boolean;
 }

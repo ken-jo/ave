@@ -225,7 +225,9 @@ describe("StdioTransport ordinary route", () => {
         await expect(start).rejects.toThrow();
         expect(spawnMock).toHaveBeenCalledOnce();
         expect(child.exitCode).toBe(0);
-        expect(manager.listServers()).toHaveLength(0);
+        // A stop leaves no row; a refusal leaves only its reason.
+        expect(manager.listServers()).toEqual(scenario === "cancel" ? []
+          : [{ id: "notes", status: "error", registeredTools: [], lastError: expect.stringContaining(scenario === "definition" ? "Server configuration changed" : "notes") }]);
         return;
       }
       await expect(start).resolves.toMatchObject({ connected: true });

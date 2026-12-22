@@ -18,7 +18,7 @@ export interface ComposedOutgoing {
   personaPromptId?: string;
 }
 
-/** Preserve location selectors in text-only queues and transcript echoes without expanding ordinary attachments. */
+/** Preserve location selectors in transcript echoes without expanding ordinary attachments. */
 export function augmentFileReferenceMarkers(raw: string, attachments: readonly Attachment[]): string {
   return augmentFileMarkers(raw, attachments, false);
 }
@@ -43,20 +43,10 @@ function augmentFileMarkers(raw: string, attachments: readonly Attachment[], inc
   });
 }
 
-/** Keep image/resource markers and separate payload parts; augment file markers with paths and inline user pastes with
- * plain delimiters. Resource fences stay host-authored and verbatim. */
-export function composeOutgoing(params: {
-  raw: string;
-  activePreset: RolePreset | null;
-  attachments: Attachment[];
-}): ComposedOutgoing {
-  const { raw, activePreset, attachments } = params;
-
-  // File augmentation precedes paste expansion so pasted marker-shaped content stays verbatim.
-  let body = augmentFileMarkers(raw, attachments, true);
-
-  // Match edited paste line-count suffixes rather than rebuilt original markers; file augmentation must already have run on
-  // the original body.
+/** Put each pasted text in place of its marker, between plain delimiters. File augmentation must already have run on the
+ * original body. */
+export function expandPastedText(body: string, attachments: readonly Attachment[]): string {
+  // Match edited paste line-count suffixes rather than rebuilt original markers.
   for (const att of attachments) {
     if (att.kind !== "paste") continue;
     const re = new RegExp(`\\[Pasted text #${att.n}(?:\\s+\\+\\d+\\s+lines)?\\]`, "g");
@@ -67,8 +57,25 @@ export function composeOutgoing(params: {
     // template literals, currency, etc.) and we must not mutate them.
     body = body.replace(re, () => replacement);
   }
+  return body;
+}
 
-  // 3. Image attachments become vision parts.
+/** The text the model gets for a draft: file markers with their paths and every pasted text in place. File augmentation
+ * precedes paste expansion so pasted marker-shaped content stays verbatim. */
+export function composeOutgoingText(raw: string, attachments: readonly Attachment[]): string {
+  return expandPastedText(augmentFileMarkers(raw, attachments, true), attachments);
+}
+
+/** Keep image/resource markers and separate payload parts; augment file markers with paths and inline user pastes with
+ * plain delimiters. Resource fences stay host-authored and verbatim. */
+export function composeOutgoing(params: {
+  raw: string;
+  activePreset: RolePreset | null;
+  attachments: Attachment[];
+}): ComposedOutgoing {
+  const { raw, activePreset, attachments } = params;
+
+  // Image attachments become vision parts.
   const imageParts: UserContentPart[] = attachments
     .filter((a): a is Extract<Attachment, { kind: "image" }> => a.kind === "image")
     .map((img) => ({
@@ -87,7 +94,7 @@ export function composeOutgoing(params: {
     .map((res) => ({ type: "text", text: res.text }));
 
   return {
-    text: body,
+    text: composeOutgoingText(raw, attachments),
     attachments: [...imageParts, ...resourceParts],
     personaPromptId: buildActivePersonaPromptId(activePreset) ?? undefined,
   };

@@ -7,8 +7,8 @@ function packagedUvError(message, samples = []) {
   return Object.assign(new Error(message), { samples });
 }
 
-// Checks resources/uv holds exactly one target with only the compressed binary, its metadata
-// digest matches the inflated binary, and the uv notice ships. Returns the target name.
+// Checks resources/uv holds exactly one target with its platform binary, its metadata
+// digest matches the verified binary, and the uv notice ships. Returns the target name.
 // `expected`, when given, is the exact platform-arch target the package must hold.
 function assertPackagedUv(resourcesDir, expected) {
   const uvDir = join(resourcesDir, "uv");
@@ -25,11 +25,11 @@ function assertPackagedUv(resourcesDir, expected) {
   }
 
   const targetDir = join(uvDir, target);
-  const bin = target.startsWith("win32-") ? "uv.exe" : "uv";
+  const raw = target.startsWith("win32-");
+  const bin = raw ? "uv.exe" : "uv.gz";
   const files = new Set(readdirSync(targetDir));
-  if (files.has(bin)) throw packagedUvError(`raw uv binary leaked into package: ${join(targetDir, bin)}`, [...files]);
-  if (!files.has(`${bin}.gz`)) {
-    throw packagedUvError(`compressed uv archive missing: ${join(targetDir, `${bin}.gz`)}`, [...files]);
+  if (!files.has(bin) || files.has(raw ? "uv.exe.gz" : "uv")) {
+    throw packagedUvError(`packaged uv binary layout is invalid: ${targetDir}`, [...files]);
   }
   const metaPath = join(targetDir, "uv.meta.json");
   if (!files.has("uv.meta.json")) throw packagedUvError(`packaged uv metadata missing: ${metaPath}`, [...files]);
@@ -37,10 +37,11 @@ function assertPackagedUv(resourcesDir, expected) {
   if (typeof meta.binarySha256 !== "string" || !/^[0-9a-f]{64}$/.test(meta.binarySha256)) {
     throw packagedUvError(`packaged uv metadata has invalid binarySha256: ${metaPath}`);
   }
-  const compressedBin = join(targetDir, `${bin}.gz`);
-  const actual = createHash("sha256").update(gunzipSync(readFileSync(compressedBin))).digest("hex");
+  const binary = join(targetDir, bin);
+  const bytes = readFileSync(binary);
+  const actual = createHash("sha256").update(raw ? bytes : gunzipSync(bytes)).digest("hex");
   if (actual !== meta.binarySha256) {
-    throw packagedUvError(`packaged uv binary SHA mismatch: expected ${meta.binarySha256}, got ${actual}: ${compressedBin}`);
+    throw packagedUvError(`packaged uv binary SHA mismatch: expected ${meta.binarySha256}, got ${actual}: ${binary}`);
   }
 
   const license = join(resourcesDir, "licenses", "uv", "LICENSE-MIT");

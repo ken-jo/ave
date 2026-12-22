@@ -102,6 +102,7 @@ export function createEgressAskRuntimeCallback(deps: EgressAskRuntimeDeps): Sand
     ownerOf: egressInvocationOwner,
     abortSignalOf: egressInvocationAbortSignal,
     workerAllowedDomains: workerEgressAllowedDomains,
+    mcpNetworkRule: deps.permissionManager?.networkRuleDecision.bind(deps.permissionManager),
     grants: egressGrantStore(),
     evaluateShellPermission: createShellNetworkPermissionEvaluator(deps.permissionManager),
     shellAskEnabled: deps.shellAskEnabled,

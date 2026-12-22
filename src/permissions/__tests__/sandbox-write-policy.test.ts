@@ -1225,6 +1225,26 @@ describe("mandatory sandbox control-file writes", () => {
     expect(observed).toBeLessThan(reads);
   });
 
+  it.runIf(process.platform === "darwin")("bounds discovery for approved MCP folders and skips the server's own HOME", async () => {
+    const [folder, home, other] = ["folder", "home", "other"].map(name => join(root, name)) as [string, string, string];
+    const store = join(root, "store");
+    mkdirSync(store);
+    for (const base of [folder, home, other]) {
+      mkdirSync(join(base, "nested"), { recursive: true });
+      mkdirSync(join(base, "node_modules"));
+      writeFileSync(join(base, "nested", ".git"), `gitdir: ${store}\n`);
+    }
+    const opened = vi.mocked(filesystem.opendirSync);
+    opened.mockClear();
+    const policy = await buildSeatbeltSandboxWritePolicy([folder, home, other], undefined, [], [], { home, folders: [folder] });
+    const listed = opened.mock.calls.map(([path]) => String(path));
+    expect(policy.allowWrite).toEqual([folder, home, other]);
+    expect(listed).toEqual(expect.arrayContaining([join(folder, "nested"), join(other, "node_modules")]));
+    expect(listed).not.toContain(join(folder, "node_modules"));
+    expect(listed.filter(path => path.startsWith(home))).toEqual([]);
+    expect(policy.literalRows.map(row => row.path)).toContain(join(folder, "nested", ".git"));
+  });
+
   it("keeps Linux repository discovery within the inclusive depth bound", async () => {
     const deepest = join(root, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `nested-${i}`));
     const below = join(deepest, "below");

@@ -100,9 +100,10 @@ describe("packaged uv inspector", () => {
     const resources = mkdtempSync(join(tmpdir(), "packaged-uv-"));
     roots.push(resources);
     const dir = join(resources, "uv", target);
-    const bin = target.startsWith("win32-") ? "uv.exe" : "uv";
+    const raw = target.startsWith("win32-");
+    const bin = raw ? "uv.exe" : "uv.gz";
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${bin}.gz`), gzipSync(binary));
+    writeFileSync(join(dir, bin), raw ? binary : gzipSync(binary));
     writeFixtureFile(dir, "uv.meta.json", JSON.stringify({ binarySha256: createHash("sha256").update("uv-binary").digest("hex") }));
     writeFixtureFile(join(resources, "licenses", "uv"), "LICENSE-MIT", "MIT");
     return { resources, dir, bin };
@@ -112,6 +113,7 @@ describe("packaged uv inspector", () => {
     const { resources } = uvResources("linux-arm64");
     expect(assertPackagedUv(resources)).toBe("linux-arm64");
     expect(assertPackagedUv(resources, "linux-arm64")).toBe("linux-arm64");
+    expect(assertPackagedUv(uvResources("win32-x64").resources, "win32-x64")).toBe("win32-x64");
     expect(() => assertPackagedUv(resources, "win32-x64")).toThrow("packaged uv target linux-arm64 does not match win32-x64");
   });
 
@@ -121,11 +123,11 @@ describe("packaged uv inspector", () => {
     expect(() => assertPackagedUv(resources, "linux")).toThrow("packaged uv target linux-arm64 does not match linux");
   });
 
-  it("rejects a damaged binary, a raw binary and a missing notice", () => {
+  it("rejects a damaged binary, a duplicate binary and a missing notice", () => {
     expect(() => assertPackagedUv(uvResources("win32-x64", "tampered").resources)).toThrow("packaged uv binary SHA mismatch");
     const raw = uvResources("win32-x64");
-    writeFixtureFile(raw.dir, raw.bin, "raw");
-    expect(() => assertPackagedUv(raw.resources)).toThrow("raw uv binary leaked into package");
+    writeFixtureFile(raw.dir, `${raw.bin}.gz`, "duplicate");
+    expect(() => assertPackagedUv(raw.resources)).toThrow("packaged uv binary layout is invalid");
     const unlicensed = uvResources("darwin-arm64");
     rmSync(join(unlicensed.resources, "licenses"), { recursive: true });
     expect(() => assertPackagedUv(unlicensed.resources)).toThrow("uv license notice missing");

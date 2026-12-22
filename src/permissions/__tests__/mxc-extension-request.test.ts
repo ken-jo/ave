@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createMxcExtensionRequest } from "../../__tests__/support/mxc-supervisor.js";
-import { assertMxcExtensionRequest } from "../mxc-extension-request.js";
+import { createMxcExtensionRequest, createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
+import { assertMxcExtensionRequest, requireMxcHolderRequest } from "../mxc-extension-request.js";
 import { MxcProcessContractError } from "../mxc-extension-errors.js";
 
 describe("sealed extension request boundary", () => {
@@ -48,4 +48,18 @@ describe("sealed extension request boundary", () => {
     expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);
   });
 
+});
+
+it("accepts a browser automation server's persistent HOME and separate disposable temp only for an approved MCP holder", () => {
+  const request = createMxcHolderRequest("C:\\Ave\\runtime.exe");
+  const home = "C:\\Profile\\mcp-profiles\\0123456789abcdef0123456789abcdef\\home";
+  const temp = "C:\\Ave\\staging\\0123456789abcdef0123456789abcdef\\temp";
+  const env = request.environment;
+  const writes = request.filesystem?.readwritePaths;
+  if (!env || !writes) throw new Error("Expected the holder environment and write grants");
+  Object.assign(env, { TEMP: temp, TMP: temp, TMPDIR: temp, HOME: home, LOCALAPPDATA: home });
+  writes.push(home);
+  expect(() => requireMxcHolderRequest(request)).toThrow(MxcProcessContractError);
+  request.command = request.command.replace(" --mxc-holder ", " --mxc-mcp-holder ");
+  expect(requireMxcHolderRequest(request)).toMatchObject({ ownerApprovedMcp: true });
 });

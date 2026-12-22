@@ -927,7 +927,7 @@ function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (cano
   const roots = aveHomeReadBoundaryRoots()
     .map((root) => ({ root, key: caseFoldForMatch(canonicalizePathForMatch(root)).replace(/\/+$/, "") }))
     .sort((left, right) => right.key.length - left.key.length);
-  const sessionId = currentAveHomeBoundarySnapshot()?.sessionId;
+  const { sessionId, mcpHome } = currentAveHomeBoundarySnapshot() ?? {};
   const selectedRoot = dependency && foldPath(dependency.pin.root);
   return (canonicalPath, path) => {
     const folded = caseFoldForMatch(canonicalPath);
@@ -937,7 +937,9 @@ function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (cano
     const segments = folded.slice(owner.key.length + 1).split("/");
     // Match both spellings against the pin before NFC folding can conflate distinct Windows paths.
     const bound = selectedRoot && foldPath(path) === selectedRoot && foldPath(resolvePathForPolicy(path)) === selectedRoot ? dependency : undefined;
-    if (!isAveHomeReadReallowed(segments, process.platform, bound)) return owner.root;
+    const approvedHome = mcpHome && segments[0] === "mcp-profiles"
+      && foldPath(path) === foldPath(mcpHome) && foldPath(resolvePathForPolicy(path)) === foldPath(mcpHome);
+    if (!isAveHomeReadReallowed(segments, process.platform, bound, approvedHome === true)) return owner.root;
     // Beneath `worktrees` the ceiling row is open only to the session this composition is for, and only for the stage workspace it is bound to.
     return segments[0] === "worktrees" && !isBoundStageWorkspacePath(sessionId, resolvePathForPolicy(path)) ? owner.root : undefined;
   };

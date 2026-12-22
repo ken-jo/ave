@@ -125,6 +125,7 @@ export async function evaluateBrowserExpression<G extends BrowserGuest>(
 
     try {
       await guarded.cdp.send("Runtime.enable");
+      await guarded.confirmGrant?.();
       throwIfAborted(guarded.signal);
       guarded.assertCurrent?.(false);
       const boundContext = [...matchingContexts.values()].at(-1);

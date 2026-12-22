@@ -236,6 +236,11 @@ describe("#1409 contract version + public-surface freeze", () => {
 
   it("every PUBLIC_CHANNELS member is a real registered channel", () => {
     for (const channel of PUBLIC_CHANNELS) {
+      // Only the Local API answers this one (local-api.test.ts); no window asks for it.
+      if (channel === CHANNELS.usage.summary) {
+        expect(inventory.has(channel)).toBe(false);
+        continue;
+      }
       expect(inventory.has(channel), `PUBLIC channel not registered: ${channel}`,
       ).toBe(true);
     }

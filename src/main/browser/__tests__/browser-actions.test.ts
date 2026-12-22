@@ -42,6 +42,8 @@ import { ownsPageSession, withGuardedAction } from "../browser-action-guard.js";
 import { startBrowserPreview } from "../../browser-observation-preview.js";
 import { BrowserRefTable, SNAPSHOT_MAX_CHARS, SNAPSHOT_MAX_NODES, type AXNode } from "../browser-snapshot.js";
 import { type as typeInto } from "../browser-actions.js";
+import { createLoopbackCalls } from "../../../core-protocol/loopback-method.js";
+import { desktopBrowserActions, desktopBrowserTabOp } from "../../../boot/desktop-browser-actions.js";
 import { browserOrigin, createBrowserToolSurface } from "../../../tools/browser-tools.js";
 import { BROWSER_TOOL } from "../../../shared/browser-tools.js";
 import { ApprovalGate } from "../../../permissions/approval-gate.js";
@@ -1875,13 +1877,14 @@ function adapterFixture(options: {
     decodePng: () => { throw new Error("no image decoder in this fixture"); },
     record: () => {},
   }, () => 1);
+  const desktop = createLoopbackCalls();
   const surface = createBrowserToolSurface({
     tabs: registry,
-    pickUploadFiles: async () => null,
+    requestTabOp: desktopBrowserTabOp(registry, desktop),
     windowIdForHostedSession: () => 1,
     liveOriginSessionId: () => undefined,
     opensAgentTabs: () => true,
-    loadActions: async () => actions as unknown as import("../../../tools/browser-tools.js").BrowserPageActions<typeof guest>,
+    loadActions: async () => desktopBrowserActions(registry as never, actions, async () => null, desktop) as never,
   });
   const tools = [...surface.modelTools, ...surface.actionTools.values()];
   const tool = (name: string) => tools.find((candidate) => candidate.name === name)!;

@@ -105,9 +105,9 @@ async function main() {
   const { MemoryManager } = await import("../../src/memory/memory-manager.js");
   const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-builder.js");
   const { FallbackProvider } = await import("../../src/engine/llm/vercel/fallback-chain.js");
-  const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
   const { ApprovalGate } = await import("../../src/permissions/approval-gate.js");
   const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
+  const { userKeyboardTurn } = await import("../../src/__tests__/support/user-keyboard-turn.js");
   const { installApprovalCardPresenters } = await import("../../src/permissions/approval-presentation.js");
   installApprovalCardPresenters((await import("../../src/main/desktop-approval-presentation.js")).desktopApprovalCardPresenters);
   const { BashTool } = await import("../../src/tools/shell-tools.js");
@@ -170,7 +170,7 @@ async function main() {
     } as WebContents, 1);
     const gate = new ApprovalGate(attachment.surface);
     try {
-      const sample = await runTurn(gate, attachment.surface);
+      const sample = await runTurn(gate);
       if (!answers) throw new Error("No approval reached the registered surface");
       return { ...sample, answers };
     } finally {
@@ -178,7 +178,7 @@ async function main() {
     }
   }
 
-  async function runTurn(gate: InstanceType<typeof ApprovalGate>, keyboardSurface: import("../../src/core-protocol/messages.js").CoreSurfaceRef) {
+  async function runTurn(gate: InstanceType<typeof ApprovalGate>) {
     writeFileSync(file, "export const value = 0;\n");
     await save(sessionId, rows);
     const manager = new PermissionManager(permissionsFilePath());
@@ -210,8 +210,7 @@ async function main() {
     await loop.loadSession(sessionId);
     await Promise.all(pending);
     const text = "Review the project configuration and update the model value.";
-    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text, keyboardSurface);
-    const intent = receiveUserKeyboardIntent(record, sessionId, text, keyboardSurface);
+    const intent = userKeyboardTurn().userKeyboardIntent;
     let succeeded = 0;
     totals = [];
     times = { history: 0, results: 0, schedule: 0, search: 0 };

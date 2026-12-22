@@ -1,7 +1,5 @@
-import { ipcMain } from "electron";
 import { createLogger } from "../../lib/logger.js";
 import { createSerialQueue } from "../../lib/with-file-lock.js";
-import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
 import { getLlmVendorSettings, llmRouteModel } from "../../shared/llm-vendor-defaults.js";
 import type { PermissionJudgeReadResult, PermissionJudgeSnapshot, PermissionJudgeWriteResult } from "../../shared/permission-judge-settings.js";
@@ -10,10 +8,10 @@ import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catal
 import { readJudgeSettings, readJudgeStoredModels, setJudgeSettingsPersist, type JudgeSettingsWriteReceipt } from "../../permissions/permission-settings-store.js";
 import { systemSubagentModelOptions } from "../../engine/system-subagent-route.js";
 import { sameSystemSubagentModel } from "../../shared/system-subagent-model.js";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { createCoreChannels } from "../core-command.js";
 import type { IpcDeps } from "../types.js";
 import type { AppSettings } from "../../data/settings-store.js";
-import { broadcastToAppWindows } from "../window-fanout.js";
+import { announcePermissionChange } from "../permission-changes.js";
 
 const log = createLogger("permission-judge");
 
@@ -75,20 +73,15 @@ function activeChatModelLabel(llm: AppSettings["llm"] | undefined): string | nul
 /** Only the host settings surface can read or change judge automation. */
 export function registerPermissionJudgeHandlers(deps: IpcDeps): void {
   const saveJudgeSettings = createSerialQueue();
-  ipcMain.handle(PERMISSIONS.judgeGet, async (event): Promise<PermissionJudgeReadResult> => {
-    if (!admitHostRendererSender(event, PERMISSIONS.judgeGet)) return { ...UNAUTHORIZED_FRAME, ok: false };
-    return { ok: true, ...(await snapshot(deps)) };
-  });
-  ipcMain.handle(PERMISSIONS.judgeSet, async (event, payload: unknown): Promise<PermissionJudgeWriteResult> => {
-    if (!admitHostRendererSender(event, PERMISSIONS.judgeSet)) return { ...UNAUTHORIZED_FRAME, ok: false };
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
+  const { handleRead, handleChange } = createCoreChannels();
+  handleRead(PERMISSIONS.judgeGet, async (): Promise<PermissionJudgeReadResult> => ({ ok: true, ...(await snapshot(deps)) }));
+  handleChange(PERMISSIONS.judgeSet, async ({ settings }): Promise<PermissionJudgeWriteResult> => {
     return saveJudgeSettings(async (): Promise<PermissionJudgeWriteResult> => {
       const rewireReviewerAgent = deps.rewireReviewerAgent;
       if (!rewireReviewerAgent) {
         log.error("Judge settings runtime wiring is unavailable");
         return { ok: false, error: "judge-rewire-failed" };
       }
-      const settings = (payload as { settings?: unknown }).settings;
       const catalog = judgeModelCatalogFrom({
         ...deps.settingsService.get("llm"),
         installedProviderPresets: deps.settingsService.get("marketplace")?.installedProviderPresets ?? [],
@@ -116,7 +109,7 @@ export function registerPermissionJudgeHandlers(deps: IpcDeps): void {
         }
         return { ok: false, error: "judge-rewire-failed" };
       }
-      broadcastToAppWindows(deps, PERMISSIONS.configChanged, {});
+      announcePermissionChange(deps, { change: "config" });
       return { ok: true, ...(await snapshot(deps)) };
     });
   });

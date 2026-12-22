@@ -74,7 +74,7 @@ describe("waking a chat for a connected schedule", () => {
     expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "ran" });
     expect(streamed).toEqual([{
       input: "check the build",
-      options: { inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope },
+      options: { settingsService: expect.anything(), inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope },
       withheld: true,
     }]);
   });

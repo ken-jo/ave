@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildE2eBaseSettings, launchSeededElectron, teardownSeededElectron, setWindowSize, type SeededElectronContext } from "./seeded-electron.js";
+import { buildE2eBaseSettings, launchSeededElectron, settleSurfaceGuides, teardownSeededElectron, setWindowSize, type SeededElectronContext } from "./seeded-electron.js";
 import { liveByTestId } from "./live-locator.js";
 
 let context: SeededElectronContext | undefined;
@@ -17,6 +17,7 @@ for (const width of [1243, 900]) {
       settings: { ...buildE2eBaseSettings(true, "en"), system: { sidebarState: "rail" } },
       historyRows: [{ role: "user", content: "Review project work" }, { role: "assistant", content: "Ready." }],
       prepareHome: (home) => {
+        settleSurfaceGuides(home, "work-board-v1");
         mkdirSync(join(home, "work-board"), { recursive: true });
         const now = new Date().toISOString();
         writeFileSync(join(home, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 3, items: [
@@ -105,6 +106,7 @@ for (const locale of ["en", "ko"] as const) {
       settings: buildE2eBaseSettings(true, locale),
       historyRows: [{ role: "user", content: "Review project work" }, { role: "assistant", content: "Ready." }],
       prepareHome: (home) => {
+        settleSurfaceGuides(home, "work-board-v1");
         mkdirSync(join(home, "work-board"), { recursive: true });
         const now = new Date().toISOString();
         writeFileSync(join(home, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 2, items: [

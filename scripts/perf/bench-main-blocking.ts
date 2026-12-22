@@ -153,8 +153,7 @@ const { attachApprovalSurface } = await import("../../src/main/approval-surfaces
 const { updateApprovalSurface } = await import("../../src/permissions/approval-surface-registry.js");
 const { IPC_APPROVAL_REQUEST } = await import("../../src/permissions/approval-gate.js");
 const { runStreamedTurn } = await import("../../src/ipc/handlers/chat-stream.js");
-const { createLegacyChatStreamEventSink } = await import("../../src/api/platform-conversation-legacy-adapter.js");
-const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
+const { createLegacyStreamProjector } = await import("../../src/api/platform-conversation-legacy-adapter.js");
 const { createEventLoopTrace } = await import("../../src/lib/event-loop-trace.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type GenericMessage = import("../../src/engine/llm/types.js").GenericMessage;
@@ -219,6 +218,7 @@ gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
 loopInternals.deps.approvalSurface = "interactive";
 loopInternals.sessionProjectRoot = project;
+const { receivedKeyboardIntent } = await import("../../src/__tests__/support/user-keyboard-turn.js");
 const keyboardSurface = attachApprovalSurface(renderer as unknown as import("electron").WebContents, renderer.id).surface;
 updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: keyboardSurface });
 
@@ -256,15 +256,15 @@ async function runOneTurn() {
   cardsThisTurn = 0;
   rendererFailures.length = 0;
   for (const kind of TOOL_CYCLE) gaps[kind].length = 0;
-  const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
-  const userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
   let frames = 0;
   const trace = createEventLoopTrace("main");
   trace.start();
   const started = performance.now();
-  const result = await runStreamedTurn(loop, "Run the scripted steps.", createLegacyChatStreamEventSink(() => { frames += 1; }, {}), {
+  const project = createLegacyStreamProjector();
+  const result = await runStreamedTurn(loop, "Run the scripted steps.", event => { if (project({ conversationId: "bench", event })) frames += 1; }, {
+    settingsService: services.settingsService,
     inputOrigin: "user-keyboard",
-    userKeyboardIntent,
+    keyboard: { intent: receivedKeyboardIntent(), sessionId: loop.getSessionId() },
   });
   const wallMs = performance.now() - started;
   const delay = trace.finish("scripted-turn");
