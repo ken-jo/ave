@@ -28,6 +28,7 @@ function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
   if (message.includes("invalid-mcp-access:")) return t("mcpTab.invalidAccess");
   if (message.includes("mcp-launcher-unavailable:")) return t("mcpTab.launcherUnavailable");
+  if (message.includes("mcp-trust-stale:")) return t("mcpTab.trustStale");
   if (message.includes("mcp-start-pending:")) return t("mcpTab.startPending");
   if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");
   if (message.includes("mcp-stop-unverified:")) return t("mcpTab.stopUnverified");
@@ -449,7 +450,6 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
     if (message.includes("invalid-mcp-route:")) return t("mcpTab.routeDenied");
     if (message.includes("mcp-owner-required:")) return t("mcpTab.ownerRequired");
     if (message.includes("mcp-api-key-required:")) return t("mcpTab.missingApiKey");
-    if (message.includes("mcp-trust-stale:")) return t("mcpTab.trustStale");
     if (message.includes("mcp-trust-required:")) return t("mcpTab.trustRequired");
     if (message.includes("mcp-isolation-forced:")) return t("mcpTab.isolationForced");
     if (message.includes("mcp-confined-ancestor:")) return t("mcpTab.confinedAncestor");

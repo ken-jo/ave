@@ -17,7 +17,9 @@ import { registerShutdownHook } from "../../main/app-shutdown.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
 import { createLogger } from "../../lib/logger.js";
-import { ipcMain, shell, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, shell, type IpcMainInvokeEvent, type MessageBoxOptions, type OpenDialogOptions, type SaveDialogOptions } from "electron";
+import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { loopbackRequest } from "../../core-protocol/loopback-method.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -32,6 +34,7 @@ import { assertNoStoredCredentials, readLocalAgentPlugin, studioExportFiles, stu
 import { listStudioParts, resolveStudioReferences } from "../../studio/references.js";
 import { previewStudioConnector } from "../../studio/connector.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { createCoreCommands } from "../core-command.js";
 import type { IpcDeps } from "../types.js";
 import type { InstalledContentRuntime } from "./marketplace-content.js";
 
@@ -56,6 +59,28 @@ function writeRequest(value: unknown): StudioWriteRequest {
   if (input.removePaths !== undefined && (!Array.isArray(input.removePaths) || input.removePaths.some((path) => typeof path !== "string"))) throw new Error("Draft removed paths are invalid");
   return input;
 }
+
+// The core asks and main shows the native dialog; a person answers in their own time.
+const PERSON_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
+const openDialog = desktopCalls.request("core", "dialog/pickFiles", async ({ options }) => {
+  const picked = await pickNativeFiles({ ...options as OpenDialogOptions });
+  return { paths: picked.canceled ? [] : picked.filePaths };
+});
+const saveDialog = desktopCalls.request("core", "dialog/pickSavePath", async ({ options }) => {
+  const picked = await pickNativeSavePath({ ...options as SaveDialogOptions });
+  return picked.canceled || !picked.filePath ? {} : { path: picked.filePath };
+});
+const messageDialog = desktopCalls.request("core", "dialog/message", async ({ message }) =>
+  // No answer, as in a run without windows, is the cancel button.
+  ({ response: (await showNativeMessage({ ...message as unknown as MessageBoxOptions }))?.response ?? 0 }));
+const pickPath = async (options: OpenDialogOptions) =>
+  (await openDialog({ deadlineMs: PERSON_DEADLINE_MS, options: wireObject(options) })).paths[0];
+const confirmed = async (options: { type: "question" | "warning"; message: string; detail: string; accept: string }) => {
+  const { accept, ...shown } = options;
+  const { response } = await messageDialog({ deadlineMs: PERSON_DEADLINE_MS,
+    message: { ...shown, buttons: [t("common.cancel"), accept], defaultId: 0, cancelId: 0 } });
+  return response === 1;
+};
 
 function result<T>(run: () => Promise<T>): Promise<StudioResult<T>> {
   return run().then((value) => ({ ok: true as const, value }), (error: unknown) => {
@@ -127,10 +152,15 @@ export function registerPluginStudioHandlers(
   const channels = CHANNELS.pluginStudio;
   const sources = { skillStore: deps.skillStore, agentProfileStore: deps.agentProfileStore,
     personaPromptStore: deps.personaPromptStore, routinesStore: deps.routinesStore, mcpManager: deps.mcpManager };
-  const handle = <T>(channel: string, run: (...args: unknown[]) => Promise<T>): void => {
+  // A draft may be larger than one bounded frame.
+  const { command } = createCoreCommands(loopbackRequest);
+  /** Everything but the sender check runs in the core; `finish` is what only main can do with the answer. */
+  const handle = <T>(channel: string, run: (...args: unknown[]) => Promise<T>, finish?: (reply: StudioResult<T>) => Promise<StudioResult<null>>): void => {
+    const send = command(channel, (args: Record<number, unknown>) => result(() => run(...Object.assign([], args) as unknown[])));
     ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED_FRAME;
-      return result(() => run(...args));
+      const reply = await send({ ...args });
+      return finish ? finish(reply) : reply;
     });
   };
   const preview = (files: Files, local?: LocalPackage): StudioLocalPreview => {
@@ -160,10 +190,11 @@ export function registerPluginStudioHandlers(
   };
   const saveExport = async (files: Files): Promise<string | null> => {
     const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { name: string; version: string };
-    const selection = await pickNativeSavePath({ defaultPath: `${manifest.name}-${manifest.version}.zip`, filters: [{ name: "Plugin package", extensions: ["zip"] }] });
-    if (selection.canceled || !selection.filePath) return null;
-    await writeFile(selection.filePath, studioZip(files), { flag: "wx" });
-    return selection.filePath;
+    const { path } = await saveDialog({ deadlineMs: PERSON_DEADLINE_MS,
+      options: { defaultPath: `${manifest.name}-${manifest.version}.zip`, filters: [{ name: "Plugin package", extensions: ["zip"] }] } });
+    if (!path) return null;
+    await writeFile(path, studioZip(files), { flag: "wx" });
+    return path;
   };
   handle(channels.listDrafts, () => store.listDrafts());
   handle(channels.availableParts, () => listStudioParts(sources));
@@ -187,9 +218,9 @@ export function registerPluginStudioHandlers(
     return store.confirmConnectorCopy(string(name, "name"), id, await previewStudioConnector(deps.mcpManager, id), confirmation);
   });
   handle(channels.importPackage, async () => {
-    const selection = await pickNativeFiles({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
-    if (selection.canceled || !selection.filePaths[0]) return null;
-    return store.importPackage(selection.filePaths[0]);
+    const path = await pickPath({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
+    if (!path) return null;
+    return store.importPackage(path);
   });
   handle(channels.reviewDraft, (name, digest) => store.reviewDraft(string(name, "name"), string(digest, "digest")));
   handle(channels.exportDraft, async (name, legacyProjection) => {
@@ -214,9 +245,8 @@ export function registerPluginStudioHandlers(
   handle(channels.exportToCheckout, async (name) => {
     const draftName = string(name, "name");
     const files = studioExportFiles(await store.reviewedFiles(draftName), false, await storedCredentials());
-    const selection = await pickNativeFiles({ properties: ["openDirectory"], title: "Choose a marketplace checkout" });
-    if (selection.canceled || !selection.filePaths[0]) return null;
-    const root = selection.filePaths[0];
+    const root = await pickPath({ properties: ["openDirectory"], title: "Choose a marketplace checkout" });
+    if (!root) return null;
     const rootStat = await lstat(root);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !(await lstat(join(root, ".git")).then(() => true, () => false))) {
       throw new Error("Select a git checkout root");
@@ -240,9 +270,9 @@ export function registerPluginStudioHandlers(
     return { path: target, steps: ["Run the repository checker", "Review and commit the package", "Open a pull request"] };
   });
   handle(channels.previewInstallFromFile, async () => {
-    const selection = await pickNativeFiles({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
-    if (selection.canceled || !selection.filePaths[0]) return null;
-    const local = await readLocalAgentPlugin(selection.filePaths[0]);
+    const path = await pickPath({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
+    if (!path) return null;
+    const local = await readLocalAgentPlugin(path);
     return preview(local.files, local);
   });
   handle(channels.runLocalDraft, async (value) => {
@@ -263,8 +293,12 @@ export function registerPluginStudioHandlers(
     await mkdir(path, { recursive: true });
     const folder = await openLocalFolder(path);
     if (folderPolicyBlock(policy.load.policy, folder.root.path)) throw new Error("Managed policy refused the authoring directory");
-    if (await shell.openPath(folder.root.path)) throw new Error("Could not open the authoring directory");
-    return null;
+    return folder.root.path;
+  }, async (reply) => {
+    if (!reply.ok) return reply;
+    return await shell.openPath(reply.value)
+      ? { ok: false, code: "unavailable", message: "Could not open the authoring directory" }
+      : { ok: true, value: null };
   });
   handle(channels.approveLocalExecution, async (rawId, rawApprovals) => {
     if (!Array.isArray(rawApprovals) || rawApprovals.length > 128) throw new Error("Component approvals are invalid");
@@ -285,10 +319,8 @@ export function registerPluginStudioHandlers(
           const authority = manifestAuthority(JSON.parse(manifest.data.toString("utf8")));
           const detail = [candidate.path, t(candidate.source.scope === "project" ? "pluginStudio.projectScope" : "pluginStudio.profileScope"),
             JSON.stringify(definition), JSON.stringify(authority), digest].join("\n");
-          const response = await showNativeMessage({ type: "question",
-            message: t("pluginStudio.reviewLocalExtension", { name: build.name, version: build.version }),
-            detail, buttons: [t("common.cancel"), t("pluginStudio.useLocalBuild")], defaultId: 0, cancelId: 0 });
-          return response?.response === 1 && workspace() === selectedWorkspace;
+          return await confirmed({ type: "question", message: t("pluginStudio.reviewLocalExtension", { name: build.name, version: build.version }),
+            detail, accept: t("pluginStudio.useLocalBuild") }) && workspace() === selectedWorkspace;
         });
     }
     const approvals = rawApprovals.map((value: unknown) => {
@@ -319,9 +351,8 @@ export function registerPluginStudioHandlers(
     const project = workspace();
     if (!project) throw new Error("Open a project before trusting local customizations");
     const runtime = await getLocal();
-    const answer = await showNativeMessage({ type: "question", message: t("pluginStudio.trustProjectConfirm"),
-      detail: project, buttons: [t("common.cancel"), t("pluginStudio.trustProjectAccept")], defaultId: 0, cancelId: 0 });
-    if (answer?.response === 1 && workspace() === project) {
+    if (await confirmed({ type: "question", message: t("pluginStudio.trustProjectConfirm"), detail: project, accept: t("pluginStudio.trustProjectAccept") })
+      && workspace() === project) {
       for (const kind of ["skills", "plugins"] as const) {
         await runtime.add(join(project, ".agents", kind), kind, { workspace: project, automatic: true });
       }
@@ -335,18 +366,16 @@ export function registerPluginStudioHandlers(
     const project = mode === "project-skills" ? workspace() : undefined;
     if (mode === "project-skills" && !project) throw new Error("Open a project before registering its skill folder");
     const kind = mode === "plugins-and-skills" ? "mixed" : "skills";
-    const selection = await pickNativeFiles({ properties: ["openDirectory"] });
-    const path = selection.filePaths[0];
-    if (selection.canceled || !path) return null;
+    const path = await pickPath({ properties: ["openDirectory"] });
+    if (!path) return null;
     if (project && workspace() !== project) throw new Error("Workspace changed while choosing a skill folder");
     const runtime = await getLocal();
     try {
       return await runtime.add(path, kind, { workspace: project });
     } catch (error) {
       if (!(error instanceof ConfirmationRequiredError)) throw error;
-      const answer = await showNativeMessage({ type: "warning", message: t("pluginStudio.networkFolderConfirm"),
-        detail: path, buttons: [t("common.cancel"), t("pluginStudio.linkFolder")], defaultId: 0, cancelId: 0 });
-      return answer?.response === 1 ? runtime.add(path, kind, { networkConsented: true, workspace: project }) : null;
+      return await confirmed({ type: "warning", message: t("pluginStudio.networkFolderConfirm"), detail: path, accept: t("pluginStudio.linkFolder") })
+        ? runtime.add(path, kind, { networkConsented: true, workspace: project }) : null;
     }
   });
   handle(channels.installFromFile, async (rawId, rawApprovals) => {

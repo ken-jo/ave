@@ -15,13 +15,13 @@ export interface MainToCoreRequests {
   /** Runs the core's teardown and answers with its receipt before the core exits. */
   "core/shutdown": { params: M.CoreShutdownParams; result: M.CoreShutdownResult };
   /** Lists threads, as today's session channel does. */
-  "thread/list": { params: M.CoreRequestParams; result: M.ThreadListResult };
+  "thread/list": { params: M.ThreadListParams; result: M.ThreadReplyResult };
   /** Reads one thread. */
-  "thread/read": { params: M.ThreadIdParams; result: M.ThreadRecordResult };
+  "thread/read": { params: M.ThreadReadParams; result: M.ThreadReplyResult };
   /** Starts a new thread. */
-  "thread/start": { params: M.ThreadStartParams; result: M.ThreadStartResult };
+  "thread/start": { params: M.ThreadStartParams; result: M.ThreadReplyResult };
   /** Opens an existing thread. */
-  "thread/open": { params: M.ThreadIdParams; result: M.ThreadRecordResult };
+  "thread/open": { params: M.ThreadOpenParams; result: M.ThreadReplyResult };
   /** Archives a thread. */
   "thread/archive": { params: M.ThreadIdParams; result: null };
   /** Replays a bounded run of a thread's events after a seq. */
@@ -29,9 +29,11 @@ export interface MainToCoreRequests {
   /** Starts a turn. */
   "turn/start": { params: M.TurnStartParams; result: M.TurnStartResult };
   /** Steers a running turn with guidance. */
-  "turn/steer": { params: M.TurnSteerParams; result: null };
+  "turn/steer": { params: M.TurnSteerParams; result: M.TurnSteerResult };
   /** Cancels a turn the caller owns. */
   "turn/cancel": { params: M.TurnCancelParams; result: null };
+  /** One command to the host-owned input queue, which starts, steers and stops turns by itself. */
+  "turn/input": { params: M.TurnInputParams; result: M.TurnInputResult };
   /** Answers a presented approval card; the decision is made in the core. */
   "approval/answer": { params: M.ApprovalAnswerParams; result: boolean };
   /** Rechecks the core authority of a pending private presentation. */
@@ -43,7 +45,7 @@ export interface MainToCoreRequests {
   /** Reads the settings snapshot the core owns. */
   "settings/get": { params: M.CoreRequestParams; result: M.SettingsSnapshotResult };
   /** Patches settings; the core persists them. */
-  "settings/patch": { params: M.SettingsPatchParams; result: M.SettingsSnapshotResult };
+  "settings/patch": { params: M.SettingsPatchParams; result: M.SettingsPatchResult };
   /** Invokes an app command through the same table the command line uses. */
   "app/invoke": { params: M.AppInvokeParams; result: JsonValue };
 }
@@ -123,6 +125,8 @@ export interface CoreToMainRequests {
   "dialog/pickFolders": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a file picker; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/pickFiles": { params: M.DialogPickParams; result: M.DialogPickResult };
+  /** Asks where to save a file. */
+  "dialog/pickSavePath": { params: M.DialogSaveParams; result: M.DialogSaveResult };
   /** Shows a message box; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/message": { params: M.DialogMessageParams; result: M.DialogMessageResult };
   /** Register the native presenter before any cues. */
@@ -173,12 +177,22 @@ export interface CoreToMainNotifications {
   "core/bootStatus": M.CoreBootStatusParams;
   /** One canonical conversation event of a turn. */
   "turn/event": M.TurnEventParams;
+  /** A loop's input queue changed. */
+  "turn/queue": M.TurnQueueParams;
   /** A turn settled. */
   "turn/completed": M.TurnCompletedParams;
   /** The settings the core owns changed. */
   "settings/changed": M.SettingsChangedParams;
+  /** The saved shortcut or login item changed; the operating system must follow. */
+  "app/startup": M.AppStartupParams;
+  /** A subscription runtime's status changed. */
+  "subscription/changed": M.SubscriptionChangedParams;
+  /** A permission state that windows show changed. */
+  "permission/changed": M.PermissionChangedParams;
   /** An MCP server disconnected. */
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
+  /** An installed extension, or what it runs, changed. */
+  "extension/changed": M.ExtensionChangedParams;
   /** Cancels a request the core sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
   /** One fragment on a dedicated loopback call. */
@@ -206,6 +220,7 @@ const MAIN_TO_CORE_REQUESTS = {
   "turn/start": true,
   "turn/steer": true,
   "turn/cancel": true,
+  "turn/input": true,
   "approval/answer": true,
   "effect/check": true,
   "question/answer": true,
@@ -253,6 +268,7 @@ const CORE_TO_MAIN_REQUESTS = {
   "browser/code.call": true,
   "dialog/pickFolders": true,
   "dialog/pickFiles": true,
+  "dialog/pickSavePath": true,
   "dialog/message": true,
   "notify/initialize": true,
   "net/resolveProxy": true,
@@ -279,9 +295,14 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "core/ready": true,
   "core/bootStatus": true,
   "turn/event": true,
+  "turn/queue": true,
   "turn/completed": true,
   "settings/changed": true,
+  "app/startup": true,
+  "subscription/changed": true,
+  "permission/changed": true,
   "mcp/serverDisconnected": true,
+  "extension/changed": true,
   "$/cancelRequest": true,
   "$/chunk": true,
 } as const satisfies NameTable<CoreToMainNotifications>;

@@ -1,3 +1,4 @@
+import { registerMainWindow, resetMainWindowsForTests } from "../../main/app-state.js";
 import { globSync, readFileSync } from "node:fs";
 /**
  * Host-only channels reject isolated app-resource origins and admit host renderer frames.
@@ -83,11 +84,14 @@ let permissionEvents: ReturnType<typeof collectPermissionEvents>["events"];
 const appWindows: Array<{ isDestroyed: () => boolean; webContents: unknown }> = [];
 
 function registeredHostEvent(): IpcMainInvokeEvent {
-  const event = hostFrameEvent();
+  // Registration attaches the approval surface, so this sender must not have one yet.
+  const event = { ...hostFrameEvent(), sender: {} } as unknown as IpcMainInvokeEvent;
   Object.assign(event.senderFrame!, { processId: 1, routingId: 0, detached: false, isDestroyed: () => false });
   Object.assign(event.sender, { id: 1, mainFrame: event.senderFrame, session: defaultSession,
     getType: () => "window", isDestroyed: () => false, send: vi.fn() });
-  appWindows.push({ isDestroyed: () => false, webContents: event.sender });
+  const window = { isDestroyed: () => false, webContents: event.sender, id: appWindows.length + 1 };
+  appWindows.push(window);
+  registerMainWindow(window as never, "secondary");
   return event;
 }
 
@@ -210,6 +214,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   // Secret writes and the external-link opener.
   ["settings", CHANNELS.settings.update, [{}]],
   ["settings", CHANNELS.settings.setApiKey, ["anthropic", "k"]],
+  ["settings", CHANNELS.settings.hasApiKey, ["claude"]],
+  ["chat", CHANNELS.starred.list, []],
   ["settings", CHANNELS.shell.openExternal, ["https://example.com/"]],
   // Plugin management — the host settings screen, not the plugin bridge.
   ["plugins", CHANNELS.plugins.uninstall, ["p"]],
@@ -321,6 +327,7 @@ beforeEach(async () => {
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   handleMap.clear();
   appWindows.length = 0;
+  resetMainWindowsForTests();
   vi.clearAllMocks();
   const logs = collectPermissionEvents();
   permissionEvents = logs.events;
@@ -426,7 +433,7 @@ describe("host-renderer-only IPC channels", () => {
 
     test.each(table)("%s %s does not refuse the host renderer", async (domain, channel, args) => {
       // These channels admit only a registered app window's main frame.
-      const event = domain === "preview" || domain === "tour" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
+      const event = domain === "chat" || domain === "preview" || domain === "tour" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
         || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
         ? registeredHostEvent() : hostFrameEvent();
       if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });

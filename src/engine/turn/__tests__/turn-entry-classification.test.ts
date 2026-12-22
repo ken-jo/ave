@@ -9,16 +9,16 @@ import * as ts from "typescript/unstable/ast";
 import { describe, expect, it } from "vitest";
 
 import { parseSourceFiles, parseSourceTexts } from "../../../../scripts/lib/ts7-ast.mjs";
-import { keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
-import { mintUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
+import { issuedKeyboardProof, keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
+import { bindUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
 import type { ConversationLoop } from "../../conversation-loop.js";
 
 const SRC = fileURLToPath(new URL("../../../", import.meta.url));
 
 /** The names that start or steer a turn, or mint the keyboard intent. */
 const ENTRY_NAMES = [
-  "runTurn", "runStreamedTurn", "queueUserGuidance", "queueGuidance", "queueGuidanceWithDisposition", "mintUserKeyboardIntent",
-  "receiveUserKeyboardIntent", "prepareOutgoingTurn",
+  "runTurn", "runStreamedTurn", "queueUserGuidance", "queueGuidance", "queueGuidanceWithDisposition", "sendWithKeyboardProof",
+  "receiveUserKeyboardIntent", "bindUserKeyboardIntent",
 ] as const;
 type EntryName = typeof ENTRY_NAMES[number];
 /**
@@ -26,7 +26,7 @@ type EntryName = typeof ENTRY_NAMES[number];
  * - each entry name: every reference spelled by name, as an identifier, a property name or key, an import or export specifier, a
  *   destructuring key, or a string or template literal key, so `loop.runTurn(…)`, `loop?.runTurn?.(…)`, `loop["runTurn"](…)` and
  *   `loop.runTurn.call(…)` are all counted, and so are declarations; then every use of a local alias bound to it
- *   (`const run = loop.runTurn`, `const { runTurn: run } = loop`, `import { mintUserKeyboardIntent as mint }`), followed transitively;
+ *   (`const run = loop.runTurn`, `const { runTurn: run } = loop`, `import { sendWithKeyboardProof as mint }`), followed transitively;
  * - `userKeyboardLiteral`: every `"user-keyboard"` string or template literal;
  * - `computedCall`: every call whose callee is a member chosen by a non-literal key (`loop[name](…)`), and every `Reflect.*` call,
  *   since neither names its target. Such a call can reach an entry without spelling it, so it must be classified like one.
@@ -224,8 +224,12 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { runTurn: 1, userKeyboardLiteral: 3 },
     classification: "runTurn spends the verified intent, refuses an unsigned keyboard origin, and records original user text only after that verification. An admitted, session-bound remote controller turn is the user's (owner decision 2026-11-02): its permission, tool-trust and request-anchor origin is user-keyboard, while the verified-keyboard-intent checks still read the transport origin, so a remote turn never spends or forges a keyboard intent. The scheduled turn's literal only checks verified stored owner text for file-content taint before staging skill memory; the turn itself remains unattended",
   },
+  "ipc/core-command.ts": {
+    sites: { sendWithKeyboardProof: 2, receiveUserKeyboardIntent: 2 },
+    classification: "settings and permission commands: the record is spent on one command with its arguments, never bound, so it cannot start a turn",
+  },
   "ipc/domains/chat.ts": {
-    sites: { prepareOutgoingTurn: 2, runStreamedTurn: 5, userKeyboardLiteral: 5, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1 },
+    sites: { runStreamedTurn: 5, userKeyboardLiteral: 4, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1, sendWithKeyboardProof: 4, receiveUserKeyboardIntent: 4 },
     classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: holds the checked click as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. Session-goal revival and the parent mailbox turn use agent-message. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld. Queue sends preserve their app or automatic origin. The first compatible group of a verified interrupt can use its consumed keyboard gesture for a plain send",
   },
   "ipc/domains/permissions.ts": {
@@ -237,7 +241,7 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "plugin/MCP-app card guidance: other-principal guidance, never the user's",
   },
   "ipc/domains/sidechat.ts": {
-    sites: { runStreamedTurn: 2, prepareOutgoingTurn: 2, userKeyboardLiteral: 2 },
+    sites: { runStreamedTurn: 2, userKeyboardLiteral: 2, sendWithKeyboardProof: 3, receiveUserKeyboardIntent: 3 },
     classification: "side-chat and pane-chat send: queue-auto unless the payload says user-keyboard with a consumed gesture; a keyboard claim without one is refused. A verified queue interrupt can use its consumed gesture for the first selected group",
   },
   "ipc/domains/ui.ts": {
@@ -245,12 +249,12 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "computed: a native menu label lookup; no turn entry",
   },
   "ipc/handlers/chat-stream.ts": {
-    sites: { runStreamedTurn: 1, runTurn: 1 },
-    classification: "the shared streaming wrapper: forwards the core proof only with a user-keyboard origin and never defaults the origin",
+    sites: { runStreamedTurn: 1, bindUserKeyboardIntent: 2, runTurn: 1 },
+    classification: "the shared turn start: redacts the input, then binds the proof the core received to this session's turn before any notice or replay truncation. It forwards that proof only with a user-keyboard origin and never defaults the origin",
   },
   "ipc/handlers/chat.ts": {
-    sites: { prepareOutgoingTurn: 2, mintUserKeyboardIntent: 2, receiveUserKeyboardIntent: 2, runStreamedTurn: 2, userKeyboardLiteral: 1 },
-    classification: "Outgoing preparation binds the redacted input to the issuing surface and session before any notice or replay truncation. chat.send (desktop composer, the bottom button, slash commands typed there) and the conversation command port: user only when the payload says user-keyboard with userActivation true (preload consumed the gesture token); command-port actors (tailnet, platform bridge, surface) get their own non-user origin; queue-auto drains stay queue-auto; the literal names the persona of a keyboard send",
+    sites: { runStreamedTurn: 2, userKeyboardLiteral: 1 },
+    classification: "chat.send (desktop composer, the bottom button, slash commands typed there) and the conversation command port: user only when the payload says user-keyboard with userActivation true (preload consumed the gesture token); command-port actors (tailnet, platform bridge, surface) get their own non-user origin; queue-auto drains stay queue-auto; the literal names the persona of a keyboard send",
   },
   "ipc/handlers/conversation-input.ts": {
     sites: { queueGuidanceWithDisposition: 1 },
@@ -328,9 +332,13 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { computedCall: 1 },
     classification: "computed: the terminal behavior settings' per-field validator table, called for each saved field; no turn entry",
   },
+  "shared/chat-origin.ts": {
+    sites: { userKeyboardLiteral: 1 },
+    classification: "USER_GESTURE: what main passes on after it consumed or checked a gesture itself; no turn entry",
+  },
   "shared/keyboard-intent.ts": {
-    sites: { mintUserKeyboardIntent: 1, receiveUserKeyboardIntent: 1 },
-    classification: "the single mint and core receiver",
+    sites: { sendWithKeyboardProof: 1, receiveUserKeyboardIntent: 1, bindUserKeyboardIntent: 1, userKeyboardLiteral: 1 },
+    classification: "the single issue in main, the core receiver and the bind after redaction",
   },
   "shared/development-env-policy.ts": {
     sites: { computedCall: 1 },
@@ -384,15 +392,16 @@ describe("turn entry points", () => {
     expect(inventory()).toEqual(expected);
   });
 
-  it("restrict keyboard handoff to shared preparation and its desktop callers", () => {
+  it("restrict keyboard handoff to the shared turn start", () => {
     const sitesByFile = Object.entries(inventory());
     const callers = (name: EntryName) => sitesByFile
       .filter(([file, sites]) => (sites[name] ?? 0) > 0 && file !== "shared/keyboard-intent.ts")
       .map(([file]) => file)
       .sort();
-    expect(callers("mintUserKeyboardIntent")).toEqual(["ipc/handlers/chat.ts"]);
-    expect(callers("receiveUserKeyboardIntent")).toEqual(["ipc/handlers/chat.ts"]);
-    expect(callers("prepareOutgoingTurn")).toEqual(["ipc/domains/chat.ts", "ipc/domains/sidechat.ts", "ipc/handlers/chat.ts"]);
+    // Main issues and the core receives in the two chat domains and for commands only the user may give; only the step that redacts and runs the turn binds.
+    expect(callers("sendWithKeyboardProof")).toEqual(["ipc/core-command.ts", "ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
+    expect(callers("receiveUserKeyboardIntent")).toEqual(["ipc/core-command.ts", "ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
+    expect(callers("bindUserKeyboardIntent")).toEqual(["ipc/handlers/chat-stream.ts"]);
   });
 });
 
@@ -415,8 +424,8 @@ describe("the turn entry inventory", () => {
     ["a bound alias", `declare const loop: any; const go = loop.runTurn.bind(loop); go("x");`, { runTurn: 2 }],
     ["a destructured alias", `declare const loop: any; const { runTurn: go } = loop; go("x");`, { runTurn: 2 }],
     ["a destructured name", `declare const loop: any; const { queueGuidance } = loop; queueGuidance("x");`, { queueGuidance: 2 }],
-    ["an import alias of the mint", `import { mintUserKeyboardIntent as mint } from "./chat-origin.js"; mint({}); mint({});`, { mintUserKeyboardIntent: 3 }],
-    ["a mint passed as a callback", `import { mintUserKeyboardIntent } from "./chat-origin.js"; [{}].map(mintUserKeyboardIntent);`, { mintUserKeyboardIntent: 2 }],
+    ["an import alias of the mint", `import { sendWithKeyboardProof as mint } from "./chat-origin.js"; mint({}); mint({});`, { sendWithKeyboardProof: 3 }],
+    ["a mint passed as a callback", `import { sendWithKeyboardProof } from "./chat-origin.js"; [{}].map(sendWithKeyboardProof);`, { sendWithKeyboardProof: 2 }],
     ["a computed member call", `declare const loop: any; declare const name: string; loop[name]("x");`, { computedCall: 1 }],
     ["a concatenated key", `declare const loop: any; loop["run" + "Turn"]("x");`, { computedCall: 1 }],
     ["an optional computed call", `declare const loop: any; declare const name: string; loop?.[name]?.("x");`, { computedCall: 1 }],
@@ -428,10 +437,10 @@ describe("the turn entry inventory", () => {
 
   it("does not count a call's result as an alias, or a keyboard literal that only names a type or is compared", () => {
     expect(sitesOfText([
-      `import { mintUserKeyboardIntent } from "./chat-origin.js";`,
-      `const intent = mintUserKeyboardIntent({}); void intent; void intent;`,
+      `import { sendWithKeyboardProof } from "./chat-origin.js";`,
+      `const intent = sendWithKeyboardProof({}); void intent; void intent;`,
       `type Origin = "user-keyboard"; declare const o: string; if (o === "user-keyboard") {} switch (o) { case "user-keyboard": break; }`,
-    ].join("\n"))).toEqual({ mintUserKeyboardIntent: 2 });
+    ].join("\n"))).toEqual({ sendWithKeyboardProof: 2 });
   });
 });
 
@@ -534,12 +543,11 @@ describe("keyboard intent minting", () => {
     ["an agent message", { inputOrigin: "agent-message", userActivation: true }, false],
     ["no payload", undefined, false],
   ])("for %s mints %s", (_label, payload, mints) => {
-    expect(mintUserKeyboardIntent(payload, "session", "text", keyboardSurface) !== undefined).toBe(mints);
+    expect(issuedKeyboardProof("text", keyboardSurface, payload ?? null) !== undefined).toBe(mints);
   });
 
   it("spends a minted intent once and never a lookalike", () => {
-    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, "session", "text", keyboardSurface);
-    const intent = receiveUserKeyboardIntent(record, "session", "text", keyboardSurface);
+    const intent = bindUserKeyboardIntent(receiveUserKeyboardIntent(issuedKeyboardProof("text"), "text"));
     expect(spendUserKeyboardIntent(intent)).toBe(true);
     expect(spendUserKeyboardIntent(intent)).toBe(false);
     expect(spendUserKeyboardIntent({ kind: "verified-user-keyboard-intent" })).toBe(false);

@@ -68,11 +68,18 @@ behavior is wired by `useMessageQueue` (`src/ui/renderer/hooks/use-message-queue
 
 Store rules:
 
-- Text only. Attachments are never queued; a busy-turn `Enter` clears pending
-  attachments so they do not ride along with a later send.
-- Caps: 50 items, 8000 characters per item. `add` and `update` throw past
-  either cap and on empty text; the composer keeps its text when `add` fails.
-- Items expire 30 minutes after creation or last edit, pruned lazily on read.
+- Text only. A pasted text is part of that text, as in a normal send, and a file
+  marker carries its path. Images and resources are never queued: the draft stays
+  in the composer with them, and a notice says that it can be sent after the
+  response.
+- Caps: 50 items, 524,288 characters per item, and 2,097,152 characters in all, so
+  that the queue fits one protocol frame to the window. `add` and `update`
+  refuse past a cap and on empty text; the composer keeps its text when `add`
+  fails. A steer longer than the running turn accepts (8,000 characters) stays in
+  the queue, says so, and is sent whole after the turn. Later steers still go to
+  the turn, and an edit tries the long one again.
+- A message the user typed does not expire. App text expires 30 minutes after it
+  was added, pruned lazily on read.
 - The store is in memory and is cleared when the session changes or its project work is revoked.
 - Item actions in the panel: toggle selection, edit (double-click; empty text
   removes the row), move up/down, send now, remove. Moves preserve selection,
@@ -107,9 +114,9 @@ path:
   match because the engine may merge several hand-offs into one block).
 - `guidance_dropped` returns handed-off rows to pending (`releaseHandedOff`) so
   the end-of-turn drain sends them.
-- A refusal (`queue-full`, `too-long`, `no-active-turn`) keeps the items, shows
-  one error, and blocks further hand-offs for the rest of that turn. `done` or
-  `error` clears the block.
+- A refusal (`queue-full`, `no-active-turn`) keeps the items, shows one error,
+  and blocks further hand-offs for the rest of that turn. `too-long` holds only
+  the row that is too long. `done` or `error` clears the block.
 - An in-flight guard prevents a burst of `tool_end` events from sending the
   same items twice.
 

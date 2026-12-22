@@ -1,5 +1,6 @@
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { MCP_MAX_TOOLS_PER_SERVER } from "../shared/mcp-resource-bounds.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { McpServerApproval, McpServerConfig } from "./types.js";
 
@@ -37,7 +38,7 @@ export function userServerApproval(config: McpServerConfig): McpServerApproval {
     requiredAuth: config.auth ?? "none",
     tlsRequired: config.transport === "http" && config.url.startsWith("https://"),
     allowedCapabilities: ["tools", "resources", "prompts"],
-    maxTools: 64,
+    maxTools: MCP_MAX_TOOLS_PER_SERVER,
     toolNamePrefix: `user_${sha256Hex(config.id).slice(0, 12)}`,
     connectionTimeoutMs: TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs,
     maxConcurrentRequests: 4,

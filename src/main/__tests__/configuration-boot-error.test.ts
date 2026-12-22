@@ -8,9 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "../startup-dependencies.js";
-import { showNativeError } from "../desktop-approval-presentation.js";
+import { closeNativeDialogs, showNativeError } from "../desktop-approval-presentation.js";
 import { getLocale, setLocale, t, tryLoadLocaleMessages } from "../../i18n/index.js";
-import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
+import { _resetForTest } from "../../boot/dev-flags.js";
 import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import { LlmProviderSettingsError } from "../../shared/custom-provider.js";
 import { showConfigurationBootError } from "../configuration-boot-error.js";
@@ -397,17 +397,18 @@ describe("configuration boot refusal", () => {
   });
 
   it("writes the provider failure to stderr before quitting a background source run", async () => {
-    setIsPackaged(false);
-    vi.stubEnv("AVE_BACKGROUND_WINDOWS", "1");
+    const nativeErrorBox = dialog.showErrorBox;
+    await closeNativeDialogs();
     const boot = bootstrapFailureHandler();
     boot.showProviderError.mockImplementation(showProviderSettingsStartupError);
     await boot.handle(new LlmProviderSettingsError("marketplace.installedProviderIds", "Invalid provider settings"));
-    expect(dialog.showErrorBox).not.toHaveBeenCalled();
+    expect(nativeErrorBox).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalledExactlyOnceWith(2, expect.stringMatching(/Unable to load provider settings[\s\S]*marketplace\.installedProviderIds/));
     expect(stderr).toHaveBeenCalledBefore(boot.quit);
     expect(boot.quit).toHaveBeenCalledOnce();
     expect(boot.context.process.exitCode).toBe(GUI_BOOT_FAILURE_EXIT_CODE);
     expect(boot.context.process.exitCode).not.toBe(0);
+    dialog.showErrorBox = nativeErrorBox;
   });
 
   it("does not open a late failure dialog after quit was requested", async () => {

@@ -1,22 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { expect } from "@playwright/test";
 import { browserCallText, modelToolCall } from "./browser-execute-call.js";
-import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
+import { buildLlmSettings, launchSeededElectron, settleSurfaceGuides, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
 import { admitFixturePlugins } from "./admit-fixture-plugins.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../src/shared/suggestions-session.js";
-
-// The browser surface guide card opens over the page on whichever launch first leaves it the automatic slot,
-// covering the native controls these fixtures point at. Its own specs cover the guide.
-async function settleBrowserSurfaceGuide(aveHome: string): Promise<void> {
-  const dir = path.join(aveHome, "onboarding");
-  await mkdir(dir, { recursive: true });
-  const state = { schemaVersion: 2, scenarios: { "browser-tab-v1": { dismissedAt: new Date().toISOString() } } };
-  await writeFile(path.join(dir, "tour-state.v2.json"), JSON.stringify(state), { flag: "wx" });
-}
 
 export async function launchUiLayerFixture(width: number, options: {
   prepareHome?: (aveHome: string) => void | Promise<void>;
@@ -138,7 +127,7 @@ export async function launchUiLayerFixture(width: number, options: {
   let ctx: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
   try {
     ctx = await launchSeededElectron({ settings, sessionTitle: "Native UI composition", historyRows: [], prepareHome: async (aveHome) => {
-        await settleBrowserSurfaceGuide(aveHome);
+        settleSurfaceGuides(aveHome, "browser-tab-v1");
         await options.prepareHome?.(aveHome);
       },
       launchEnv: options.foreground ? { AVE_NATIVE_FIXTURE_MODE: "foreground" } : undefined,

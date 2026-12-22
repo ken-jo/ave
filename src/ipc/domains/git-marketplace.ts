@@ -9,7 +9,7 @@ import { discardMarketplaceScratch } from "../../marketplace/content/removal.js"
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { notifyBootstrapStatus } from "../../boot/bootstrap-status.js";
+import { createDesktopPower, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { isE2eMarketplaceSchedulerRun, isE2eTestRuntime } from "../../boot/dev-flags.js";
 import { emitEvent as emitHostEvent } from "../../boot/types.js";
 import { CHANNELS } from "../../contract/app-contract.js";
@@ -51,7 +51,6 @@ import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import { errorMessage } from "../../shared/error-message.js";
 import {
   isPackageKind,
-  mergeBootInstallNotices,
   type CatalogQuery,
   type DirectMcpPreviewRequest,
   type GitMarketplaceResult,
@@ -69,7 +68,8 @@ import { aveHome } from "../../shared/ave-home.js";
 import { packageUpdateSkipKey, putSkippedPluginUpdate, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
-import { broadcastToAppWindows } from "../window-fanout.js";
+import { createCoreCommands } from "../core-command.js";
+import { announceExtensionChange } from "../extension-changes.js";
 import { legacyContentSettings, type InstalledContentRuntime } from "./marketplace-content.js";
 import { pluginLifecycleServices } from "./plugins.js";
 
@@ -289,7 +289,8 @@ async function createGitMarketplaceService(
   await discardMarketplaceScratch(workRoot);
   await mkdir(workRoot, { recursive: true });
   dropKeptArtifactsIfOff(deps, home);
-  const { gate, policy } = await openMarketplaceNetworkGate((url) => session.defaultSession.resolveProxy(url));
+  const resolveProxy = desktopProxy((url) => session.defaultSession.resolveProxy(url));
+  const { gate, policy } = await openMarketplaceNetworkGate(resolveProxy);
   const tokens = settingsTokenStore(deps);
   // Dialog credentials authorize only that preview's prompts.
   const previewTokens = new Map<string, string>();
@@ -297,7 +298,7 @@ async function createGitMarketplaceService(
     envRoot: join(root, ".git-env"),
     installerRoot: installerGitRoot(app.isPackaged),
     getToken: async (host, sourceId) => previewTokens.get(sourceId) ?? await tokens.get(host),
-    resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    resolveProxy,
   });
   const packagesRoot = join(home, "packages");
   const { MarketplaceService } = await import("../../marketplace/app/service.js");
@@ -320,10 +321,10 @@ async function createGitMarketplaceService(
   };
 
   const events = marketplaceEvents(shutdown, {
-    syncProgress: (progress) => broadcastTo(deps, CHANNELS.gitMarketplace.syncProgress, progress),
-    installProgress: (progress) => broadcastTo(deps, CHANNELS.gitMarketplace.installProgress, progress),
+    syncProgress: (progress) => announce(deps, "syncProgress", progress),
+    installProgress: (progress) => announce(deps, "installProgress", progress),
     catalogChanged: () => {
-      broadcastTo(deps, CHANNELS.gitMarketplace.catalogChanged);
+      announceExtensionChange(deps, { change: "catalog" });
       onCatalogChanged();
     },
   });
@@ -526,12 +527,11 @@ class FolderPicks {
     return { pick, display: scrubMarketplaceStrings(path) };
   }
 
-  resolve(pick: string): string {
+  /** The folder a preview request names, while it is held. */
+  find(request: unknown): string | undefined {
     const held = this.held;
-    if (held === null || held.pick !== pick || this.now() - held.at >= FOLDER_PICK_TTL_MS) {
-      throw new MarketplaceError("SOURCE_URL_REJECTED", "the chosen folder is no longer held; choose it again", { detail: { reason: "folder-pick-unknown" } });
-    }
-    return held.path;
+    const pick = typeof request === "object" && request !== null && "pick" in request ? request.pick : undefined;
+    return held !== null && held.pick === pick && this.now() - held.at < FOLDER_PICK_TTL_MS ? held.path : undefined;
   }
 
   drop(): void {
@@ -539,14 +539,18 @@ class FolderPicks {
   }
 }
 
-function previewRequest(value: unknown, picks: FolderPicks): SourcePreviewRequest {
+function previewRequest(value: unknown, folder: unknown): SourcePreviewRequest {
   const request = record(value, "the preview request");
   if (request.pick !== undefined) {
     if (request.input !== undefined || request.ref !== undefined || request.subdir !== undefined || request.token !== undefined || request.auth !== "none") {
       throw new InvalidRequest("a chosen folder is previewed by its pick alone, with no address, branch, package folder or sign-in");
     }
     const acknowledge = request.acknowledge === undefined ? undefined : warnings(request.acknowledge, "acknowledge");
-    return { input: picks.resolve(text(request.pick, "pick", 64)), auth: "none", ...(acknowledge && acknowledge.length > 0 ? { acknowledge } : {}) };
+    text(request.pick, "pick", 64);
+    if (typeof folder !== "string") {
+      throw new MarketplaceError("SOURCE_URL_REJECTED", "the chosen folder is no longer held; choose it again", { detail: { reason: "folder-pick-unknown" } });
+    }
+    return { input: folder, auth: "none", ...(acknowledge && acknowledge.length > 0 ? { acknowledge } : {}) };
   }
   if (request.auth !== "none" && request.auth !== "token" && request.auth !== "ssh") throw new InvalidRequest("auth must be none, token or ssh");
   const ref = optionalText(request.ref, "ref", 256);
@@ -633,9 +637,9 @@ async function skipVersion(deps: IpcDeps, key: { kind: string; name: string }, v
   await deps.settingsService.patch({ marketplace: { skippedPluginUpdates: skipped } });
 }
 
-// Scrub every payload string before broadcasting marketplace data.
-function broadcastTo(deps: IpcDeps, channel: string, payload?: unknown): void {
-  broadcastToAppWindows(deps, channel, scrubMarketplaceStrings(payload));
+// Scrub every payload string before marketplace data leaves the core.
+function announce(deps: IpcDeps, change: "syncProgress" | "installProgress" | "updates" | "updateStatus" | "bootInstalls" | "bootstrap", payload: object): void {
+  announceExtensionChange(deps, { change, payload: wireObject(scrubMarketplaceStrings(payload)) });
 }
 
 export interface GitMarketplaceRegistration {
@@ -711,30 +715,40 @@ export function registerGitMarketplaceHandlers(
     return { ok: false, code: "unavailable", message };
   };
 
+  const { command } = createCoreCommands();
+  /** The core's part: the service, the request's shape and a scrubbed answer. An argument left out stays left out. */
+  const answer = async <T>(channel: string, run: () => T | Promise<T>, scrub: (value: T) => T = scrubMarketplaceStrings): Promise<GitMarketplaceResult<T>> => {
+    try {
+      // Scrub all answer strings, including paths, addresses, labels, and names.
+      return { ok: true, value: scrub(await run()) };
+    } catch (error) {
+      return failure<T>(channel, error);
+    }
+  };
+  const serviceRequest = <T>(channel: string, run: (service: GitMarketplacePort, args: unknown[]) => T | Promise<T>, scrub?: (value: T) => T) =>
+    command(channel, (args: Record<number, unknown>) => answer(channel, async () => run((await loaded()).service, Object.assign([], args)), scrub));
+  const admit = <T>(channel: string, reply: (...args: unknown[]) => GitMarketplaceResult<T> | Promise<GitMarketplaceResult<T>>) => {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) =>
+      admitHostRendererSender(event, channel) ? reply(...args) : UNAUTHORIZED);
+  };
   const handle = <T>(channel: string, run: (service: GitMarketplacePort, args: unknown[]) => T | Promise<T>) => {
-    ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<GitMarketplaceResult<T>> => {
-      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED;
-      try {
-        const { service } = await loaded();
-        // Scrub all answer strings, including paths, addresses, labels, and names.
-        return { ok: true, value: scrubMarketplaceStrings(await run(service, args)) };
-      } catch (error) {
-        return failure<T>(channel, error);
-      }
-    });
+    const send = serviceRequest(channel, run);
+    admit(channel, (...args) => send({ ...args }));
   };
 
   const channels = CHANNELS.gitMarketplace;
   handle(channels.sourcesList, (service) => service.listSources());
   const picks = new FolderPicks();
-  handle(channels.sourcesPreview, (service, [request]) => service.previewSource(previewRequest(request, picks)));
+  const previewSource = serviceRequest(channels.sourcesPreview, (service, [request, folder]) => service.previewSource(previewRequest(request, folder)));
+  admit(channels.sourcesPreview, (request) => previewSource({ 0: request, 1: picks.find(request) }));
   handle(channels.sourcesCancelPreview, (service, [previewId]) => {
     service.cancelSourcePreview(text(previewId, "previewId", 64));
     return null;
   });
-  handle(channels.sourcesAdd, async (service, [request]) => {
-    const added = await service.addSource(addRequest(request));
-    picks.drop();
+  const addSource = serviceRequest(channels.sourcesAdd, (service, [request]) => service.addSource(addRequest(request)));
+  admit(channels.sourcesAdd, async (request) => {
+    const added = await addSource({ 0: request });
+    if (added.ok) picks.drop();
     return added;
   });
   handle(channels.sourcesAcknowledge, (service, [id, list]) => {
@@ -743,12 +757,17 @@ export function registerGitMarketplaceHandlers(
     return service.acknowledgeSource(text(id, "id", 64), confirmed);
   });
   // Reveal accepts only a folder-source id, never a renderer path.
-  handle(channels.sourcesReveal, async (service, [id]) => {
+  const folderOf = serviceRequest(channels.sourcesReveal, async (service, [id]) => {
     const path = await service.revealFolder(text(id, "id", 64));
     if (path === null) throw new InvalidRequest("only a folder source has a folder to show");
+    return path;
+  }, (path) => path);
+  admit(channels.sourcesReveal, async (id) => {
+    const folder = await folderOf({ 0: id });
+    if (!folder.ok) return folder;
     // Call the shell immediately after classification; path remapping remains the reveal-boundary residual in design §7.7.
-    shell.showItemInFolder(path);
-    return null;
+    shell.showItemInFolder(folder.value);
+    return { ok: true, value: null };
   });
   handle(channels.sourcesRemove, (service, [id]) => service.removeSource(text(id, "id", 64)));
   handle(channels.sourcesSetEnabled, (service, [id, enabled]) => {
@@ -779,12 +798,7 @@ export function registerGitMarketplaceHandlers(
   handle(channels.uninstall, (service, [request]) => service.uninstall(uninstallRequest(request)));
   handle(channels.directPreview, (service, [request]) => service.previewDirectMcp(directMcpRequest(request)));
 
-  const handleHeld = <T>(channel: string, run: () => T) => {
-    ipcMain.handle(channel, (event: IpcMainInvokeEvent): GitMarketplaceResult<T> => {
-      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED;
-      return { ok: true, value: scrubMarketplaceStrings(run()) };
-    });
-  };
+  const handleHeld = <T>(channel: string, run: () => T) => admit(channel, () => ({ ok: true, value: scrubMarketplaceStrings(run()) }));
   handleHeld(channels.deepLinkTake, takePendingGitMarketplaceLink);
 
   // Keep native folder picks in main; the renderer receives only scrubbed labels and opaque picks.
@@ -809,15 +823,12 @@ export function registerGitMarketplaceHandlers(
   });
 
   const handleScheduler = <T>(channel: string, run: (scheduler: MarketplaceBackground, args: unknown[]) => Promise<T>) => {
-    ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<GitMarketplaceResult<T>> => {
-      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED;
-      if (!background) return { ok: false, code: "unavailable", message: "update checks have not started" };
-      try {
-        return { ok: true, value: scrubMarketplaceStrings(await run(background, args)) };
-      } catch (error) {
-        return failure<T>(channel, error);
-      }
+    const send = command(channel, async (args: Record<number, unknown>): Promise<GitMarketplaceResult<T>> => {
+      const scheduler = background;
+      if (!scheduler) return { ok: false, code: "unavailable", message: "update checks have not started" };
+      return answer(channel, () => run(scheduler, Object.assign([], args)));
     });
+    admit(channel, (...args) => send({ ...args }));
   };
   handleScheduler(channels.updatesStatus, (scheduler) => scheduler.status());
   handleScheduler(channels.updatesCheck, (scheduler) => scheduler.checkNow());
@@ -825,8 +836,7 @@ export function registerGitMarketplaceHandlers(
   handleScheduler(channels.componentsApprove, (scheduler, [key, installId, consents]) =>
     scheduler.approveComponents(packageKey(key), text(installId, "installId", 64), reviewedConsents(consents)));
 
-  ipcMain.handle(CHANNELS.bootstrap.retry, async (event: IpcMainInvokeEvent) => {
-    if (!admitHostRendererSender(event, CHANNELS.bootstrap.retry)) return UNAUTHORIZED_FRAME;
+  const retryBoot = command(CHANNELS.bootstrap.retry, async () => {
     if (!background) return { ok: false, error: "the marketplace boot pass has not started" } as const;
     try {
       await background.retryBootInstalls();
@@ -837,6 +847,8 @@ export function registerGitMarketplaceHandlers(
     }
     return { ok: true } as const;
   });
+  ipcMain.handle(CHANNELS.bootstrap.retry, (event: IpcMainInvokeEvent) =>
+    admitHostRendererSender(event, CHANNELS.bootstrap.retry) ? retryBoot({}) : UNAUTHORIZED_FRAME);
 
   return {
     getService: async () => (await loaded()).service,
@@ -850,9 +862,10 @@ export function registerGitMarketplaceHandlers(
       if (shutdown.signal.aborted) return Promise.resolve();
       // Isolated tests skip boot updates unless exercising a scheduler with their own sources.
       if (isE2eTestRuntime() && !isE2eMarketplaceSchedulerRun()) {
-        notifyBootstrapStatus(deps.getMainWindow(), { phase: "complete", installed: [], failed: [], skipped: { reason: "e2e-isolated" } });
+        announce(deps, "bootstrap", { phase: "complete", installed: [], failed: [], skipped: { reason: "e2e-isolated" } });
         return Promise.resolve();
       }
+      const power = createDesktopPower(powerMonitor);
       background = startMarketplaceBackground({
         service: async () => (await loaded()).service,
         appliedDefaults: () => AppliedDefaults.open(join(home, "packages", HOST_PACKAGE_RECORDS.defaultInstalls)),
@@ -869,17 +882,14 @@ export function registerGitMarketplaceHandlers(
           };
         },
         activity: conversationActivity(deps),
-        publishStatus: gated((status) => notifyBootstrapStatus(deps.getMainWindow(), scrubMarketplaceStrings(status))),
-        publishNotice: gated((notice) => {
-          setBootInstallNotice(mergeBootInstallNotices(getBootInstallNotice(), notice));
-          broadcastTo(deps, channels.bootInstallsApplied);
-        }),
-        publishUpdates: gated((updates) => broadcastTo(deps, CHANNELS.marketplace.updatesAvailable, updates)),
-        publishUpdateStatus: gated((status) => broadcastTo(deps, channels.updateStatusChanged, status)),
+        publishStatus: gated((status) => announce(deps, "bootstrap", status)),
+        publishNotice: gated((notice) => announce(deps, "bootInstalls", notice)),
+        publishUpdates: gated((updates) => announce(deps, "updates", updates)),
+        publishUpdateStatus: gated((status) => announce(deps, "updateStatus", status)),
         history: updateHistoryStore(join(home, "marketplaces", UPDATE_HISTORY_FILE)),
         onResume: (listener) => {
-          powerMonitor.on("resume", listener);
-          return () => powerMonitor.removeListener("resume", listener);
+          power.on("resume", listener);
+          return () => power.removeListener("resume", listener);
         },
         log: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
       });

@@ -2,7 +2,10 @@ import { t } from "../i18n/runtime.js";
 
 export function formatQueueInject(items: readonly { readonly text: string }[]): string {
   if (items.length <= 1) return items[0]?.text ?? "";
-  return t("be_conversationInput.queueInjectHeader") + items.map(item => `- ${item.text}`).join("\n");
+  return t("be_conversationInput.queueInjectHeader") + items.map(item => {
+    // A pasted text is recognised as data only when its marker starts a line.
+    return `-${item.text.startsWith("----- Pasted text #") ? "\n" : " "}${item.text}`;
+  }).join("\n");
 }
 
 export function formatQueueDisplay(items: readonly { readonly text: string }[]): string | undefined {

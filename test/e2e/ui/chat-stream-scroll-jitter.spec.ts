@@ -162,9 +162,9 @@ test.describe("chat stream bottom-follow jitter", () => {
         { type: "tool_start", name: "web_fetch", groupId, toolUseId, displayOrder: 0, input: { query: "layout" } },
         { type: "tool_end", name: "web_fetch", groupId, toolUseId, result: longChunks("tool-result", 12).join(""), isError: false, durationMs: 900 },
         { type: "text_delta", text: "Intermediate assistant work before tool_use.\n" },
-        { type: "assistant_round", stopReason: "tool_use", hasToolCalls: true },
-        ...longChunks("final-stream-line", 24).map((text) => ({ type: "text_delta", text })),
-        { type: "assistant_round", stopReason: "end_turn", hasToolCalls: false },
+        { type: "assistant_round", roundIndex: 0, text: "Intermediate assistant work before tool_use.\n", stopReason: "tool_use", hasToolCalls: true },
+        ...longChunks("final-stream-line", 24).map((text) => ({ type: "text_delta", roundIndex: 1, text })),
+        { type: "assistant_round", roundIndex: 1, text: longChunks("final-stream-line", 24).join(""), stopReason: "end_turn", hasToolCalls: false },
         {
           type: "turn_summary",
           tokensIn: 6400,
@@ -250,6 +250,8 @@ test.describe("chat stream bottom-follow jitter", () => {
         longChunks("restore-position-line", 44).map((text) => ({ type: "text_delta", text })),
         { waitForBottom: true },
       )).toBe(true);
+      // The last text can still be on its way: measured before it, the position would move with it.
+      await expect(ctx.page.getByText("restore-position-line-43")).toBeVisible();
       await ctx.page.waitForFunction((selector) => {
         const viewport = document.querySelector<HTMLElement>(selector);
         if (!viewport) return false;

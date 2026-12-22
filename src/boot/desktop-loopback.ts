@@ -8,6 +8,7 @@ import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { FireOptions, NotificationService } from "../main/notification-service.js";
 import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
+import { errorMessage } from "../shared/error-message.js";
 import { createLoopbackCalls, loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 
@@ -114,6 +115,11 @@ export async function postNotice(service: Pick<NotificationService, "deliver">, 
 const protocolLog = createLogger("core-protocol");
 export const desktopCalls = createLoopbackCalls(true, (method, bytes) => protocolLog.debug({ method, bytes }, "Loopback frame"));
 
+/** A notice whose failed delivery is only logged. It arrives after its sender returned, so a throw would have no caller to reach. */
+export const desktopNotice: typeof loopbackNotice = (sender, method, receive) => loopbackNotice(sender, method, (params) => {
+  try { receive(params); } catch (error) { protocolLog.warn({ method, err: errorMessage(error) }, "Notice could not be delivered"); }
+});
+
 export function desktopCardPresenters(native: ApprovalCardPresenters, calls = desktopCalls): ApprovalCardPresenters {
   const visible = new Map<string, () => void>();
   const keyOf = (kind: string, target: { surfaceId: string; generation: number }, id: string) =>
@@ -170,7 +176,14 @@ export function wireObject<T extends object>(value: T): JsonObject {
   const omitAbsent = (member: unknown): unknown => {
     if (Array.isArray(member)) return member.map(omitAbsent);
     if (!member || typeof member !== "object" || Object.getPrototypeOf(member) !== Object.prototype) return member;
-    return Object.fromEntries(Object.entries(member).flatMap(([key, next]) => next === undefined ? [] : [[key, omitAbsent(next)]]));
+    const present: Record<string, unknown> = {};
+    for (const [key, next] of Object.entries(member)) {
+      if (next === undefined) continue;
+      // Plain assignment would set the prototype.
+      if (key === "__proto__") Object.defineProperty(present, key, { value: omitAbsent(next), enumerable: true, writable: true, configurable: true });
+      else present[key] = omitAbsent(next);
+    }
+    return present;
   };
   return omitAbsent(value) as JsonObject;
 }

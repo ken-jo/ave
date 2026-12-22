@@ -110,6 +110,8 @@ export type ElectronOptions = {
   seedLocale: "ko" | "en";
   /** Explicit saved sandbox preference; undefined exercises production defaults. */
   seedOsToolSandbox: boolean | undefined;
+  /** Let the app reach hosts other than this machine. Only for a spec whose subject is a real service. */
+  externalNetwork: boolean;
   /** Launch with `AVE_DEV=1` (the default). A spec that checks what a user's build asks for (an http or loopback marketplace's confirmations, design
    * §18.2.2) turns it off; without it, the seeded `local-dev` fixture plugins do not load, so such a spec also sets `seedViewFixturePlugin: false`. */
   devFlag: boolean;
@@ -131,6 +133,7 @@ export const test = base.extend<ElectronFixtures & ElectronOptions>({
   // whatever is seeded. Specs that need Korean override with `test.use({ seedLocale: 'ko' })`; specs with their own harness pin their locale via a module-scoped `makeTestT(...)`.
   seedLocale: ["en", { option: true }],
   seedOsToolSandbox: [undefined, { option: true }],
+  externalNetwork: [false, { option: true }],
   devFlag: [true, { option: true }],
 
   userDataDir: async ({}, use) => {
@@ -173,6 +176,7 @@ export const test = base.extend<ElectronFixtures & ElectronOptions>({
       seedLlmModelListCache,
       seedLocale,
       seedOsToolSandbox,
+      externalNetwork,
       devFlag,
     },
     use,
@@ -276,7 +280,7 @@ export const test = base.extend<ElectronFixtures & ElectronOptions>({
         ELECTRON_DISABLE_SECURITY_WARNINGS: "1",
       }),
       timeout: 30_000,
-    });
+    }, { externalNetwork });
     // Capture main-process console output to help diagnose CI crashes.
     app
       .process()

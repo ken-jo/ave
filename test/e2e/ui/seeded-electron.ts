@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSy
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { SurfaceGuideId } from "../../../src/shared/tour-contract.js";
 import { LLM_VENDOR_DEFAULTS, type LLMVendor,
 } from "../../../src/shared/llm-vendor-defaults.js";
 import { DEFAULT_APPEARANCE } from "../../../src/shared/appearance-settings.js";
@@ -80,10 +81,25 @@ export function installLiveTestIds(app: Pick<ElectronApplication, "on" | "window
   for (const window of app.windows()) excludeExitingTestIds(window);
 }
 
+const RESOLVER_RULES = "--host-resolver-rules=";
+
+/** Launch arguments that keep Chromium on this machine: every other host fails to resolve, whatever proxy the machine uses. A
+ * spec's own host mappings stay in front, because the first matching rule wins. */
+export function externalNetworkBlockArgs(args: readonly string[]): string[] {
+  const own = args.filter((arg) => arg.startsWith(RESOLVER_RULES)).map((arg) => arg.slice(RESOLVER_RULES.length));
+  const rules = [...own, "MAP * ~NOTFOUND", "EXCLUDE localhost", "EXCLUDE *.localhost", "EXCLUDE 127.0.0.1", "EXCLUDE ::1"];
+  return ["--proxy-server=direct://", `${RESOLVER_RULES}${rules.join(" , ")}`, ...args.filter((arg) => !arg.startsWith(RESOLVER_RULES))];
+}
+
 /** The only way an e2e spec launches Electron (test/scripts/e2e-electron-launch.test.ts keeps it that way): Playwright's launch with {@link
  * E2E_CHROMIUM_SWITCHES} in front and {@link E2E_RUNTIME_ENV} over the spec's env, through {@link launchBaseEnv}, with
- * {@link installLiveTestIds} on the application. */
-export async function launchElectron(options: Parameters<typeof electron.launch>[0]): ReturnType<typeof electron.launch> {
+ * {@link installLiveTestIds} on the application. The main process and the renderers reach this machine only, so no spec sends a real
+ * provider a request with a seeded key; `externalNetwork` lifts that for a spec whose subject is a real service. Processes the app
+ * starts (extensions, MCP servers, shells, subscription CLIs) are not covered: the app gives them an environment of its own. */
+export async function launchElectron(
+  options: Parameters<typeof electron.launch>[0],
+  { externalNetwork = false }: { externalNetwork?: boolean } = {},
+): ReturnType<typeof electron.launch> {
   const baseEnv = launchBaseEnv(options?.env ?? process.env);
   if (process.platform === "darwin") {
     const home = baseEnv.HOME;
@@ -102,10 +118,13 @@ export async function launchElectron(options: Parameters<typeof electron.launch>
   const runtimeArgs = executablePath && !options?.executablePath
     ? ["-r", resolve(dirname(createRequire(import.meta.url).resolve("playwright-core/package.json")), "lib/server/electron/loader.js")]
     : [];
+  const specArgs = options?.args ?? [];
+  const networkArgs = externalNetwork ? specArgs
+    : ["-r", resolve(HERE, "external-network-block.cjs"), ...externalNetworkBlockArgs(specArgs)];
   const app = await electron.launch({
     ...options,
     executablePath,
-    args: [...E2E_CHROMIUM_SWITCHES, ...runtimeArgs, ...(options?.args ?? [])],
+    args: [...E2E_CHROMIUM_SWITCHES, ...runtimeArgs, ...networkArgs],
     env: { ...baseEnv, ...E2E_RUNTIME_ENV },
   });
   installLiveTestIds(app);
@@ -262,6 +281,16 @@ function toPersistedHistoryRow(row: JsonObject): JsonObject {
   return Object.keys(nextMeta).length > 0
     ? { ...message, meta: nextMeta }
     : message;
+}
+
+/** Record first-use surface guides as already closed, for a spec whose subject is the surface under them: a guide opens by itself the first
+ * time a surface shows and covers its controls. */
+export function settleSurfaceGuides(aveHome: string, ...lessons: readonly SurfaceGuideId[]): void {
+  const dir = resolve(aveHome, "onboarding");
+  mkdirSync(dir, { recursive: true });
+  const dismissedAt = new Date().toISOString();
+  const scenarios = Object.fromEntries(lessons.map((lesson) => [lesson, { dismissedAt }]));
+  writeFileSync(resolve(dir, "tour-state.v2.json"), JSON.stringify({ schemaVersion: 2, scenarios }), { flag: "wx" });
 }
 
 export async function launchSeededElectron(opts: {
