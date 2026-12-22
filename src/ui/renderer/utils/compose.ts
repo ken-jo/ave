@@ -43,6 +43,23 @@ function augmentFileMarkers(raw: string, attachments: readonly Attachment[], inc
   });
 }
 
+/** Put each pasted text in place of its marker, between plain delimiters. File augmentation must already have run on the
+ * original body. */
+export function expandPastedText(body: string, attachments: readonly Attachment[]): string {
+  // Match edited paste line-count suffixes rather than rebuilt original markers.
+  for (const att of attachments) {
+    if (att.kind !== "paste") continue;
+    const re = new RegExp(`\\[Pasted text #${att.n}(?:\\s+\\+\\d+\\s+lines)?\\]`, "g");
+    const replacement = `\n\n----- Pasted text #${att.n} (${att.lines} lines) -----\n${att.text}\n----- end Pasted text #${att.n} -----\n\n`;
+    // Replacer FUNCTION (not string) — `String.prototype.replace`'s string
+    // form interprets `$&`, `$1`, `$$`, etc. as backreference tokens. The
+    // pasted text could contain literal `$` sequences (regex snippets,
+    // template literals, currency, etc.) and we must not mutate them.
+    body = body.replace(re, () => replacement);
+  }
+  return body;
+}
+
 /** Keep image/resource markers and separate payload parts; augment file markers with paths and inline user pastes with
  * plain delimiters. Resource fences stay host-authored and verbatim. */
 export function composeOutgoing(params: {
@@ -55,18 +72,7 @@ export function composeOutgoing(params: {
   // File augmentation precedes paste expansion so pasted marker-shaped content stays verbatim.
   let body = augmentFileMarkers(raw, attachments, true);
 
-  // Match edited paste line-count suffixes rather than rebuilt original markers; file augmentation must already have run on
-  // the original body.
-  for (const att of attachments) {
-    if (att.kind !== "paste") continue;
-    const re = new RegExp(`\\[Pasted text #${att.n}(?:\\s+\\+\\d+\\s+lines)?\\]`, "g");
-    const replacement = `\n\n----- Pasted text #${att.n} (${att.lines} lines) -----\n${att.text}\n----- end Pasted text #${att.n} -----\n\n`;
-    // Replacer FUNCTION (not string) — `String.prototype.replace`'s string
-    // form interprets `$&`, `$1`, `$$`, etc. as backreference tokens. The
-    // pasted text could contain literal `$` sequences (regex snippets,
-    // template literals, currency, etc.) and we must not mutate them.
-    body = body.replace(re, () => replacement);
-  }
+  body = expandPastedText(body, attachments);
 
   // 3. Image attachments become vision parts.
   const imageParts: UserContentPart[] = attachments

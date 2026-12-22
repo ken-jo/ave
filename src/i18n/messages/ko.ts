@@ -683,6 +683,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "attachmentChip.imageLabel": "이미지 #{n}",
   "attachmentChip.fileLabel": "파일 #{n}",
   "attachmentChip.resourceLabel": "리소스 #{n}",
+  "sentMessage.showAll": "모두 보기",
+  "sentMessage.showLess": "접기",
   "attachmentChip.pasteLabel": "붙여넣은 텍스트 #{n}",
   "attachmentChip.pasteLines": "+{count}줄",
   "attachmentChip.pasteLinesChars": "+{lines}줄 · {chars}자",

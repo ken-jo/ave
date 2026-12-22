@@ -1,0 +1,33 @@
+import { pastedAttachmentSpans } from "../../../shared/file-mention-reference.js";
+
+export interface SentPaste {
+  n: number;
+  lines: number;
+  text: string;
+  /** The marker lines as sent. Copying a selection across the paste puts them back. */
+  header: string;
+  footer: string;
+}
+
+/** Split a sent message into the typed words and its pastes. A block that does not hold the line count its header states
+ * stays in the typed words, markers included, so nothing is hidden on a guess. */
+export function splitSentMessage(text: string): { typed: string; pastes: SentPaste[] } {
+  const pastes: SentPaste[] = [];
+  const typed: string[] = [];
+  let position = 0;
+  for (const { start, end } of pastedAttachmentSpans(text)) {
+    const bodyStart = text.indexOf("\n", start) + 1;
+    const header = text.slice(start, bodyStart - 1);
+    const [, n, lines] = /#(\d+) \((\d+) lines\)/.exec(header) ?? [];
+    const footer = `----- end Pasted text #${n} -----`;
+    const body = text.slice(bodyStart, end - footer.length - 1);
+    if (bodyStart === 0 || text.slice(bodyStart + body.length, end) !== `\n${footer}` || body.split("\n").length !== Number(lines)) continue;
+    pastes.push({ n: Number(n), lines: Number(lines), text: body, header, footer });
+    typed.push(text.slice(position, start));
+    position = end;
+  }
+  if (!pastes.length) return { typed: text, pastes };
+  typed.push(text.slice(position));
+  // The composer surrounds each block with blank lines that the person did not type.
+  return { typed: typed.map(part => part.trim()).filter(Boolean).join("\n"), pastes };
+}

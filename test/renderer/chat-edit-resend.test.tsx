@@ -129,6 +129,31 @@ describe("Chat edit & resend (Phase 3.2 regression net)", () => {
     expect(user).toBeTruthy();
   });
 
+  it("editing a message sent with a pasted text resends the pasted text too", async () => {
+    const { container, api } = await renderApp();
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    const pasted = Array.from({ length: 80 }, (_, i) => `log line ${i}`).join("\n");
+    const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.paste(textarea, { clipboardData: { items: [], files: [], types: ["text/plain"], getData: () => pasted } });
+    });
+    await waitFor(() => expect(textarea.value).toContain("[Pasted text #1"));
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" }); });
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    const [outgoing] = (api.chatSend.mock.calls[0] ?? []) as unknown[];
+    const edit = await waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>('button[title="편집"]');
+      if (!button) throw new Error("edit button not yet rendered");
+      return button;
+    });
+    await act(async () => { fireEvent.click(edit); });
+    await act(async () => { fireEvent.click(screen.getByTestId("user-message-editor-save")); });
+    await waitFor(() => expect(api.chatEditResend).toHaveBeenCalled());
+    const [, resent] = (api.chatEditResend.mock.calls[0] ?? []) as unknown[];
+    expect(resent).toContain(pasted);
+    expect(resent).toBe(outgoing);
+  });
+
   it("save failure keeps editor open and surfaces error", async () => {
     const { container, api } = await renderApp();
     api.chatEditResend.mockResolvedValueOnce({ ok: false, error: "invalid-index" });

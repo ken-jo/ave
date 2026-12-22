@@ -681,6 +681,8 @@ export const en = {
   "attachmentChip.imageLabel": "Image #{n}",
   "attachmentChip.fileLabel": "File #{n}",
   "attachmentChip.resourceLabel": "Resource #{n}",
+  "sentMessage.showAll": "Show all",
+  "sentMessage.showLess": "Show less",
   "attachmentChip.pasteLabel": "Pasted text #{n}",
   "attachmentChip.pasteLines": "+{count} lines",
   "attachmentChip.pasteLinesChars": "+{lines} lines · {chars} chars",
