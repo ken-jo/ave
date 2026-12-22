@@ -26,7 +26,6 @@ export type TrustedHostCause =
 interface WindowsExtensionDesktop {
   readonly secrets: () => Promise<SecretStore>;
   readonly surface: (sessionId: string) => SurfaceRef | undefined;
-  readonly policyEpoch: () => string;
 }
 
 let desktop: WindowsExtensionDesktop | undefined;
@@ -128,13 +127,6 @@ interface WindowsExtensionAdapter<T> {
   readonly retryMxc?: boolean;
   readonly managed: (start: WindowsExtensionManagedStart) => Promise<T>;
 }
-
-type TrustedHostEvidence = Readonly<{
-  definition: ExactLaunchDefinition;
-  surface: SurfaceRef;
-  policyEpoch: string;
-  definitionSeal: string;
-}>;
 
 type TrustedWindowsExtensionProcess<T> =
   | { readonly route: "mxc"; readonly process: T }
@@ -266,12 +258,10 @@ async function startTrustedWindowsExtension<T>(
       input, key, cause, ineligible, refusal, launch, assertPathsAllowed,
     );
     if (limitation instanceof MxcExternalImageLimitationError && definition.image.path !== limitation.image) throw ineligible();
-    const evidence: TrustedHostEvidence = Object.freeze({
-      definition, surface, policyEpoch: services.policyEpoch(), definitionSeal: sealWindowsExtensionDefinition(definition, key),
-    });
+    const definitionSeal = sealWindowsExtensionDefinition(definition, key);
     if (limitation && !windowsExtensionBackendAllowsHost(true)) throw ineligible();
     const permit = await authorizeTrustedWindowsStart({
-      start: trustedStartCard(input, startKey, definition, evidence.definitionSeal),
+      start: trustedStartCard(input, startKey, definition, definitionSeal),
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust,
     });
     if (!permit) throw refusal();
@@ -280,7 +270,7 @@ async function startTrustedWindowsExtension<T>(
       input.assertCurrent();
       if (!permit.isCurrent()) throw refusal();
       const current = adapter.readDefinition();
-      if (!sameSurface(services.surface(session.sessionId), evidence.surface) || !matchesLaunch(evidence.definitionSeal, current, prepared)) {
+      if (!sameSurface(services.surface(session.sessionId), surface) || !matchesLaunch(definitionSeal, current, prepared)) {
         throw new WindowsExtensionDefinitionChangedError();
       }
     };

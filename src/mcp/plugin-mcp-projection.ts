@@ -1,3 +1,4 @@
+import { MCP_MAX_TOOLS_PER_SERVER } from "../shared/mcp-resource-bounds.js";
 import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
 import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { realpathSync } from "node:fs";
@@ -207,7 +208,7 @@ function buildProjection(
     ...(config.transport === "http" && config.apiKeyHeader ? { apiKeyHeader: config.apiKeyHeader } : {}),
     tlsRequired: config.transport === "http" && config.url.startsWith("https://"),
     allowedCapabilities: ["tools"],
-    maxTools: 64,
+    maxTools: MCP_MAX_TOOLS_PER_SERVER,
     toolNamePrefix: safePrefix(owner),
     connectionTimeoutMs: 30_000,
     maxConcurrentRequests: 4,

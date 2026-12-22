@@ -14,6 +14,7 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
+import { computeCost, normalizeAiSdkUsageForCost } from "../../shared/pricing-data.js";
 import { VercelUnifiedProvider } from "../llm/vercel/adapter.js";
 import { estimateRequestInputProjection } from "../request-input-projection.js";
 import { withholdToolResultImages } from "../llm/vendor-capabilities.js";
@@ -731,6 +732,25 @@ describe("ConversationLoop onTurnSummary", () => {
       expect(JSON.stringify(summary)).not.toContain("proxy.invalid");
 
 
+    });
+
+    it("prices the cache reads and writes OpenRouter reports for a Claude model at their own rates", async () => {
+      const model = "anthropic/claude-opus-5.5";
+      const settings = fakeLlmSettings({ provider: "openrouter", model });
+      const transport = vi.fn<typeof fetch>(async () => sse([{
+        id: "fixture-response", object: "chat.completion.chunk", created: 0, model,
+        choices: [{ index: 0, delta: { role: "assistant", content: "answer" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 10_000, completion_tokens: 100, total_tokens: 10_100, prompt_tokens_details: { cached_tokens: 9_000, cache_write_tokens: 800 } },
+      }], true));
+      const { summary } = await runOn(new VercelUnifiedProvider("openrouter", "fixture-key", "https://openrouter.ai/api/v1", transport, { getRetiredModelId: noRetirementEvidence }), settings);
+      const segment = summary?.usageByModel?.[0];
+      if (segment?.pricing === undefined || segment.pricing.source === "unknown") throw new Error("the request has no price");
+      expect(segment.tokenUsage).toMatchObject({ cacheReadTokens: 9_000, cacheWriteTokens: 800 });
+      const { inputPer1M, outputPer1M, cacheReadPer1M = Number.NaN, cacheWritePer1M = Number.NaN } = segment.pricing.rates;
+      expect(cacheReadPer1M).toBeLessThan(inputPer1M);
+      // The badge's own calculation (TokenCostBadge).
+      expect(computeCost(normalizeAiSdkUsageForCost(segment.tokenUsage, segment.vendorProvider), segment.pricing.rates, segment.vendorProvider))
+        .toBeCloseTo((200 * inputPer1M + 9_000 * cacheReadPer1M + 800 * cacheWritePer1M + 100 * outputPer1M) / 1_000_000, 10);
     });
 
     it("keeps the recorded price on the turn record when a later request never answers", async () => {
