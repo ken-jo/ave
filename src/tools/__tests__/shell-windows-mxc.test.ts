@@ -25,7 +25,7 @@ import * as powerShellAst from "../powershell-ast.js";
 import { EventEmitter, getEventListeners } from "node:events";
 import * as backendEvidence from "../../permissions/windows-confinement-evidence.js";
 import { PassThrough } from "node:stream";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
@@ -48,7 +48,7 @@ const childProcessMock = vi.hoisted(() => ({
   holdDirectory: vi.fn<(path: string) => ReturnType<typeof directoryHoldHelper>["child"]>(),
 }));
 const installationMock = vi.hoisted(() => ({ resolve: vi.fn() }));
-const sandboxHomeMock = vi.hoisted(() => ({ onCreate: vi.fn<() => void>(), onCleanup: vi.fn<(home: string) => void>() }));
+const sandboxHomeMock = vi.hoisted(() => ({ onCreate: vi.fn<() => void>(), onCreated: vi.fn<(home: string) => void>(), onCleanup: vi.fn<(home: string) => void>() }));
 // The runtime root start-up proved, or the refusal of one that was not.
 const startRoot = vi.hoisted(() => vi.fn((): string => "C:\\ave-fixture\\cache\\mxc-runtime"));
 // While win32 is simulated, the runtime root floor row is on the simulated drive like every other host-derived path.
@@ -98,6 +98,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
     createSandboxProcessHome: () => {
       sandboxHomeMock.onCreate();
       const home = mkdtempSync(join(tmpdir(), "ave-mxc-test-home-"));
+      sandboxHomeMock.onCreated(home);
       return {
         path: home,
         env: { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "AppData", "Local"), TEMP: join(home, "tmp"), TMP: join(home, "tmp") },
@@ -161,6 +162,9 @@ import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import type { ContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import * as powerShellLaunch from "../powershell-launch.js";
 import { POWERSHELL_EGRESS_PROXY_PRELUDE } from "../powershell-launch.js";
+import * as hostScriptRuntime from "../../main/host-script-runtime.js";
+import { containedCommandLengthRefusal } from "../contained-command-length.js";
+import { WINDOWS_COMMAND_LINE_LIMIT } from "../../shared/windows-command-line.js";
 
 const ORIGINAL_PLATFORM = process.platform;
 const WXC_EXEC = String.raw`C:\Program Files\Ave\resources\mxc\x64\wxc-exec.exe`;
@@ -516,6 +520,7 @@ describe("builtin shell — Windows MXC containers", () => {
     mxcLaunchMock.prepare.mockReset();
     mxcLaunchMock.release.mockClear();
     sandboxHomeMock.onCreate.mockReset();
+    sandboxHomeMock.onCreated.mockReset();
     sandboxHomeMock.onCleanup.mockReset();
     installationMock.resolve.mockReset();
     vi.mocked(holdHostShellSpawnDirectory).mockReset();
@@ -1138,6 +1143,135 @@ describe("builtin shell — Windows MXC containers", () => {
     // The launcher runs from its own directory; the container cwd is in the request.
     expect((containerSpawn[2] as { cwd?: string }).cwd).toBe(String.raw`C:\Program Files\Ave\resources\mxc\x64`);
     expect(mxcLaunchMock.release).toHaveBeenCalledTimes(2);
+  });
+
+  const parserInput = (prepared: PrepareMxcShellLaunchInput) => ({
+    script: Buffer.from(prepared.commandLine.split(" ").at(-1) ?? "", "base64").toString("utf16le"),
+    text: readFileSync(join(prepared.sandboxHome ?? "", "command.txt"), "utf8"),
+  });
+
+  it.each([
+    ["before the card", 20], ["before the card", 1_500], ["before the card", 40_000],
+    ["after consent", 20], ["after consent", 1_500], ["after consent", 40_000],
+  ] as const)("gives the parser its text outside the command line %s for %i characters", async (launch, length) => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const command = "Write-Output '사진';".repeat(length).slice(0, length);
+    const prepare = mxcLaunchMock.prepare.getMockImplementation();
+    const seen: ReturnType<typeof parserInput>[] = [];
+    const lengths: number[] = [];
+    mxcLaunchMock.prepare.mockImplementation((input: PrepareMxcShellLaunchInput, ...rest: unknown[]) => {
+      if (isParserLaunch(input)) {
+        seen.push(parserInput(input));
+        const folder = Buffer.from(win32.normalize(input.cwd), "utf16le").toString("base64");
+        lengths.push(input.commandLine.length);
+        expect(seen.at(-1)?.script.replace(folder, "")).not.toContain(Buffer.from(command, "utf8").toString("base64"));
+        expect(seen.at(-1)?.script).not.toContain(command);
+      }
+      return prepare?.(input, ...rest);
+    });
+    const plan = context("parser-text").hostShellExecutionPlan;
+    if (plan === undefined) throw new Error("Expected the container plan");
+    const parse = async (text: string) => launch === "before the card"
+      ? parsePowerShellAstBeforeCard(text, cwd, plan, "parser-text")
+      : executePowerShell({ ...context("parser-text"), cwd }, text);
+    try {
+      expect(await parse(command)).toBeDefined();
+      await parse("Write-Output hi");
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+    expect(seen.map(({ text }) => text)).toEqual([command, "Write-Output hi"]);
+    expect(lengths[0]).toBe(lengths[1]);
+    expect(lengths[0]).toBeLessThan(WINDOWS_COMMAND_LINE_LIMIT);
+  });
+
+  it("fails closed when the parser's text cannot be written", async () => {
+    bootMxcShells();
+    const blocked: string[] = [];
+    sandboxHomeMock.onCreated.mockImplementation((home) => { mkdirSync(join(home, "command.txt")); blocked.push(home); });
+    const result = await executePowerShell(context("parser-text-blocked"));
+    expect(result).toMatchObject({ isError: true, metadata: UNAVAILABLE });
+    expect(result.output).toMatch(/^PowerShell spawn failed: the command text could not be handed to its parser: host system error E[A-Z]+$/u);
+    expect(blocked).toHaveLength(1);
+    expect(existsSync(blocked[0] ?? "")).toBe(false);
+    expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  it("runs the longest command that fits and refuses the next before its container is prepared", async () => {
+    bootMxcShells();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const folder = captureShellWorkingDirectoryIdentity(cwd)?.realpath ?? cwd;
+    const limit = Number(/at most (\d+)\./u.exec(containedCommandLengthRefusal("x".repeat(40_000), folder) ?? "")?.[1]);
+    const commandOf = (length: number) => `Write-Output '${"x".repeat(length - 15)}'`;
+    try {
+      const longest = await executePowerShell({ ...context("length-fits"), cwd }, commandOf(limit));
+      expect(longest, longest.output).toMatchObject({ isError: false });
+      const launched = mxcLaunchMock.prepare.mock.calls.at(-1)?.[0] as PrepareMxcShellLaunchInput;
+      expect(isParserLaunch(launched)).toBe(false);
+      expect(launched.commandLine.length + 1).toBeLessThanOrEqual(WINDOWS_COMMAND_LINE_LIMIT);
+      mxcLaunchMock.prepare.mockClear();
+      const refused = await executePowerShell({ ...context("length-over"), cwd }, commandOf(limit + 1));
+      expect(refused).toMatchObject({ isError: true, output: expect.stringContaining(`The command is ${limit + 1} characters long`) });
+      expect(mxcLaunchMock.prepare.mock.calls.map(([input]) => isParserLaunch(input as PrepareMxcShellLaunchInput))).toEqual([true]);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it("names the model's own length when Ave's addition to its bundled script does not fit", async () => {
+    bootMxcShells();
+    vi.spyOn(hostScriptRuntime, "hostScriptInvocationReadPaths").mockReturnValue([process.execPath]);
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    const folder = captureShellWorkingDirectoryIdentity(cwd)?.realpath ?? cwd;
+    const limitOf = (refusal = "") => Number(/at most (\d+)\./u.exec(refusal)?.[1]);
+    const limit = limitOf(containedCommandLengthRefusal("x".repeat(40_000), folder));
+    const prefix = "$env:ELECTRON_RUN_AS_NODE='1'; ";
+    const run = async (length: number) => {
+      const call = "Write-Output 'rt' ";
+      const command = `${prefix}${call}'${"x".repeat(length - prefix.length - call.length - 2)}'`;
+      const start = command.indexOf("'rt'");
+      childProcessMock.spawn.mockImplementationOnce(() => fakeChild(JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
+        commands: [{ name: "Write-Output", text: command.slice(prefix.length), arguments: [{ kind: "literal", text: "'rt'", value: "rt", start, end: start + 4 }] }] }), 0));
+      const result = await executePowerShell({ ...context("bundled-length"), cwd }, command);
+      return { command, result };
+    };
+    try {
+      const { command, result } = await run(limit - 20);
+      expect(result.output).toContain(`The command is ${command.length} characters long`);
+      const own = limitOf(result.output);
+      expect(own).toBeLessThan(command.length);
+      const shorter = await run(own);
+      expect(shorter.result.output).not.toContain("characters long");
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ["the workbook's access rules are refused", "$env:ELECTRON_RUN_AS_NODE='1'; & rt script book.xlsx", 0, "denied"],
+    ["the parser fails", "Write-Output hi", 1, "container-refused"],
+    ["the parsed command is refused", "Get-Content $n", 0, "denied"],
+  ] as const)("leaves the command a not-run row when %s", async (_label, command, code, reason) => {
+    bootMxcShells();
+    const workbook = command.endsWith("book.xlsx");
+    if (workbook) {
+      vi.spyOn(hostScriptRuntime, "hostScriptInvocationReadPaths").mockReturnValue([process.execPath]);
+      vi.spyOn(hostScriptRuntime, "isWindowsWorkbookScript").mockReturnValue(true);
+      vi.spyOn(hostScriptRuntime, "checkWindowsWorkbookAccess").mockReturnValue({ reason: "workbook refused" });
+    }
+    const operands = workbook
+      ? [["rt", process.execPath], ["script", "script"], ["book.xlsx", "book.xlsx"]].map(([text, value]) => ({ kind: "literal", text, value }))
+      : [{ kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" }];
+    const parsed = command === "Write-Output hi" ? PARSED : JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
+      commands: [{ name: workbook ? process.execPath : "Get-Content", text: workbook ? "& rt script book.xlsx" : command, arguments: operands }] });
+    childProcessMock.spawn.mockImplementation(() => fakeChild(parsed, code));
+    const finish = vi.fn();
+    const start = vi.fn<AgentTerminalObservationSink["start"]>(() =>
+      ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn() }));
+    setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
+    const identity = { sessionId: "unstarted-shell", turnId: "unstarted-turn", toolUseId: "ps-unstarted" };
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
+      { ...identity, commandRoute: { kind: "contained", backend: "process-container" } }, () => executePowerShell(context(identity.toolUseId), command)));
+    expect(result.isError).toBe(true);
+    if (workbook) expect(result.output).toBe("workbook refused");
+    expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ kind: "shell", command }));
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason });
   });
 
   it("keeps a large parser protocol response independent of the display preview", async () => {

@@ -57,6 +57,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 import { createDynamicTool, type Tool } from "../base.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
 import * as shellTools from "../shell-tools.js";
+import { containedCommandLengthRefusal } from "../contained-command-length.js";
 import { POWERSHELL_PROVIDER_VARIABLE_REASON } from "../../permissions/rules/powershell-exfiltration.js";
 import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolExecutor, type ToolCallMeta } from "../executor.js";
@@ -746,6 +747,47 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         "& $p": "deny contained-dynamic-path",
         "'a.txt' | Remove-Item": "card1+run",
       });
+    });
+
+    it("refuses a command too long to start before its card on every origin and mode, and admits the longest that fits", async () => {
+      vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockResolvedValue(undefined);
+      const limit = Number(/at most (\d+)\./u.exec(containedCommandLengthRefusal("x".repeat(40_000), testRoot) ?? "")?.[1]);
+      const commandOf = (length: number) => `Set-Content out.txt '${"x".repeat(length - 22)}'`;
+      try {
+        for (const mode of ["strict", "auto", "allow"] as const) {
+          for (const headless of [false, true]) {
+            for (const [length, runs] of [[limit, true], [limit + 1, false]] as const) {
+              const manager = new PermissionManager(join(testRoot, "permissions.json"));
+              manager.setMode(mode);
+              const tool = new PowerShellTool();
+              const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
+              const registry = new ToolRegistry();
+              registry.register(tool);
+              const { gate, send } = gateResolving("allow-once");
+              const command = commandOf(length);
+              expect(command).toHaveLength(length);
+              try {
+                const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+                  [{ id: "length", name: tool.name, input: { command } }],
+                  { sessionId: "command-length", executionCwd: testRoot, permissionContext: permissionContext({ headless }) });
+                const content = String(result?.content);
+                expect(content.includes("write the script to a .ps1 file"), `${mode} ${headless} ${content}`).toBe(!runs);
+                if (runs) continue;
+                expect(content).toContain(`The command is ${length} characters long`);
+                expect(content).toContain(`at most ${limit}.`);
+                expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toEqual([]);
+                expect(execute).not.toHaveBeenCalled();
+                expect(parse).not.toHaveBeenCalled();
+              } finally { gate.disposeAll(); }
+            }
+          }
+        }
+      } finally { parse.mockRestore(); }
     });
 
     it("hands the run it admits the parse made before its card, so the parser launches once", async () => {
