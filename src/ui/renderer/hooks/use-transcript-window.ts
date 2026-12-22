@@ -165,9 +165,9 @@ export function useTranscriptWindow(
       state.pinned = root.scrollHeight - root.clientHeight - root.scrollTop <= CHAT_BOTTOM_THRESHOLD_PX
         && state.origin + root.scrollHeight >= state.heights.top(state.turns.length) - CHAT_BOTTOM_THRESHOLD_PX;
       state.top = state.origin + root.scrollTop;
-      // Capture only within the mounted cohort. A scrollbar jump may
-      // cross the entire cohort before the next animation frame.
-      state.anchor = Math.abs(delta) < state.height ? capture(root, state.turns) : undefined;
+      // Any mounted row still in view holds its place while the rows around it are measured. A jump past
+      // the mounted rows finds none and keeps the requested position.
+      state.anchor = capture(root, state.turns);
       state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
       time = now;
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {

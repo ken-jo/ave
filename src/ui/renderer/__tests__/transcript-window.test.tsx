@@ -641,6 +641,64 @@ describe("transcript window", () => {
     }
   });
 
+  it.each([
+    ["just under the view height", [630]], ["at the view height", [640]], ["just over it", [650]], ["well over it", [1100]],
+    ["twice within one frame", [400, 400]], ["past every mounted row", [30_000]],
+  ])("keeps what a scroll shows in place once the rows around it are measured: %s", (_name, steps) => {
+    const entries: ChatEntry[] = Array.from({ length: 600 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    const host = document.createElement("div");
+    document.body.append(host);
+    let top = 0;
+    // Real heights on both sides of the estimate.
+    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height)
+      : el.dataset.chatEntryIndex ? 100 + Number(el.dataset.chatEntryIndex) * 97 % 450 : 0;
+    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
+    Object.defineProperties(host, {
+      clientHeight: { value: 640 }, clientWidth: { value: 700 }, scrollHeight: { get: total },
+      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+    });
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      if (this === host) return new DOMRect(0, 0, 700, 640);
+      let y = -top;
+      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
+      return new DOMRect(0, y, 700, height(this));
+    });
+    const frames: FrameRequestCallback[] = [];
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(run => frames.push(run));
+    const viewport = { current: host };
+    const mounted = render(<TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
+      windowing={{ viewport, hidden: false }} /></TooltipProvider>, { container: host });
+    const settle = () => { while (frames.length) act(() => frames.shift()?.(0)); };
+    const visible = () => Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]"), row => ({ row, rect: row.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.bottom > 0 && rect.top < 640);
+    try {
+      for (const direction of [-1, 1]) {
+        act(() => windowNavigation(host)?.around(300 + direction * 100));
+        settle();
+        for (const step of steps) {
+          host.scrollTop += direction * step;
+          fireEvent.scroll(host);
+        }
+        const shown = visible();
+        const passed = steps[0] > 10_000;
+        expect(shown.length > 0).toBe(!passed);
+        settle();
+        for (const { row, rect } of shown) expect(Math.abs(row.getBoundingClientRect().top - rect.top)).toBeLessThan(1);
+        const now = visible();
+        expect(now[0].rect.top).toBeLessThanOrEqual(0);
+        expect(now[now.length - 1].rect.bottom).toBeGreaterThanOrEqual(640);
+        // A jump lands on the row that the estimate puts there.
+        const landed = Number(now[0].row.dataset.chatEntryIndex) - (300 + direction * 100);
+        if (passed) expect(Math.abs(landed - direction * 100)).toBeLessThan(5);
+      }
+    } finally {
+      mounted.unmount();
+      request.mockRestore();
+      measure.mockRestore();
+      host.remove();
+    }
+  });
+
   it("leaves the previous turn unmounted while a tall last answer grows at the bottom", () => {
     const host = document.createElement("div");
     document.body.append(host);
