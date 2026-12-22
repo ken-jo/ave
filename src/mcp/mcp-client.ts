@@ -161,15 +161,36 @@ class McpHttpStatusError extends Error {
 /** The peer never answered within the request's own limit. */
 class McpRequestTimeoutError extends Error {}
 
+/** The peer answered, but not with something a connection can be built on. */
+class McpInvalidAnswerError extends Error {
+  constructor(method: string) {
+    super(t("be_mcpClient.invalidAnswer", { method }));
+  }
+}
+
+/** Both handshakes must name the server's capabilities: they decide what may be asked of it. Other missing fields are tolerated. */
+function assertHandshakeAnswer(method: string, answer: { capabilities?: unknown } | null | undefined): void {
+  const capabilities = answer?.capabilities;
+  if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) throw new McpInvalidAnswerError(method);
+}
+
+/** Say in the user's words why a start failed when the protocol error alone would not. */
+function describeStartFailure(err: unknown): unknown {
+  const key = err instanceof McpRequestTimeoutError ? "be_mcpClient.noAnswer"
+    : err instanceof McpHttpStatusError && err.status === 401 ? "be_mcpClient.signInRequired" : undefined;
+  return key ? new Error(t(key, { detail: errorMessage(err) }), { cause: err }) : err;
+}
+
 /** Only these codes prove a modern server. Pre-final servers answer the probe with any other code, commonly -32601, -32602 or -32000. */
 function isModernErrorCode(code: number): boolean {
   return code === RPC_HEADER_MISMATCH || code === RPC_MISSING_REQUIRED_CLIENT_CAPABILITY || code === RPC_UNSUPPORTED_PROTOCOL_VERSION;
 }
 
 /** The final spec's era rule for the `server/discover` probe: a recognized modern error means a modern server. Any other JSON-RPC error,
- * silence on stdio, or an HTTP 400/404/405 without a modern error means a pre-final server, which gets `initialize`. */
+ * an unusable answer, silence on stdio, or an HTTP 400/404/405 without a modern error means a pre-final server, which gets `initialize`. */
 function isLegacyFallbackSignal(err: unknown, transport: McpServerConfig["transport"]): boolean {
   if (err instanceof McpRpcError) return !isModernErrorCode(err.code);
+  if (err instanceof McpInvalidAnswerError) return true;
   if (err instanceof McpRequestTimeoutError) return transport === "stdio";
   if (err instanceof McpHttpStatusError) {
     return !err.modernErrorBody && (err.status === 400 || err.status === 404 || err.status === 405);
@@ -205,7 +226,7 @@ interface McpInitializeResult {
     resources?: Record<string, unknown>;
     prompts?: Record<string, unknown>;
   };
-  serverInfo: {
+  serverInfo?: {
     name: string;
     version: string;
   };
@@ -546,20 +567,13 @@ export class McpClient {
 
       // RC handshake (#1230, design §3.6): stateless; no `initialize`. Probe `server/discover` (which carries the per-request
       // RC `_meta`) to read the server's capabilities. The probe runs in the default "final" mode so the `_meta` is stamped.
+      let offersTools: boolean;
       try {
-        const discover = await this.sendRequest<McpDiscoverResult>(
-          "server/discover",
-          {},
+        const discover = await this.discover(
           this.stdioAccess?.access ? TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs : HANDSHAKE_TIMEOUT_MS,
         );
         this.mode = "final";
-        // The snapshot (§6a.2) is the one authority every later "did the server advertise X" read
-        // consults; including the §3.7 Apps `_meta.ui` honor gate. It expires per the server's own ttlMs.
-        this.capabilitySnapshot = { discover, fetchedAt: Date.now() };
-        // Server-level usage guidance (read-only surface; never auto-injected here). `discover` is untrusted wire data cast without runtime
-        // validation, so coerce a non-string `instructions` to undefined here at the boundary; every downstream consumer then sees only string | undefined.
-        this.state.instructions =
-          typeof discover.instructions === "string" ? discover.instructions : undefined;
+        offersTools = discover.capabilities.tools != null;
         log.info(
           {
             protocol: MCP_PROTOCOL_VERSION,
@@ -588,6 +602,8 @@ export class McpClient {
           // A server that was only slow to start refuses `initialize`; the user needs to see the timeout.
           throw err instanceof McpRequestTimeoutError ? err : refusal;
         });
+        assertHandshakeAnswer("initialize", initResult);
+        offersTools = initResult.capabilities.tools != null;
         // Legacy negotiation: the server may counter with its own revision. We continue only on a revision whose transport
         // behavior this client actually implements; anything else is a mutual-incompatibility error, not something to limp through.
         if (!MCP_SUPPORTED_LEGACY_VERSIONS.includes(initResult.protocolVersion)) {
@@ -600,16 +616,15 @@ export class McpClient {
         log.info(
           {
             protocol: initResult.protocolVersion,
-            server: `${initResult.serverInfo.name}@${initResult.serverInfo.version}`,
+            server: initResult.serverInfo,
             era: "legacy",
           },
       `${this.config.id} legacy initialize completed (dual-era exception)`,
         );
       }
 
-      // 도구 목록 요청 (mode-aware `_meta` via sendRequest)
-      const toolsResult = await this.sendRequest<McpToolsListResult>("tools/list", {}, HANDSHAKE_TIMEOUT_MS);
-      const tools = this.applyParamHeaderConformance(toolsResult.tools ?? []);
+      // A server that offers no tools (only resources or prompts) may not implement `tools/list`; its handshake is the proof.
+      const tools = offersTools ? await this.listTools() : [];
 
       // Layer 3: 도구 등록 검증
       const existingToolNames = new Set(this.toolRegistry.listAll().map((t) => t.name));
@@ -649,7 +664,8 @@ export class McpClient {
       log.info(
       `${this.config.id} connected: ${this.state.registeredTools.length} tools registered`,
       );
-    } catch (err) {
+    } catch (cause) {
+      const err = describeStartFailure(cause);
       this.state.status = "error";
       this.state.lastError = errorMessage(err);
       // Manager-owned starts retire through the same slot as Stop, even before publication.
@@ -1350,20 +1366,21 @@ export class McpClient {
     return Date.now() - this.capabilitySnapshot.fetchedAt > this.snapshotTtlMs();
   }
 
+  /** Ask the server what it offers. The snapshot (§6a.2) is the one authority every later "did the server advertise X" read
+   * consults, including the §3.7 Apps `_meta.ui` honor gate. It expires per the server's own ttlMs. */
+  private async discover(timeoutMs: number): Promise<McpDiscoverResult> {
+    const discover = await this.sendRequest<McpDiscoverResult>("server/discover", {}, timeoutMs);
+    assertHandshakeAnswer("server/discover", discover);
+    this.capabilitySnapshot = { discover, fetchedAt: Date.now() };
+    // Usage guidance is untrusted wire data: every downstream consumer sees only string | undefined.
+    this.state.instructions = typeof discover.instructions === "string" ? discover.instructions : undefined;
+    return discover;
+  }
+
   /** Single-flight `server/discover` re-issue; concurrent reads share one. */
   private refreshCapabilitySnapshot(): Promise<void> {
     if (this.snapshotRefresh) return this.snapshotRefresh;
-    const refresh = (async () => {
-      const discover = await this.sendRequest<McpDiscoverResult>(
-        "server/discover",
-        {},
-        HANDSHAKE_TIMEOUT_MS,
-      );
-      this.capabilitySnapshot = { discover, fetchedAt: Date.now() };
-      this.state.instructions =
-        typeof discover.instructions === "string" ? discover.instructions : undefined;
-    })();
-    this.snapshotRefresh = refresh.finally(() => {
+    this.snapshotRefresh = this.discover(HANDSHAKE_TIMEOUT_MS).then(() => undefined).finally(() => {
       this.snapshotRefresh = null;
     });
     return this.snapshotRefresh;
@@ -1647,14 +1664,16 @@ export class McpClient {
     this.toolsRefreshTimer.unref?.();
   }
 
+  /** An empty list is an answer; a result without a `tools` array is not. */
+  private async listTools(): Promise<McpToolSchema[]> {
+    const result = await this.sendRequest<Partial<McpToolsListResult> | null>("tools/list", {}, HANDSHAKE_TIMEOUT_MS);
+    if (!Array.isArray(result?.tools)) throw new McpInvalidAnswerError("tools/list");
+    return this.applyParamHeaderConformance(result.tools);
+  }
+
   private async refreshTools(): Promise<void> {
     if (this.state.status !== "connected") return;
-    const toolsResult = await this.sendRequest<McpToolsListResult>(
-      "tools/list",
-      {},
-      HANDSHAKE_TIMEOUT_MS,
-    );
-    const tools = this.applyParamHeaderConformance(toolsResult.tools ?? []);
+    const tools = await this.listTools();
 
     // Validate against the registry MINUS this server's own registrations; otherwise the refresh would collide with itself on every unchanged name.
     const ownNames = new Set(this.state.registeredTools);
@@ -1709,6 +1728,7 @@ export class McpClient {
   private handleTransportClose(reason: string): void {
     if (this.state.status === "disconnected") return; // normal shutdown
 
+    delete this.state.connectedAt;
     this.state.status = "error";
     this.state.lastError = reason;
     this.startup?.abort(new Error(reason));

@@ -364,4 +364,20 @@ describe("an MCP server start that nothing confines", () => {
     await expect(manager.connectServer(SERVER)).rejects.toThrow("connection refused");
     expect(listPendingExtensionStarts()).toEqual([]);
   });
+
+  it("keeps the reason of a failed start on the server's row until the next start or stop", async () => {
+    const manager = await makeManager();
+    mockConnect.mockRejectedValueOnce(new Error("connection refused"));
+    await expect(manager.connectServer(SERVER)).rejects.toThrow("connection refused");
+    expect(manager.listServers()).toEqual([{ id: "files", status: "error", registeredTools: [], lastError: "connection refused" }]);
+
+    mockConnect.mockResolvedValueOnce(undefined);
+    await manager.connectServer(SERVER);
+    expect(manager.listServers()).toEqual([{ id: "files", status: "connected", registeredTools: [] }]);
+
+    mockConnect.mockRejectedValueOnce(new Error("connection refused"));
+    await expect(manager.connectServer(SERVER, { force: true })).rejects.toThrow("connection refused");
+    await manager.killSwitch("files");
+    expect(manager.listServers()).toEqual([]);
+  });
 });

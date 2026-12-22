@@ -237,6 +237,8 @@ export class McpManager {
   /** The config whose start waits for a person, per server id. */
   private readonly bundledStarts = new Map<string, { owner: PluginMcpOwner; start: PendingExtensionStart; drop: () => void }>();
   private readonly unconfinedStarts = new Map<string, McpServerConfig>();
+  /** Why a server's last start failed, shown on its row until the next start, stop or removal. */
+  private readonly startFailures = new Map<string, string>();
   private readonly oauthSessions = new Map<string, OAuthSessionEntry>();
   private readonly bundledOAuthSessions = new Map<string, { fingerprint: string; session: McpOAuthSession }>();
   private readonly bundledOAuthRuntimeIds = new Map<string, string>();
@@ -761,6 +763,7 @@ export class McpManager {
 
   private forgetUnconfinedStart(serverId: string): void {
     this.unconfinedStarts.delete(serverId);
+    this.startFailures.delete(serverId);
     dropExtensionStart(mcpStdioStartKey(serverId));
   }
 
@@ -913,6 +916,7 @@ export class McpManager {
     );
     if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
     this.processes.reserve(client, config);
+    this.startFailures.delete(config.id);
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
     try {
@@ -956,6 +960,11 @@ export class McpManager {
       if (this.clients.get(config.id) === client) {
         this.clients.delete(config.id);
         this.toolRegistry.unregisterByMcp(config.id);
+      }
+      // A start waiting for a person, and a missing sign-in, already have their own row text.
+      if (epoch === this.oauthEpoch(config.id) && !this.clients.has(config.id) && !isExtensionStartConsentRequired(err)
+        && (!oauthSession || oauthSession.getStatus() === "authenticated")) {
+        this.startFailures.set(config.id, scrubSecrets(errorMessage(err)));
       }
       // Nothing confines this server: it waits for a person, who is asked at the next attended turn.
       // A connect that another one overtook leaves the newer waiting start alone.
@@ -2162,7 +2171,7 @@ export class McpManager {
     for (const stableId of this.bundledOAuthSessions.keys()) {
       if (!running.has(stableId)) states.push(this.withAuthState(stableId, { id: stableId, status: "disconnected", registeredTools: [] }));
     }
-    for (const [id, lastError] of this.processes.diagnostics()) {
+    for (const [id, lastError] of [...this.startFailures, ...this.processes.diagnostics()]) {
       const state = states.find(row => row.id === id);
       if (state) {
         if (state.status !== "connected") state.status = "error";

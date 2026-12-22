@@ -54,6 +54,7 @@ vi.mock("../../main/uv-runtime.js", () => ({
 
 // Import after mocks so transport bindings use the test doubles.
 import { McpClient } from "../mcp-client.js";
+import { t } from "../../i18n/index.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
@@ -2083,6 +2084,137 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
     });
 
     await expect(client.connect()).rejects.toThrow(/unsupported protocol '2019-01-01'/);
+  });
+
+  describe("connection evidence", () => {
+    const TOOL = { name: "alpha", description: "v1", inputSchema: { type: "object", properties: {} } };
+    const eras = ["final", "legacy"] as const;
+    /** `capabilities` is the whole handshake answer's field; `listed` is the tools/list answer. */
+    const serverOf = (era: typeof eras[number], capabilities: unknown, listed: (id: number) => Response) =>
+      rcHttpClient("proof", (method, id) => {
+        if (method === "server/discover") return era === "legacy" ? jsonRpcErrorResponse(id, -32601, "Method not found")
+          : jsonRpcResponse(id, { ...RC_DISCOVER_RESULT, capabilities });
+        if (method === "initialize") return jsonRpcResponse(id, { protocolVersion: "2025-03-26", capabilities });
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (method === "tools/list") return listed(id);
+        return new Response("unexpected", { status: 500 });
+      });
+    const methodsOf = (fetchMock: ReturnType<typeof rcHttpClient>["fetchMock"]) =>
+      fetchMock.mock.calls.map(([, init]) => readRpcMethod(init));
+
+    it.each(eras)("connects a %s server without tools and never asks it for a list", async (era) => {
+      const { client, fetchMock } = serverOf(era, { resources: {} }, (id) => jsonRpcErrorResponse(id, -32601, "Method not found"));
+      await client.connect();
+      expect(client.getState()).toMatchObject({ status: "connected", registeredTools: [] });
+      expect(methodsOf(fetchMock)).toEqual(era === "final" ? ["server/discover"]
+        : ["server/discover", "initialize", "notifications/initialized"]);
+      await client.disconnect();
+    });
+
+    it.each(eras)("accepts an empty tool list from a %s server", async (era) => {
+      const { client } = serverOf(era, { tools: {} }, (id) => jsonRpcResponse(id, { tools: [] }));
+      await client.connect();
+      expect(client.getState()).toMatchObject({ status: "connected", registeredTools: [] });
+      await client.disconnect();
+    });
+
+    it.each(eras)("refuses a %s server whose tool list has no tools", async (era) => {
+      const { client } = serverOf(era, { tools: {} }, (id) => jsonRpcResponse(id, {}));
+      const message = t("be_mcpClient.invalidAnswer", { method: "tools/list" });
+      await expect(client.connect()).rejects.toThrow(message);
+      expect(client.getState()).toMatchObject({ status: "error", lastError: message });
+    });
+
+    it.each(eras)("refuses a %s handshake answer without capabilities", async (era) => {
+      const { client, fetchMock } = serverOf(era, undefined, (id) => jsonRpcResponse(id, { tools: [] }));
+      await expect(client.connect()).rejects.toThrow(t("be_mcpClient.invalidAnswer", { method: "initialize" }));
+      expect(client.getState().status).toBe("error");
+      expect(methodsOf(fetchMock)).not.toContain("tools/list");
+    });
+
+    it("treats an unusable discovery answer as an older server", async () => {
+      const { client, fetchMock } = rcHttpClient("sloppy", (method, id) => {
+        if (method === "server/discover") return jsonRpcResponse(id, {});
+        if (method === "initialize") return jsonRpcResponse(id, { protocolVersion: "2025-03-26", capabilities: { tools: {} } });
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        return jsonRpcResponse(id, { tools: [TOOL] });
+      });
+      await client.connect();
+      expect(client.getState().registeredTools).toEqual(["mcp_sloppy_alpha"]);
+      expect(methodsOf(fetchMock)).toEqual(["server/discover", "initialize", "notifications/initialized", "tools/list"]);
+      await client.disconnect();
+    });
+
+    it("says the server did not answer in time", async () => {
+      const { client, fetchMock } = serverOf("final", { tools: {} }, () => new Response(null, { status: 200 }));
+      fakeClientTimers();
+      const connecting = expect(client.connect()).rejects.toThrow(t("be_mcpClient.noAnswer", {
+        detail: `[mcp-client] ${t("be_mcpClient.requestTimeout", { timeout: "10000", method: "tools/list" })}`,
+      }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await connecting;
+      expect(client.getState().status).toBe("error");
+      expect(methodsOf(fetchMock)).toEqual(["server/discover", "tools/list"]);
+    });
+
+    it("says the server wants a sign-in", async () => {
+      const { client, fetchMock } = rcHttpClient("signin", () => new Response("no token", { status: 401 }));
+      await expect(client.connect()).rejects.toThrow(t("be_mcpClient.signInRequired", { detail: "http transport HTTP 401: no token" }));
+      expect(client.getState().status).toBe("error");
+      expect(methodsOf(fetchMock)).toEqual(["server/discover"]);
+    });
+
+    it("keeps working tools when a refreshed list has no tools", async () => {
+      let lists = 0;
+      const { client } = rcHttpClient("keep", (method, id) => {
+        if (method === "server/discover") return jsonRpcResponse(id, RC_DISCOVER_RESULT);
+        if (method === "tools/list") return jsonRpcResponse(id, ++lists === 1 ? { tools: [TOOL] } : {});
+        return sseResponse([
+          `data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n`,
+          `data: {"jsonrpc":"2.0","id":${id},"result":{"content":[]}}\n\n`,
+        ]);
+      });
+      fakeClientTimers();
+      await client.connect();
+      await client.callTool("alpha", {});
+      await vi.advanceTimersByTimeAsync(900);
+      expect(lists).toBe(2);
+      expect(client.getState()).toMatchObject({ status: "connected", registeredTools: ["mcp_keep_alpha"] });
+      await client.disconnect();
+    });
+
+    it("ignores a tool list that an earlier start asked for", async () => {
+      let lists = 0;
+      let answerLate!: () => void;
+      const late = new Promise<void>((resolve) => { answerLate = resolve; });
+      const { client, fetchMock } = serverOf("final", { tools: {} }, (id) => jsonRpcResponse(id, { tools: [TOOL] }));
+      const answer = fetchMock.getMockImplementation();
+      fetchMock.mockImplementation(async (url, init) => {
+        if (readRpcMethod(init) === "tools/list" && ++lists === 1) {
+          await late;
+          return jsonRpcResponse(readRpcId(init) ?? 0, {});
+        }
+        return answer?.(url, init) ?? new Response("unexpected", { status: 500 });
+      });
+      const first = client.connect().catch((error: unknown) => error);
+      await vi.waitFor(() => expect(lists).toBe(1));
+      await client.disconnect();
+      expect(await first).toBeInstanceOf(Error);
+      await client.connect();
+      answerLate();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(client.getState()).toMatchObject({ status: "connected", registeredTools: ["mcp_proof_alpha"] });
+      await client.disconnect();
+    });
+
+    it("drops the connected time when the connection dies", async () => {
+      const { client } = serverOf("final", { tools: {} }, (id) => jsonRpcResponse(id, { tools: [] }));
+      await client.connect();
+      expect(client.getState().connectedAt).toBeDefined();
+      (client as unknown as { handleTransportClose(reason: string): void }).handleTransportClose("gone");
+      expect(client.getState()).toMatchObject({ status: "error", lastError: "gone" });
+      expect(client.getState().connectedAt).toBeUndefined();
+    });
   });
 
   it("routes an SSE-delivered tools/list_changed notification into a debounced tools refresh", async () => {
