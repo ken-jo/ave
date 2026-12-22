@@ -85,6 +85,8 @@ function bundledAccessFingerprint(projection: PreparedPluginMcpProjection): stri
   return sha256Hex(JSON.stringify([pluginId, generationId, localId, fingerprint, localExecution?.sourceId, projection.approvalDigest]));
 }
 
+const MAX_BLOCKED_SITES = 16;
+
 interface BundledCredentialDeclaration {
   packageName: string;
   serverName: string;
@@ -271,7 +273,7 @@ export class McpManager {
   private readonly admitConfigEffect: ReturnType<typeof bindAveHomeAuthority>;
   /** Serialize config read-modify-write operations to prevent races. */
   private configOpLock: Promise<void> = Promise.resolve();
-  private readonly blockedSites = new Map<string, string>();
+  private readonly blockedSites = new Map<string, readonly string[]>();
   private readonly bundledAccessReviews = new Map<string, BundledAccessReview>();
   private removedUserServer: { config: McpServerConfig; trust: string | null; packageRevision?: McpPackageRevision } | undefined;
   private configRecoveryBlocked = false;
@@ -822,7 +824,7 @@ export class McpManager {
     if (receipt && receipt.installation !== (marketplacePackage?.digest ?? "")) {
       throw new Error("mcp-trust-stale: Server installation changed");
     }
-    const access = receipt ? await openMcpAccess(receipt, host => this.blockedSites.set(config.id, host)) : undefined;
+    const access = receipt ? await openMcpAccess(receipt, host => this.noteBlockedSite(config.id, host)) : undefined;
     const ownerApprovedMcp = config.transport === "stdio" && storedTrust !== null
       && mcpTrustValue(storedTrust) === userServerFingerprint(config);
     if (needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
@@ -1616,7 +1618,7 @@ export class McpManager {
 
         const candidateScope = readMcpAccess(scopeRecord ?? null);
         const access = candidateScope?.trust === bundledAccessFingerprint(inputProjection)
-          ? await openMcpAccess(candidateScope, host => this.blockedSites.set(stableId ?? projection.serverId, host)) : undefined;
+          ? await openMcpAccess(candidateScope, host => this.noteBlockedSite(stableId ?? projection.serverId, host)) : undefined;
         if (stableId) this.blockedSites.delete(stableId);
         const scopedGovernance = this.governance.scopedRuntimeApproval(projection.approval);
         const stagingRegistry = new ToolRegistry();
@@ -2422,6 +2424,12 @@ export class McpManager {
     }
   }
 
+  /** One restart should be enough, so Settings lists every name refused since the last start. */
+  private noteBlockedSite(id: string, host: string): void {
+    const sites = this.blockedSites.get(id) ?? [];
+    if (sites.length < MAX_BLOCKED_SITES && !sites.includes(host)) this.blockedSites.set(id, [...sites, host]);
+  }
+
   private async installUserServerApproval(config: McpServerConfig, stage: boolean, selected: McpSelection | undefined, image?: string):
     Promise<{ approval?: ReturnType<typeof userServerApproval>; storedTrust: string | null }> {
     const approval = this.governance.getApproval(config.id);
@@ -2475,7 +2483,7 @@ export class McpManager {
       servers[config.id] = { fingerprint, trusted, ...(route ? {
         route, image, accessRevision: sha256Hex(stored ?? ""), inheritedSites: workerEgressAllowedDomains(undefined),
         ...(scope && scope.trust === expected ? { access: scope.scope } : {}),
-        blockedSite: this.blockedSites.get(config.id),
+        blockedSites: this.blockedSites.get(config.id),
       } : {}),
         arguments: (config.args ?? []).map((argument) => secrets.some((secret) => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
         argumentCount: config.args?.length ?? 0,
@@ -2495,7 +2503,7 @@ export class McpManager {
       const fingerprint = bundledAccessFingerprint(review.projection);
       const access = readMcpAccess(record.mcpAccess ?? null);
       servers[config.id] = { fingerprint, trusted: true, accessRevision: sha256Hex(record.mcpAccess ?? ""),
-        inheritedSites: workerEgressAllowedDomains(undefined), blockedSite: this.blockedSites.get(stableId),
+        inheritedSites: workerEgressAllowedDomains(undefined), blockedSites: this.blockedSites.get(stableId),
         ...(access?.trust === fingerprint ? { access: access.scope } : {}),
         arguments: (definition.args ?? []).map(argument => secrets.some(secret => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
         argumentCount: definition.args?.length ?? 0, environmentKeys: Object.keys(definition.env ?? {}) };

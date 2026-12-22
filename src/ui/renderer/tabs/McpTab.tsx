@@ -27,6 +27,7 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
   if (message.includes("invalid-mcp-access:")) return t("mcpTab.invalidAccess");
+  if (/\((?:entry|path)-budget\)/u.test(message)) return t("mcpTab.folderTooLarge");
   if (message.includes("mcp-launcher-unavailable:")) return t("mcpTab.launcherUnavailable");
   if (message.includes("mcp-start-pending:")) return t("mcpTab.startPending");
   if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");
@@ -814,8 +815,8 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               onClick={() => void handleReview(id, launch, "on")}>{t("mcpTab.editAccess")}</Button>}
                           </div>
                         )}
-                        {launch?.blockedSite && <p role="status" className="mt-1 break-all text-dense text-warning">
-                          {t("mcpTab.blockedSite", { site: launch.blockedSite })}
+                        {launch?.blockedSites && <p role="status" className="mt-1 break-all text-dense text-warning">
+                          {t("mcpTab.blockedSites", { sites: launch.blockedSites.join(", ") })}
                         </p>}
                         {cfg?.auth === "api-key" && hasApiKey === false && <p role="status" className="mt-1 text-dense text-warning">{t("mcpTab.missingApiKey")}</p>}
                         {launch && <p className="mt-1 text-dense text-muted-foreground">

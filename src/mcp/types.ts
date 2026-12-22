@@ -437,7 +437,7 @@ interface McpServerLaunchSummary {
   access?: McpAccessScope;
   accessRevision?: string;
   inheritedSites?: readonly string[];
-  blockedSite?: string;
+  blockedSites?: readonly string[];
   image?: { path: string; identity: string };
   fingerprint: string;
   trusted: boolean;
