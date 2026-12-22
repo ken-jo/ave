@@ -68,12 +68,12 @@ export function registeredIpcHandlers(
 
 /**
  * Every registered channel refuses a page that is not the app's, by reply or by throwing, and sends the core nothing.
- * `emptyRefusals` names the ones that refuse with null.
+ * `otherRefusals` names the ones that refuse with something else than the shared code, and with what.
  */
 export async function expectForeignFramesRefused(
   handlers: ReadonlyMap<string, (...args: never[]) => unknown>,
   atLeast: number,
-  emptyRefusals: readonly string[] = [],
+  otherRefusals: Readonly<Record<string, unknown>> = {},
 ): Promise<void> {
   const answers: Record<string, unknown> = {};
   const frames = vi.spyOn(LoopbackTransport.prototype, "send");
@@ -84,14 +84,14 @@ export async function expectForeignFramesRefused(
         const refusal = await Promise.resolve().then(() => handler(event as never, "notes" as never, {} as never)).then(
           (value) => {
             const reply = value as { ok?: unknown; error?: unknown; code?: unknown } | null | undefined;
-            return reply === null ? null : reply?.error ?? reply?.code ?? "answered";
+            return reply?.error ?? reply?.code ?? value ?? null;
           },
           (error: unknown) => (error as Error).message.split(":")[0],
         );
         if (refusal !== "unauthorized-frame") answers[channel] = refusal;
       }
     }
-    expect(answers).toEqual(Object.fromEntries(emptyRefusals.map(channel => [channel, null])));
+    expect(answers).toEqual(otherRefusals);
     expect(frames).not.toHaveBeenCalled();
   } finally { frames.mockRestore(); }
 }

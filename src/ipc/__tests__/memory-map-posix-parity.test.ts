@@ -8,6 +8,7 @@ import { MemoryMapHostError } from '../../main/memory-map/errors.js';
 import { WindowsSessionRepository } from '../../memory/session-repository-win32.js';
 import { registerChatHandlers } from '../domains/chat.js';
 import { registerMemoryMapHandlers } from '../domains/memory-map.js';
+import { expectForeignFramesRefused } from '../domains/__tests__/test-helpers.js';
 import { UNAUTHORIZED_FRAME } from '../gated.js';
 import type { IpcDeps } from '../types.js';
 
@@ -146,11 +147,23 @@ it('leaves provider work suspended when model consent fails', async () => {
   expect(state.resume).not.toHaveBeenCalled();
 });
 
-it('returns session search results synchronously on POSIX', () => {
+it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, memory, starred and feedback channel (%s)', async (platform) => {
+  setProcessPlatform(platform);
+  registerChatHandlers(deps);
+  const { chat, transcript } = CHANNELS;
+  await expectForeignFramesRefused(state.handles, 60, {
+    [chat.getVerbatimToolResult]: null, [chat.getWriteDiff]: null, [chat.mainActiveState]: null,
+    [chat.listShellTasks]: [], [chat.listAllShellTasks]: [], [chat.sessions]: { current: '', sessions: [] },
+    // Paging is switched off in this fixture, for every page alike.
+    ...Object.fromEntries(Object.values(transcript).filter(channel => state.handles.has(channel)).map(channel => [channel, 'disabled'])),
+  });
+});
+
+it('returns session search results on POSIX', async () => {
   const rows = [{ sessionId: 'fixture-session' }];
   state.search.mockReturnValueOnce(rows);
   registerChatHandlers(deps);
-  expect(invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term')).toBe(rows);
+  expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term')).toEqual(rows);
 });
 
 it('refuses the Windows session search reply when its sender navigates during the search', async () => {

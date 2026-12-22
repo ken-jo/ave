@@ -266,6 +266,33 @@
             "type": "object"
           }
         },
+        "memory/progress": {
+          "description": "How far a memory map or model request is.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "of": {
+                "enum": [
+                  "build",
+                  "model"
+                ],
+                "type": "string"
+              },
+              "progress": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "request": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "request",
+              "of",
+              "progress"
+            ],
+            "type": "object"
+          }
+        },
         "permission/changed": {
           "description": "A permission state that windows show changed.",
           "params": {
