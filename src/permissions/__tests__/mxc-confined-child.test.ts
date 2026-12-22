@@ -427,6 +427,20 @@ describe("native confined holder admission", () => {
     expect(state.spawn).toHaveBeenCalledOnce();
   });
 
+  it("reports a revoked directory read grant before a malformed supervisor path pin reply", async () => {
+    const facts = await import("../../shared/windows-path-facts.js");
+    const refusal = new PluginDirectoryReadGrantError("plugin-read-root-changed");
+    const assertDirectoryReadAuthorityCurrent = vi.fn();
+    state.spawn.mockImplementationOnce(async (_request, options) => {
+      assertDirectoryReadAuthorityCurrent.mockImplementationOnce(() => { throw refusal; });
+      const pin = vi.spyOn(facts, "pinWindowsPaths").mockImplementation(() => { throw new Error("Invalid Windows path pin"); });
+      try {
+        options.beforeSupervisor();
+      } finally { pin.mockRestore(); }
+    });
+    await expect(spawnMxcConfinedChild({ ...spec(), assertDirectoryReadAuthorityCurrent })).rejects.toBe(refusal);
+  });
+
   it("passes the measured inner image identity and grants only the helper leaf", async () => {
     const input = spec();
     const holder = await spawnMxcConfinedChild(input);
