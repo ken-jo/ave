@@ -669,9 +669,9 @@ describe("SideChatView — the main composer's input system", () => {
     const { textarea, view } = sideComposer();
     await act(async () => { fireEvent.change(textarea, { target: { value: "x".repeat(CONVERSATION_INPUT_MAX_CHARS + 1) } }); });
 
-    const count = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
+    const count = t("messageQueuePanel.tooLongCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") });
     expect(view.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
-    expect(view.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
+    expect(view.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") }));
     expect(view.getByTestId("composer-send-button")).toBeDisabled();
     expect(view.getByTestId("composer-send-button").parentElement).toHaveAttribute("title", count);
 

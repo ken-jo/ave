@@ -7,6 +7,7 @@ import { ConversationInputQueue } from "../../../../engine/conversation-input-qu
 import type { ConversationInputCommand } from "../../../../shared/conversation-input-command.js";
 import type { ComposerHandle } from "../../components/Composer.js";
 import type { Attachment } from "../../types/attachments.js";
+import { composeOutgoing } from "../../utils/compose.js";
 import { rendererShortcutPlatform } from "../use-shortcuts.js";
 import { useConversationInput } from "../use-conversation-input.js";
 
@@ -45,6 +46,42 @@ describe("queue Send Now with composer attachments", () => {
       expect(setQuestion).not.toHaveBeenCalled();
       expect(setAttachments).not.toHaveBeenCalled();
       expect(result.current.notice).toBe(t("messageQueuePanel.sendAttachmentSeparately"));
+    } finally {
+      textarea.remove();
+    }
+  });
+});
+
+describe("busy drafts with a pasted text", () => {
+  it.each(["queue", "steer", "guide"] as const)("%s hands over the same text as a normal send, however long", async action => {
+    const textarea = document.createElement("textarea");
+    document.body.append(textarea);
+    try {
+      const pasted = "  if x:\n\treturn $1\n".repeat(1000);
+      const attachments: Attachment[] = [
+        { kind: "paste", id: "paste", n: 1, text: pasted, lines: pasted.split("\n").length, chars: pasted.length },
+        { kind: "file", id: "file", n: 2, path: "/work/example.ts", name: "example.ts", ext: "ts", bytes: 0 },
+      ];
+      const question = "Why? [Pasted text #1 +2001 lines] See [File #2]";
+      const queue = new ConversationInputQueue();
+      const command = vi.fn(async (input: ConversationInputCommand) => {
+        if (input.kind === "add") queue.add(input.text, input.mode);
+        return { ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: command.mock.calls.length };
+      });
+      const guide = { inject: vi.fn(async (_text: string) => ({ ok: true })) };
+      const { result } = renderHook(() => useConversationInput({
+        command, composerRef: { current: { textarea: () => textarea } as ComposerHandle }, currentSessionId: "session",
+        question, attachments, busyEnterMode: action === "queue" ? "queue" : "steer", setQuestion: vi.fn(), setAttachments: vi.fn(),
+        onAsk: vi.fn(), onAbort: vi.fn(), guide,
+      }));
+      await act(async () => {});
+      await act(async () => {
+        if (action === "guide") {
+          fireEvent.keyDown(textarea, { key: "k", code: "KeyK", ...(rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true }) });
+        } else result.current.handleComposerSend({} as Parameters<typeof result.current.handleComposerSend>[0]);
+      });
+      const delivered = action === "guide" ? guide.inject.mock.calls[0]?.[0] : queue.snapshot().rows[0]?.text;
+      expect(delivered).toBe(composeOutgoing({ raw: question, activePreset: null, attachments }).text);
     } finally {
       textarea.remove();
     }

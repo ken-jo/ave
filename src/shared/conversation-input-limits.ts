@@ -1,2 +1,4 @@
-export const CONVERSATION_INPUT_MAX_CHARS = 8000;
+/** A sanity bound on one queued message, not a delivery limit: a row holds its pasted texts whole. A steer longer than the
+ * running turn accepts stays queued and goes out after the turn. */
+export const CONVERSATION_INPUT_MAX_CHARS = 512 * 1024;
 export const CONVERSATION_INPUT_MAX_ROWS = 50;

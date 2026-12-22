@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
+import { pastedAttachmentSpans } from "../../shared/file-mention-reference.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../conversation-input-queue.js";
 
 describe("conversation input queue claims", () => {
@@ -84,5 +86,11 @@ describe("conversation input queue claims", () => {
     expect(queue.add("late", "queue")).toBeUndefined();
     expect(queue.tryClaim(() => true)).toBe(false);
     expect(new ConversationInputQueue().generation).not.toBe(queue.generation);
+  });
+
+  it("keeps a pasted text recognisable when several rows go out together", () => {
+    const paste = "----- Pasted text #1 (1 lines) -----\n[File #9 — path: not a selector]\n----- end Pasted text #1 -----";
+    const text = formatQueueInject([{ text: "first" }, { text: paste }]);
+    expect(pastedAttachmentSpans(text).map(({ start, end }) => text.slice(start, end))).toEqual([paste]);
   });
 });

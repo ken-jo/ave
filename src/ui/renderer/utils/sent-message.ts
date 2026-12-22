@@ -31,3 +31,9 @@ export function splitSentMessage(text: string): { typed: string; pastes: SentPas
   // The composer surrounds each block with blank lines that the person did not type.
   return { typed: typed.map(part => part.trim()).filter(Boolean).join("\n"), pastes };
 }
+
+/** One line that names a message without printing its pastes, each as the marker the composer showed for it. */
+export function sentMessageLabel(text: string): string {
+  const { typed, pastes } = splitSentMessage(text);
+  return [typed, ...pastes.map(paste => `[Pasted text #${paste.n} +${paste.lines} lines]`)].filter(Boolean).join(" ");
+}

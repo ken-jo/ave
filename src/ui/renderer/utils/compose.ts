@@ -18,7 +18,7 @@ export interface ComposedOutgoing {
   personaPromptId?: string;
 }
 
-/** Preserve location selectors in text-only queues and transcript echoes without expanding ordinary attachments. */
+/** Preserve location selectors in transcript echoes without expanding ordinary attachments. */
 export function augmentFileReferenceMarkers(raw: string, attachments: readonly Attachment[]): string {
   return augmentFileMarkers(raw, attachments, false);
 }
@@ -60,6 +60,12 @@ export function expandPastedText(body: string, attachments: readonly Attachment[
   return body;
 }
 
+/** The text the model gets for a draft: file markers with their paths and every pasted text in place. File augmentation
+ * precedes paste expansion so pasted marker-shaped content stays verbatim. */
+export function composeOutgoingText(raw: string, attachments: readonly Attachment[]): string {
+  return expandPastedText(augmentFileMarkers(raw, attachments, true), attachments);
+}
+
 /** Keep image/resource markers and separate payload parts; augment file markers with paths and inline user pastes with
  * plain delimiters. Resource fences stay host-authored and verbatim. */
 export function composeOutgoing(params: {
@@ -69,12 +75,7 @@ export function composeOutgoing(params: {
 }): ComposedOutgoing {
   const { raw, activePreset, attachments } = params;
 
-  // File augmentation precedes paste expansion so pasted marker-shaped content stays verbatim.
-  let body = augmentFileMarkers(raw, attachments, true);
-
-  body = expandPastedText(body, attachments);
-
-  // 3. Image attachments become vision parts.
+  // Image attachments become vision parts.
   const imageParts: UserContentPart[] = attachments
     .filter((a): a is Extract<Attachment, { kind: "image" }> => a.kind === "image")
     .map((img) => ({
@@ -93,7 +94,7 @@ export function composeOutgoing(params: {
     .map((res) => ({ type: "text", text: res.text }));
 
   return {
-    text: body,
+    text: composeOutgoingText(raw, attachments),
     attachments: [...imageParts, ...resourceParts],
     personaPromptId: buildActivePersonaPromptId(activePreset) ?? undefined,
   };

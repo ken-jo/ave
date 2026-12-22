@@ -68,10 +68,13 @@ behavior is wired by `useMessageQueue` (`src/ui/renderer/hooks/use-message-queue
 
 Store rules:
 
-- Text only. Attachments are never queued; a busy-turn `Enter` clears pending
-  attachments so they do not ride along with a later send.
-- Caps: 50 items, 8000 characters per item. `add` and `update` throw past
-  either cap and on empty text; the composer keeps its text when `add` fails.
+- Text only. A pasted text is part of that text, as in a normal send, and a file
+  marker carries its path. Images are never queued; a busy-turn `Enter` clears
+  pending attachments so they do not ride along with a later send.
+- Caps: 50 items, 524,288 characters per item, a sanity bound. `add` and `update`
+  refuse past either cap and on empty text; the composer keeps its text when `add`
+  fails. A steer longer than the running turn accepts (8,000 characters) stays in
+  the queue, says so, and is sent whole after the turn.
 - Items expire 30 minutes after creation or last edit, pruned lazily on read.
 - The store is in memory and is cleared when the session changes or its project work is revoked.
 - Item actions in the panel: toggle selection, edit (double-click; empty text
