@@ -10,26 +10,27 @@ export function ToolPayloadBlock({ value, isError = false, result = false, sourc
 }) {
   const formatted = useMemo(() => formatToolPayloadValue(value), [value]);
   const progressive = formatted.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow;
-  const match = useContentMatch(formatted, result && !progressive);
-  const mark = useRef<HTMLElement>(null);
+  const match = useContentMatch(formatted, result);
+  const code = useRef<HTMLPreElement>(null);
   useLayoutEffect(() => {
     if (!match) return;
-    const node = mark.current;
+    const node = code.current?.querySelector("[data-transcript-hit]");
     const viewport = node?.closest<HTMLElement>("[data-radix-scroll-area-viewport]");
     if (node && viewport?.closest('[role="log"]')) {
       viewport.scrollTop += node.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     }
   }, [match]);
-  if (progressive) return <ProgressiveContent source={source} text={formatted} searchable={result} />;
   const scrollable = shouldConstrainPayload(formatted);
   const pre = (
     <pre
+      ref={code}
       className={`max-w-full whitespace-pre-wrap break-words px-2 py-1.5 font-mono text-tiny leading-[1.35rem] [overflow-wrap:anywhere] ${
         isError ? "text-destructive" : "text-muted-foreground"
       }`}
       data-testid="tool-payload"
     >
-      {match ? <>{formatted.slice(0, match.start)}<mark ref={mark} data-transcript-hit="">{formatted.slice(match.start, match.end)}</mark>{formatted.slice(match.end)}</> : formatted}
+      {progressive ? <ProgressiveContent source={source} text={formatted} searchable={result} />
+        : match ? <>{formatted.slice(0, match.start)}<mark data-transcript-hit="">{formatted.slice(match.start, match.end)}</mark>{formatted.slice(match.end)}</> : formatted}
     </pre>
   );
   return (

@@ -9,6 +9,7 @@ import { formatFileMentionReference } from "../../../shared/file-mention-referen
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { BLOCK_UNITS, blockEnd, lineOffset } from "../../../shared/transcript-blocks.js";
 import { ContentTransferContext, ProgressiveContent } from "../components/LargeContentDialog.js";
+import { ToolPayloadBlock } from "../components/ToolPayloadBlock.js";
 import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
 import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import { locateStar } from "../hooks/use-starred.js";
@@ -139,6 +140,31 @@ describe("transcript window", () => {
     const mention = formatFileMentionReference(1, { path: "src/pay.ts", startLine: 3, endLine: 9, turnId: "turn" });
     expect(retainedCopy({ kind: "user", messageId: "u", text: `Fix the bug in ${mention} please ${"x".repeat(BLOCK_UNITS)}` }))
       .toMatch(/^Fix the bug in src\/pay\.ts:3-9 please x+$/);
+  });
+
+  it("keeps a long tool result in its scrolling code block and brings a late match into view", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const text = `${"col1   col2\n".repeat(4000)}Needle`;
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      return new DOMRect(0, this.hasAttribute("data-transcript-hit") ? 900 : 0, 700, 20);
+    });
+    const draw = (query: string) => <TooltipProvider><div role="log">
+      <ContentTransferContext.Provider value={{ sessionId: "s", query }}>
+        <ToolPayloadBlock value={text} result isError />
+      </ContentTransferContext.Provider></div></TooltipProvider>;
+    const mounted = render(draw(""));
+    try {
+      const box = mounted.container.querySelector("[data-radix-scroll-area-viewport]");
+      const code = box?.querySelector("pre.font-mono.text-destructive");
+      expect(code?.textContent).toContain(text.slice(0, blockEnd(text, 0)));
+      mounted.rerender(draw("needle"));
+      expect(box?.querySelector("[data-transcript-hit]")?.textContent).toBe("Needle");
+      expect(box?.scrollTop).toBe(900);
+    } finally {
+      mounted.unmount();
+      rects.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("finds a case-sensitive match across an inline block edge and restores the original excerpt", () => {
