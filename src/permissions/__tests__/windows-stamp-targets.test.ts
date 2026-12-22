@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { win32 } from "node:path";
 import * as facts from "../../shared/windows-path-facts.js";
+import * as nativeHost from "../../shared/windows-native-host.js";
 import { checkedWindowsGrantPaths, expandWindowsGrantRequests, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants } from "../windows-stamp-targets.js";
 
 const execute = vi.hoisted(() => vi.fn<(_file: string, args: string[], options: { maxBuffer: number }) => Buffer>());
@@ -11,9 +12,6 @@ vi.mock("node:path", async original => {
   const paths = await original<typeof import("node:path")>();
   return { ...paths, isAbsolute: paths.win32.isAbsolute };
 });
-vi.mock("../../shared/windows-native-host.js", async original => ({
-  ...await original<typeof import("../../shared/windows-native-host.js")>(), runWindowsNative: <T>(read: () => T) => read(),
-}));
 vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
   withWindowsPathKindHelper: <T>(launch: (file: string) => T) => launch("C:\\helper.exe"),
@@ -38,6 +36,8 @@ function directory(path: string): facts.WindowsPathFacts {
   };
 }
 
+// Set per test: other hosts guard this entry point before each test.
+beforeEach(() => { vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(read => read()); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 it("checks every prefix once after expansion and preserves the ordered read and write identities", () => {
