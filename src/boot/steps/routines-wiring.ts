@@ -1,3 +1,4 @@
+import { deliverNotice } from "../desktop-loopback.js";
 /** Prepare scheduling now, but start only after IPC listeners attach so overdue routines are not lost. */
 import { captureRoutineRun } from "../../engine/routine-run-metrics.js";
 import { runWithScheduledSkillEvidence, type ScheduledEvidence } from "../../memory/skill-memory-service.js";
@@ -316,11 +317,11 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       }
     });
   });
-  routinesScheduler.onNotification(({ routine }) => {
+  routinesScheduler.onNotification(async ({ routine }) => {
     const startedAt = new Date().toISOString();
     const started = performance.now();
     try {
-      notificationService.fire({
+      await deliverNotice(notificationService, {
         kind: "routine",
         title: routine.notificationTitle ?? routine.title ?? t("be_boot.routineNotificationFallbackTitle"),
         body: routine.notificationBody ?? "",

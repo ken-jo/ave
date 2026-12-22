@@ -1060,13 +1060,13 @@ async function runTurnInSpan(
       result.text.trim().length > 0
     ) {
       try {
-        self.deps.notificationService?.fire({
+        await self.deps.notificationService?.fire({
           kind: "turn-end",
           title: t("be_conversationLoop.notificationTurnEndTitle"),
           body: result.text,
           contextRef: { sessionId: self.sessionId },
         });
-        // Notification hooks observe the same turn-end message shown to the user.
+        // Hooks receive the full answer after the presenter has submitted its preview.
         await runLifecycle(() => self.fireLifecycleEvent("Notification", { message: result.text, notificationType: "agent_completed" }));
       } catch {
       }

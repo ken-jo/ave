@@ -768,21 +768,21 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(existsSync(join(boundary, "planted"))).toBe(false);
     expect(readdirSync(dir).some((name) => name.startsWith("secrets.unprotected-abandoned-"))).toBe(false);
   });
-  it("keeps a notice pending when desktop delivery fails or is not ready", () => {
+  it("keeps a notice pending when desktop delivery fails or is not ready", async () => {
     const dir = fixture(); const boundary = join(dir, "secrets"); damage(boundary);
     const privacy = ensureAveHomePrivate(dir);
     const pending = join(boundary, ".ave-repair-notice-pending");
     const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
     const unavailable = new NotificationService({ getMainWindow: () => null, isReady: () => false, isTestEnv: () => false });
-    notifyHomeBoundaryRepairs(privacy, { host, notificationService: unavailable });
+    await notifyHomeBoundaryRepairs(privacy, { host, notificationService: unavailable });
     expect(existsSync(pending)).toBe(true);
     const broken = new NotificationService({ getMainWindow: () => null, isReady: () => true, isTestEnv: () => false,
       notificationFactory: () => { throw new Error("delivery unavailable"); } });
-    notifyHomeBoundaryRepairs(privacy, { host, notificationService: broken });
+    await notifyHomeBoundaryRepairs(privacy, { host, notificationService: broken });
     expect(existsSync(pending)).toBe(true);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ repairs: [boundary] });
   });
-  it("replays a notice after cleanup and clears it only after desktop acceptance", () => {
+  it("replays a notice after cleanup and clears it only after desktop acceptance", async () => {
     const dir = fixture(); const boundary = join(dir, "secrets"); damage(boundary);
     expect(ensureAveHomePrivate(dir)).toMatchObject({ repairs: [boundary] });
     expect(existsSync(`${boundary}.unprotected-complete`)).toBe(false);
@@ -793,10 +793,10 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
       isTestEnv: () => false, notificationFactory: () => ({ show, on: vi.fn() }) });
     const next = ensureAveHomePrivate(dir);
     expect(next).toMatchObject({ repairs: [boundary] });
-    notifyHomeBoundaryRepairs(next, { host: createBootHostFixture(), notificationService });
+    await notifyHomeBoundaryRepairs(next, { host: createBootHostFixture(), notificationService });
     expect(existsSync(pending)).toBe(true);
     expect(show).not.toHaveBeenCalled();
-    notifyHomeBoundaryRepairs(ensureAveHomePrivate(dir), {
+    await notifyHomeBoundaryRepairs(ensureAveHomePrivate(dir), {
       host: createBootHostFixture({ desktop: createDesktopHostFixture() }), notificationService,
     });
     expect(show).toHaveBeenCalledOnce();
@@ -814,7 +814,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(readFileSync(join(boundary, "key"), "utf8")).toBe("current");
     expect(existsSync(aside)).toBe(false);
   });
-  it("presents one repair notice and none on the next clean boot", () => {
+  it("presents one repair notice and none on the next clean boot", async () => {
     const dir = fixture();
     const boundary = join(dir, "secrets"); damage(boundary);
     const show = vi.fn();
@@ -827,11 +827,11 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     };
     const repaired = ensureAveHomePrivate(dir);
     expect(repaired).toMatchObject({ repairs: [boundary] });
-    notifyHomeBoundaryRepairs(repaired, ctx);
+    await notifyHomeBoundaryRepairs(repaired, ctx);
     expect(show).toHaveBeenCalledOnce();
     const clean = ensureAveHomePrivate(dir);
     expect(clean).not.toHaveProperty("repairs");
-    notifyHomeBoundaryRepairs(clean, ctx);
+    await notifyHomeBoundaryRepairs(clean, ctx);
     expect(show).toHaveBeenCalledOnce();
   });
   it("removes a root-only foreign read grant and keeps confinement enabled", () => {

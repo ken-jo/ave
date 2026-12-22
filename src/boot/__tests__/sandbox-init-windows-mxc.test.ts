@@ -690,7 +690,7 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
             }),
           },
         });
-        const deliver = vi.fn();
+        const deliver = vi.fn(() => ({ accepted: true }));
         const context = {
           ...harness.context(true, false),
           host: createBootHostFixture({ desktop: createDesktopHostFixture() }),

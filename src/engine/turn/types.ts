@@ -356,7 +356,7 @@ export interface ConversationLoopDeps {
   // Indexed non-builtin slash names run as model skill requests rather than unknown commands.
   isSkillName?: (name: string) => boolean;
   // Omit notifications for background loops to avoid turn-end spam.
-  notificationService?: import("../../main/notification-service.js").NotificationService;
+  notificationService?: { fire(cue: import("../../main/notification-service.js").FireOptions): void | Promise<void> };
   // Tool audits append to the shared authenticated chain.
   rewireReviewerAgent?: () => Promise<void>;
   llmFetch?: typeof fetch;

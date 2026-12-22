@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpOAuthDependencies } from "../../mcp/mcp-oauth.js";
 
-const capture = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn(), args: [] as unknown[], sink: undefined as { getAllWindows(): unknown[] } | undefined }));
+const capture = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn(), args: [] as unknown[] }));
 vi.mock("../../mcp/mcp-manager.js", () => ({
   McpManager: class {
     constructor(...args: unknown[]) { capture.args = args; }
@@ -13,12 +13,12 @@ vi.mock("../../mcp/mcp-manager.js", () => ({
 }));
 vi.mock("../../mcp/mcp-governance.js", () => ({ McpGovernance: class { startPolicyRefresh() {} } }));
 vi.mock("../../mcp/mcp-elicitation-resolver.js", () => ({ createElicitationResolverFactory: () => undefined }));
-vi.mock("../../mcp/mcp-server-disconnect-sink.js", () => ({ createMcpServerDisconnectedSink: (deps: { getAllWindows(): unknown[] }) => { capture.sink = deps; return undefined; } }));
+import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 
 import { setupMcp } from "../steps/mcp-setup.js";
 import type { BootContext } from "../context.js";
 
-beforeEach(() => { capture.args = []; capture.sink = undefined; });
+beforeEach(() => { capture.args = []; });
 
 async function wiring(encrypted = true, register: (disconnect: () => Promise<void>) => void = vi.fn()) {
   const settings = {
@@ -28,13 +28,17 @@ async function wiring(encrypted = true, register: (disconnect: () => Promise<voi
     setSecret: vi.fn(async () => {}),
     deleteSecret: vi.fn(async () => {}),
   };
-  const windows: unknown[] = [];
+  const windows: { isDestroyed(): boolean; webContents: { send(channel: string, payload: unknown): void } }[] = [];
+  const serverDisconnected = createMcpServerDisconnectedSink({
+    getAllWindows: () => windows,
+    fromPartition: () => ({ clearStorageData: async () => {} }),
+  });
   const hostFetch = vi.fn();
   const shellOpenExternal = vi.fn(async () => {});
   const openOAuthLogin = vi.fn(async (_url: string, _login: import("../../main/oauth-login.js").OAuthLoginOptions) => {});
   const context = {
     settingsService: settings, singleHopNetworkFetch: hostFetch,
-    host: { desktop: { shellOpenExternal, openOAuthLogin, getAppWindows: () => windows } },
+    host: { desktop: { shellOpenExternal, openOAuthLogin, serverDisconnected } },
   } as unknown as BootContext;
   await setupMcp(context, register);
   return { windows, settings, hostFetch, shellOpenExternal, openOAuthLogin, oauth: capture.args[7] as McpOAuthDependencies };
@@ -52,10 +56,15 @@ describe("remote authorization boot boundaries", () => {
 
   it("resolves disconnect recipients through live app ownership", async () => {
     const { windows } = await wiring();
-    expect(capture.sink?.getAllWindows()).toEqual([]);
-    const main = { id: 17, webContents: { id: 23 } };
-    windows.push(main);
-    expect(capture.sink?.getAllWindows()).toEqual([main]);
+    const disconnect = capture.args[5] as (id: string) => void;
+    const send = vi.fn();
+    disconnect("first");
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalled();
+    windows.push({ isDestroyed: () => false, webContents: { send } });
+    disconnect("second");
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), { serverId: "second" });
   });
 
   it("uses the host egress transport and rejects legacy plaintext secret reads", async () => {

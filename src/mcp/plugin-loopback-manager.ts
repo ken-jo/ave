@@ -7,7 +7,6 @@ import {
   createPluginUiResourceProvider,
   type PluginUiResourceProvider,
 } from "./plugin-ui-resource-provider.js";
-import { createMcpServerDisconnectedSink } from "./mcp-server-disconnect-sink.js";
 import type { PluginRuntime } from "../plugins/runtime.js";
 import type { PluginManifest } from "../plugins/types.js";
 import type { McpUiResourceRead } from "./types.js";
@@ -35,9 +34,7 @@ export class PluginLoopbackManager {
   constructor(
     private readonly runtime: PluginRuntime,
     private readonly toolRegistry: ToolRegistry,
-    /** Default retirement notifications keep plugin card teardown aligned with external server teardown. */
-    private readonly onServerDisconnected: (serverId: string) => void =
-      createMcpServerDisconnectedSink(),
+    private readonly onServerDisconnected?: (serverId: string) => void,
   ) {}
 
   private retirementKey(pluginId: string, generationId: string): string {
@@ -127,7 +124,7 @@ export class PluginLoopbackManager {
   postPublishGeneration(prepared: PreparedPluginLoopbackGeneration): void {
     if (!prepared.published || !prepared.disconnectPredecessor) return;
     prepared.disconnectPredecessor = false;
-    this.onServerDisconnected(prepared.pluginId);
+    this.onServerDisconnected?.(prepared.pluginId);
     const predecessorGenerationId = prepared.predecessorGenerationId;
     const retired = predecessorGenerationId
       ? this.retiredHosts.get(this.retirementKey(prepared.pluginId, predecessorGenerationId))
@@ -147,7 +144,7 @@ export class PluginLoopbackManager {
     if (!retired) return;
     this.retiredHosts.delete(key);
     await retired.host.dispose();
-    if (retired.emitDisconnect) this.onServerDisconnected(pluginId);
+    if (retired.emitDisconnect) this.onServerDisconnected?.(pluginId);
   }
 
   /** Serve only this plugin declared UI resources; unknown, undeclared or cross-namespace reads throw. */

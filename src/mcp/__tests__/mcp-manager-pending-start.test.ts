@@ -213,6 +213,7 @@ describe("an MCP server start that nothing confines", () => {
   ])("asks again after a no once the server's %s is edited", async (_field, change) => {
     const manager = await makeManager();
     const stdio: McpServerConfig = { id: "files", transport: "stdio", command: "node", args: ["serve"], env: { MODE: "a" } };
+    await saveServers(stdio);
     mockConnect.mockRejectedValue(new ExtensionStartConsentRequiredError("no-backend"));
     await expect(manager.connectServer(stdio)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
     const ask = vi.fn(answerEachStart(() => "no"));
@@ -225,7 +226,9 @@ describe("an MCP server start that nothing confines", () => {
     await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
     expect(ask).toHaveBeenCalledTimes(1);
 
-    await expect(manager.connectServer({ ...stdio, ...change } as McpServerConfig)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
+    const edited = { ...stdio, ...change } as McpServerConfig;
+    await saveServers(edited);
+    await expect(manager.connectServer(edited)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
     await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
     expect(ask).toHaveBeenCalledTimes(2);
   });

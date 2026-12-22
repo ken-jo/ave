@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -276,7 +277,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           if (input.backgroundable) {
             const pid = launch.child.pid;
             if (pid === undefined) return false;
-            await recordMxcBackgroundShell(staging, pid, process.execPath, input.backgroundHandle, lifecycle.signal);
+            await recordMxcBackgroundShell(staging, pid, hostExecutable(), input.backgroundHandle, lifecycle.signal);
             marked = true;
           }
           return authorize(() => {
