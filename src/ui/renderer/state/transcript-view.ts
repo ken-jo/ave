@@ -100,20 +100,14 @@ function matches(saved: SavedControl, control: TranscriptControl) {
   return control.input ? saved.input === JSON.stringify(control.input) : saved.input === undefined;
 }
 
-function draftBytes(draft?: Draft) {
-  return draft ? RECORD_BYTES + 2 * (draft.key.length + draft.text.length
-    + draft.target.original.length + (draft.target.messageId?.length ?? 0)) : 0;
-}
-
 // A single eviction order covers live overrides, settled flags and row errors.
-// An editor always has priority. No rendered subtree or callback is retained.
+// The one active draft is outside this budget.
 export class TranscriptView {
   private readonly saved = new Map<string, SavedControl>();
   private bytes = 0;
   private activeTurn?: string;
   private readonly listeners = new Map<string, Set<() => void>>();
   private draft?: Draft;
-  private limitReached = false;
   private closed = false;
   scroll?: SavedChatScrollPosition;
 
@@ -138,7 +132,6 @@ export class TranscriptView {
     this.activeTurn = undefined;
     this.listeners.clear();
     this.draft = undefined;
-    this.limitReached = false;
     this.scroll = undefined;
   }
 
@@ -178,9 +171,8 @@ export class TranscriptView {
   private store(key: string, item: SavedControl) {
     if (this.closed) return;
     this.remove(key);
-    const needed = item.bytes + draftBytes(this.draft);
-    if (needed > STATE_BYTES) return;
-    this.makeRoom(needed);
+    if (item.bytes > STATE_BYTES) return;
+    this.makeRoom(item.bytes);
     this.saved.set(key, item);
     this.bytes += item.bytes;
     this.notify(item.owner);
@@ -251,24 +243,12 @@ export class TranscriptView {
     return this.draft;
   }
 
-  get editLimitReached() {
-    return this.limitReached;
-  }
-
   edit(next?: Draft) {
-    if (this.closed) return false;
-    const overLimit = draftBytes(next) > STATE_BYTES;
-    if (overLimit !== this.limitReached) {
-      this.limitReached = overLimit;
-      this.notify("edit-limit");
-    }
-    if (overLimit) return false;
+    if (this.closed) return;
     const previous = this.draft;
-    this.makeRoom(draftBytes(next));
     this.draft = next;
     if (previous?.target !== next?.target) this.notify("editor");
     if (next) this.notify(next.key);
-    return true;
   }
 
   schedule(key: string) {

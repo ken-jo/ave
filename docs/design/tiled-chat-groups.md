@@ -61,8 +61,8 @@ opens at the latest message, even when another tile shows the same session.
 
 The view keeps up to 4 MiB of display state in memory. Retiring rows frees
 their expansion flags and errors. Under pressure the oldest flags and errors
-expire first. An edit that exceeds the limit leaves the last draft intact
-and shows a warning. Live work collapses once when it settles. A forced
+expire first. The single active edit is kept in full outside that limit.
+Live work collapses once when it settles. A forced
 display leaves the user's expansion choice intact. Run requests remain
 pending by routine and target conversation until they settle, even across
 closing and reopening a view. Only the initiating row shows its error.

@@ -339,34 +339,36 @@ describe("transcript view ownership", () => {
 
   it("evicts old exceptions under pressure and prunes retired rows while protecting the current draft", () => {
     const view = new TranscriptView(document, identity);
-    const draft = { target: messageTarget([prompt], prompt), key: "k", text: "a".repeat(1024 * 1024), focus: false };
-    expect(view.edit(draft)).toBe(true);
+    const draft = { target: messageTarget([prompt], prompt), key: "k", text: "a".repeat(3 * 1024 * 1024), focus: false };
+    view.edit(draft);
     const rows = Array.from({ length: 100 }, (_, i) => ({ view, key: String(i), prompt: "x".repeat(32768) }));
     for (const row of rows) view.toggle(row);
     expect(view.mask(rows[0])).toBe(0n);
     expect(view.mask(rows[99])).toBe(1n);
-    expect(rows.filter(row => view.mask(row)).length).toBeLessThanOrEqual(32);
+    expect(rows.filter(row => view.mask(row))).toHaveLength(55);
     view.start("run")("failed");
     expect(view.schedule("run")).toBe("failed");
     view.retain([[rows[98]]]);
     expect(view.mask(rows[98])).toBe(1n);
     expect(view.mask(rows[99])).toBe(0n);
     expect(view.schedule("run")).toBeUndefined();
-    expect(view.edit({ ...draft, text: "b".repeat(2 * 1024 * 1024) })).toBe(false);
     expect(view.editing).toBe(draft);
     view.release();
     expect(view.editing).toBeUndefined();
     expect(view.mask(rows[98])).toBe(0n);
   });
 
-  it("warns on an oversized change while keeping the last accepted edit", () => {
+  it("keeps a paste larger than the display budget and resends the full visible text", () => {
     const view = new TranscriptView(document, identity);
-    const { container } = render(<Timeline view={view} entries={[prompt]} save={vi.fn()} />);
+    const save = vi.fn();
+    const { container } = render(<Timeline view={view} entries={[prompt]} save={save} />);
     fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
     const editor = element(container, "textarea");
     fireEvent.change(editor, { target: { value: "Keep" } });
-    fireEvent.change(editor, { target: { value: "b".repeat(2 * 1024 * 1024) } });
-    expect(element(container, '[role="alert"]')).toBeVisible();
-    expect(editor).toHaveValue("Keep");
+    const pasted = `Keep ${"b".repeat(2 * 1024 * 1024)} end `;
+    fireEvent.change(editor, { target: { value: pasted } });
+    expect(editor).toHaveValue(pasted);
+    fireEvent.click(element(container, '[data-testid="user-message-editor-save"]'));
+    expect(save).toHaveBeenCalledExactlyOnceWith(0, pasted);
   });
 });

@@ -261,7 +261,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const turns = useTranscriptTurns(entries, streaming);
-  const limitReached = useControlValue({ view, key: "edit-limit" }, owner => owner.editLimitReached);
   const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
   const editor = useMemo(() => target ? resolveMessage(entries, target) : -1, [entries, target]);
   useLayoutEffect(() => {
@@ -1102,10 +1101,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }
 
   useLayoutEffect(() => { if (retained) view.retain(retained); });
-
-  if (limitReached && editor < 0) {
-    rendered.push(<div key="edit-limit" role="alert">{t("userMessageEditor.tooLarge")}</div>);
-  }
 
   const enterIds = useMemo(() => transcriptEnterIds(toolEntries, entries.length), [toolEntries, entries.length]);
   const replyShown = useContext(GuideReplyShownContext);

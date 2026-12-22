@@ -7464,7 +7464,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "useStatusBarVendor.notConfigured": "(미설정)",
 
   // userMessageEditor
-  "userMessageEditor.tooLarge": "수정할 내용이 너무 깁니다. 이전 초안은 그대로 유지됩니다.",
   "userMessageEditor.cancelButton": "취소",
   "userMessageEditor.saveAndResendButton": "저장 후 재전송",
 
