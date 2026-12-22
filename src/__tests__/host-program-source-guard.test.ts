@@ -67,7 +67,7 @@ const LAUNCH_FILES = [
   "mcp/mcp-client.ts",
   "observation/libreoffice-process.ts",
   "permissions/confined-child.ts",
-  "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, empty env
+  "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, no inherited environment
   "permissions/judge/external-judge.ts",
   "permissions/mxc-extension-process.ts",
   "permissions/mxc-linux.ts", // Linux container probe and canary: the hash-pinned launcher under the absolute resource path

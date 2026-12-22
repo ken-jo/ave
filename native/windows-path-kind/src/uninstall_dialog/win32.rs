@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::paths::{directory_name, file_name, full_path, wide};
@@ -173,7 +173,6 @@ unsafe extern "system" {
         transferred: *mut u32,
         wait: i32,
     ) -> i32;
-    fn CancelIoEx(file: Raw, overlapped: *mut Overlapped) -> i32;
     fn CreateEventW(security: Raw, manual_reset: i32, initial_state: i32, name: *const u16) -> Raw;
     fn SetEvent(event: Raw) -> i32;
     fn ResetEvent(event: Raw) -> i32;
@@ -372,11 +371,10 @@ unsafe extern "system" fn enum_top_window(window: Raw, _l_param: isize) -> i32 {
     1
 }
 
+// The worker is detached and its handles stay open until process exit: exiting a
+// thread waits for that thread's pending I/O, so a join could outlast the deadline.
 struct FinishedWatcher {
-    dir_handle: usize,
     stop_event: usize,
-    io_event: usize,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl FinishedWatcher {
@@ -433,7 +431,7 @@ impl FinishedWatcher {
         let stop_event = stop_raw as usize;
         let (armed_tx, armed_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
-        let handle = thread::Builder::new()
+        thread::Builder::new()
             .name("ave-finished-watch".to_string())
             .spawn(move || {
                 watch_loop(
@@ -455,12 +453,7 @@ impl FinishedWatcher {
                 format!("could not spawn finished watcher: {err}")
             })?;
 
-        let watcher = Self {
-            dir_handle,
-            stop_event,
-            io_event,
-            thread: Some(handle),
-        };
+        let watcher = Self { stop_event };
         match armed_rx.recv() {
             Ok(Ok(())) => Ok(watcher),
             Ok(Err(message)) => Err(message),
@@ -471,19 +464,16 @@ impl FinishedWatcher {
 
 impl Drop for FinishedWatcher {
     fn drop(&mut self) {
-        unsafe {
-            SetEvent(self.stop_event as Raw);
-            CancelIoEx(self.dir_handle as Raw, null_mut());
-        }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-        unsafe {
-            CloseHandle(self.stop_event as Raw);
-            CloseHandle(self.io_event as Raw);
-            CloseHandle(self.dir_handle as Raw);
-        }
+        unsafe { SetEvent(self.stop_event as Raw) };
     }
+}
+
+// repr(C) after Overlapped gives the buffer the DWORD alignment that
+// ReadDirectoryChangesW requires.
+#[repr(C)]
+struct ReadStorage {
+    overlapped: Overlapped,
+    buffer: [u8; NOTIFY_BUFFER_BYTES],
 }
 
 fn watch_loop(
@@ -495,25 +485,32 @@ fn watch_loop(
     observer_thread: u32,
     armed_tx: mpsc::SyncSender<Result<(), String>>,
 ) {
-    let mut buffer = vec![0u8; NOTIFY_BUFFER_BYTES];
+    // Never freed: the kernel may still write here after this function returns.
+    // One watcher runs per process. Touch it only while no read is pending.
+    let read = Box::into_raw(Box::new(ReadStorage {
+        overlapped: Overlapped::default(),
+        buffer: [0; NOTIFY_BUFFER_BYTES],
+    }));
     let mut armed = Some(armed_tx);
-    let waits = [io_event, stop_event];
+    let waits = [stop_event, io_event]; // stop wins a tie
 
     loop {
-        unsafe { ResetEvent(io_event) };
-        let mut overlapped = Overlapped {
-            h_event: io_event,
-            ..Overlapped::default()
-        };
+        unsafe {
+            ResetEvent(io_event);
+            (*read).overlapped = Overlapped {
+                h_event: io_event,
+                ..Overlapped::default()
+            };
+        }
         let queued = unsafe {
             ReadDirectoryChangesW(
                 dir_handle,
-                buffer.as_mut_ptr(),
-                buffer.len() as u32,
+                (&raw mut (*read).buffer).cast(),
+                NOTIFY_BUFFER_BYTES as u32,
                 0,
                 FILE_NOTIFY_CHANGE_FILE_NAME,
                 null_mut(),
-                &mut overlapped,
+                &raw mut (*read).overlapped,
                 null_mut(),
             )
         };
@@ -535,11 +532,18 @@ fn watch_loop(
         }
 
         let wait_result = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) };
-        if wait_result != WAIT_OBJECT_0 {
+        if wait_result != WAIT_OBJECT_0 + 1 {
             return;
         }
         let mut bytes_returned = 0u32;
-        if unsafe { GetOverlappedResult(dir_handle, &mut overlapped, &mut bytes_returned, 0) } == 0
+        if unsafe {
+            GetOverlappedResult(
+                dir_handle,
+                &raw mut (*read).overlapped,
+                &mut bytes_returned,
+                0,
+            )
+        } == 0
         {
             return;
         }
@@ -547,7 +551,11 @@ fn watch_loop(
             // Buffer overflow: re-check sentinel existence directly.
             Path::new(finished_path).exists()
         } else {
-            notify_buffer_matches_file(&buffer, bytes_returned as usize, finished_name)
+            notify_buffer_matches_file(
+                unsafe { &(*read).buffer },
+                bytes_returned as usize,
+                finished_name,
+            )
         };
         if matched {
             unsafe { PostThreadMessageW(observer_thread, FINISHED_MESSAGE, 0, 0) };

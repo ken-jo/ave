@@ -3,6 +3,18 @@ export const RESTART = "Restart Ave; if it persists, reinstall Ave.";
 
 const HELPER_UNAVAILABLE = Symbol.for("ave.windows-path-kind-helper-unavailable");
 
+export class WindowsHelperReplyOverflowError extends Error {
+  readonly code = "ENOBUFS";
+}
+
+// A failed spawn can also report ENOBUFS. Only captured stdout proves the reply crossed the limit.
+export function isWindowsHelperReplyOverflow(error: unknown, maxBytes: number): boolean {
+  if (error instanceof WindowsHelperReplyOverflowError) return true;
+  if (typeof error !== "object" || error === null) return false;
+  const { code, stdout } = error as { code?: unknown; stdout?: unknown };
+  return code === "ENOBUFS" && Buffer.isBuffer(stdout) && stdout.length > maxBytes;
+}
+
 export class WindowsPathKindHelperMissingError extends Error {
   readonly [HELPER_UNAVAILABLE] = true;
 

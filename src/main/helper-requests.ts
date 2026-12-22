@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { toUSVString } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import type { startHelperProcess } from "./helper-process.js";
+import { WindowsHelperReplyOverflowError } from "../shared/windows-path-kind-errors.js";
 
 type Child = ReturnType<typeof startHelperProcess>;
 type Reply = { status: number; stdout: Buffer; stderr: Buffer; error?: Error };
@@ -102,7 +103,10 @@ export function helperRequests(child: Child, key: Buffer) {
           if (performance.now() - start > 0.5) Atomics.wait(sleep, 0, 0, 0.1);
         } else if (step.kind === "out" || step.kind === "err") {
           received += step.data.length;
-          if (received > maxBuffer) throw Object.assign(new Error("Helper output too large"), { code: "ENOBUFS" });
+          if (received > maxBuffer) {
+            if (step.kind === "out" && !err.length) throw new WindowsHelperReplyOverflowError("Helper output too large");
+            throw Object.assign(new Error("Helper output too large"), { code: "ENOBUFS" });
+          }
           (step.kind === "out" ? out : err).push(step.data);
         } else throw new Error("Unexpected interactive helper request");
       }
