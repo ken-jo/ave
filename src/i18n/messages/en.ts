@@ -2075,6 +2075,7 @@ export const en = {
   "checkpointDivider.triggerManual": "Manual Cleanup",
   "checkpointDivider.checkpoint": "Checkpoint",
   "checkpointDivider.messageCount": "{count} messages",
+  "checkpointDivider.droppedMessages": "The oldest {count} messages were too long to include in this summary. The agent no longer sees them.",
   "checkpointDivider.originalPreserved": "Original preserved: {dir}",
   "checkpointDivider.viewAriaLabel": "View checkpoint #{num}",
   "checkpointDivider.viewButton": "View this point",

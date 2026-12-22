@@ -20,6 +20,8 @@ import {
 } from "../../shared/subscription-runtime.js";
 import { t } from "../../i18n/index.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
+import { systemSubagentCurrentRouteIdentity } from "../system-subagent-route.js";
+import { sameSystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import { clampBackgroundOutputTokenLimit } from "../llm/output-token-limit.js";
 
 // Export the probe prompt so fixtures recognize the actual request without a drifting copy.
@@ -137,11 +139,10 @@ export async function buildProvider(
     if (hasMarketplaceProviderPresetSelection && !marketplaceProviderPreset) {
       return null;
     }
-    const apiKey = await deps.settingsService.getSecret(
-      marketplaceProviderPreset
-        ? marketplaceProviderPresetSecretKey(marketplaceProviderPreset.providerId)
-        : secretKeyFor(vendor),
-    );
+    const credentialKey = marketplaceProviderPreset
+      ? marketplaceProviderPresetSecretKey(marketplaceProviderPreset.providerId)
+      : secretKeyFor(vendor);
+    const apiKey = await deps.settingsService.getSecret(credentialKey);
     const effectiveBaseUrl = marketplaceProviderPreset
       ? marketplaceProviderPreset.baseUrl
       : block.baseUrl;
@@ -233,12 +234,22 @@ export async function buildProvider(
             ...(fallbackBlock?.vertexLocation ? { vertexLocation: fallbackBlock.vertexLocation } : {}),
           };
         });
+      const presetId = marketplaceProviderPreset?.providerId;
+      const route = systemSubagentCurrentRouteIdentity(llmSettings, marketplaceProviderPreset ? [marketplaceProviderPreset] : undefined, vendor, presetId);
       return new FallbackProvider(
         primary,
         chain,
         async (v) => (await deps.settingsService.getSecret(secretKeyFor(v))) ?? "",
         createLoopProvider,
         routeRetirement,
+        async () => async () => {
+          const currentKey = await deps.settingsService.getSecret(credentialKey);
+          const currentRoute = systemSubagentCurrentRouteIdentity(
+            deps.settingsService.get("llm"), deps.settingsService.get("marketplace").installedProviderPresets, vendor, presetId,
+          );
+          return Boolean(route && currentRoute && sameSystemSubagentRouteIdentity(route, currentRoute))
+            && apiKey === currentKey;
+        },
       );
     } catch {
       return null;

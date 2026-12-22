@@ -144,6 +144,7 @@ export interface TurnCallbacks {
 
 
     compactStatus?: CompressionStatus;
+    summaryCounts?: import("../../shared/compact-status.js").CompactSummaryCounts;
 
 
 
@@ -378,6 +379,7 @@ export type CompactTriggerSource =
   | "estimate" | "context-tokens" | "manual" | "force-recover" | "rate-limit" | "image-count";
 
 export interface PreflightGuardOptions {
+  previousTurn?: import("./compaction.js").PreviousCompactionTurn;
   // `image-count`: the request holds too many images for a provider limit, whatever its token estimate.
   forceReason?: "rate-limit" | "image-count";
   // Mid-turn preservation counts assistant tool rounds; user-turn floors would prevent active-turn reduction.

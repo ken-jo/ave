@@ -244,6 +244,7 @@ export class FallbackProvider implements LLMProvider {
     private readonly getApiKey: ApiKeyGetter,
     private readonly factory?: ProviderFactory,
     private readonly retirement?: RouteRetirementCheck,
+    readonly captureCredentialBinding = primary.captureCredentialBinding?.bind(primary),
   ) {
     this.vendor = primary.vendor;
     this.subscriptionRuntime = primary.subscriptionRuntime;

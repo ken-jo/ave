@@ -283,8 +283,10 @@ export interface CompactWithBoundaryArgs {
   preflightTokens: number;
   /** The chat route's vendor and image tokenizer, so every size this pass measures matches the request projection. */
   wireRoute: WireEstimateRoute;
-  /** The summarizer's input ceiling may be smaller than the chat model's trigger threshold. */
+  /** The digest budget and tokenizer belong to the summarizer. Fit and preservation use the chat route. */
   summaryInputTokens?: number;
+  summaryWireRoute?: WireEstimateRoute;
+  summaryInputAllowed?: (row: GenericMessage) => boolean;
   abortSignal?: AbortSignal;
   // Fence compact focus as data; it cannot change which messages are selected.
   focus?: string;
@@ -316,6 +318,7 @@ export interface CompactWithBoundaryResult {
   truncatedCount: number;
   /** Set when a summary was written: how its request covered the summarized rows. */
   summaryInput?: CompactSummaryInput;
+  summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
 }
 
 async function truncateOversizeMessages(
@@ -471,6 +474,7 @@ export async function compactWithBoundary(
     abortSignal,
     focus,
     summaryInputTokens,
+    summaryWireRoute = wireRoute,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
     prefixCheckedThinking,
@@ -510,6 +514,9 @@ export async function compactWithBoundary(
   // The toCompact projection carries every run its boundary does not cover, including those recorded after its last row.
   const projected = buildProviderMessages(toCompact).filter(({ meta }) =>
     meta?.scheduleRunId === undefined || compactableRuns.has(meta.scheduleRunId));
+  if (args.summaryInputAllowed && !projected.every(args.summaryInputAllowed)) {
+    throw new Error("Previous model did not receive the summary input");
+  }
 
   if (projected.length === 0) {
     if (truncatedCount > 0) {
@@ -580,7 +587,7 @@ export async function compactWithBoundary(
   const summaryBudget = summaryInputTokens !== undefined && summaryInputTokens > 0
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
-  const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
+  const llmInputBudget = Math.max(1, summaryInputTokens !== undefined ? summaryBudget : preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity);
   const reverseBudgetResult = summary
     ? { messages: projected, droppedCount: 0, clippedCount: 0, truncatedDir: "" }
     : await dropOldestUntilUnderBudget(
@@ -588,7 +595,7 @@ export async function compactWithBoundary(
       llmInputBudget,
       sessionId,
       compactNum,
-      wireRoute,
+      summaryWireRoute,
       summaryInputTokens !== undefined,
     );
   const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.scheduleRunId === undefined);
@@ -645,6 +652,7 @@ export async function compactWithBoundary(
     estimateMessagesTokens(finalToCompact, wireRoute) - stubEstimatedAfter,
   );
   const stubRemovedMessages = finalToCompact.length + reverseBudgetResult.droppedCount;
+  const summaryCounts = { summarized: finalToCompact.length, dropped: reverseBudgetResult.droppedCount };
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
   const priorBoundary = toCompact.findLast((message) => message.meta?.compactedScheduleRunIds !== undefined);
   const compactedScheduleRunIds = new Set(priorBoundary?.meta?.compactedScheduleRunIds);
@@ -669,6 +677,7 @@ export async function compactWithBoundary(
       createdAt: boundaryCreatedAtMs,
       checkpointMeta: {
         removedMessages: stubRemovedMessages,
+        summaryCounts,
         freedTokens: stubFreedTokens,
         compactNum,
         trigger: "auto-compact",
@@ -714,6 +723,7 @@ export async function compactWithBoundary(
         truncatedCount: finalTruncCount,
         ...(finalTruncDir !== "" ? { truncatedDir: finalTruncDir } : {}),
         summaryInput,
+        summaryCounts,
       };
     }
     log.warn(`compact: forced-drop skipped to preserve last ${preserveRecentTurns} turn(s) and latest user message (estimatedAfter=${estimatedAfter} preflight=${preflightTokens} compactNum=${compactNum})`);
@@ -731,6 +741,7 @@ export async function compactWithBoundary(
     truncatedCount: totalTruncatedCount,
     ...(summarizedTruncDir !== "" ? { truncatedDir: summarizedTruncDir } : {}),
     summaryInput,
+    summaryCounts,
   };
 }
 

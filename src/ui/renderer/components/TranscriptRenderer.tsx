@@ -720,7 +720,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           key={`cp-${idx}`}
           rowKey={control(idx, "checkpoint", entry).key}
           trigger={entry.trigger}
-          messageCount={entry.removedMessages}
+          messageCount={entry.summaryCounts?.summarized ?? entry.removedMessages}
+          droppedMessages={entry.summaryCounts?.dropped}
           compactNum={entry.compactNum}
           compactStatus={entry.compactStatus}
           truncatedDir={entry.truncatedDir}
@@ -1384,6 +1385,7 @@ export function CheckpointDivider({
   rowKey,
   trigger,
   messageCount,
+  droppedMessages,
   compactNum,
   compactStatus,
   truncatedDir,
@@ -1394,6 +1396,7 @@ export function CheckpointDivider({
   rowKey?: string;
   trigger?: CheckpointTrigger;
   messageCount: number;
+  droppedMessages?: number;
   /** Compact sequence number — enables view/branch action buttons. */
   compactNum?: number;
 
@@ -1433,6 +1436,11 @@ export function CheckpointDivider({
         </span>
         <span className={`h-px flex-1 ${variant.lineCls}`} />
       </div>
+      {droppedMessages !== undefined && droppedMessages > 0 && (
+        <div className="text-center text-micro text-muted-foreground">
+          {t("checkpointDivider.droppedMessages", { count: droppedMessages })}
+        </div>
+      )}
       {truncatedDir !== undefined && (
         <div className="break-words text-center text-micro text-muted-foreground [overflow-wrap:anywhere]">
           {t("checkpointDivider.originalPreserved", { dir: truncatedDir })}

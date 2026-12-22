@@ -1,3 +1,4 @@
+import { strict as assert } from "node:assert";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -529,8 +530,13 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       prompts.push(prompt);
       return makeFullSummaryText();
     } };
-    await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages: makeLongHistory(500), memoryReviewer, preserveRecentTokens: 200,
+    const result = await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages: makeLongHistory(500), memoryReviewer, preserveRecentTokens: 200,
       sessionId: "small-summary", preflightTokens: 100_000, summaryInputTokens: 8_000, compactNum: 1 });
+    const counts = result.newHistory[0]?.meta?.checkpointMeta?.summaryCounts;
+    assert(counts);
+    expect(counts.dropped).toBeGreaterThan(0);
+    expect(counts.dropped + counts.summarized).toBe(result.removedCount);
+    expect(counts.summarized).toBe(result.summaryInput?.digestRows.length);
     expect(prompts.length).toBeGreaterThan(0);
     expect(prompts.every((prompt) => estimateTokens(prompt) <= 7_200)).toBe(true);
   });

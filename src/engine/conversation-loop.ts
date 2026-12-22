@@ -257,6 +257,7 @@ export class ConversationLoop {
   /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
    * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
   lastCachedChatRequest: CachedChatRequest | undefined;
+  lastCompactionTurn: import("./turn/compaction.js").PreviousCompactionTurn | undefined;
   private cachedChatRequestExpiry: ReturnType<typeof setTimeout> | undefined;
   /** Until when a cached conversation prefix is known to stay readable: the latest send time plus older-message-breakpoint
    * lifetime among the requests the provider reported prompt-cache use for. Kept as the latest such end, so a request

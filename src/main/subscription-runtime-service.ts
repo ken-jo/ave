@@ -1750,6 +1750,14 @@ export class SubscriptionRuntimeService {
     return nextEpoch;
   }
 
+  captureCredentialBinding(provider: SubscriptionRuntimeId): () => Promise<boolean> {
+    const epoch = this.safetyEpoch(provider);
+    return async () => {
+      const status = await this.getStatus(provider);
+      return this.safetyEpochIsCurrent(provider, epoch) && isConnectedAndReady(status);
+    };
+  }
+
   private safetyEpoch(provider: SubscriptionRuntimeId): number {
     return this.safetyEpochByProvider.get(provider) ?? 0;
   }

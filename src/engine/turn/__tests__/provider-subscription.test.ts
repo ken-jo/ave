@@ -220,6 +220,7 @@ describe("buildProvider subscription model overrides", () => {
       imageTokenRoute: { kind: "openai" },
       thresholdSource: "context-window",
       contextWindowSource: "fallback",
+      contextWindow: 128_000,
     });
   });
 

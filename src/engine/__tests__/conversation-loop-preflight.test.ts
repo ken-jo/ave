@@ -20,8 +20,8 @@ import {
 import { ScriptedTurnProvider as ScriptedProvider } from "./support/conversation-loop-fixtures.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 
-vi.mock("../structured-compact.js", () => ({
-  DEFAULT_PRESERVE_RECENT_TURNS: 5,
+vi.mock("../structured-compact.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../structured-compact.js")>(),
   compactWithBoundary: vi.fn(),
   renderBoundaryAsPreamble: vi.fn(() => "## Compact preamble"),
   withSummaryBoundary: vi.fn((messages: unknown) => messages),

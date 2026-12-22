@@ -1631,7 +1631,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             estimatedBefore,
             preflight,
           }),
-        onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, truncatedDir }) =>
+        onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, summaryCounts, truncatedDir }) =>
           sink({
             kind: "compaction.completed",
             removedMessages,
@@ -1639,6 +1639,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             estimatedAfter,
             ...(trigger !== undefined ? { trigger } : {}),
             ...(compactNum !== undefined ? { compactNum } : {}),
+            ...(summaryCounts !== undefined ? { summaryCounts } : {}),
             ...(compactStatus !== undefined ? { compactStatus } : {}),
             ownerDetail: {
               ...(summary === undefined ? {} : { summary }),

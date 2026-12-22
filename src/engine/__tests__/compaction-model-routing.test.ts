@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
@@ -9,6 +9,16 @@ import type { LLMProvider, ProviderConfig, StreamTurnParams } from "../llm/types
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type { SubscriptionChatRuntimeSelection, SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
+import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
+import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
+import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
+import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -113,5 +123,130 @@ describe("hidden compaction instance routing", () => {
     await loop.generateText("normal");
     expect(requests.map(({ vendor, params }) => [vendor, params.model])).toEqual([["claude", "summary-model"], ["openai", "chat-model"]]);
     expect(llm.vendors.openai?.model).toBe("chat-model");
+  });
+});
+
+describe("turn-start compaction after a model switch", () => {
+  const pending = "pending question for the new provider";
+  const guidance = "post-switch attached context";
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ave-model-switch-"));
+    vi.stubEnv("AVE_HOME", dir);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(dir);
+  });
+
+  async function session({ oldWindow = 1_000_000, turns = 70, selected = false } = {}) {
+    const llm = structuredClone(DEFAULT_SETTINGS.llm);
+    llm.provider = "openai";
+    llm.vendors.openai = { ...getLlmVendorSettings(llm.vendors, "openai"), model: "old-large", contextWindow: oldWindow };
+    llm.vendors["openai-compatible"] = {
+      ...getLlmVendorSettings(llm.vendors, "openai-compatible"),
+      model: "chat-small", contextWindow: 128_000, baseUrl: "https://chat.example.test/v1",
+    };
+    llm.vendors.claude = { ...getLlmVendorSettings(llm.vendors, "claude"), model: "summary-model", contextWindow: 1_000_000 };
+    const route = systemSubagentRouteIdentity(llm, "claude");
+    assert(route);
+    llm.compactionModelSelection = selected ? { vendor: "claude", model: "summary-model", route } : null;
+    const chat = { autoCompact: false, progressNudgeRounds: 0 };
+    const secrets = vi.fn((key: string): string | null => key);
+    const requests: Array<{ config: ProviderConfig; request: StreamTurnParams }> = [];
+    let failPrevious = false;
+    const recap = SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nRecorded`).join("\n\n");
+    vi.mocked(createProvider).mockImplementation((config) => ({
+      vendor: config.vendor,
+      async *streamTurn(request) {
+        requests.push({ config, request });
+        const summary = request.functionId === MODEL_CALL_FUNCTION_IDS.compaction;
+        if (summary && config.vendor === "openai" && failPrevious) throw new Error("Provider unavailable");
+        yield { type: "text_delta", text: summary ? recap : "Done." };
+        yield { type: "message_complete", stopReason: "end_turn" };
+      },
+    }));
+    const loop = new ConversationLoop(makeConversationLoopDeps({
+      settingsService: {
+        get: (key: string) => key === "llm" ? llm : key === "chat" ? chat : DEFAULT_SETTINGS.marketplace,
+        getSecret: secrets,
+        getSecrets: (keys: readonly string[]) => readSecretsThrough({ getSecret: secrets }, keys),
+      } as unknown as ConstructorParameters<typeof ConversationLoop>[0]["settingsService"],
+      memoryReviewer: new MemoryReviewerService({ resolveActiveChatOneShot: () => null }),
+    }));
+    loop.history.restore(Array.from({ length: turns }, (_, i) => [
+      { role: "user" as const, content: `history request ${i} ${"x".repeat(8800)}` },
+      { role: "assistant" as const, content: `history answer ${i}` },
+    ]).flat());
+    await loop.refreshProvider();
+    await loop.runTurn("Last question on the old provider.", undefined, undefined, userKeyboardTurn());
+    expect(requests.some(({ request }) => request.model === "old-large")).toBe(true);
+    requests.length = 0;
+    llm.provider = "openai-compatible";
+    await loop.refreshProvider();
+    chat.autoCompact = true;
+    const runNewTurn = () => loop.runTurn(pending, undefined, undefined, { ...userKeyboardTurn(), initialGuidance: guidance });
+    const summaries = () => requests.filter(({ request }) => request.functionId === MODEL_CALL_FUNCTION_IDS.compaction);
+    return { loop, llm, chat, requests, secrets, runNewTurn, summaries, fail: () => { failPrevious = true; } };
+  }
+
+  it("sends one complete recap to the last serving route, skipping a model that never ran", async () => {
+    const made = await session();
+    await made.loop.setSessionModelOverride("unused-model");
+    await made.loop.resetSessionModelOverride();
+    await made.runNewTurn();
+
+    const [summary] = made.summaries();
+    expect(made.summaries()).toHaveLength(1);
+    expect(summary?.config).toMatchObject({ vendor: "openai", model: "old-large", apiKey: "llm.apiKey.openai" });
+    expect(summary?.request.model).toBe("old-large");
+    const serialized = JSON.stringify(summary?.request);
+    expect(serialized).toContain("history request 0");
+    expect(serialized).not.toContain(pending);
+    expect(serialized).not.toContain(guidance);
+    expect(made.loop.history.getMessages().find((row) => row.meta?.checkpointMeta)?.meta?.checkpointMeta?.summaryCounts?.dropped).toBe(0);
+    expect(made.requests.at(-1)?.config.vendor).toBe("openai-compatible");
+  });
+
+  it("keeps the ordinary route after the smaller model has run a turn", async () => {
+    const made = await session();
+    made.chat.autoCompact = false;
+    await made.runNewTurn();
+    made.chat.autoCompact = true;
+    await made.runNewTurn();
+    expect(made.summaries().map(({ config }) => config.vendor)).toEqual(["openai-compatible"]);
+  });
+
+  it.each([
+    { oldWindow: 128_000, turns: 70, expected: ["openai-compatible"] },
+    { oldWindow: 1_000_000, turns: 8, expected: [] },
+  ])("keeps normal compaction for a $oldWindow-token old window and $turns history turns", async ({ oldWindow, turns, expected }) => {
+    const made = await session({ oldWindow, turns });
+    await made.runNewTurn();
+    expect(made.summaries().map(({ config }) => config.vendor)).toEqual(expected);
+  });
+
+  it("gives the configured larger summary model priority and fits the resulting chat request", async () => {
+    const made = await session({ selected: true });
+    await made.runNewTurn();
+    const [summary] = made.summaries();
+    expect(made.summaries().map(({ config }) => config.vendor)).toEqual(["claude"]);
+    expect(JSON.stringify(summary?.request.messages)).toContain("history request 0");
+    const final = made.requests.at(-1)?.request;
+    assert(final);
+    expect(made.loop.projectProviderRequestInput({
+      systemPrompt: final.systemPrompt, messages: final.messages, toolSchemas: final.tools ?? [],
+    }).totalTokens).toBeLessThan(contextBudgetForCurrentRuntime(made.loop).preflight);
+  });
+
+  it.each(["disconnected", "request failed"] as const)("falls back to the active route when the previous route is %s", async (reason) => {
+    const made = await session();
+    if (reason === "request failed") made.fail();
+    else made.secrets.mockImplementation((key) => key === "llm.apiKey.openai" ? null : key);
+    await made.runNewTurn();
+    expect(made.summaries().map(({ config }) => config.vendor)).toEqual(
+      reason === "request failed" ? ["openai", "openai-compatible"] : ["openai-compatible"],
+    );
   });
 });

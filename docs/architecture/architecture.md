@@ -1099,7 +1099,12 @@ Important rules:
   The shared system subagent resolver used by permission review validates that
   saved identity independently of the chat runtime. A changed or disconnected
   destination remains unavailable until the user chooses it again. Summary
-  input respects that route's context budget. An unavailable selection fails
+  input respects that route's context budget. The first turn on a smaller model
+  can summarize over-limit history on the model that handled the last request.
+  Only rows that request carried can enter its digest, and the previous route
+  must still have the same credential binding. An explicit summary model takes
+  precedence. Recent-history preservation and fit checks use the chat route.
+  An unavailable selection fails
   compaction visibly and retains the original history. Legacy route-bound
   choices retain their historical endpoint and credential identity during
   migration. Selections without sufficient destination identity remain visible

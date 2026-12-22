@@ -53,6 +53,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
+import { summaryInputKey } from "../structured-compact.js";
 import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -194,7 +195,8 @@ export async function queryLoop(
       llmSettings.provider,
     );
     const activeBlock = bounds.thinkingOverride ? { ...storedBlock, ...bounds.thinkingOverride } : storedBlock;
-    const subscriptionRuntime = self.provider?.subscriptionRuntime;
+    const chatProvider = self.provider;
+    const subscriptionRuntime = chatProvider?.subscriptionRuntime;
     // Subscription usage requires an explicit telemetry contract, never an inferred API-key billing identity.
     const subscriptionUsageIsOpaque = subscriptionRuntime !== undefined;
     const runtimeContextBudget = contextBudgetForCurrentRuntime(self);
@@ -1133,28 +1135,25 @@ export async function queryLoop(
           },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
+            self.lastCompactionTurn = undefined;
             self.history.noteRequestSent(requestRows);
             self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
             roundFellBack = false;
             self.lastRequestReasoning = { identity: runtimeContextBudget.identity, kind: requestModelSettings?.reasoning?.kind };
-            // A prefill request ends in a partial answer; repeating it would not be a prefix of the conversation.
-            if (request.continuationPrefill !== true && self.provider) {
+            if (chatProvider) {
               const { abortSignal: _signal, onRequestControls: _controls, ...params } = request;
               sentRequest = {
-                chatProvider: self.provider,
+                chatProvider,
                 // Replayed on the primary route alone, so the finished turn's callbacks never fire again and no
                 // fallback model is tried.
-                provider: self.provider instanceof FallbackProvider ? self.provider.primaryRoute() : self.provider,
+                provider: chatProvider instanceof FallbackProvider ? chatProvider.primaryRoute() : chatProvider,
                 params,
                 identity: runtimeContextBudget.identity,
                 sentAt: Date.now(),
                 heldRows: self.history.snapshotHeldRows(requestRows),
                 appendKeepsThinking: claudeThinkingIsAdaptive(requestModelSettings?.reasoning?.kind) === true
                   || !openTurnSendsThinking(requestRows, turnProvider.vendor),
-                coveredKeys: new Set(requestRows.flatMap(({ meta }) => [
-                  ...(typeof meta?.messageId === "string" ? [`id:${meta.messageId}`] : []),
-                  ...(meta?.scheduleRunId !== undefined ? [`run:${meta.scheduleRunId}`] : []),
-                ])),
+                coveredKeys: new Set(requestRows.map(summaryInputKey).filter((key) => key !== undefined)),
               };
             }
             turnModelSettings = requestModelSettings !== undefined && primaryRequestPricing !== undefined
@@ -1180,7 +1179,9 @@ export async function queryLoop(
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
-      const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
+      // A prefill request ends in a partial answer and cannot be replayed as a chat prefix.
+      const cacheReported = sentRequest?.params.continuationPrefill !== true && stream.kind === "ok"
+        && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
       // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
       if (cacheReported && !roundFellBack && sentRequest) {
         // Judged by the lifetime the provider reports writing, not the one asked for.
@@ -1189,6 +1190,22 @@ export async function queryLoop(
         self.promptCacheWarmUntil = Math.max(self.promptCacheWarmUntil ?? 0, sentRequest.sentAt + promptCacheLifetimeMs(writtenCacheTtl));
       }
       self.rememberCachedChatRequest(cacheReported && !roundFellBack ? sentRequest : undefined);
+      if (stream.kind === "ok" && !roundFellBack && sentRequest && chatProvider?.captureCredentialBinding) {
+        const credentialsMatch = await chatProvider.captureCredentialBinding().catch(() => undefined);
+        if (credentialsMatch) {
+          self.lastCompactionTurn = {
+            provider: sentRequest.provider,
+            llmSettings: { ...llmSettings },
+            budget: runtimeContextBudget,
+            coveredKeys: sentRequest.coveredKeys,
+            stubbedResultKeys: new Set(requestRows.flatMap((row) => {
+              const key = summaryInputKey(row);
+              return key !== undefined && row.role === "tool_result" && !toolResultContentReachesWire(row.meta) ? [key] : [];
+            })),
+            credentialsMatch,
+          };
+        }
+      }
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {
