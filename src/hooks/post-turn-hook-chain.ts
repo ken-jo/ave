@@ -171,7 +171,7 @@ export class PostTurnHookChain {
       const model =
         ctx.vendorModel ??
         (llmSettings ? activeLlmRouteModel(llmSettings) : undefined);
-      const providerId = permissionLogId(provider);
+      const providerId = permissionLogId(provider, "token");
       const route = ctx.tokenUsage && providerId && model && isLLMVendor(provider)
         && vendorHasCatalogProvider(provider)
         && catalogChatModelIds(provider, await loadBundledModelCatalog()).includes(model)

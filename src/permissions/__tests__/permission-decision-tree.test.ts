@@ -43,9 +43,16 @@ it("records both unattended decisions and retains every other table row", () => 
   expect(agentBrowser).toContain("without an offline holder it runs unconfined in a separate process and the result, transcript and log disclose it");
   expect(agentBrowser).not.toContain("code sandbox unavailable");
   expect(tree).toContain("Per-action browser operations are not model tools. They are host API calls made from browser_execute, and each is classified and approved exactly as before. On hosts without the offline holder, the interpreter runs unconfined in a separate process, and the result, transcript and log disclose it.");
+  expect(tree).toContain("A human answer cannot waive the requirement.");
+  expect(tree).toContain("The definition and owner authority are rechecked at process creation.");
+  expect(tree).toContain("Required isolation, forced extension confinement, boot privacy interlocks and confined ancestry prevent this host route.");
+  const optional = rows.findIndex(line => line.includes("extension start with optional confinement and no confinement backend"));
+  expect(optional).toBeGreaterThan(0);
+  expect(rows[optional + 1]).toContain("explicit on: contained with proven holder, pending while checking, otherwise refuse");
+  expect(rows[optional + 1]).toContain("No explicit host route for remote, headless or scheduled starts.");
   const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
-    .toBe("c700ee45b6645443430403b3126b03ade16f5251de27abb8e1eeec047a816a90");
+    .toBe("ab0b92cdbe58b04c9e32abc495cd2fd9d1b9228aee9a02232dc741c3c50ed2f5");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
   expect(rows.filter(line => /^\| W[23] /.test(line)).every(line => line.includes("owner decision 2026-12-07"))).toBe(true);
 });

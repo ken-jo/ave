@@ -1,3 +1,4 @@
+import { hostExecutable } from "./host-resources.js";
 // Expose only the selected round’s tool schemas; every invocation returns to the normal executor, permission, approval, and audit gates.
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -304,7 +305,7 @@ export class SubscriptionToolBridge {
         throw new Error("subscription-host-tool-server-failed");
       }
       const args = options.args ?? [join(mainDir, "subscription-tool-mcp-server.js")];
-      const command = options.command ?? process.execPath;
+      const command = options.command ?? hostExecutable();
       if (!command || !Array.isArray(args) || args.some((arg) => !boundedString(arg, 8 * 1024))) {
         throw new Error("subscription-host-tool-server-failed");
       }

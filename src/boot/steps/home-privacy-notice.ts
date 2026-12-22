@@ -1,3 +1,4 @@
+import { deliverNotice } from "../desktop-loopback.js";
 import { t } from "../../i18n/index.js";
 import { basename } from "node:path";
 import { createLogger } from "../../lib/logger.js";
@@ -10,16 +11,16 @@ import type { BootContext } from "../context.js";
 
 const log = createLogger("ave");
 
-export function notifyHomeConfigurationPreserved(
+export async function notifyHomeConfigurationPreserved(
   diagnostics: readonly string[],
   ctx: Pick<BootContext, "host" | "notificationService">,
-): void {
+): Promise<void> {
   if (!ctx.host.desktop) return;
   for (const diagnostic of diagnostics) {
     const prefix = "Legacy configuration preserved at ";
     if (!diagnostic.startsWith(prefix)) continue;
     const path = diagnostic.slice(prefix.length);
-    ctx.notificationService.deliver({
+    await deliverNotice(ctx.notificationService, {
       kind: "system",
       title: t("homePrivacy.configurationPreservedTitle"),
       body: t("homePrivacy.configurationPreserved", { file: basename(path), path }),
@@ -28,10 +29,10 @@ export function notifyHomeConfigurationPreserved(
   }
 }
 
-export function notifyHomeBoundaryRepairs(
+export async function notifyHomeBoundaryRepairs(
   privacy: AveHomePrivacy,
   ctx: Pick<BootContext, "host" | "notificationService">,
-): void {
+): Promise<void> {
   if (privacy.enforcement === "posix-mode") return;
   for (const path of privacy.repairs ?? []) {
     // The home root itself: a one-time repair of the inherited DACL. Its path names the user's profile, so the log names the role
@@ -40,7 +41,7 @@ export function notifyHomeBoundaryRepairs(
       const body = t("homePrivacy.rootRepaired");
       log.warn("boot: AVE_HOME root repaired: %s", body);
       if (ctx.host.desktop) {
-        ctx.notificationService.deliver({ kind: "system", title: t("homePrivacy.boundaryRepairedTitle"), body, bypassFocusGate: true });
+        await deliverNotice(ctx.notificationService, { kind: "system", title: t("homePrivacy.boundaryRepairedTitle"), body, bypassFocusGate: true });
       }
       continue;
     }
@@ -48,7 +49,7 @@ export function notifyHomeBoundaryRepairs(
     const body = basename(path) === AVE_HOME_RUNTIME_DIRECTORY ? t("homePrivacy.runtimeReset") : t("homePrivacy.boundaryRepaired");
     log.warn("boot: %s: %s", path, body);
     if (ctx.host.desktop) {
-      const delivery = ctx.notificationService.deliver({
+      const delivery = await deliverNotice(ctx.notificationService, {
         kind: "system",
         title: t("homePrivacy.boundaryRepairedTitle"),
         body,
@@ -70,10 +71,10 @@ export function notifyHomeBoundaryRepairs(
 }
 
 /** One notice when the boot found Ave folder content it cannot vouch for: nothing pending loads until the user reviews it. */
-export function notifyHomeTrustPending(
+export async function notifyHomeTrustPending(
   verdict: AveHomeTrustVerdict,
   ctx: Pick<BootContext, "host" | "notificationService">,
-): void {
+): Promise<void> {
   const helperUnavailable = getAveHomePrivacyFailure()?.category === "helper-unavailable";
   if (!verdict.pending && !helperUnavailable) return;
   const body = verdict.unavailable === "recovery" ? t("homePrivacy.configurationRecovery")
@@ -84,5 +85,5 @@ export function notifyHomeTrustPending(
   if (!ctx.host.desktop) return;
   const notice = helperUnavailable ? t("homePrivacy.helperUnavailableNotice")
     : process.platform === "win32" && verdict.unavailable === "permissions" ? t("homePrivacy.permissionsUnverifiedNotice") : body;
-  ctx.notificationService.deliver({ kind: "system", title: t("homePrivacy.contentPendingTitle"), body: notice, bypassFocusGate: true });
+  await deliverNotice(ctx.notificationService, { kind: "system", title: t("homePrivacy.contentPendingTitle"), body: notice, bypassFocusGate: true });
 }

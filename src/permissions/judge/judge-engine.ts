@@ -401,7 +401,7 @@ export async function resolveJudge(
   for (const stage of stages) {
     logPermissionEvent("permission_judge_stage", {
       invocationId: permissionLogId(request.invocationId, "uuid"),
-      stageId: permissionLogId(stage.id), provider: stage.provider, outcome: stage.outcome,
+      stageId: permissionLogId(stage.id, "token"), provider: stage.provider, outcome: stage.outcome,
       decision: stage.decision ?? undefined, fallback: stage.fallback ?? undefined,
       confidence: stage.confidence ?? undefined, latencyMs: stage.latencyMs,
     });

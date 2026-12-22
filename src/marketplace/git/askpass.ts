@@ -1,3 +1,4 @@
+import { hostExecutable } from "../../main/host-resources.js";
 /** Askpass tickets bind one git call to a host and source; other hosts never receive its token.
  * Tickets expire with the process, and private helper directories are reclaimed after crashes. */
 import { discardMarketplaceScratch } from "../content/removal.js";
@@ -192,7 +193,7 @@ export class AskpassBroker {
       const helperPath = join(dir, "askpass-helper.cjs");
       const launcherPath = join(dir, platform === "win32" ? "askpass.cmd" : "askpass.sh");
       await writeFile(helperPath, HELPER_SOURCE, { mode: 0o600, flag: "wx" });
-      await writeFile(launcherPath, launcherSource(platform, options.nodeExecPath ?? process.execPath, helperPath), {
+      await writeFile(launcherPath, launcherSource(platform, options.nodeExecPath ?? hostExecutable(), helperPath), {
         mode: 0o700, flag: "wx",
       });
       const listening = await brokerEndpoint(dir, platform);

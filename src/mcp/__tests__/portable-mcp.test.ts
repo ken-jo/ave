@@ -63,6 +63,8 @@ describe("portable MCP configuration", () => {
     ["escaping cwd", { type: "stdio", command: "node", args: ["./server/run"], cwd: "${PLUGIN_DATA}/../outside" }],
     ["reserved environment", { type: "stdio", command: "node", args: ["./server/run"], env: { PLUGIN_DATA: "outside" } }],
     ["launcher environment", { type: "stdio", command: "node", args: ["./server/run"], env: { NPM_CONFIG_REGISTRY: "https://example.test" } }],
+    ["host route", { type: "stdio", command: "node", sandboxEnabled: false }],
+    ["required route", { type: "streamable-http", url: "https://example.test", sandboxEnabled: true }],
     ["unknown field", { type: "stdio", command: "node", extra: true }],
     ["unsecured URL", { type: "streamable-http", url: "http://example.test/mcp" }],
   ])("refuses %s", (_label, server) => {

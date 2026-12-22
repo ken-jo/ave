@@ -43,7 +43,7 @@ import * as releaseGate from "../mxc-start-authorization.js";
 
 vi.mock("../../main/host-resources.js", () => {
   const getHostResources = vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
-  return { getHostResources, getConfiguredHostResources: getHostResources };
+  return { getHostResources, getConfiguredHostResources: getHostResources, hostExecutable: () => process.execPath };
 });
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 

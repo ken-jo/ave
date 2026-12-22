@@ -6,13 +6,12 @@ import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
 import { requireDesktopHost } from "../host-runtime.js";
 import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-resolver.js";
 // External and loopback servers share the disconnect sink and event shape.
-import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
 
 const log = createLogger("ave");
 
-export async function setupMcp(ctx: BootContext): Promise<void> {
+export async function setupMcp(ctx: BootContext, registerDisconnect: (disconnect: () => Promise<void>) => void): Promise<void> {
   const { approvalGate, toolRegistry } = ctx;
 
   const mcpGovernance = new McpGovernance();
@@ -28,7 +27,7 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
     undefined,
     mcpInputResolverFactory,
     // Resolve the window manager at emit time; it is installed after boot context creation.
-    createMcpServerDisconnectedSink({ getAllWindows: () => ctx.host.desktop?.getAppWindows() ?? [] }),
+    ctx.host.desktop?.serverDisconnected,
     ctx.settingsService,
     {
       redirectCatchers: new AuthRedirectCatchers(),
@@ -48,16 +47,22 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
       },
     },
   );
+  // An interrupted boot can own a process before discovery publishes any tools.
+  let stopped = false;
+  registerDisconnect(() => {
+    stopped = true;
+    return mcpManager.disconnectAll();
+  });
   try {
     const configs = await mcpManager.loadFromConfig(process.platform === "win32" ? { boot: true } : undefined);
-    if (configs.length > 0 || process.platform === "win32") {
+    if (!stopped && (configs.length > 0 || process.platform === "win32")) {
       await mcpManager.connectAll();
       log.info("boot: MCP servers connected");
     }
   } catch (err) {
     log.warn("boot: MCP initialization failed (non-fatal): %s", (err as Error).message);
   }
-  mcpGovernance.startPolicyRefresh((revokedIds) => {
+  if (!stopped) mcpGovernance.startPolicyRefresh((revokedIds) => {
     void mcpManager.handlePolicyWithdrawal(revokedIds).catch((err) => {
       log.error({ err }, "boot: MCP policy withdrawal failed");
     });

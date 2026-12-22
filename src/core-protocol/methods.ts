@@ -72,6 +72,8 @@ export interface MainToCoreNotifications {
   "$/ack": M.AckParams;
   /** Cancels a request main sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
+  /** One fragment on a dedicated loopback call. */
+  "$/chunk": M.LoopbackChunkParams;
 }
 
 /** Requests the core sends and main answers. */
@@ -98,6 +100,12 @@ export interface CoreToMainRequests {
   "dialog/pickFiles": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a message box; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/message": { params: M.DialogMessageParams; result: M.DialogMessageResult };
+  /** Register the native presenter before any cues. */
+  "notify/initialize": { params: M.CoreRequestParams; result: boolean };
+  /** Resolve the host network proxy for one URL. */
+  "net/resolveProxy": { params: M.ResolveProxyParams; result: string };
+  /** Check whether the native secret store is ready. */
+  "secret/available": { params: M.CoreRequestParams; result: boolean };
   /** Shows an OS notification. */
   "notify/show": { params: M.NotifyShowParams; result: M.NotifyShowResult };
   /** Encrypts a secret with main's OS secret store. */
@@ -148,6 +156,8 @@ export interface CoreToMainNotifications {
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
   /** Cancels a request the core sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
+  /** One fragment on a dedicated loopback call. */
+  "$/chunk": M.LoopbackChunkParams;
 }
 
 /** Which end wrote a frame. */
@@ -192,6 +202,7 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
   "app/state": true,
   "$/ack": true,
   "$/cancelRequest": true,
+  "$/chunk": true,
 } as const satisfies NameTable<MainToCoreNotifications>;
 
 const CORE_TO_MAIN_REQUESTS = {
@@ -206,6 +217,9 @@ const CORE_TO_MAIN_REQUESTS = {
   "dialog/pickFolders": true,
   "dialog/pickFiles": true,
   "dialog/message": true,
+  "notify/initialize": true,
+  "net/resolveProxy": true,
+  "secret/available": true,
   "notify/show": true,
   "secret/encrypt": true,
   "secret/decrypt": true,
@@ -232,6 +246,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "ui/overlay.send": true,
   "mcp/serverDisconnected": true,
   "$/cancelRequest": true,
+  "$/chunk": true,
 } as const satisfies NameTable<CoreToMainNotifications>;
 
 /** Method names per sender and kind, as the decoder and the schema generator read them. */

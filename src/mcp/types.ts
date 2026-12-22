@@ -109,6 +109,7 @@ export interface McpOAuthConfig {
 
 export interface McpStdioServerConfig extends McpServerConfigBase {
   transport: "stdio";
+  sandboxEnabled?: boolean;
 
   command: string;
 
@@ -137,6 +138,7 @@ export interface McpStdioServerConfig extends McpServerConfigBase {
 
 export interface McpHttpServerConfig extends McpServerConfigBase {
   transport: "http";
+  sandboxEnabled?: never;
   /** Streamable HTTP endpoint URL (POST target). */
   url: string;
   /** OAuth discovery/login metadata. Contains no tokens or secrets. */
@@ -263,6 +265,7 @@ export interface McpAuthenticationResult {
 }
 
 export interface McpConfigMutationResult extends McpAuthenticationResult {
+  pending?: "checking" | "restart";
   requiresTrust?: boolean;
   warning?: string;
 }
@@ -416,7 +419,15 @@ export type McpUiToolCallOutcome =
   | { ok: true; result: unknown }
   | { ok: false; error: string; message?: string };
 
+export type McpRouteChange = { mode: "on" | "inherit" } | { mode: "off"; image: string };
+export type McpSettingsRouteChange = Exclude<McpRouteChange, { mode: "off" }>
+  | (Extract<McpRouteChange, { mode: "off" }> & { reviewId: string });
+export type McpLaunchRoute = "contained" | "unconfined" | "checking" | "restart" | "denied" | "approval";
+
 interface McpServerLaunchSummary {
+  route?: McpLaunchRoute;
+  offReviewId?: string;
+  image?: { path: string; identity: string };
   fingerprint: string;
   trusted: boolean;
   arguments: string[];

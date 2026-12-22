@@ -217,7 +217,7 @@ export async function createA2ALoopbackRuntime(
   if (handlerIds.size !== snapshots.length) throw new Error("a2a-handler-id-collision");
 
   const sessionId = permissionLogId(options.auditSessionId ?? "a2a-loopback", "session");
-  const scope = permissionLogId(options.auditScope ?? "a2a");
+  const scope = permissionLogId(options.auditScope ?? "a2a", "token");
   const store = new A2ATaskStore({
     namespace: options.namespace ?? openFeatureNamespace(A2A_TASK_FEATURE, undefined, { role: "ordinary" }),
     maxTasks: MAX_HANDLERS * MAX_TASKS_PER_HANDLER,

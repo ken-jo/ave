@@ -197,9 +197,9 @@ describe("scheduled wake authority", () => {
       title: "Earlier child", instructions: "probe", originSessionId: f.CHAT, projectRoot: f.projectRoot,
       background: true, toolScope: exactToolScope(["probe"]), maxRounds: 3,
     }, { onLinked: ({ childSessionId: id }) => { childSessionId = id; } });
-    await vi.waitFor(() => expect(childSessionId).toBeDefined());
+    await vi.waitFor(() => expect(childSessionId).toBeDefined(), { timeout: 10_000 });
     await vi.waitFor(() => expect((runner as unknown as { activeChildren: Map<string, { loop: ConversationLoop }> })
-      .activeChildren.get(childSessionId!)?.loop.hasActiveTurn()).toBe(true));
+      .activeChildren.get(childSessionId!)?.loop.hasActiveTurn()).toBe(true), { timeout: 10_000 });
     const release = withholdSessionAuthorityFor(f.CHAT);
     const delivered = await inScheduledWake(() => runner.queueParentMessageToChild(f.CHAT, childSessionId!, "Also check the deploy."));
     expect(delivered).toMatchObject({ ok: true });

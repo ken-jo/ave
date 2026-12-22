@@ -18,6 +18,8 @@ export interface RestoredSubAgentRow {
 
 /** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
+  /** Only the in-flight replay on this surface. The messages already reflect any accepted replacement. */
+  replay?: { streamId: number; state: "pending" | "accepted" };
   sessionId: string;
   sessionTitle?: string;
   sessionKind: SessionKind;

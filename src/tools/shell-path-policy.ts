@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../permissions/windows-native-invocation.js";
 import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
@@ -2321,7 +2322,7 @@ function findShellPathPolicyViolationInDecision(
         }
       }
       // Executable paths inherit the command's proven effect; readable bytes alone cannot prove read-only execution.
-      if (!facts.guestPosixPaths && argv[0] === process.execPath && isWindowsWorkbookScript(argv[1])) {
+      if (!facts.guestPosixPaths && argv[0] === hostExecutable() && isWindowsWorkbookScript(argv[1])) {
         throw new PathPolicyError({ kind: "dynamic-path", reason: WINDOWS_WORKBOOK_LITERAL_REQUIRED });
       }
       const hostScriptReads = facts.guestPosixPaths ? [] : hostScriptInvocationReadPaths(argv, projectedEnvironment);

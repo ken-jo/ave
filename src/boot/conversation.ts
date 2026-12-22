@@ -1,3 +1,4 @@
+import { postNotice } from "./desktop-loopback.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SettingsService } from "../data/settings-store.js";
@@ -379,6 +380,7 @@ function browserPaneGuidance(windowId: number, sessionId: string): string {
 
 export function createConversationLoop(deps: ConversationDeps,
 ): ConversationLoop {
+  const { notificationService } = deps;
   const loop = new ConversationLoop({
     settingsService: deps.settingsService,
     systemPromptBuilder: deps.systemPromptBuilder,
@@ -416,7 +418,7 @@ export function createConversationLoop(deps: ConversationDeps,
     skillOverlay: deps.skillOverlay,
     skillMemory: deps.skillMemory,
     isSkillName: deps.isSkillName,
-    notificationService: deps.notificationService,
+    notificationService: notificationService && { fire: cue => postNotice(notificationService, cue) },
     rewireReviewerAgent: deps.rewireReviewerAgent,
     llmFetch: deps.llmFetch,
     networkFetch: deps.networkFetch,

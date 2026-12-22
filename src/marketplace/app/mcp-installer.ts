@@ -1,3 +1,4 @@
+import { hostExecutable } from "../../main/host-resources.js";
 import { removeMarketplacePath } from "../content/removal.js";
 import { HOST_PACKAGE_RECORDS } from "../content/ledger.js";
 /** Owns recorded servers only; unreadable provenance stops changes.
@@ -255,7 +256,7 @@ export async function prepareLegacyMcpPackages(home: string, servers: McpServerC
     if (!config) throw new McpInstalledFilesError(record.name, "the legacy record has no matching server configuration");
     const canonical = join(root, record.name);
     const dataDir = join(home, "mcp-data", record.name);
-    const configAt = (installDir: string) => mcpRuntimeConfig(record.name, record.runtime, { installDir, dataDir, nodePath: process.execPath });
+    const configAt = (installDir: string) => mcpRuntimeConfig(record.name, record.runtime, { installDir, dataDir, nodePath: hostExecutable() });
     const { apiKey, ...launch } = config;
     const expectedLaunch = configAt(canonical);
     if (!isDeepStrictEqual(JSON.parse(JSON.stringify({ ...launch, auth: launch.auth ?? "none" })), JSON.parse(JSON.stringify(expectedLaunch)))

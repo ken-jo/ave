@@ -1214,7 +1214,8 @@ describe("PythonRuntimeBootstrapper", () => {
   });
 
   it("on Windows refuses to recreate a missing runtime boundary and asks for a restart", async () => {
-    rmSync(path.join(process.env.AVE_HOME!, "runtime"), { recursive: true, force: true });
+    const home = process.env.AVE_HOME!;
+    rmSync(path.join(home, "runtime"), { recursive: true, force: true });
     // The simulated drive's entries do not inherit; give them the inheriting owner-only entry a protected home root carries, so
     // the guard reaches the boundary check this case is about rather than the unprotected-home refusal.
     const simulated = pathFacts.readWindowsDacls;
@@ -1226,6 +1227,8 @@ describe("PythonRuntimeBootstrapper", () => {
     Object.defineProperty(process, "arch", { value: "x64", configurable: true });
     mockedAccess.mockRejectedValueOnce(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
     try {
+      // A temporary directory alias would fail the simulated home check before the missing boundary.
+      if (originalPlatform !== "win32") process.env.AVE_HOME = realpathSync(home);
       const failure = await new PythonRuntimeBootstrapper().ensureReady(makeBrowserWindow()).then(() => undefined, (error: Error) => error);
       // Its own message: restarting recreates the boundary, so this is not the network rebuild headline.
       expect(failure?.message).toMatch(/missing, a link, or not protected; restart Ave to recreate it/);
@@ -1233,6 +1236,7 @@ describe("PythonRuntimeBootstrapper", () => {
       expect(vi.mocked(fsMock.mkdir)).not.toHaveBeenCalled();
       expect(mockedSpawn).not.toHaveBeenCalled();
     } finally {
+      process.env.AVE_HOME = home;
       Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
       Object.defineProperty(process, "arch", { value: originalArch, configurable: true });
     }

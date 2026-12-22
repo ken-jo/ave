@@ -8,7 +8,7 @@ import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Separator } from "../../../components/ui/separator.js";
 import { Textarea } from "../../../components/ui/textarea.js";
-import type { McpManagementState } from "../../../mcp/types.js";
+import type { McpLaunchRoute, McpManagementState, McpSettingsRouteChange } from "../../../mcp/types.js";
 import type { McpAuthErrorCode, McpServerConfig, McpServerConfigDto, McpServerState } from "../types.js";
 import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
@@ -26,14 +26,28 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
+  if (message.includes("mcp-start-pending:")) return t("mcpTab.startPending");
+  if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");
+  if (message.includes("mcp-stop-unverified:")) return t("mcpTab.stopUnverified");
+  if (message.includes("mcp-ancestor-unknown:")) return t("mcpTab.ancestorUnknown");
   if (message.includes(`${MCP_CONFIG_RECOVERY_REQUIRED}:`)) return t("mcpTab.configRecoveryRequired");
   if (message.includes(`${MCP_COMMAND_RELATIVE_PATH}:`)) return t("mcpTab.commandRelativePath");
   return undefined;
 }
 
+function savedRestartPending(error: unknown): string | undefined {
+  if (!/mcp-(stop-(timeout|unverified)|start-pending):/.test(errorMessage(error))) return undefined;
+  return t("mcpTab.savedRestartPending", { reason: getMcpConfigError(error) ?? t("mcpTab.unknownCause") });
+}
+
 type Transport = "stdio" | "http";
 
 const AUTH_STATUS_POLL_MS = 3_000;
+
+const ROUTE_LABELS = {
+  contained: "mcpTab.contained", unconfined: "mcpTab.unconfined", checking: "mcpTab.checking",
+  restart: "mcpTab.restartRequired", denied: "mcpTab.routeDenied", approval: "mcpTab.routeApproval",
+} as const satisfies Record<McpLaunchRoute, string>;
 
 const STATUS_BADGE: Record<McpServerState["status"], string> = {
   connected: "bg-success/(--opacity-soft) text-success",
@@ -266,7 +280,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
   const [configPath, setConfigPath] = useState(heldSnapshot?.[2] ?? "");
   const [form, setForm] = useState(EMPTY_FORM);
   const [management, setManagement] = useState<McpManagementState | null>(heldSnapshot?.[3] ?? null);
-  const [reviewingServerId, setReviewingServerId] = useState<string | null>(null);
+  const [review, setReview] = useState<{ id: string; fingerprint: string; mode?: McpSettingsRouteChange["mode"]; image?: string; reviewId?: string } | null>(null);
   const [startingServerId, setStartingServerId] = useState<string | null>(null);
   const startingServerIdRef = useRef<string | null>(null);
   const [removedServerId, setRemovedServerId] = useState<string | null>(null);
@@ -373,9 +387,10 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
       try {
         await window.ave.mcp.kill(id);
         showBanner("success", t("mcpTab.killSuccess", { id }));
-        void fetchAll();
       } catch (e) {
         showBanner("error", getMcpConfigError(e) ?? errorMessage(e));
+      } finally {
+        await fetchAll();
       }
     },
     [fetchAll, showBanner],
@@ -414,6 +429,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
         notifySaved();
       } catch (e) {
         showBanner("error", getMcpConfigError(e) ?? errorMessage(e));
+        await fetchAll();
       } finally {
         removingIdRef.current = null;
         setRemovingId(null);
@@ -427,9 +443,14 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
     const configError = getMcpConfigError(error);
     if (configError) return configError;
     if (message.includes("user-keyboard-required:")) return t("formatIpcError.userKeyboardRequired");
+    if (message.includes("invalid-mcp-route:")) return t("mcpTab.routeDenied");
+    if (message.includes("mcp-owner-required:")) return t("mcpTab.ownerRequired");
     if (message.includes("mcp-api-key-required:")) return t("mcpTab.missingApiKey");
     if (message.includes("mcp-trust-stale:")) return t("mcpTab.trustStale");
     if (message.includes("mcp-trust-required:")) return t("mcpTab.trustRequired");
+    if (message.includes("mcp-isolation-forced:")) return t("mcpTab.isolationForced");
+    if (message.includes("mcp-confined-ancestor:")) return t("mcpTab.confinedAncestor");
+    if (message.includes("mcp-home-interlock:")) return t("mcpTab.homeInterlock");
     if (message.includes("mcp-policy-refused:") || message.includes("runtime approval not admitted by policy")) return t("mcpTab.policyRefused");
     if (message.includes("mcp-undo-unavailable:")) return t("mcpTab.undoUnavailable");
     if (message.includes("mcp-server-missing:")) return t("mcpTab.serverMissing");
@@ -437,17 +458,38 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
     return t(fallbackKey);
   }, [t]);
 
-  const handleStart = useCallback(async (id: string, fingerprint?: string) => {
+  const handleReview = async (id: string, launch: McpManagementState["servers"][string], mode?: McpSettingsRouteChange["mode"]) => {
+    const pending = { id, fingerprint: launch.fingerprint, mode, image: launch.image?.identity };
+    setReview(pending);
+    if (mode !== "off" || !launch.image) return;
+    try {
+      const current = (await window.ave.mcp.getManagementState(id)).servers[id];
+      if (!current?.offReviewId || current.fingerprint !== pending.fingerprint || current.image?.identity !== pending.image) {
+        throw new Error("mcp-trust-stale: Reopen the server review");
+      }
+      setReview(value => value === pending ? { ...pending, reviewId: current.offReviewId } : value);
+    } catch (error) {
+      setReview(value => value === pending ? null : value);
+      showBanner("error", managementError(error));
+      await fetchAll();
+    }
+  };
+
+  const handleStart = useCallback(async (id: string, fingerprint?: string, change?: McpSettingsRouteChange) => {
     if (startingServerIdRef.current !== null) return;
     startingServerIdRef.current = id;
     setStartingServerId(id);
     try {
-      const result = await window.ave.mcp.startServer(id, fingerprint);
-      if (!result.connected) showBanner("error", getAuthErrorMessage(result.errorCode));
+      const result = change ? await window.ave.mcp.startServer(id, fingerprint, change) : await window.ave.mcp.startServer(id, fingerprint);
+      const pending = savedRestartPending(result.warning);
+      if (pending) showBanner("error", pending);
+      else if (result.pending) showBanner("success", t(ROUTE_LABELS[result.pending]));
+      else if (!result.connected) showBanner("error", getAuthErrorMessage(result.errorCode));
       else showBanner("success", t("mcpTab.reconnected", { id }));
-      setReviewingServerId(null);
+      setReview(null);
       await fetchAll();
     } catch (error) {
+      setReview(null);
       showBanner("error", managementError(error));
       await fetchAll();
     } finally {
@@ -484,7 +526,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
         result.connected ? "success" : "error",
         result.connected
           ? t("mcpTab.apiKeySavedConnected", { id: credentialTargetId })
-          : t("mcpTab.apiKeySavedNotConnected", { id: credentialTargetId, warning: result.warning === "mcp-trust-required" ? t("mcpTab.trustRequired") : getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
+          : savedRestartPending(result.warning) ?? t("mcpTab.apiKeySavedNotConnected", { id: credentialTargetId, warning: result.warning === "mcp-trust-required"
+            ? t("mcpTab.trustRequired") : result.warning === "mcp-owner-required" ? t("mcpTab.ownerRequired")
+              : getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
       );
       notifySaved();
     } catch (e) {
@@ -574,7 +618,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
             ? t("mcpTab.serverSavedAuthRequired", { id: config.id })
             : result.errorCode
               ? getAuthErrorMessage(result.errorCode)
-              : t("mcpTab.serverAddedNotConnected", { id: config.id, warning: getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
+              : savedRestartPending(result.warning) ?? t("mcpTab.serverAddedNotConnected", { id: config.id, warning: getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
       );
       notifySaved();
       void fetchAll();
@@ -589,10 +633,14 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
   const handleClearApiKey = useCallback(async (id: string): Promise<void> => {
     try {
       await window.ave.mcp.clearApiKey(id);
+    } catch (error) {
+      const pending = savedRestartPending(error);
+      if (!pending) throw error;
+      showBanner("error", pending);
     } finally {
       await fetchAll();
     }
-  }, [fetchAll]);
+  }, [fetchAll, showBanner]);
 
   const controls: SettingsControlDescriptor[] = [{ id: "mcp.management", section: "mcp-servers", label: t("mcpTab.pageTitle"),
     modified: false, loading, loadError: error ?? undefined, disabledReason: t("settingsEditor.noDefault") }];
@@ -702,7 +750,12 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                 const st = getState(id);
                 const cfg = getConfig(id);
                 const status = st?.status ?? "disconnected";
+                const retryStop = st?.lastError?.startsWith("mcp-stop-timeout:");
+                const restartRequired = st?.lastError?.startsWith("mcp-stop-unverified:");
                 const launch = management?.servers[id];
+                const currentReview = review?.id === id && review.fingerprint === launch?.fingerprint
+                  && (review.mode !== "off" || review.image === launch.image?.identity) ? review : undefined;
+                const mode = currentReview?.mode;
                 const hasApiKey = management?.hasApiKey[id];
                 const policyBlocked = management !== null && !management.userServersAllowed && !management.managedServerIds.includes(id);
                 const authStatus = authenticatingId === id ? "authenticating" : st?.authStatus;
@@ -725,6 +778,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               {cfg.transport}
                             </Badge>
                           )}
+                          {launch?.route && <Badge variant="outline" role="status">{t(ROUTE_LABELS[launch.route])}</Badge>}
                           {authStatus && (
                             <Badge variant="outline" className="text-tiny px-1.5 py-0" role="status">
                               {getAuthStatusLabel(authStatus)}
@@ -736,6 +790,19 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                             </Badge>
                           )}
                         </div>
+                        {cfg?.transport === "stdio" && !cfg.bundled && launch && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-micro">
+                            <Label htmlFor={`mcp-route-${id}`}>{t("mcpTab.confinement")}</Label>
+                            <NativeSelect id={`mcp-route-${id}`} aria-label={t("mcpTab.confinement")}
+                              disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined}
+                              value={mode ?? (cfg.sandboxEnabled === undefined ? "inherit" : cfg.sandboxEnabled ? "on" : "off")}
+                              onChange={event => void handleReview(id, launch, event.target.value as McpSettingsRouteChange["mode"])}>
+                              <NativeSelectOption value="inherit">{t("mcpTab.inherit")}</NativeSelectOption>
+                              <NativeSelectOption value="on">{t("mcpTab.on")}</NativeSelectOption>
+                              <NativeSelectOption value="off">{t("mcpTab.off")}</NativeSelectOption>
+                            </NativeSelect>
+                          </div>
+                        )}
                         {cfg?.auth === "api-key" && hasApiKey === false && <p role="status" className="mt-1 text-dense text-warning">{t("mcpTab.missingApiKey")}</p>}
                         {launch && <p className="mt-1 text-dense text-muted-foreground">
                           {t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}
@@ -751,7 +818,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               : authStatus === "error" ? t("mcpTab.authFailedMessage") : getMcpConfigError(st.lastError) ?? st.lastError
                           }</p>
                         )}
-                        {st?.containedQuarantined && (
+                        {st?.containedQuarantined && !restartRequired && (
                           <p data-testid={`mcp-contained-quarantined-${id}`} role="status" className="mt-1 text-dense text-warning">
                             {t("mcpTab.containedQuarantined")}
                           </p>
@@ -800,16 +867,16 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                             {t("mcpTab.setKeyButton")}
                           </Button>
                         )}
-                        {!cfg?.bundled && launch && status !== "connected" && <Button variant="outline" size="sm"
+                        {!cfg?.bundled && launch && status !== "connected" && !retryStop && !restartRequired && <Button variant="outline" size="sm"
                           className="h-6 text-micro px-2" disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined || cfg?.auth === "api-key" && hasApiKey === false}
-                          onClick={() => launch.trusted ? void handleStart(id) : setReviewingServerId(id)}>
+                          onClick={() => launch.trusted ? void handleStart(id) : void handleReview(id, launch, cfg?.sandboxEnabled === false ? "off" : undefined)}>
                           {t(launch.trusted ? "mcpTab.reconnect" : "mcpTab.reviewAndStart")}
                         </Button>}
                         {cfg?.auth === "api-key" && hasApiKey === true && <Button size="sm" variant="outline" className="h-6 text-micro px-2"
                           onClick={() => { void handleClearApiKey(id).catch((clearError) => showBanner("error", managementError(clearError, "mcpTab.clearApiKeyFailed"))); }}>
                           {t("mcpTab.clearApiKey")}
                         </Button>}
-                        {status === "connected" && (
+                        {(status === "connected" || retryStop) && (
                           <Button
                             variant="caution"
                             size="sm"
@@ -830,15 +897,24 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         </Button>}
                       </div>
                     </div>
-                    {reviewingServerId === id && cfg && launch && <fieldset className="mt-3 min-w-0 space-y-2 border-t pt-3" aria-label={t("mcpTab.trustReviewTitle")}>
+                    {currentReview && cfg && launch && <fieldset className="mt-3 min-w-0 space-y-2 border-t pt-3" aria-label={t("mcpTab.trustReviewTitle")}>
                       <p className="text-body-sm">{t("mcpTab.trustReviewDescription")}</p>
+                      {mode && <p className="text-body-sm">{t(mode === "off" ? "mcpTab.offReview"
+                        : mode === "on" ? "mcpTab.requiredReview" : "mcpTab.inheritReview")}</p>}
+                      {mode === "off" && (launch.image ? <code className="block break-all text-micro">{launch.image.path}</code>
+                        : <p role="alert">{t("mcpTab.unresolved")}</p>)}
                       <code className="block whitespace-pre-wrap break-all text-micro">{cfg.transport === "stdio"
                         ? [cfg.command, ...launch.arguments.map((argument) => JSON.stringify(argument))].join(" ") : cfg.url}</code>
                       <p className="text-micro">{t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}</p>
                       <div className="flex flex-wrap gap-2">
-                        <Button size="sm" disabled={policyBlocked || startingServerId !== null}
-                          onClick={() => void handleStart(id, launch.fingerprint)}>{t("mcpTab.trustAndStart")}</Button>
-                        <Button size="sm" variant="outline" onClick={() => setReviewingServerId(null)}>{t("common.cancel")}</Button>
+                        <Button size="sm" disabled={policyBlocked || startingServerId !== null || (mode === "off" && !currentReview.reviewId)}
+                          onClick={() => {
+                            if (mode === "off") {
+                              if (currentReview.image && currentReview.reviewId) void handleStart(id, currentReview.fingerprint,
+                                { mode, image: currentReview.image, reviewId: currentReview.reviewId });
+                            } else void handleStart(id, currentReview.fingerprint, mode ? { mode } : undefined);
+                          }}>{t(mode === "off" ? "mcpTab.confirmOff" : mode ? "mcpTab.saveRoute" : "mcpTab.trustAndStart")}</Button>
+                        <Button size="sm" variant="outline" onClick={() => setReview(null)}>{t("common.cancel")}</Button>
                       </div>
                     </fieldset>}
                     {credentialTargetId === id && (

@@ -1,3 +1,4 @@
+import { deliverNotice } from "../desktop-loopback.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 /** Hook trust contract: docs/architecture/permission-policy-design.md, Layer 6. */
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -24,7 +25,7 @@ const log = createLogger("hook-system-wiring");
 export interface WireHookSystemDeps {
   policy?: HookRuntimePolicy;
   systemHooksDir?: string;
-  notificationService?: Pick<NotificationService, "fire">;
+  notificationService?: Pick<NotificationService, "deliver">;
   authorizeCommand?: HookCommandAuthorizer;
   hooksDir?: string;
   lockfilePath?: string;
@@ -75,9 +76,10 @@ export async function wireHookSystem(
     log.warn("%s", notice);
     // The existing notification service caps each body at 80 characters.
     const parts = notice.match(/[\s\S]{1,80}/gu) ?? [];
-    parts.forEach((body, index) => deps.notificationService?.fire({
+    if (!deps.notificationService) continue;
+    for (const [index, body] of parts.entries()) await deliverNotice(deps.notificationService, {
       kind: "system", title: `Hook configuration (${index + 1}/${parts.length})`, body, sticky: true,
-    }));
+    });
   }
   log.info(
     "boot: hook system ready (sh=%d, config-entries=%d, disabled=%d)",
