@@ -1,3 +1,4 @@
+import { sentMessageControls } from "../utils/sent-message.js";
 import { childControl, type TranscriptControl, type TranscriptView } from "./transcript-view.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
@@ -89,8 +90,9 @@ export function* offscreenControls(
   for (let index = 0; index < turns.length; index++) {
     if (index >= first && index < end) continue;
     const { identity, classes, entries, active } = turns[index];
-    if (!classes.size && !active) continue;
     const trigger = entries[0];
+    if (trigger.kind === "user") yield sentMessageControls({ view, key: identity }, trigger.text);
+    if (!classes.size && !active) continue;
     const prompt = trigger.kind === "user" ? trigger.text : trigger.kind === "imported_trigger" ? trigger.prompt : undefined;
     if (active && trigger.kind === "user" && !classes.size) yield [childControl(view, identity, "active-start", 0, undefined, prompt)];
     let grouped = false;

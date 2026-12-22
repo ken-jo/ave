@@ -47,7 +47,7 @@ export class TranscriptSelection {
   }
 }
 
-/** Where a long result continues past its shown part: the display text still to come, by its placeholder. */
+/** Display text that is not laid out, such as the rest of a long result or a closed pasted text, by its placeholder. */
 export const unshownText = new WeakMap<Node, string>();
 
 interface Run { node: Text; turn: number; offset: number }

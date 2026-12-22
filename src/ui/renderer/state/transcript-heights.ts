@@ -71,14 +71,15 @@ export class TranscriptHeights {
     return Math.max(0, Math.min(i, this.count - 1));
   }
 
-  range(pixel: number, height: number, origin: number, lead: number) {
+  // A row to keep stays mounted with every row between it and the view.
+  range(pixel: number, height: number, origin: number, lead: number, keep?: number) {
     const total = this.top(this.count);
     const y = Math.max(0, Math.min(total - height, pixel));
     const max = Math.max(0, total - CANVAS);
     const rebase = y < origin + CANVAS / 5 || y + height > origin + CANVAS * 0.8;
     const base = Math.max(0, Math.min(max, rebase ? y - CANVAS / 2 : origin));
-    const first = this.address(y - height * (1 + Math.max(0, -lead)));
-    const end = Math.min(this.count, this.address(y + height * (2 + Math.max(0, lead))) + 1);
+    const first = Math.min(keep ?? Infinity, this.address(y - height * (1 + Math.max(0, -lead))));
+    const end = Math.min(this.count, Math.max(keep ?? 0, this.address(y + height * (2 + Math.max(0, lead)))) + 1);
     return { first, end, base, before: Math.max(0, this.top(first) - base),
       after: Math.max(0, Math.min(total, base + CANVAS) - this.top(end)) };
   }

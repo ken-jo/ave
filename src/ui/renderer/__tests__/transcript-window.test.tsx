@@ -25,13 +25,14 @@ function makeTurn(start: number, entries: ChatEntry[], active = false): Transcri
   return turn;
 }
 
-function retainedCopy(entry: ChatEntry) {
+function retainedCopy(entry: ChatEntry, before?: (host: HTMLElement) => void) {
   vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
   const host = document.createElement("div");
   document.body.append(host);
   Object.defineProperty(host, "clientHeight", { value: 600 });
   const mounted = render(<TooltipProvider><TranscriptRenderer entries={[entry]} currentSessionId="s" streaming={false}
     onPreviewTarget={vi.fn()} windowing={{ viewport: { current: host }, hidden: false }} /></TooltipProvider>, { container: host });
+  if (before) act(() => before(host));
   const turns = [makeTurn(0, [entry])];
   const selection = new TranscriptSelection();
   selection.anchor = selection.focus = { turn: 0, offset: 0 };
@@ -154,6 +155,13 @@ describe("transcript window", () => {
     expect(selectedText([...turns].reverse(), rows, from, to)).toBeUndefined();
     rows.delete(1);
     expect(selectedText(turns, rows, from, to)).toBeUndefined();
+  });
+
+  it("copies the whole sent message from a selection across a pasted text, open or closed", () => {
+    const text = `Why does it fail?\n----- Pasted text #1 (3000 lines) -----\n${Array.from({ length: 3000 }, (_, i) => `line ${i}`).join("\n")}\n----- end Pasted text #1 -----\n`;
+    const entry: ChatEntry = { kind: "user", messageId: "u", text };
+    expect(retainedCopy(entry)).toBe(text);
+    expect(retainedCopy(entry, host => within(host).getByRole("button", { name: /3000/ }).click())).toBe(text);
   });
 
   it("copies the file mentioned in a prompt but not the message controls", () => {
@@ -534,6 +542,29 @@ describe("transcript window", () => {
     }
   });
 
+  it("keeps an opened pasted text open while its message is away and the conversation grows", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    entries[3] = { kind: "user", messageId: "3", text: "See\n\n----- Pasted text #1 (1 lines) -----\npasted words\n----- end Pasted text #1 -----" };
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s" entries={items}
+      streaming={false} windowing={{ viewport: { current: host }, hidden: false }} /></TooltipProvider>;
+    const mounted = render(draw(entries), { container: host });
+    try {
+      act(() => windowNavigation(host)?.around(3));
+      act(() => within(host).getByTestId("sent-paste-card").querySelector("button")?.click());
+      expect(host.textContent).toContain("pasted words");
+      act(() => windowNavigation(host)?.latest());
+      expect(within(host).queryByTestId("sent-paste-card")).toBeNull();
+      mounted.rerender(draw([...entries, { kind: "assistant", text: "next", messageId: "next" }]));
+      act(() => windowNavigation(host)?.around(3));
+      expect(host.textContent).toContain("pasted words");
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  });
+
   it.each([
     { size: 1, evicted: false },
     { size: 1024 * 1024, evicted: true },
@@ -681,6 +712,8 @@ describe("transcript window", () => {
       const settle = () => { while (frames.length) act(() => frames.shift()?.(0)); };
       return {
         host, settle,
+        /** Looks at the page as it is painted, right after the frame callbacks. */
+        frame: (look: () => void) => { act(() => { while (frames.length) frames.shift()?.(0); look(); }); settle(); },
         show: (next: ChatEntry[]) => { mounted.rerender(draw(next)); settle(); },
         around: (index: number) => { act(() => windowNavigation(host)?.around(index)); settle(); },
         scrollTo: (y: number) => { host.scrollTop = y; fireEvent.scroll(host); },
@@ -729,6 +762,27 @@ describe("transcript window", () => {
       expect(first).toEqual([["0", 0], ["answer 0", 60]]);
       show([...turn("older"), ...turns]);
       expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(first);
+    });
+
+    it.each([
+      ["one step up", -1, [3200]], ["one step down", 1, [3200]],
+      ["a flick up", -1, Array(8).fill(300)], ["a flick down", 1, Array(8).fill(300)],
+    ])("moves the text by the distance scrolled past every mounted row, without an empty frame: %s", (_name, direction, steps) => {
+      const { host, frame, around, scrollTo, visible } = mountRows(rows(600), id => 100 + Number(id) * 37 % 120);
+      const place = () => {
+        const [{ id, rect }] = visible();
+        return Array.from({ length: Number(id) }, (_, i) => 100 + i * 37 % 120).reduce((sum, height) => sum + height, -rect.top);
+      };
+      around(300);
+      const before = place();
+      for (const step of steps) scrollTo(host.scrollTop + direction * step);
+      expect(visible()).toEqual([]);
+      frame(() => {
+        const rects = visible().map(({ rect }) => rect);
+        expect(rects[0]?.top).toBeLessThanOrEqual(0);
+        expect(rects[rects.length - 1].bottom).toBeGreaterThanOrEqual(640);
+      });
+      expect(Math.abs(place() - before - direction * steps.reduce((sum, step) => sum + step))).toBeLessThan(1);
     });
 
     it("holds a row that starts below the blank space and runs past the lower edge", () => {

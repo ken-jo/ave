@@ -2,6 +2,7 @@ import type { TranscriptView } from "../state/transcript-view.js";
 import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
 import type { Transfer, TransferResult } from "../../../shared/transcript-blocks.js";
 import { type RefObject, useLayoutEffect, useMemo, useReducer } from "react";
+import { flushSync } from "react-dom";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { CHAT_BOTTOM_THRESHOLD_PX } from "../state/chat-scroll-store.js";
 import { TranscriptHeights } from "../state/transcript-heights.js";
@@ -23,6 +24,9 @@ interface Anchor {
   text?: Range;
   row: number;
 }
+
+// How far a step may go and still mount every row on its way.
+const HOLD_VIEWS = 6;
 
 // Read each sibling once. A scroll correction changes the viewport-relative
 // coordinates uniformly, so capturing its next anchor can reuse the batch.
@@ -122,7 +126,7 @@ export function useTranscriptWindow(
   const pixel = state?.pinned ? state.heights.top(turns.length) : state?.top;
   const range = enabled && state
     ? ((state.locked || hidden) && state.previous && state.previous.end <= turns.length ? state.previous
-      : state.heights.range(pixel ?? 0, state.height, state.origin, state.lead))
+      : state.heights.range(pixel ?? 0, state.height, state.origin, state.lead, state.pinned ? undefined : state.anchor?.index))
     : undefined;
 
   useLayoutEffect(() => {
@@ -144,7 +148,8 @@ export function useTranscriptWindow(
       if (state.frame) return;
       state.frame = win.requestAnimationFrame(() => {
         state.frame = 0;
-        if (root.clientHeight) redraw();
+        // Mount the rows before this frame is painted.
+        if (root.clientHeight) flushSync(redraw);
       });
     };
     let time = performance.now();
@@ -165,10 +170,13 @@ export function useTranscriptWindow(
       state.pinned = root.scrollHeight - root.clientHeight - root.scrollTop <= CHAT_BOTTOM_THRESHOLD_PX
         && state.origin + root.scrollHeight >= state.heights.top(state.turns.length) - CHAT_BOTTOM_THRESHOLD_PX;
       state.top = state.origin + root.scrollTop;
-      // Any mounted row still in view holds its place while the rows around it are measured. A jump past
-      // the mounted rows finds none and keeps the requested position. The very top stays the top while the
-      // turns above are still to be mounted.
-      state.anchor = state.top > 0 || state.previous?.first === 0 ? capture(root, state.turns) : undefined;
+      // Any mounted row still in view holds its place while the rows around it are measured. A step past the
+      // mounted rows keeps its distance to the last one held: estimates would move the text by another amount.
+      // A farther jump keeps the requested position. The very top stays the top while the turns above are
+      // still to be mounted.
+      const held = state.anchor && { ...state.anchor, y: state.anchor.y - delta, top: root.scrollTop };
+      state.anchor = state.top <= 0 && state.previous?.first !== 0 ? undefined : capture(root, state.turns)
+        ?? (held && !state.dragging && Math.abs(held.y) <= HOLD_VIEWS * state.height ? held : undefined);
       state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
       time = now;
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
@@ -257,6 +265,7 @@ export function useTranscriptWindow(
     state.height = root.clientHeight;
     const anchor = state.anchor;
     const top = root.scrollTop;
+    let held: Anchor | undefined;
     if (state.target !== undefined) {
       const entry = root.querySelector<HTMLElement>(`[data-chat-entry-index="${state.target}"]`);
       const target = entry?.querySelector<HTMLElement>("[data-transcript-hit]") ?? entry;
@@ -271,8 +280,10 @@ export function useTranscriptWindow(
       const marker = rows[anchor.index - range.first];
       const y = anchor.text?.startContainer.isConnected && anchor.text.startContainer.nodeType === Node.TEXT_NODE
         ? anchor.text.getBoundingClientRect().top : marker?.siblings[anchor.row]?.top;
-      if (y !== undefined) root.scrollTop += y - root.getBoundingClientRect().top - anchor.y;
-      else root.scrollTop = state.top - range.base;
+      if (y !== undefined) {
+        root.scrollTop += y - root.getBoundingClientRect().top - anchor.y;
+        held = anchor;
+      } else root.scrollTop = state.top - range.base;
     } else if (state.restoring || state.origin !== range.base) root.scrollTop = state.top - range.base;
     state.restoring = false;
     state.origin = range.base;
@@ -280,7 +291,7 @@ export function useTranscriptWindow(
     // corrections can shift the logical start of this window by many screens.
     // Translate through the mounted first row before locating the next range.
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
-    state.anchor = capture(root, turns, rows, root.scrollTop - top);
+    state.anchor = capture(root, turns, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
     const updated = state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, state.origin, state.lead);
     if (!state.locked && (updated.first !== range.first || updated.end !== range.end
       || Math.abs(updated.before - range.before) >= 1 || Math.abs(updated.after - range.after) >= 1)) redraw();
