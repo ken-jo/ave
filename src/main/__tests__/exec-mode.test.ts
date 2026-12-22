@@ -1,4 +1,3 @@
-import { withTurnAdmission } from "../../__tests__/support/turn-admission.js";
 import { withTempDirectory } from "./support/temp-directory.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 // Drive runStreamedTurn itself so stdout events cannot drift from host events.
@@ -70,7 +69,7 @@ function makeDeps(overrides: {
   boundProjectRoot?: string | null;
 } = {}) {
   const turnImpl = overrides.runTurn ?? (async () => overrides.turnResult ?? COMPLETED_TURN);
-  const runTurn = withTurnAdmission(vi.fn(async (..._args: unknown[]) => turnImpl()));
+  const runTurn = vi.fn(async (..._args: unknown[]) => turnImpl());
   // An honest loop binds the root it was asked for; the override stands in for the session layer silently re-rooting the run elsewhere.
   let boundProjectRoot: string | null = null;
   const newConversation = vi.fn(async (_kind: string, project?: { projectRoot?: string }) => {

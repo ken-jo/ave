@@ -10,7 +10,7 @@ export interface VerifiedUserKeyboardIntent {
 
 // Only the record travels with the send. Match the caller independently against main's issuance.
 let pending: Map<string, { sessionId: string; textDigest: string; surface: SurfaceRef }> | undefined;
-let verified: WeakMap<VerifiedUserKeyboardIntent, SurfaceRef> | undefined;
+let verified: WeakSet<VerifiedUserKeyboardIntent> | undefined;
 
 /** Main issues the record after expansion and redaction, immediately before forwarding. */
 export function mintUserKeyboardIntent(
@@ -44,15 +44,12 @@ export function receiveUserKeyboardIntent(
     throw new InputAttestationError("keyboard-intent-mismatch");
   }
   const intent = Object.freeze({ kind: "verified-user-keyboard-intent" as const });
-  verified ??= new WeakMap();
-  verified.set(intent, issued.surface);
+  verified ??= new WeakSet();
+  verified.add(intent);
   return intent;
 }
 
-/** Burn the proof even if the renderer went away after stream admission. */
+/** Turn entry spends the core-local proof once. */
 export function spendUserKeyboardIntent(intent: unknown): boolean {
-  const proof = intent as VerifiedUserKeyboardIntent;
-  const surface = verified?.get(proof);
-  if (!surface || !verified?.delete(proof)) return false;
-  return registeredSurface(surface, true) !== null;
+  return verified?.delete(intent as VerifiedUserKeyboardIntent) ?? false;
 }

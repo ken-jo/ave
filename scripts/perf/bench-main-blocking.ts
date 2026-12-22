@@ -154,7 +154,7 @@ const { updateApprovalSurface } = await import("../../src/permissions/approval-s
 const { IPC_APPROVAL_REQUEST } = await import("../../src/permissions/approval-gate.js");
 const { runStreamedTurn } = await import("../../src/ipc/handlers/chat-stream.js");
 const { createLegacyChatStreamEventSink } = await import("../../src/api/platform-conversation-legacy-adapter.js");
-const { mintUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
+const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
 const { createEventLoopTrace } = await import("../../src/lib/event-loop-trace.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type GenericMessage = import("../../src/engine/llm/types.js").GenericMessage;
@@ -256,15 +256,15 @@ async function runOneTurn() {
   cardsThisTurn = 0;
   rendererFailures.length = 0;
   for (const kind of TOOL_CYCLE) gaps[kind].length = 0;
-  const userKeyboardIntent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
-  if (userKeyboardIntent === undefined) throw new Error("bench-main-blocking: keyboard intent was refused");
+  const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
+  const userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
   let frames = 0;
   const trace = createEventLoopTrace("main");
   trace.start();
   const started = performance.now();
   const result = await runStreamedTurn(loop, "Run the scripted steps.", createLegacyChatStreamEventSink(() => { frames += 1; }, {}), {
     inputOrigin: "user-keyboard",
-    userKeyboardIntent, keyboardSurface,
+    userKeyboardIntent,
   });
   const wallMs = performance.now() - started;
   const delay = trace.finish("scripted-turn");

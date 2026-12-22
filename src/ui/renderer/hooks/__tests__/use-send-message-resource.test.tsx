@@ -469,7 +469,7 @@ describe("handleAsk — the host refuses the send with a resolved value", () => 
   it.each([
     ["the command port's { ok: false }", { ok: false, error: "session-mismatch" }, "formatIpcError.sessionMismatch"],
     ["the taken-lease { error } frame", { error: "streaming-active" }, "formatIpcError.streamingActive"],
-    ["a revoked project", { ok: false, error: "project-work-revoked", projectWorkRevoked: true }, "workflowTemplates.projectUnavailable"],
+    ["an invalid keyboard record", { ok: false, error: "input-attestation-refused" }, "formatIpcError.inputAttestationRefused"],
     ["an expired keyboard intent", { ok: false, error: "user-keyboard-required" }, "app.sendNeedsKeyboard"],
   ])("takes the bubble back and tells the user — %s", async (_label, frame, expectedKey) => {
     const chatSend = vi.fn(async () => frame);

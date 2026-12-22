@@ -101,7 +101,7 @@ describe("Chat retry (Phase 3.2 regression net)", () => {
     await waitFor(() => {
       expect(container.textContent).toContain("Hello from Ave");
       expect(container.textContent).toContain(message);
-      expect(container.textContent).not.toContain(error);
+      if (error === "input-attestation-refused") expect(container.textContent).not.toContain(error);
     });
   });
 

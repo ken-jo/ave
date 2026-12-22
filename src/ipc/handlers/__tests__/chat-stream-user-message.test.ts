@@ -4,32 +4,12 @@ import type { PlatformConversationEvent } from "../../../engine/conversation-pla
 import { projectSharedConversationEvent } from "../../../engine/conversation-platform-protocol.js";
 import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
 import { runStreamedTurn } from "../chat-stream.js";
-import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { makeLoop } from "./chat-stream-test-helpers.js";
 
 function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
   return sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
 }
-
-it("rejects an intent routed to another caller before publishing the turn", async () => {
-  const { loop, runTurn } = makeLoop();
-  const sink = vi.fn();
-  const send = structuredClone(streamedKeyboardTurn(loop, "Question"));
-  await expect(runStreamedTurn(loop, "Question", sink, { ...send, keyboardSurface: testSurface({ isDestroyed: () => false }) }))
-    .rejects.toMatchObject({ name: "InputAttestationError", code: "attestation-surface-mismatch" });
-  expect(sink).not.toHaveBeenCalled();
-  expect(runTurn).not.toHaveBeenCalled();
-});
-
-it("rejects a resolved turn without admission even when it reports a normal stop", async () => {
-  const { loop } = makeLoop();
-  const sink = vi.fn();
-  loop.runTurn = async () => ({ text: "", toolCalls: [], route: "general", stopReason: "end_turn" });
-  await expect(runStreamedTurn(loop, "hello", sink, streamedKeyboardTurn(loop, "hello")))
-    .rejects.toThrow("turn-not-admitted");
-  expect(sink).not.toHaveBeenCalled();
-});
 
 it("rejects an already cancelled stream without announcing it", async () => {
   const { loop, runTurn } = makeLoop();

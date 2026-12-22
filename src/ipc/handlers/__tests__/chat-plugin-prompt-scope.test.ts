@@ -1,4 +1,3 @@
-import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { describe, expect, it, vi } from "vitest";
 import type { IpcDeps } from "../../types.js";
 import { handleChatSend, type ChatSendContext } from "../chat.js";
@@ -31,7 +30,7 @@ const PACKAGE_TEMPLATE: AgentPluginTemplatePrompt = {
 };
 
 function makeFixture() {
-  const runTurn = withTurnAdmission(vi.fn(async (..._args: unknown[]) => completedTurn));
+  const runTurn = vi.fn(async (..._args: unknown[]) => completedTurn);
   const deps = {
     conversationLoop: { getSessionId: () => "session-pscope", getSessionKind: () => "subagent", runTurn },
     settingsService: { get: () => undefined },

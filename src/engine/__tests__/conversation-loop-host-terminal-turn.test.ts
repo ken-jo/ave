@@ -121,9 +121,7 @@ describe("host-terminal turn capability", () => {
     (loop as { provider: LLMProvider | null }).provider = oneToolRound();
     await loop.runTurn("first", {}, undefined, keyboard);
     (loop as { provider: LLMProvider | null }).provider = oneToolRound();
-    await expect(loop.runTurn("replayed", {}, undefined, keyboard)).rejects.toMatchObject({
-      name: "InputAttestationError", code: "keyboard-intent-unavailable", message: expect.stringMatching(/did not mint/),
-    });
+    await expect(loop.runTurn("replayed", {}, undefined, keyboard)).rejects.toThrow(/did not mint/);
   });
 });
 

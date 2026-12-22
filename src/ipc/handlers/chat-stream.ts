@@ -4,9 +4,7 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import { INPUT_ATTESTATION_REFUSED, InputAttestationError, type ChatInputOrigin, type QueueDelivery, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
-import type { CoreKeyboardIntent, CoreSurfaceRef } from "../../core-protocol/messages.js";
-import { receiveUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
@@ -17,63 +15,13 @@ import {
   authorizationRequiredStateForOutput,
   type UnattendedTurnAuthority,
 } from "../../shared/authorization-required.js";
-import { isMissingStagedEnvelopeErrorMessage, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
+import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import {
   countResourceAttachmentFences,
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
 } from "../../shared/mcp-resource-bounds.js";
 
 export type ConversationStreamEventSink = PlatformConversationEventSink;
-
-class TurnNotAdmittedError extends Error {
-  constructor(readonly projectWorkRevoked?: true) {
-    super(projectWorkRevoked ? "project-work-revoked" : "turn-not-admitted");
-  }
-}
-
-// Only public preparation codes may cross IPC. A provider or storage error after admission keeps its original path.
-const PREPARATION_ERRORS = new Set([
-  "unauthorized-frame", "chat-group-closed", "chat-group-limit-reached", "chat-group-required", "chat-groups-unavailable",
-  "session-changed", "turn-cancelled-before-start", "too-many-resource-attachments",
-  "file-reference-invalid", "file-reference-stale", "file-reference-origin-restricted", "file-reference-too-large",
-  "file-reference-read-denied", "file-reference-read-unverified",
-]);
-
-/** A lease can end before the engine admits the input. Only the engine callback commits this request. */
-export class TurnAdmission {
-  private pending: PlatformConversationEvent[] | undefined = [];
-
-  get admitted(): boolean {
-    return this.pending === undefined;
-  }
-
-  readonly collectNotice: ConversationStreamEventSink = event => {
-    if (!this.pending) throw new Error("Turn already admitted");
-    this.pending.push(event);
-  };
-
-  admit(sink: ConversationStreamEventSink, commit?: () => void): void {
-    const notices = this.pending;
-    if (!notices) throw new Error("Turn already admitted");
-    this.pending = undefined;
-    commit?.();
-    for (const notice of notices) sink(notice);
-  }
-
-  refuse(error: unknown, signal?: AbortSignal) {
-    if (this.admitted) throw error;
-    if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
-    if (error instanceof TurnNotAdmittedError && error.projectWorkRevoked) {
-      return { ok: false, error: "project-work-revoked", projectWorkRevoked: true } as const;
-    }
-    const code = error instanceof Error ? error.message : "";
-    if (signal?.aborted) return { ok: false, error: "turn-cancelled-before-start" } as const;
-    return {
-      ok: false as const,
-      error: PREPARATION_ERRORS.has(code) || isMissingStagedEnvelopeErrorMessage(code) ? code : "turn-not-admitted",
-    };
-  }
-}
 
 /** Hold the terminal event while its caller finishes post-turn work that still owns the turn lease. */
 export function deferTurnCompletion(sink: ConversationStreamEventSink): {
@@ -145,9 +93,8 @@ export async function runStreamedTurn(
     attachments?: UserContentPart[];
     thinkingOverride?: RunTurnOptions["thinkingOverride"];
     inputOrigin: ChatInputOrigin;
-    /** Main's verified keyboard intent for this exact send; required for a user-keyboard turn and never defaulted. */
-    userKeyboardIntent?: CoreKeyboardIntent;
-    keyboardSurface?: CoreSurfaceRef | null;
+    /** The core-local proof for this exact send; required for a user-keyboard turn and never defaulted. */
+    userKeyboardIntent?: RunTurnOptions["userKeyboardIntent"];
     /** DLP-before-send keyboard text used only to mint a host RequestAnchor. */
     requestAnchorRawIntent?: string;
     rolePrompt?: ActiveRolePrompt;
@@ -172,9 +119,6 @@ export async function runStreamedTurn(
     maxRounds?: number;
     /** The main composer input before file mentions expand it into model context. */
     suggestionInput?: string;
-    admission?: TurnAdmission;
-    /** Commit replay history only after the turn has spent its input proof. */
-    onAdmitted?: () => void;
     afterCompletion?: (callback: () => void) => void;
   },
 ): Promise<TurnResult> {
@@ -185,11 +129,7 @@ export async function runStreamedTurn(
   }
   // Refuse before the input row is announced; ConversationLoop.runTurn refuses again for direct callers.
   if (conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
-  const admission = options.admission ?? new TurnAdmission();
-  const send = (event: PlatformConversationEvent) => {
-    if (!admission.admitted) throw new TurnNotAdmittedError();
-    sink(event);
-  };
+  const send = (event: PlatformConversationEvent) => sink(event);
   // Staged envelopes carry provenance, not authority; send and replay must bind them to a host-minted origin.
   const claimedKind = stagedOriginForInput(options.inputOrigin);
   const envelope = claimedKind ? parseStagedEnvelope(input) : null;
@@ -202,9 +142,7 @@ export async function runStreamedTurn(
     throw new Error("too-many-resource-attachments");
   }
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
-  const userKeyboardIntent = inputOrigin === "user-keyboard" && options.userKeyboardIntent !== undefined
-    ? receiveUserKeyboardIntent(options.userKeyboardIntent, conversationLoop.getSessionId(), input, options.keyboardSurface)
-    : undefined;
+  const userKeyboardIntent = inputOrigin === "user-keyboard" ? options.userKeyboardIntent : undefined;
   const originSource = envelope?.source ?? null;
   let suggestionRoute: SuggestionModelRoute | undefined;
   let suggestionInput = options.suggestionInput;
@@ -213,25 +151,21 @@ export async function runStreamedTurn(
   let turnFailed = false;
   // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
   let endedOnToolError = false;
+  send({ kind: "turn.started" });
+  // Announce input once after turn.started with host-resolved origin for every surface.
+  send({
+    kind: "user.message",
+    origin: inputOrigin,
+    ownerDetail: {
+      text: options.displayText ?? input,
+      messageId: userMessageId,
+      ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
+      ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
+    },
+  });
   const result = await conversationLoop.runTurn(
     input,
     {
-      onTurnAdmitted: () => {
-        options.abortSignal?.throwIfAborted();
-        admission.admit(sink, options.onAdmitted);
-        send({ kind: "turn.started" });
-        // Announce input once after turn.started with host-resolved origin for every surface.
-        send({
-          kind: "user.message",
-          origin: inputOrigin,
-          ownerDetail: {
-            text: options.displayText ?? input,
-            messageId: userMessageId,
-            ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
-            ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
-          },
-        });
-      },
       onReasoningDelta: (text) => send({
         kind: "assistant.reasoning.delta",
         ownerDetail: { text },
@@ -463,7 +397,6 @@ export async function runStreamedTurn(
       userMessageId,
     },
   );
-  if (!admission.admitted) throw new TurnNotAdmittedError(result.projectWorkRevoked);
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );

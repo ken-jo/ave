@@ -1,4 +1,3 @@
-import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -91,10 +90,10 @@ function makeSideLoop() {
   const loop = {
     getSessionEpoch: () => 1,
     hasProvider: vi.fn(() => true),
-    runTurn: withTurnAdmission(vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
+    runTurn: vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
       callbacks.onTextDelta?.("hi");
       return { route: "chat" };
-    })),
+    }),
     newConversation: vi.fn(),
     loadSession: vi.fn((_sessionId: string, _lease?: object): boolean | Promise<boolean> => true),
     getSessionId: vi.fn(() => "34fd6270-309d-4e47-878b-75c0742a6ac2"),
@@ -329,19 +328,6 @@ describe("side-chat IPC domain", () => {
       expect(frame.channel).toBe(CHANNELS.sidechat.stream);
       expect(frame.channel).not.toBe(CHANNELS.chat.stream);
     }
-  });
-
-  it("withholds side-chat notices when the project is revoked before admission", async () => {
-    const side = makeSideLoop();
-    Object.assign(side, {
-      runTurn: async () => ({ text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true }),
-    });
-    register(side, makeMainLoop(), true);
-    const send = handlers.get(CHANNELS.sidechat.send);
-    if (!send) throw new Error("Missing side chat send handler");
-    const result = await send(ev("file:///index.html"), { input: "alice@example.com" });
-    expect(result).toMatchObject({ ok: false, error: "project-work-revoked" });
-    expect(sent).toEqual([]);
   });
 
   // Side-chat send sites must apply the same PII policy as main chat.
@@ -588,7 +574,7 @@ describe("side-chat IPC domain", () => {
     let releaseTurn!: () => void;
     const order: string[] = [];
     const side = makeSideLoop();
-    side.runTurn.mockImplementation(
+    side.runTurn = vi.fn(
       () =>
         new Promise((resolve) => {
           releaseTurn = () => {
@@ -623,7 +609,7 @@ describe("side-chat IPC domain", () => {
     let releaseTurn!: () => void;
     const order: string[] = [];
     const side = makeSideLoop();
-    side.runTurn.mockImplementation(
+    side.runTurn = vi.fn(
       () =>
         new Promise((resolve) => {
           releaseTurn = () => {
@@ -698,7 +684,7 @@ describe("side-chat IPC domain", () => {
   it("refuses a second send while a side turn is still streaming", async () => {
     let releaseTurn!: () => void;
     const side = makeSideLoop();
-    side.runTurn.mockImplementation(
+    side.runTurn = vi.fn(
       () => new Promise((resolve) => { releaseTurn = () => resolve({ route: "chat" }); }),
     );
     register(side, makeMainLoop());
@@ -716,7 +702,7 @@ describe("side-chat IPC domain", () => {
     await first;
 
     const settledTurn = vi.fn(async () => ({ route: "chat" }));
-    side.runTurn.mockImplementation(settledTurn);
+    side.runTurn = settledTurn;
     const third = await handler(ev("file:///index.html"), { input: "third", sendRequestId: "third-request" });
     expect(third).toMatchObject({ ok: true });
     expect(settledTurn).toHaveBeenCalledTimes(1);

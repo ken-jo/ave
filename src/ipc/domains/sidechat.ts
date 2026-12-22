@@ -21,17 +21,15 @@ import type { GenericMessage } from "../../engine/llm/types.js";
 import type { ConversationLoop, TurnResult } from "../../engine/conversation-loop.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import {
-  TurnAdmission,
   deferTurnCompletion,
   runStreamedTurn,
   type ConversationStreamEventSink,
 } from "../handlers/chat-stream.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
-import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
-import { captureKeyboardGesture, INPUT_ATTESTATION_REFUSED, InputAttestationError, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { captureKeyboardGesture, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
-import { redactOutgoingDisplayText, sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
+import { redactOutgoingDisplayText, sanitizeOutgoingInput, prepareOutgoingTurn, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PaneChatSurface } from "../../shared/browser-surface.js";
@@ -469,13 +467,14 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       },
     );
     // Apply the main-chat DLP boundary at this send site too.
-    const admission = new TurnAdmission();
-    const sanitized = sanitizeOutgoingTurnContent(
+    const sanitized = prepareOutgoingTurn(
       settingsService,
-      admission.collectNotice,
+      sink,
       p.input as string,
       attachments,
+      userKeyboardIntent ? { gesture: userKeyboardIntent, sessionId: turnSideChatSessionId, loop, surface: keyboardSurface } : undefined,
     );
+    if ("error" in sanitized) return sanitized;
     const displayText = queueAdmission?.displayText === undefined ? undefined
       : redactOutgoingDisplayText(settingsService, queueAdmission.displayText);
     const completion = deferTurnCompletion(sink);
@@ -491,14 +490,10 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
           completion.sink(event);
         } : completion.sink,
         {
-          admission,
           ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
           ...(displayText === undefined ? {} : { displayText }),
-          ...(userKeyboardIntent ? {
-            keyboardSurface,
-            userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, turnSideChatSessionId, sanitized.input, keyboardSurface),
-          } : {}),
+          ...(sanitized.userKeyboardIntent ? { userKeyboardIntent: sanitized.userKeyboardIntent } : {}),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
             : {}),
@@ -572,8 +567,6 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       const result = await turnPromise;
       return { ok: true as const, result };
     } catch (err) {
-      if (!admission.admitted) return admission.refuse(err);
-      if (err instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
       return { ok: false as const, error: (err as Error).message };
     } finally {
       owner.removeListener("did-navigate", cancelOrphanedTurn);

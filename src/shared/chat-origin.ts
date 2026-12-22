@@ -210,8 +210,8 @@ export interface UserKeyboardIntent {
 /** Internal handoff failures. Desktop decisions keep their existing public refusal. */
 export class InputAttestationError extends Error {
   constructor(readonly code: "attestation-surface-mismatch" | "keyboard-intent-unavailable" | "keyboard-intent-mismatch"
-    | "native-input-unavailable" | "native-input-expired" | "native-input-mismatch", message: string = code) {
-    super(message);
+    | "native-input-unavailable" | "native-input-expired" | "native-input-mismatch") {
+    super(code);
     this.name = "InputAttestationError";
   }
 }

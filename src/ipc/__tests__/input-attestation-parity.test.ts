@@ -93,13 +93,13 @@ it.each(["render-process-gone", "destroyed"])("burns a pending keyboard handoff 
   expect(receive).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
 });
 
-it("spends a core proof only while the issuing renderer is running", () => {
+it("spends the core proof once even if the issuing renderer has since exited", () => {
   const contents = recipient();
   const ref = testSurface(contents);
   const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", ref);
   const intent = receiveUserKeyboardIntent(record, "one", "question", ref);
   contents.emit("render-process-gone");
-  expect(spendUserKeyboardIntent(intent)).toBe(false);
+  expect(spendUserKeyboardIntent(intent)).toBe(true);
   contents.emit("dom-ready");
   expect(spendUserKeyboardIntent(intent)).toBe(false);
 });

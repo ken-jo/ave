@@ -1,4 +1,3 @@
-import { withTurnAdmission } from "../../__tests__/support/turn-admission.js";
 import { keyboardSurface } from "../../__tests__/support/user-keyboard-turn.js";
 import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { describe, expect, it, vi } from "vitest";
@@ -25,7 +24,7 @@ const completedTurn = {
 function makeFixture(
   runTurnOverride?: (...args: unknown[]) => Promise<typeof completedTurn>,
 ) {
-  const runTurn = withTurnAdmission(vi.fn(runTurnOverride ?? (async () => completedTurn)));
+  const runTurn = vi.fn(runTurnOverride ?? (async () => completedTurn));
   const markMainActiveFresh = vi.fn(async () => {});
   const deps = {
     conversationLoop: {
@@ -312,7 +311,7 @@ describe("desktop admission cancellation", () => {
     });
     expect(runtime.activity.isBusy()).toBe(true);
     runtime.activity.abortActiveTurn();
-    await expect(pending).resolves.toEqual({ ok: false, error: "turn-cancelled-before-start" });
+    await expect(pending).resolves.toMatchObject({ stopReason: "interrupted" });
     expect(runTurn).not.toHaveBeenCalled();
     expect(runtime.activity.isBusy()).toBe(false);
     await expect(port.execute(DESKTOP_CONVERSATION_ACTOR, { keyboardSurface, kind: "message.send", payload: { input: "next", inputOrigin: "user-keyboard", userActivation: true } })).resolves.toEqual(completedTurn);

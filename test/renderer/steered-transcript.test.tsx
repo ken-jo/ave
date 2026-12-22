@@ -1,3 +1,4 @@
+import { TurnSignalTracker } from "../../src/ui/renderer/accessibility-signal-engine.js";
 import "./setup.js";
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
@@ -109,7 +110,7 @@ const SCENARIOS = {
     { name: "interrupt refused before entry", refuse: true, partial: true },
   ],
   [TerminalPath.PreEntryCancel]: [
-    { name: "cancelled preparation returns a refusal without a stream", control: true },
+    { name: "send or replay synthetic done", control: true },
   ],
   [TerminalPath.OwnedInvokeFailure]: [
     { name: "rejection without a terminal", reject: true },
@@ -162,6 +163,10 @@ function mountSurface(surface: typeof SURFACES[number]) {
     },
   }) as unknown as AveApi;
   const isMain = surface === "main";
+  let draft = "";
+  const setQuestion = (next: string | ((current: string) => string)) => {
+    draft = typeof next === "string" ? next : next(draft);
+  };
   const main = renderHook(() => {
     const state = useChatState(api, () => {});
     const handleAskRef = useRef<HandleAskRefFn>(async () => {});
@@ -176,7 +181,7 @@ function mountSurface(surface: typeof SURFACES[number]) {
       subscriptionRuntimePolicy: selectSubscriptionRuntimeUiPolicy({
         activeSubscriptionRuntime: null, settingsLoaded: true, capabilities: null,
       }),
-      onOpenSettings: vi.fn(), setQuestion: vi.fn(),
+      onOpenSettings: vi.fn(), setQuestion,
     });
     return { ...state, handleAsk };
   }).result;
@@ -191,7 +196,7 @@ function mountSurface(surface: typeof SURFACES[number]) {
     (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, sessionId: SESSION_ID, sendRequestId },
   );
   return {
-    wire, emit, sink, abort,
+    wire, emit, sink, abort, setQuestion, draft: () => draft,
     sendRequestId: () => send.mock.calls.at(-1)?.[3],
     armInterrupt: () => { if (isMain) main.current.markLastAssistantInterrupted(); },
     entries: () => isMain ? main.current.entries : side.current.entries,
@@ -264,7 +269,6 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
   const secondSteer = "Include examples";
   const steers = [STEER, secondSteer];
   const resumed = vi.fn(async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
-    callbacks.onTurnAdmitted?.();
     round(callbacks, NEXT, "resumed-row");
     return { text: input, toolCalls: [], route: "chat", stopReason: "end_turn" };
   });
@@ -277,7 +281,6 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
       return "queued" as const;
     },
     async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
-      callbacks.onTurnAdmitted?.();
       round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
       entered.resolve();
       await heldTurn.promise;
@@ -554,7 +557,6 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     await act(async () => {
       await view.send("Start", async () => {
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
-          callbacks.onTurnAdmitted?.();
           if (reason === "step-limit") callbacks.onError?.("Response step limit reached");
           callbacks.onGuidanceDropped?.(STEER, reason);
           return { text: "", toolCalls: [], route: "chat", stopReason };
@@ -578,7 +580,6 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       pending = view.send("Start", () => {
         const sink = view.sink(10);
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
-          callbacks.onTurnAdmitted?.();
           round(callbacks, FIRST, "first-row", { continuesForGuidance: true });
           callbacks.onTextDelta?.(NEXT);
           deliver(callbacks);
@@ -625,7 +626,6 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       const entered = deferred<void>();
       let nextStreamId = 10;
       const runTurn = async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
-        callbacks.onTurnAdmitted?.();
         if (input === "After failure") {
           round(callbacks, NEXT, "after-failure-row");
           return { text: NEXT, toolCalls: [], route: "chat", stopReason: "end_turn" };
@@ -662,7 +662,6 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             const completion = deferTurnCompletion(sink);
             completion.publishAfterTurnSettles(activity.onTurnSettled);
             const loop = { async runTurn(_input: string, callbacks: TurnCallbacks): Promise<TurnResult> {
-              callbacks.onTurnAdmitted?.();
               round(callbacks, FIRST, "first-row");
               await previous.promise;
               return { text: FIRST, toolCalls: [], route: "chat", stopReason: "end_turn" };
@@ -723,20 +722,20 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
           const activity = createConversationActivityCoordinator();
           const runTurn = vi.fn();
           const deps = { conversationLoop: { getSessionId: () => SESSION_ID, runTurn } } as unknown as IpcDeps;
-          const result = await handleChatSend(deps, { input: "Start", inputOrigin: "user-keyboard", userActivation: true }, {
+          const preparing = handleChatSend(deps, { input: "Start", inputOrigin: "user-keyboard", userActivation: true }, {
             allocateStreamId: () => firstStream, createStreamEventSink: () => dispatch,
             trackStreamTurn: activity.trackTurn, onTurnSettled: activity.onTurnSettled,
-            abortSignal: AbortSignal.abort(),
+            abortSignal: abortController.signal,
           });
+          view.setQuestion("Next draft");
+          abortController.abort();
+          const result = await preparing;
           expect(runTurn).not.toHaveBeenCalled();
-          if (!("error" in result)) throw new Error("Expected a cancelled send");
-          expect(result.error).toBe("turn-cancelled-before-start");
-          return result;
+          return "error" in result ? { ok: false, error: result.error } : { ok: true, result };
         }
         entered.resolve();
         const completion = deferTurnCompletion(dispatch);
         const loop = { async runTurn(_input: string, callbacks: TurnCallbacks, signal: AbortSignal): Promise<TurnResult> {
-          callbacks.onTurnAdmitted?.();
           if (scenario.toolFirst) {
             callbacks.onTextDelta?.("Tool narration");
             commit(callbacks, "Tool narration", "tool-row", { hasToolCalls: true, stopReason: "tool_use" });
@@ -774,9 +773,15 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     });
     if (path === TerminalPath.PreEntryCancel) {
       await act(async () => pending);
-      expect(view.entries()).toMatchObject([{ kind: "assistant", terminalError: true, text: t("commandRoute.reason.cancelled-before-start") }]);
-      expect(view.streaming()).toBe(false);
-      expect(view.wire).toEqual([]);
+      expect(view.draft()).toBe("Next draft");
+      expect.soft(view.entries()).toMatchObject([{ kind: "user", text: "Start" }]);
+      expect.soft(view.streaming()).toBe(false);
+      expect.soft(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
+      const signals = new TurnSignalTracker("main");
+      signals.noteUserStop();
+      for (const frame of view.wire) expect(signals.observe(frame)).toBeNull();
+      signals.observe({ type: "text", streamId: firstStream + 1 });
+      expect(signals.observe({ type: "done", streamId: firstStream + 1 })).toMatchObject({ id: "turnFinished" });
       return;
     }
     await entered.promise;
