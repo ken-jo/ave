@@ -1,5 +1,6 @@
 import "../../../../test/renderer/setup.js";
 import { act, fireEvent, render, within } from "@testing-library/react";
+import { Fragment } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
@@ -216,7 +217,7 @@ describe("transcript window", () => {
     }
   });
 
-  it("shows an answer and a steered turn's reasoning in full while they stream past one block", () => {
+  it("shows an answer and a steered turn's reasoning in full while they stream past one block and until they remount", () => {
     vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
     const host = document.createElement("div");
     document.body.append(host);
@@ -229,17 +230,47 @@ describe("transcript window", () => {
         { kind: "user", text: "and a summary", messageId: "steer" },
         { kind: "assistant", text: `${long} answer ${tail}`, streaming },
       ]} /></TooltipProvider>;
+    const openReasoning = () => act(() => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="1"] button')?.click());
     const mounted = render(draw(true, "one"), { container: host });
     try {
-      act(() => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="1"] button')?.click());
+      openReasoning();
       expect(host.textContent).toContain("thought one");
       expect(host.textContent).toContain("answer one");
       mounted.rerender(draw(true, "one two"));
       expect(host.textContent).toContain("thought one two");
       expect(host.textContent).toContain("answer one two");
       mounted.rerender(draw(false, "one two"));
+      expect(host.textContent).toContain("thought one two");
+      expect(host.textContent).toContain("answer one two");
+      mounted.rerender(<Fragment key="again">{draw(false, "one two")}</Fragment>);
+      openReasoning();
+      expect(host.querySelector('[data-chat-entry-index="1"]')?.textContent).toContain("word word");
       expect(host.textContent).not.toContain("thought one two");
       expect(host.textContent).not.toContain("answer one two");
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows one block of a settled answer when another chat streamed the same row", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const windowing = { viewport: { current: host }, hidden: false };
+    const long = "word ".repeat(BLOCK_UNITS / 5 + 100);
+    const draw = (chat: string, streaming: boolean) => <TooltipProvider><TranscriptRenderer currentSessionId={chat}
+      streaming={streaming} windowing={windowing} workGroupsForceOpen entries={[
+        { kind: "user", text: `question ${chat}`, messageId: chat },
+        { kind: "assistant", text: `${long} answer ${chat}`, streaming },
+      ]} /></TooltipProvider>;
+    const mounted = render(draw("a", true), { container: host });
+    try {
+      expect(host.textContent).toContain("answer a");
+      mounted.rerender(draw("b", false));
+      expect(host.querySelector('[data-chat-entry-index="1"]')?.textContent).toContain("word word");
+      expect(host.textContent).not.toContain("answer b");
     } finally {
       mounted.unmount();
       host.remove();

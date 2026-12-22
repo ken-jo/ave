@@ -9,7 +9,7 @@ import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
-import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -272,6 +272,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records);
   const windowed = !!range;
+  const streamedRow = useMemo<{ view: TranscriptView; current?: string } | undefined>(() => windowed ? { view } : undefined, [view, windowed]);
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
   const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
@@ -877,6 +878,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     isStarred={starred}
                     isFinal={false}
                     enterId={`entry:${i}`}
+                    streamedRow={streamedRow}
                   />
                 ),
               });
@@ -995,6 +997,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 isStarred={!!stars?.has(idx)}
                 isFinal={true}
                 enterId={`entry:${idx}`}
+                streamedRow={streamedRow}
               />
             </div>
           );
@@ -1027,6 +1030,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             isStarred={!!stars?.has(idx)}
             isFinal={true}
             enterId={`entry:${idx}`}
+            streamedRow={streamedRow}
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -1060,6 +1064,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }, [
     hasSteering,
     windowed,
+    streamedRow,
     view,
     editor,
     t,
@@ -1353,6 +1358,7 @@ export function ReasoningCard({
   const { locale, t } = useTranslation();
   const enter = useEntersLive(enterId);
   const streaming = entry.streaming === true;
+  const [streamed] = useState(streaming);
   // Always collapsed by default — even while streaming. Expands only on click.
   const { open, toggle } = useExpansion(control);
 
@@ -1389,7 +1395,7 @@ export function ReasoningCard({
       </button>
       {bodyVisible && (
         <div className="ml-3 min-w-0 whitespace-pre-wrap break-words border-l-2 border-muted py-1 pl-3 text-dense italic leading-5 text-muted-foreground/(--opacity-intense) [overflow-wrap:anywhere] ave-anim-fade-in">
-          {!streaming && entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
+          {!streaming && !streamed && entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
         </div>
       )}
     </div>
