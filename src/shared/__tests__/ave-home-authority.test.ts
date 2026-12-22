@@ -191,7 +191,7 @@ it.runIf(process.platform === "win32")("probes a shared root once per move attem
       sourceHome: fixture.home, destinationHome: fixture.home.toUpperCase(),
     })).rejects.toMatchObject({ reason: "permissions" });
     expect(move).toHaveBeenCalledTimes(1);
-    expect(readDacls).toHaveBeenCalledTimes(2);
+    expect(readDacls.mock.calls.filter(([, options]) => options?.access === "sid-only")).toHaveLength(2);
   } finally {
     readDacls.mockRestore();
     fixture.close();

@@ -2039,7 +2039,7 @@ describe("home content review IPC", () => {
       try {
         expect(await invoke(PERMISSIONS.homeTrustRemove, { snapshotId: review.snapshotId, key: "AGENTS.md", intent: USER_INTENT }))
           .toEqual({ ok: false, error: "helper-unavailable", message: RESTART });
-        expect(read).toHaveBeenCalledWith([home], { access: true });
+        expect(read).toHaveBeenCalledWith([home], { access: "sid-only" });
         expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("# instructions");
       } finally {
         read.mockRestore();
