@@ -1,4 +1,4 @@
-import { realpathSync, statSync, writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoopbackCalls } from "../../core-protocol/loopback-method.js";
@@ -6,6 +6,7 @@ import { registerTerminalBlockTracker, TerminalBlockTracker, unregisterTerminalB
 import type { HostTerminalTypingRequest } from "../../main/terminal/pty-manager.js";
 import { canonicalizePathForMatch } from "../../permissions/sensitive-paths.js";
 import { capturePersistedPolicyVersion } from "../../permissions/persisted-policy-version.js";
+import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
 import { requiredValue } from "../../__tests__/support/required-value.js";
 import { terminalSessionFixture } from "../../__tests__/support/terminal-session-fixtures.js";
@@ -41,13 +42,13 @@ function fixture(options: { type?: (request: HostTerminalTypingRequest, signal?:
   }, createLoopbackCalls());
   const rulesFile = join(dir, "permissions.json");
   writeFileSync(rulesFile, "{}");
-  const { dev, ino } = statSync(dir, { bigint: true });
+  const identity = requiredValue(captureShellWorkingDirectoryIdentity(dir));
   const type = (effectCheck: HostTerminalTypingRequest["effectCheck"], versions = [requiredValue(capturePersistedPolicyVersion(rulesFile))] as never, signal?: AbortSignal) =>
     runWithHostTerminalTurn(TURN, () => commands.typeCommand(session, 7, {
       requestingSessionId: "pane", turn: requiredValue(currentHostTerminalTurn("pane")), line: "true", expectedCwd: dir, bound: () => true, effectCheck,
     }, signal, {
       kind: "terminal-command", lane: "manual", commandSha256: "0", tabId: session.tabId, terminalSessionId: session.terminalSessionId, ...TURN,
-      shell: "zsh", cwd: dir, physicalCwd: canonicalizePathForMatch(dir), cwdDevice: dev.toString(), cwdInode: ino.toString(), controlGeneration: 1, cwdForMatch: dir,
+      shell: "zsh", cwd: dir, physicalCwd: canonicalizePathForMatch(identity.realpath), cwdDevice: identity.dev.toString(), cwdInode: identity.ino.toString(), controlGeneration: 1, cwdForMatch: dir,
     }, versions));
   return { commands, type, typeCommand, waitDisclosure, rulesFile };
 }
