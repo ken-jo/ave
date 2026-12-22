@@ -86,9 +86,7 @@ describe("listSessions with workBoardRuns", () => {
     await mm.sessions.saveSessionMetadata(CHAT_CHILD, { sessionKind: "subagent", originSessionId: MAIN, projectRoot: "/project" });
     const summaries = vi.spyOn(mm.sessions as unknown as { readSessionSummary: (id: string) => unknown }, "readSessionSummary");
     const listing = mm.sessions.createSidebarListing();
-    expect(listing.hasChildren({ id: MAIN, projectRoot: "/project" })).toBe(true);
-    expect(listing.hasChildren({ id: MAIN, projectRoot: "/other" })).toBe(false);
-    expect(listing.hasChildren({ id: MAIN })).toBe(false);
+    expect(listing.listSubAgentSessionParents()).toEqual([{ originSessionId: MAIN, projectRoot: "/project" }]);
     expect(summaries).not.toHaveBeenCalled();
     expect(mm.sessions.listSessionsPage({ kind: "subagent", workBoardRuns: false, originSessionId: MAIN, limit: 1 }).map((row) => row.id)).toEqual([CHAT_CHILD]);
     expect(summaries.mock.calls.map(([id]) => id)).toEqual([CHAT_CHILD]);

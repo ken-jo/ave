@@ -650,7 +650,7 @@ describe("authoritative sidebar projection", () => {
     const listChildren = vi.fn((options: { originSessionId?: string }) => options.originSessionId === root.id ? [child] : []);
     const runner = {
       listSubAgentSessions: listChildren,
-      createSidebarListing() { return this; }, hasChildren: (row: { id: string }) => row.id === root.id,
+      createSidebarListing() { return this; }, listSubAgentSessionParents: () => [{ originSessionId: root.id }],
       getSessionListEntry: (id: string) => id === child.id ? child : null,
       getSessionActivitySnapshot: () => ({ sequence: 1, sessions: [{ sessionId: child.id, sequence: 1, running: active, attention }] }),
     };
@@ -693,7 +693,7 @@ describe("authoritative sidebar projection", () => {
     const deps = {
       conversationLoop: { getSessionId: () => root.id },
       memoryManager: { sessions: { listSessionsPage: () => [root], getSessionListEntry: () => root } },
-      getSubAgentRunner: () => ({ listSubAgentSessions: () => [archivedChild], getSessionActivitySnapshot: () => ({ sessions: [] }), createSidebarListing() { return this; }, hasChildren: (row: { id: string }) => row.id === root.id }),
+      getSubAgentRunner: () => ({ listSubAgentSessions: () => [archivedChild], getSessionActivitySnapshot: () => ({ sessions: [] }), createSidebarListing() { return this; }, listSubAgentSessionParents: () => [{ originSessionId: root.id }] }),
     } as unknown as IpcDeps;
     const options = { families: ["main", "subagent"], sidebar: { rootLimit: 20, expandedParentIds: [] } };
     expect((await handleChatSessions(deps, options)).sidebar?.rows.map((row) => row.id)).toEqual([root.id]);
@@ -857,7 +857,7 @@ describe("authoritative sidebar projection", () => {
       memoryManager: { sessions: { listSessionsPage: () => [], getSessionListEntry: () => null } },
       workBoardStore: { get: () => item.promise },
       getSubAgentRunner: () => ({
-        listSubAgentSessions: () => [child], createSidebarListing() { return this; }, hasChildren: (row: { id: string }) => row.id === root.id,
+        listSubAgentSessions: () => [child], createSidebarListing() { return this; }, listSubAgentSessionParents: () => [{ originSessionId: root.id }],
         getSessionListEntry: (id: string) => id === root.id ? { ...root, sessionKind: "subagent", workBoardItemId: 1 } : null,
         getSessionActivitySnapshot: () => ({ sequence: 1, sessions: [{ sessionId: child.id, sequence: 1, running, attention: false }] }),
       }),
@@ -902,7 +902,7 @@ describe("authoritative sidebar projection", () => {
       memoryManager: { sessions: { listSessionsPage: () => [newest], getSessionListEntry: () => null } },
       sideChatMemoryManager: { sessions: { listSessionsPage: () => [side], getSessionListEntry: (id: string) => id === side.id ? side : null } },
       getSubAgentRunner: () => ({
-        listSubAgentSessions: () => [], createSidebarListing() { return this; }, hasChildren: (row: { id: string }) => row.id === side.id,
+        listSubAgentSessions: () => [], createSidebarListing() { return this; }, listSubAgentSessionParents: () => [{ originSessionId: side.id }],
         getSessionListEntry: (id: string) => id === child.id ? child : null,
         getSessionActivitySnapshot: () => ({ sequence: 1, sessions: [{ sessionId: child.id, sequence: 1, running, attention: false }] }),
       }),
@@ -995,7 +995,7 @@ describe("authoritative sidebar projection", () => {
       memoryManager: { sessions: { listSessionsPage: () => [newest], getSessionListEntry: () => null } },
       sideChatMemoryManager: { sessions: { listSessionsPage: () => [side], getSessionListEntry: (id: string) => id === side.id ? side : null } },
       getSubAgentRunner: () => ({
-        listSubAgentSessions: () => [], createSidebarListing() { return this; }, hasChildren: () => false, getSessionListEntry: () => null,
+        listSubAgentSessions: () => [], createSidebarListing() { return this; }, listSubAgentSessionParents: () => [], getSessionListEntry: () => null,
         getSessionActivitySnapshot: () => ({ sequence: 1, sessions: [] }),
       }),
     } as unknown as IpcDeps;

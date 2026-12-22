@@ -856,24 +856,6 @@ interface SessionFile {
 
 type MetadataReader = (id: string) => SessionMetadata | null;
 
-interface ListedChild extends SessionFile {
-  metadata: SessionMetadata;
-  entry?: SessionListEntry;
-}
-
-function inSessionWindow(session: SessionFile, options: ListSessionsOptions): boolean {
-  const time = session.modifiedAt.getTime();
-  const after = options.after?.getTime();
-  if (after !== undefined && time < after) return false;
-  const before = options.before?.getTime();
-  if (before === undefined || Number.isNaN(before) || time < before) return true;
-  return time === before && options.beforeId !== undefined && session.id < options.beforeId;
-}
-
-function sessionPageLimit(limit: number | undefined): number {
-  return limit !== undefined && Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : Number.POSITIVE_INFINITY;
-}
-
 export class SessionRepository {
   private spawnVersions = new Map<string, { origin: string | undefined; version: string }>();
   protected readonly sessionsDir: string;
@@ -2092,7 +2074,7 @@ export class SessionRepository {
     return rows.sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
   }
 
-  /** Board titles resolve asynchronously. Enumerate ordinary children only after that wait. */
+  /** Share only versioned sidecars. Pages, individual rows and final hints each see the directory at their own read. */
   createSidebarListing() {
     const cache = new Map<string, { version: string; metadata: SessionMetadata }>();
     const readMetadata = (id: string) => {
@@ -2105,59 +2087,41 @@ export class SessionRepository {
       else cache.delete(id);
       return metadata;
     };
-    let index: ReturnType<SessionRepository["indexSidebarChildren"]> | undefined;
-    const children = () => index ??= this.indexSidebarChildren(readMetadata);
     return {
       listWorkBoardRunSessions: (options: ListSessionsOptions) =>
         this.readSessionPage({ ...options, kind: "subagent", workBoardRuns: true }, readMetadata),
-      listSubAgentSessions: (options: ListSessionsOptions) => children().page(options),
-      getSessionListEntry: (id: string) => children().getSessionListEntry(id),
-      hasChildren: (row: Pick<SessionListRow, "id" | "projectRoot">) => children().hasChildren(row),
-    };
-  }
-
-  private indexSidebarChildren(readMetadata: MetadataReader) {
-    const byId = new Map<string, ListedChild>();
-    const byOrigin = new Map<string, ListedChild[]>();
-    for (const file of this.sessionFiles()) {
-      const metadata = readMetadata(file.id);
-      if (metadata?.sessionKind !== "subagent") continue;
-      const child = { ...file, metadata };
-      byId.set(file.id, child);
-      const origin = metadata.originSessionId;
-      if (!isValidSessionId(origin)) continue;
-      const group = byOrigin.get(origin);
-      if (group) group.push(child);
-      else byOrigin.set(origin, [child]);
-    }
-    const entry = (child: ListedChild) => {
-      child.entry ??= this.toSessionListEntry({ ...child, cacheSummary: !child.metadata.checkpoints }, readMetadata);
-      return child.entry;
-    };
-    const page = (options: ListSessionsOptions) => {
-      const limit = sessionPageLimit(options.limit);
-      const scope = { ...options, kind: "subagent" as const, workBoardRuns: false };
-      const candidates = options.originSessionId === undefined ? byId.values() : byOrigin.get(options.originSessionId) ?? [];
-      const rows: SessionListEntry[] = [];
-      for (const child of candidates) {
-        if (rows.length === limit) break;
-        if (inSessionWindow(child, options) && matchesSessionScope(child.metadata, scope)) rows.push(entry(child));
-      }
-      return rows;
-    };
-    return {
-      page,
+      listSubAgentSessions: (options: ListSessionsOptions) =>
+        this.readSessionPage({ ...options, kind: "subagent", workBoardRuns: false }, readMetadata),
       getSessionListEntry: (id: string) => {
-        const child = byId.get(id);
-        return child ? entry(child) : null;
+        const entry = this.readSessionListEntry(id, readMetadata);
+        return entry?.sessionKind === "subagent" ? entry : null;
       },
-      hasChildren: (row: Pick<SessionListRow, "id" | "projectRoot">) => byOrigin.get(row.id)?.some(({ metadata }) =>
-        metadata.projectRoot === undefined && row.projectRoot === undefined || projectRootEquals(metadata.projectRoot, row.projectRoot),
-      ) ?? false,
+      listSubAgentSessionParents: () => this.listSubAgentSessionParents(readMetadata),
     };
   }
 
-  private sessionFiles(options?: ListSessionsOptions): SessionFile[] {
+  /** Parent affordances require metadata only, without reading child summaries. */
+  private listSubAgentSessionParents(readMetadata: MetadataReader): { originSessionId: string; projectRoot?: string }[] {
+    return readdirIfPresent(this.sessionsDir).flatMap((file) => {
+      if (!file.endsWith(".jsonl")) return [];
+      const metadata = readMetadata(file.slice(0, -".jsonl".length));
+      if (metadata?.sessionKind !== "subagent" || !isValidSessionId(metadata.originSessionId)) return [];
+      return [{ originSessionId: metadata.originSessionId, ...(metadata.projectRoot ? { projectRoot: metadata.projectRoot } : {}) }];
+    });
+  }
+
+  listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
+    return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
+  }
+
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
+    const limit = Number.isFinite(options.limit)
+      ? Math.max(0, Math.floor(options.limit ?? 0))
+      : Number.POSITIVE_INFINITY;
+    if (limit === 0) return [];
+    const beforeTime = options.before?.getTime();
+    const beforeId = options.beforeId;
+    const afterTime = options.after?.getTime();
     // Reconcile external deletions against the full directory, before filtering by cursor or scope.
     const missing = new Set(this.sessionSummaries.keys());
     const candidates = readdirIfPresent(this.sessionsDir)
@@ -2173,23 +2137,18 @@ export class SessionRepository {
           size: stat.size,
         };
       })
-      .filter((session) => !options || inSessionWindow(session, options))
+      .filter((session) => {
+        const t = session.modifiedAt.getTime();
+        if (afterTime !== undefined && !Number.isNaN(afterTime) && t < afterTime) return false;
+        if (beforeTime === undefined || Number.isNaN(beforeTime)) return true;
+        if (t < beforeTime) return true;
+        return t === beforeTime && beforeId !== undefined && session.id < beforeId;
+      })
       .sort((a, b) => {
         const timeDelta = b.modifiedAt.getTime() - a.modifiedAt.getTime();
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
     for (const id of missing) this.sessionSummaries.delete(id);
-    return candidates;
-  }
-
-  listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
-    return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
-  }
-
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
-    const limit = sessionPageLimit(options.limit);
-    if (limit === 0) return [];
-    const candidates = this.sessionFiles(options);
     const page: SessionListEntry[] = [];
     for (const session of candidates) {
       const metadata = readMetadata(session.id);
@@ -2203,10 +2162,14 @@ export class SessionRepository {
 
   /** Read one row without enumerating unrelated histories. */
   getSessionListEntry(sessionId: string): SessionListEntry | null {
+    return this.readSessionListEntry(sessionId, (id) => this.loadSessionMetadata(id));
+  }
+
+  private readSessionListEntry(sessionId: string, readMetadata: MetadataReader): SessionListEntry | null {
     if (!isValidSessionId(sessionId)) return null;
     const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (!stat) return null;
-    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: this.loadSessionMetadata(sessionId) });
+    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: readMetadata(sessionId) }, readMetadata);
   }
 
   private toSessionListEntry(

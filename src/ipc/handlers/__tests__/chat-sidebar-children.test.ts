@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { deferred } from "../../../__tests__/support/deferred.js";
+import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { SubAgentRunner } from "../../../engine/subagent-runner.js";
 import { SessionRepository } from "../../../memory/session-repository.js";
@@ -99,6 +99,40 @@ it("omits a child deleted while the board lookup is pending and clears its paren
     stale: [...sessions, ...(related ?? []), ...(sidebar?.rows ?? [])].some((row) => row.id === id(3)),
     hasChildren: sidebar?.rows.find((row) => row.id === first)?.hasChildren,
   }).toEqual({ stale: false, hasChildren: false });
+});
+
+it("drops a later kept child and its parent hint when deleted during a kept board title lookup", async () => {
+  child(3, first, { projectRoot: "/project" });
+  child(4, "work-board:1");
+  const item = deferred<{ status: "found"; item: { title: string } }>();
+  const get = vi.fn(() => item.promise);
+  const pending = handleChatSessions({ ...deps, workBoardStore: { get } } as unknown as IpcDeps, {
+    families: ["main", "subagent", "work-board"], after: new Date(2000_000).toISOString(),
+    sidebar: { rootLimit: 10, expandedParentIds: [], keptSessionIds: [id(4), id(3)] },
+  });
+  await afterQueuedCallbacks();
+  expect(get).toHaveBeenCalledWith(1);
+  unlinkSync(`${childPath(3)}.jsonl`);
+  item.resolve({ status: "found", item: { title: "Item" } });
+  const { related, sidebar } = await pending;
+  expect({
+    kept: related?.map((row) => row.id),
+    stale: sidebar?.rows.some((row) => row.id === id(3)),
+    hasChildren: sidebar?.rows.find((row) => row.id === first)?.hasChildren,
+  }).toEqual({ kept: [id(4)], stale: false, hasChildren: false });
+});
+
+it.skipIf(process.platform === "win32")("uses only sidecars for main-only parent hints when a child transcript cannot open", async () => {
+  child(3, first, { projectRoot: "/project" });
+  child(4, second, { projectRoot: "/elsewhere" });
+  child(5, second);
+  const path = `${childPath(3)}.jsonl`;
+  unlinkSync(path);
+  symlinkSync(path, path);
+  const { sidebar } = await handleChatSessions(deps, {
+    families: ["main"], sidebar: { rootLimit: 10, expandedParentIds: [] },
+  });
+  expect(sidebar?.rows.filter((row) => row.hasChildren).map((row) => row.id)).toEqual([first]);
 });
 
 it("includes a later child reparented during an earlier warm metadata read", () => {

@@ -647,8 +647,8 @@ export async function handleChatSessions(
   const pageWindow = { limit, before, beforeId, after, projectRoot, includeUnscoped };
   const sidebar = sessionSidebarQuery(opts?.sidebar);
   const runner = deps.getSubAgentRunner?.();
-  const snapshot = sidebar ? runner?.createSidebarListing() : undefined;
-  const children = sidebar ? snapshot : runner;
+  const listing = sidebar ? runner?.createSidebarListing() : undefined;
+  const children = sidebar ? listing : runner;
   const federated = [
     ...sessions,
     ...(families.has("work-board") ? await workBoardRunRows(deps, children, pageWindow) : []),
@@ -686,7 +686,7 @@ export async function handleChatSessions(
   }
   const related = [...running, ...expanded, ...await sessionPageParents(deps, children, [...federated, ...running, ...expanded])];
   const rows = [...new Map([...federated, ...related].map((row) => [row.id, row])).values()];
-  const projection = sidebar ? sidebarSessionRows(snapshot, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
+  const projection = sidebar ? sidebarSessionRows(listing, rows, deps.getSubAgentRunner?.()?.getSessionActivitySnapshot().sessions ?? [], sidebar) : undefined;
   return { current: conversationLoop.getSessionId(), sessions: federated, related, ...(projection ? { sidebar: projection } : {}) };
 }
 
@@ -764,13 +764,13 @@ function sessionSidebarQuery(value: unknown): SessionSidebarQuery | undefined {
   };
 }
 
-function sameSessionProject(left: SessionListRow, right: SessionListRow): boolean {
+function sameSessionProject(left: Pick<SessionListRow, "projectRoot">, right: Pick<SessionListRow, "projectRoot">): boolean {
   return left.projectRoot === undefined && right.projectRoot === undefined || projectRootEquals(left.projectRoot, right.projectRoot);
 }
 
 /** Choose visible branches once, together with the live state that keeps them reachable. */
 function sidebarSessionRows(
-  snapshot: { hasChildren(row: SessionListRow): boolean } | undefined,
+  listing: ReturnType<SubAgentRunner["createSidebarListing"]> | undefined,
   rows: SessionListRow[],
   activity: readonly { sessionId: string; running: boolean; attention: boolean }[],
   query: SessionSidebarQuery,
@@ -919,13 +919,14 @@ function sidebarSessionRows(
       grew = true;
     }
   }
+  const parents = listing?.listSubAgentSessionParents() ?? [];
   return {
     rows: rows.filter((row) => isArchiveVisible(row.id) && sessionShown(row.id)).map((row) => ({
       ...row,
       context: !query.showArchived && Boolean(row.archivedAt),
       running: active.get(row.id)?.running ?? false,
       attention: active.get(row.id)?.attention ?? false,
-      hasChildren: snapshot ? snapshot.hasChildren(row) : false,
+      hasChildren: parents.some((child) => child.originSessionId === row.id && sameSessionProject(child, row)),
     })),
     hiddenRoots,
     hasArchived,
