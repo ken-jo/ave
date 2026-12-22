@@ -10,5 +10,6 @@ function bindTokenInformation() {
 let native: ReturnType<typeof bindTokenInformation> | undefined;
 
 export function windowsTokenInformation() {
-  return native ??= bindTokenInformation();
+  native ??= bindTokenInformation();
+  return native;
 }
