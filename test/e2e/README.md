@@ -73,6 +73,19 @@ The `Native OS focus` workflow runs this project on a hosted Linux virtual
 display nightly and on manual dispatch. It preserves native select/navigation
 and popup focus coverage separately from the default suite.
 
+## External network
+
+`launchElectron` lets the app's main process, renderers and browser tabs reach
+this machine only, so a run never sends a real provider a request with a seeded
+key. A blocked Node request names its host in the error and on stderr
+(`[e2e-network]`); a blocked page or Chromium request ends in
+`ERR_NAME_NOT_RESOLVED`. Serve what a spec needs from `127.0.0.1`, or map a name
+to it with `--host-resolver-rules`. `externalNetwork: true` lifts the block and
+is for a spec whose subject is a real service; today that is
+`ui/live-model-turn.spec.ts`. Processes the app starts, such as extensions, MCP
+servers, shells and subscription CLIs, are not covered.
+`ui/external-network-block.spec.ts` is the control.
+
 ## Manual full background sweep
 
 The registered workflow also accepts an explicit background sweep. This manual
