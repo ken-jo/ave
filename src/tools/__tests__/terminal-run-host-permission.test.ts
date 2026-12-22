@@ -250,7 +250,7 @@ async function run(command: string, options: {
             },
             writeFence: () => {
               options.beforeWriteFence?.(editor.bytes);
-              return request.writeFence?.();
+              return undefined;
             },
           }, signal);
           if (!result.ok && result.reason === "effect-refused") refusals.push(result.message);
@@ -260,8 +260,6 @@ async function run(command: string, options: {
         const effect = await request.effectCheck();
         if (!effect.ok) { refusals.push(effect.message); return { ok: false, reason: "effect-refused", message: effect.message }; }
         await options.afterEffectCheck?.();
-        const refusal = request.writeFence?.();
-        if (refusal !== undefined) { refusals.push(refusal); return { ok: false, reason: "effect-refused", message: refusal }; }
         typed.push(request.line);
         return { ok: true, firstBlockId: 1 };
       },
@@ -757,7 +755,7 @@ describe("terminal_run without Windows shell containment", () => {
       await permissionManager.addRulePersist({ ...exactRule, action: "deny" }, { kind: "user" });
     });
     const refused = await run(command, {
-      ...options, choice: "allow-once", ...(authority === "exact rule" ? { rules: [exactRule] } : {}), afterEffectCheck,
+      ...options, choice: "allow-once", ...(authority === "exact rule" ? { rules: [exactRule] } : {}), afterEffectCheck, useHostPty: true,
     });
     expect(refused.decision?.reasonCode).toBe(authority === "allow-once" ? "sandbox-unavailable"
       : authority === "floor waiver" ? "floor-session-allow" : "exact-host-rule");

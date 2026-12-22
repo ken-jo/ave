@@ -1,4 +1,3 @@
-import { AsyncResource } from "node:async_hooks";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 /** Type into the host terminal bound to the requesting pane chat.
@@ -276,8 +275,6 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     const directoryChanged = () => terminalDirectoryChange(scope, tracker?.currentCwd());
     const before = directoryChanged();
     if (before !== undefined || !tracker) return changed(before ?? `terminal ${scope.tabId} moved to another directory`);
-    // PTY callbacks may run outside the originating turn's async context.
-    const writeFence = AsyncResource.bind(() => directoryChanged() ?? route.refusal());
     const effectCheck = async (): Promise<{ ok: true } | { ok: false; message: string }> => {
       try {
         const gate = currentEffectGateContext();
@@ -294,7 +291,7 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     };
     ctx.abortSignal?.throwIfAborted();
     const typed = await deps.host.typeCommand(live, windowId, {
-      requestingSessionId: scope.sessionId, turn, line: input.command, expectedCwd: scope.cwd, bound, effectCheck, writeFence,
+      requestingSessionId: scope.sessionId, turn, line: input.command, expectedCwd: scope.cwd, bound, effectCheck,
     }, ctx.abortSignal, scope, route.ruleVersions?.());
     if (!typed.ok) {
       if (typed.pasteUncleared) return fail(`no command was sent in terminal ${scope.tabId}: ${typed.message}`);
