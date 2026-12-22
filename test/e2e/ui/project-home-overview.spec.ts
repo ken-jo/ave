@@ -561,10 +561,14 @@ test("the project home shows where to start, the recent chats, what needs you, w
   await expect(page.getByTestId(`sidebar-session-${chatId}`)).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("composer-textarea").first()).toHaveValue("하던 일을 이어서 하자.");
 
-  // A draft the user left in that chat is theirs: the start keeps it as it is and puts the caret there. (Starting
-  // a new chat from the home takes the draft along instead, so the chat is left by opening the home.)
+  // A draft the user left in that chat is theirs: the start keeps it as it is and puts the caret there. A new
+  // chat from the home starts empty in a tile of its own; the draft waits in the first tile, whose composer is hidden meanwhile.
   const composer = page.getByTestId("composer-textarea").first();
   await composer.fill("내가 쓰던 초안: 환불 지연 재현 절차");
+  await page.getByTestId("sidebar-project-home").click();
+  await page.getByTestId("project-home").getByTestId("project-home-new-chat").click();
+  await expect(page.locator("[data-testid='composer-textarea']:visible")).toHaveValue("");
+  await expect(page.getByTestId(`sidebar-session-${chatId}`)).not.toHaveAttribute("aria-current", "page");
   await page.getByTestId("sidebar-project-home").click();
   await page.getByTestId("project-home").locator("[data-testid='home-start-chip'][data-chip='latest-chat']").click();
   await expect(page.getByTestId(`sidebar-session-${chatId}`)).toHaveAttribute("aria-current", "page");

@@ -10,7 +10,7 @@ import { TEST_IDS } from "../../../src/shared/test-ids.js";
 const respelled = (path: string): string => process.platform === "win32"
   ? path.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase()).replaceAll("\\", "/") : path;
 
-test("a write the user denied is not asked again in the same turn; a shell write still asks", async () => {
+test("a denied write to a protected project path is not asked again in the same turn; a shell write still asks", async () => {
   test.setTimeout(300_000);
   expect(builtMainExists()).toBe(true);
   const script: ScriptedStep[] = [];

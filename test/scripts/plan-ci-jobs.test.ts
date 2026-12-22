@@ -115,7 +115,7 @@ describe("CI job path selection", () => {
       windows_payload_packaging: true,
       windows_script_tests: false,
       windows_dev_boot: true,
-      background_ui: false,
+      background_ui: true,
       linux_confinement_x64: true,
     });
     expect(pr(["src/ui/renderer/components/Composer.tsx"], { platformChecks: false })).toMatchObject({
@@ -150,6 +150,14 @@ describe("CI job path selection", () => {
       background_ui: false,
       linux_confinement_x64: false,
     });
+  });
+
+  it("runs the permission specs of the background UI job for the code they guard", () => {
+    for (const path of ["src/permissions/permission-manager.ts", "src/permissions/egress-ask.ts",
+      "src/tools/invocation-authorization.ts", "src/tools/pipeline/turn-denials.ts"]) {
+      expect(pr([path]).background_ui, path).toBe(true);
+    }
+    expect(pr(["src/engine/auto-compact.ts"]).background_ui).toBe(false);
   });
 
   it("selects the hosted installer smoke for packaging and native changes without Windows preparation", () => {
