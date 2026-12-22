@@ -26,7 +26,7 @@ import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../
 import { parseGitMarketplaceResult, type EnteredTargetWarningView } from "../../../shared/git-marketplace.js";
 import { scrubDiagnosticSecrets } from "../../../shared/dlp.js";
 import { breakDiagnosticScrubberOn, DIAGNOSTIC_KEPT, DIAGNOSTIC_SECRET_PROBES } from "../../../shared/__tests__/fixtures/diagnostic-secret-probes.js";
-import { invokeAppIpcHandlerFromFrame, invokeFileIpcHandler } from "./test-helpers.js";
+import { expectForeignFramesRefused, invokeAppIpcHandlerFromFrame, invokeFileIpcHandler } from "./test-helpers.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1972,6 +1972,14 @@ describe("folder dialogs (§18.9)", () => {
 
 describe("requests the core answers", () => {
   const PLAN = { action: { action: "install" }, key: { sourceId: "ave", kind: "plugin", name: "notes" } };
+
+  it("refuses a page that is not the app's on every channel of the domain, before anything reaches the core", async () => {
+    const { create } = await setup();
+    const { registerGitRuntimeHandlers } = await import("../git-runtime.js");
+    registerGitRuntimeHandlers({} as never, async () => { throw new Error("must not read"); });
+    await expectForeignFramesRefused(handlers, 28);
+    expect(create).not.toHaveBeenCalled();
+  });
 
   it("takes a folder only from main's own pick, never from the page", async () => {
     const { service } = await setup();

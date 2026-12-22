@@ -30,6 +30,7 @@ import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBoo
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
+import { expectForeignFramesRefused } from "./test-helpers.js";
 
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("node:os", { spy: true });
@@ -90,6 +91,10 @@ async function invoke(channel: string, event: unknown, ...args: unknown[]): Prom
 }
 
 describe("plugin Studio IPC", () => {
+  it("refuses a page that is not the app's on every channel of the domain, before anything reaches the core", async () => {
+    await expectForeignFramesRefused(handlers, 20);
+  });
+
   it("requires link scope before opening the folder picker", async () => {
     await expect(invoke(CHANNELS.pluginStudio.linkLocalFolder, hostFrameEvent())).resolves.toMatchObject({
       ok: false, code: "invalid-request", message: "Local folder scope is invalid",
