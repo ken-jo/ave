@@ -1650,7 +1650,7 @@ describe("ConversationLoop queryLoop", () => {
     (loop as { provider: LLMProvider | null }).provider = provider;
 
     const events: PlatformConversationEvent[] = [];
-    const result = await runStreamedTurn(loop, "write a long answer", event => { events.push(event); }, streamedKeyboardTurn(loop, "write a long answer"));
+    const result = await runStreamedTurn(loop, "write a long answer", event => { events.push(event); }, streamedKeyboardTurn(loop));
 
     expect(events.filter(event => event.kind === "assistant.text.delta").map(event => event.text).join("")).toBe(text);
     expect(events.filter(event => event.kind === "assistant.round.completed").map(event => event.round.text)).toEqual([text]);

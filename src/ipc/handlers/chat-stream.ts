@@ -6,6 +6,10 @@ import type {
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
 import type { ChatInputOrigin, QueueDelivery, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
+import { redactOutgoingContent } from "../../audit/outgoing-dlp.js";
+import { mintUserKeyboardIntent, receiveUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import type { SettingsService } from "../../data/settings-store.js";
+import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import type { ConversationLoop, RunTurnOptions, TurnResult } from "../../engine/conversation-loop.js";
 import type { UserContentPart } from "../../engine/llm/types.js";
 import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engine/suggested-replies.js";
@@ -85,16 +89,26 @@ export function deferTurnCompletion(sink: ConversationStreamEventSink): {
   };
 }
 
+function reportRedaction(sink: ConversationStreamEventSink, { totalCount, counts }: ReturnType<typeof redactOutgoingContent>): void {
+  if (totalCount > 0) sink({ kind: "privacy.redacted", count: totalCount, byKind: counts });
+}
+
+/**
+ * Start a turn for any surface. Outgoing DLP runs here, once, so no surface can start a turn without it. A keyboard claim
+ * is bound to the redacted input before any event is sent or history changes; a claim that fails throws InputAttestationError.
+ */
 export async function runStreamedTurn(
   conversationLoop: ConversationLoop,
-  input: string,
+  originalInput: string,
   sink: ConversationStreamEventSink,
   options: {
+    /** Carries the privacy setting that outgoing DLP follows. */
+    settingsService: Pick<SettingsService, "get">;
     attachments?: UserContentPart[];
     thinkingOverride?: RunTurnOptions["thinkingOverride"];
     inputOrigin: ChatInputOrigin;
-    /** The core-local proof for this exact send; required for a user-keyboard turn and never defaulted. */
-    userKeyboardIntent?: RunTurnOptions["userKeyboardIntent"];
+    /** The consumed gesture and its surface; required for a user-keyboard turn and never defaulted. */
+    keyboard?: { gesture: unknown; sessionId: string; surface: SurfaceRef | null | undefined };
     /** DLP-before-send keyboard text used only to mint a host RequestAnchor. */
     requestAnchorRawIntent?: string;
     rolePrompt?: ActiveRolePrompt;
@@ -130,20 +144,41 @@ export async function runStreamedTurn(
   }
   // Refuse before the input row is announced; ConversationLoop.runTurn refuses again for direct callers.
   if (conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
+  const { settingsService } = options;
+  const redacted = redactOutgoingContent(settingsService, originalInput, options.attachments);
+  const { input, attachments } = redacted;
+  let verifiedIntent: RunTurnOptions["userKeyboardIntent"];
+  if (options.keyboard) {
+    const { gesture, sessionId, surface } = options.keyboard;
+    const record = mintUserKeyboardIntent(gesture, sessionId, input, surface);
+    verifiedIntent = receiveUserKeyboardIntent(record, conversationLoop.getSessionId(), input, surface);
+  }
+  const display = options.displayText === undefined ? undefined : redactOutgoingContent(settingsService, options.displayText, undefined);
+  // A replay reports after it cuts history, or when it is refused or ends without cutting any.
+  let redactionReported = false;
+  const reportRedactions = () => {
+    if (redactionReported) return;
+    redactionReported = true;
+    reportRedaction(sink, redacted);
+    // Host-submitted display text repeats the input it stands for.
+    if (display && !options.hostSubmitted) reportRedaction(sink, display);
+  };
   const send = (event: PlatformConversationEvent) => sink(event);
   // Staged envelopes carry provenance, not authority; send and replay must bind them to a host-minted origin.
   const claimedKind = stagedOriginForInput(options.inputOrigin);
   const envelope = claimedKind ? parseStagedEnvelope(input) : null;
   // Fail closed on unreadable staged envelopes, including headers rewritten by outgoing DLP.
   if (claimedKind && !envelope) {
+    reportRedactions();
     throw new Error(claimedKind.missingEnvelopeError);
   }
   // Enforce resource bounds at shared turn entry because main and side-chat sends parse independently.
-  if (countResourceAttachmentFences(options.attachments) > MCP_RESOURCE_ATTACHMENTS_PER_TURN) {
+  if (countResourceAttachmentFences(attachments) > MCP_RESOURCE_ATTACHMENTS_PER_TURN) {
+    reportRedactions();
     throw new Error("too-many-resource-attachments");
   }
   const inputOrigin = envelope?.kind.inputOrigin ?? options.inputOrigin;
-  const userKeyboardIntent = inputOrigin === "user-keyboard" ? options.userKeyboardIntent : undefined;
+  const userKeyboardIntent = inputOrigin === "user-keyboard" ? verifiedIntent : undefined;
   const originSource = envelope?.source ?? null;
   let suggestionRoute: SuggestionModelRoute | undefined;
   let suggestionInput = options.suggestionInput;
@@ -156,6 +191,7 @@ export async function runStreamedTurn(
   let pending = replay !== undefined;
   const sessionEpoch = conversationLoop.sessionEpoch;
   const sessionReplaced = () => replay && conversationLoop.sessionEpoch !== sessionEpoch;
+  if (!replay) reportRedactions();
   send({ kind: "turn.started", ...(replay ? { replayState: "pending" as const } : {}) });
   const refusePendingReplay = () => {
     if (!pending) return {};
@@ -166,6 +202,7 @@ export async function runStreamedTurn(
     if (replay) {
       if (!pending) throw new Error("Replay already settled");
       replay.accept();
+      reportRedactions();
       pending = false;
     }
     send({
@@ -174,7 +211,7 @@ export async function runStreamedTurn(
       origin: inputOrigin,
       ownerDetail: {
         ...(replay ? { replacesMessageId: replay.replacesMessageId } : {}),
-        text: options.displayText ?? input,
+        text: display?.input ?? input,
         messageId: userMessageId,
         ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
         ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
@@ -389,9 +426,7 @@ export async function runStreamedTurn(
       ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
       ...(options.thinkingOverride === undefined ? {} : { thinkingOverride: options.thinkingOverride }),
       ...(originSource ? { originSource } : {}),
-      ...(options.attachments && options.attachments.length > 0
-        ? { attachments: options.attachments }
-        : {}),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
       inputOrigin,
       // A staged envelope's origin replaces a claimed keyboard one; its intent is then not forwarded.
       ...(userKeyboardIntent ? { userKeyboardIntent } : {}),
@@ -414,7 +449,7 @@ export async function runStreamedTurn(
       ...(options.unattendedAuthority
         ? { unattendedAuthority: options.unattendedAuthority }
         : {}),
-      ...(options.displayText !== undefined ? { displayText: options.displayText } : {}),
+      ...(display ? { displayText: display.input } : {}),
       ...(replay ? { replay: { from: replay.from, accept: announce } } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       userMessageId,
@@ -423,7 +458,7 @@ export async function runStreamedTurn(
     // The invoke reports the exception. Close the replay stream if the loop did not report it.
     if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });
     throw error;
-  });
+  }).finally(reportRedactions);
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );

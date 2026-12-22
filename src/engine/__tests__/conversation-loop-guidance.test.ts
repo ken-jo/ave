@@ -107,7 +107,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       expect(loop.queueGuidanceWithDisposition("Revise the answer", {})).toBe("queued");
     };
     const sink = vi.fn();
-    await expect(runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop, "Question")))
+    await expect(runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop)))
       .resolves.toMatchObject({ stopReason: "stream-error" });
     expect(sink).toHaveBeenCalledWith(expect.objectContaining({
       kind: "assistant.round.completed",

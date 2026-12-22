@@ -459,6 +459,7 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
       }
     };
     const run = () => runStreamedTurn(deps.conversationLoop, prompt, sink, {
+      settingsService: deps.settingsService,
       // The owner typed this prompt on the command line. Its proof is the single-use unattended authority below, which run-turn
       // accepts in place of a renderer gesture; it never grants host terminal typing.
       inputOrigin: "user-keyboard",

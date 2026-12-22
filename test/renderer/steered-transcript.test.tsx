@@ -35,6 +35,9 @@ import { selectSubscriptionRuntimeUiPolicy } from "../../src/ui/renderer/utils/s
 import { deferred } from "./helpers.js";
 import { makeMockAveApi } from "./mock-ave-api.js";
 
+/** Outgoing redaction off. */
+const settingsService = { get: () => undefined } as never;
+
 enum TerminalPath {
   Completed = "completed",
   ReportedFailure = "reportedFailure",
@@ -302,7 +305,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
         return runStreamedTurn({ runTurn: resumed } as unknown as ConversationLoop, formatQueueInject(claim.rows), event => {
           if (event.kind === "turn.started") admission.enter();
           completion.sink(event);
-        }, { inputOrigin: "queue-auto", queueDelivery: admission.delivery, displayText: admission.displayText, hostSubmitted: true });
+        }, { settingsService, inputOrigin: "queue-auto", queueDelivery: admission.delivery, displayText: admission.displayText, hostSubmitted: true });
       });
       return true;
     },
@@ -325,7 +328,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
       const completion = deferTurnCompletion(view.sink(10));
       const result = await activity.trackTurn((abortSignal) => {
         completion.publishAfterTurnSettles(activity.onTurnSettled);
-        return runStreamedTurn(initialLoop, "Start", completion.sink, { inputOrigin: "user-keyboard", abortSignal });
+        return runStreamedTurn(initialLoop, "Start", completion.sink, { settingsService, inputOrigin: "user-keyboard", abortSignal });
       });
       return { ok: true, result };
     });
@@ -535,7 +538,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       await act(async () => {
         running = view.send("Start", async () => ({
           ok: true,
-          result: await runStreamedTurn(loop, "Start", view.sink(10), streamedKeyboardTurn(loop, "Start")),
+          result: await runStreamedTurn(loop, "Start", view.sink(10), streamedKeyboardTurn(loop)),
         }));
         await entered.promise;
       });
@@ -561,7 +564,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
           callbacks.onGuidanceDropped?.(STEER, reason);
           return { text: "", toolCalls: [], route: "chat", stopReason };
         } } as unknown as ConversationLoop;
-        const result = await runStreamedTurn(loop, "Start", view.sink(10), { inputOrigin: "user-keyboard" });
+        const result = await runStreamedTurn(loop, "Start", view.sink(10), { settingsService, inputOrigin: "user-keyboard" });
         return { ok: true, result };
       });
     });
@@ -587,7 +590,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
           await finish.promise;
           return { text: "", toolCalls: [], route: "chat", stopReason: "end_turn" };
         } } as unknown as ConversationLoop;
-        running = runStreamedTurn(loop, "Start", sink, { inputOrigin: "user-keyboard" });
+        running = runStreamedTurn(loop, "Start", sink, { settingsService, inputOrigin: "user-keyboard" });
         return finish.promise;
       });
     });
@@ -666,7 +669,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
               await previous.promise;
               return { text: FIRST, toolCalls: [], route: "chat", stopReason: "end_turn" };
             } } as unknown as ConversationLoop;
-            return runStreamedTurn(loop, "Start", completion.sink, { inputOrigin: "user-keyboard" });
+            return runStreamedTurn(loop, "Start", completion.sink, { settingsService, inputOrigin: "user-keyboard" });
           }) };
         });
       });
@@ -757,7 +760,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             stopReason: signal.aborted ? "interrupted" : scenario.result ?? "end_turn", ...(path === TerminalPath.OwnerRevoked ? { projectWorkRevoked: true } : {}),
           };
         } } as unknown as ConversationLoop;
-        const running = runStreamedTurn(loop, "Start", completion.sink, { inputOrigin: "user-keyboard", abortSignal: abortController.signal });
+        const running = runStreamedTurn(loop, "Start", completion.sink, { settingsService, inputOrigin: "user-keyboard", abortSignal: abortController.signal });
         if (!isMain && path === TerminalPath.PreAdmissionRefusal) {
           earlyRun = running.finally(completion.publish);
           return successful;

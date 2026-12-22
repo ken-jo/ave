@@ -69,6 +69,6 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
     run: (emit: (frame: ChatStreamEvent) => void, projection: Parameters<typeof legacyChatSink>[1], abortSignal?: AbortSignal, suggestionInput?: string) =>
       runStreamedTurn(loop, "Question", legacyChatSink((_channel, payload) => {
         emit(payload as ChatStreamEvent);
-      }, projection), { ...streamedKeyboardTurn(loop, "Question"), abortSignal, suggestionInput }),
+      }, projection), { ...streamedKeyboardTurn(loop), abortSignal, suggestionInput }),
   };
 }

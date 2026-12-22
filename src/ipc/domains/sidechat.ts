@@ -32,9 +32,9 @@ import {
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { CoreTurnLoop } from "../../core-protocol/messages.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
-import { captureKeyboardGesture, INPUT_ATTESTATION_REFUSED, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { captureKeyboardGesture, INPUT_ATTESTATION_REFUSED, InputAttestationError, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
-import { redactOutgoingDisplayText, sanitizeOutgoingInput, prepareOutgoingTurn, reportRedaction, validateUserContentParts } from "../handlers/chat.js";
+import { redactOutgoingDisplayText, sanitizeOutgoingInput, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
 import type { SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PaneChatSurface } from "../../shared/browser-surface.js";
@@ -481,17 +481,8 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       turnId: createPlatformTurnId(streamId),
       ...(typeof p.sendRequestId === "string" ? { sendRequestId: p.sendRequestId } : {}),
     });
-    // Apply the main-chat DLP boundary at this send site too.
-    const sanitized = prepareOutgoingTurn(
-      settingsService,
-      p.input as string,
-      attachments,
-      userKeyboardIntent ? { gesture: userKeyboardIntent, sessionId: turnSideChatSessionId, loop, surface: keyboardSurface } : undefined,
-    );
-    if ("error" in sanitized) return sanitized;
-    reportRedaction(sink, sanitized);
-    const displayText = queueAdmission?.displayText === undefined ? undefined
-      : redactOutgoingDisplayText(settingsService, queueAdmission.displayText);
+    const displayText = queueAdmission?.displayText;
+    const input = p.input;
     const completion = deferTurnCompletion(sink);
     // Turn activation can synchronously reconcile the queue before runStreamedTurn returns.
     turns.reserved = true;
@@ -499,19 +490,19 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       try {
         const result = await runStreamedTurn(
         loop,
-        sanitized.input,
+        input,
         queueAdmission ? event => {
           if (event.kind === "turn.started") queueAdmission.enter();
           completion.sink(event);
         } : completion.sink,
         {
+          settingsService,
           ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
           ...(displayText === undefined ? {} : { displayText }),
-          ...(sanitized.userKeyboardIntent ? { userKeyboardIntent: sanitized.userKeyboardIntent } : {}),
-          ...(sanitized.attachments && sanitized.attachments.length > 0
-            ? { attachments: sanitized.attachments }
-            : {}),
+          ...(userKeyboardIntent
+            ? { keyboard: { gesture: userKeyboardIntent, sessionId: turnSideChatSessionId, surface: keyboardSurface } } : {}),
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
         },
       );
         inputQueueByLoop.get(loop)?.observeOutcome(result);
@@ -582,6 +573,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       const result = await turnPromise;
       return { ok: true as const, result };
     } catch (err) {
+      if (err instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
       return { ok: false as const, error: (err as Error).message };
     } finally {
       owner.removeListener("did-navigate", cancelOrphanedTurn);

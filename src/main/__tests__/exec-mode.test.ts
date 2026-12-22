@@ -100,7 +100,7 @@ function makeDeps(overrides: {
     });
 
   const setSecret = vi.fn(overrides.setSecret ?? (async () => undefined));
-  const settingsService = { setSecret } as unknown as SettingsService;
+  const settingsService = { setSecret, get: () => undefined } as unknown as SettingsService;
 
   const deps: ExecDeps = {
     conversationLoop,
