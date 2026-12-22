@@ -1,3 +1,4 @@
+import { errorMessage } from "../shared/error-message.js";
 import { CoreProtocolError, toCoreRpcError } from "./errors.js";
 import { coreNotification, coreRequest } from "./framing.js";
 import { LoopbackTransport } from "./loopback-transport.js";
@@ -42,9 +43,8 @@ export function loopbackRequest<K extends keyof CoreToMainRequests>(
         const result = await receive(frame.params as unknown as Params);
         main.send({ jsonrpc: "2.0", id, result });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
         const code = error instanceof CoreProtocolError ? error.code : "core-internal";
-        main.send({ jsonrpc: "2.0", id, error: toCoreRpcError(code, message) });
+        main.send({ jsonrpc: "2.0", id, error: toCoreRpcError(code, errorMessage(error)) });
       }
     });
     core.send(coreRequest("core", 1, method, params as CoreToMainRequests[K] extends { params: infer P } ? P : never));
