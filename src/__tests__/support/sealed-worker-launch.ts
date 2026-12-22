@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { spawnMxcConfinedChild } from "../../permissions/confined-child.js";
 import { registerMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { spawnWorker, withWorkerCommand } from "../../permissions/worker-spawn.js";
@@ -11,6 +11,7 @@ import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugi
 import { pluginDependencyStore } from "../../plugins/dependencies/host.js";
 import { prepareMxcHolderStart } from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
+import * as files from "../../shared/ave-home-authority.js";
 import { bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 import { initializeAveHomeFixture } from "./ave-home-privacy.js";
 
@@ -81,9 +82,23 @@ int main(int argc, char **argv) {
       await expect(spawnWorker({
         pluginId, workerId: "direct", command: image, control: "output-only-v1",
       })).rejects.toThrow(/sealed dependency/);
-      expect(await launch()).toEqual({ code: 0, stdout: "sealed content\n" });
+      const writer = bindAveHomeFilesSync(image);
+      for (const replace of [false, true]) {
+        await expect(launch(() => {
+          writer.unlink(image);
+          if (replace) writer.mkdir(image, { mode: 0o755 });
+        })).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+        if (replace) writer.remove(image, { recursive: true });
+        writer.write(image, bytes, { mode: 0o555 });
+      }
+      const streams = vi.spyOn(files, "streamReadOnlyFile");
+      try {
+        expect(await launch()).toEqual({ code: 0, stdout: "sealed content\n" });
+        expect(streams.mock.calls.map(([path]) => path).sort()).toEqual([image, message]);
+      } finally {
+        streams.mockRestore();
+      }
       await expect(launch(() => {
-        const writer = bindAveHomeFilesSync(image);
         writer.chmod(image, 0o700);
         writer.write(image, Buffer.concat([bytes, Buffer.from("changed")]));
         writer.chmod(image, 0o555);

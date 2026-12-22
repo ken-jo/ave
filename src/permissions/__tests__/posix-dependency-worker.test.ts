@@ -6,10 +6,15 @@ import { nativeExecutableBytes } from "../../__tests__/support/native-executable
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { currentDependencyPlatform, selectDependencyArtifact } from "../../plugins/dependencies/declaration.js";
 import { pluginDependencyStore } from "../../plugins/dependencies/host.js";
+import * as holders from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
+import * as files from "../../shared/ave-home-authority.js";
 import { bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
+import type { MxcConfinedChildSpawn } from "../confined-child.js";
+import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
+import { registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 import { resolveDependencyCommand } from "../sealed-dependency-worker.js";
-import { spawnWorker, withWorkerCommand } from "../worker-spawn.js";
+import { __resetActiveWrappedWorkersForTest, spawnWorker, withWorkerCommand } from "../worker-spawn.js";
 
 describe.runIf(process.platform === "linux" || process.platform === "darwin")("sealed native workers", () => {
   beforeAll(async () => {
@@ -37,7 +42,76 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
     return { manifest, root, image: join(root, "bin/program"), bytes, record };
   }
 
-  it("binds only the installed image and hashes all its bytes again after review", async () => {
+  it("streams the entire image exactly once per successful launch and only at the gate", async () => {
+    const { manifest, image, bytes } = await install("counted");
+    const streams = vi.spyOn(files, "streamReadOnlyFile");
+    const opens = vi.spyOn(files, "openReadOnlyFile");
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const binding = await resolveDependencyCommand("counted", manifest, command);
+        if (!("verifyBeforeLaunch" in binding)) throw new Error("Missing native verification");
+        const reviewed = streams.mock.calls.length;
+        const opened = opens.mock.calls.length;
+        await binding.verifyBeforeLaunch();
+        expect(streams.mock.calls).toEqual([[image]]);
+        expect(streams.mock.results[0]?.value.bytesRead).toBe(bytes.length);
+        expect([reviewed, opened]).toEqual([0, 0]);
+        streams.mockClear();
+        opens.mockClear();
+      }
+    } finally {
+      streams.mockRestore();
+      opens.mockRestore();
+    }
+  });
+
+  it.each(["admission", "gate"])("keeps the %s seal refusal and worker reservation when cleanup fails", async phase => {
+    const pluginId = `quarantined-${phase}`;
+    const { manifest, image } = await install(pluginId);
+    const parent = { confinement: process.platform === "linux" ? "linux-container" : "macos-seatbelt" } as MxcConfinedChildSpawn;
+    const unregister = registerMxcPluginChildHolder(pluginId, parent, () => true);
+    const selected = vi.spyOn(holders, "isMxcExtensionBackendSelected").mockReturnValue(true);
+    const start = vi.spyOn(holders, "spawnMxcBundledHolder").mockImplementation(async input => {
+      if (!input.posixDependency) throw new Error("Missing dependency");
+      bindAveHomeFilesSync(image).unlink(image);
+      try {
+        if (phase === "admission") input.posixDependency.measureIdentity();
+        else await input.posixDependency.verifyBeforeLaunch();
+      } catch (error) {
+        const refusal = phase === "admission" ? error
+          : new MxcProcessCleanupError("Gate cleanup failed", { cause: new AggregateError([error, new Error("stop")]) });
+        throw new MxcProcessCleanupError("Lifetime cleanup failed", { cause: new AggregateError([refusal, new Error("release")]) });
+      }
+      throw new Error("Missing image admitted");
+    });
+    try {
+      await withWorkerCommand(pluginId, manifest, request, async resolved => {
+        const launch = () => spawnWorker({ ...resolved, pluginId });
+        await expect(launch()).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+        await expect(launch()).rejects.toMatchObject({ code: "worker-already-running" });
+        expect(start).toHaveBeenCalledOnce();
+      });
+    } finally {
+      start.mockRestore();
+      selected.mockRestore();
+      unregister();
+      __resetActiveWrappedWorkersForTest();
+    }
+  });
+
+  it("refuses a seal mirror that disagrees with the receipt before review", async () => {
+    const { manifest, root, record } = await install("mirror");
+    const mirror = join(root, ".ave-seal.json");
+    const writer = bindAveHomeFilesSync(mirror);
+    writer.chmod(mirror, 0o600);
+    writer.write(mirror, JSON.stringify({ ...record, executables: { start: "other" } }));
+    writer.chmod(mirror, 0o444);
+    const review = vi.fn();
+    await expect(withWorkerCommand("mirror", manifest, request, review)).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it("binds only the installed image and hashes all its bytes after review", async () => {
     const { manifest, root, image, bytes } = await install("sample");
     const binding = await resolveDependencyCommand("sample", manifest, command);
     expect(binding.pin).toMatchObject({ image, root });
@@ -79,8 +153,10 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
       await expect(withWorkerCommand("scripts", manifest, { ...request, command: { ...command, executable } }, review))
         .rejects.toMatchObject({ code: "argument-marshalling-rejected" });
     }
-    await expect(withWorkerCommand("scripts", manifest, request, review)).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
     expect(review).not.toHaveBeenCalled();
+    const binding = await resolveDependencyCommand("scripts", manifest, command);
+    if (!("verifyBeforeLaunch" in binding)) throw new Error("Missing native verification");
+    await expect(binding.verifyBeforeLaunch()).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
   });
 
   it("rejects a raw path or lookup name resolving into the store without a binding", async () => {

@@ -4,6 +4,7 @@ import { t } from "../i18n/index.js";
 import { isNativeExecutableFile } from "../main/native-executable-format.js";
 import { treeDigest } from "../marketplace/resolve/tree-digest.js";
 import { type SelectedDependencyArtifact, currentDependencyPlatform, declaredRuntimeDependencies, selectDependencyArtifact } from "../plugins/dependencies/declaration.js";
+import type { DependencySealRecord } from "../plugins/dependencies/store.js";
 import { HostApiBoundaryError } from "../plugins/isolation/host-api-wire.js";
 import type { PluginManifestFields, PluginRuntimeDependencyDeclaration, PluginWorkerSpec } from "../plugins/public-contract.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
@@ -37,12 +38,14 @@ export async function resolveDependencyCommand(pluginId: string, manifest: Pick<
 export interface PosixDependencyWorker {
   readonly pin: { readonly root: string; readonly image: string };
   assertBound(pluginId: string | undefined, image: string): void;
+  measureIdentity(expected?: string): string;
   verifyBeforeLaunch(): Promise<void>;
 }
 
 /** Capture the reviewed generation. The gate reopens its receipt and hashes the installed tree after all async preparation. */
 async function resolvePosixDependency(pluginId: string, selected: SelectedDependencyArtifact, executable: string): Promise<PosixDependencyWorker> {
   const { pluginDependencyStore } = await import("../plugins/dependencies/host.js");
+  const { measurePosixExecutableIdentity } = await import("./holder-admission-darwin.js");
   const store = pluginDependencyStore();
   const { declaration: { id }, sealKey, platform, artifact } = selected;
   const root = store.rootOf(pluginId, id, sealKey);
@@ -52,34 +55,52 @@ async function resolvePosixDependency(pluginId: string, selected: SelectedDepend
   // For a standalone image the manifest also pins the entire extracted tree directly.
   const manifestDigest = artifact.archive === "file" ? treeDigest([{ path: relative, executable: true, sha256 }]) : undefined;
   const mismatch = () => new HostApiBoundaryError("dependency-seal-mismatch", t("be_mxcExtensionErrors.dependencySealMismatch"));
-  const verify = async () => {
-    try {
-      const home = realpathSync.native(aveHome());
-      const canonicalRoot = posix.join(home, AVE_HOME_RUNTIME_DIRECTORY, "plugin-deps", pluginId, id, sealKey);
-      if (realpathSync.native(root) !== canonicalRoot || realpathSync.native(image) !== posix.join(canonicalRoot, relative)) throw mismatch();
-      const resolved = await store.resolveExecutable(pluginId, id, sealKey, executable);
-      const { record } = resolved;
-      if (resolved.root !== root || resolved.path !== image || record.platform !== platform || record.archiveSha256 !== sha256
-        || record.executables[executable] !== relative || (manifestDigest !== undefined && record.treeDigest !== manifestDigest)) throw mismatch();
-      const file = await openReadOnlyFile(image);
-      try {
-        if (((await file.stat()).mode & 0o100) === 0 || !await isNativeExecutableFile(file)) throw mismatch();
-      } finally {
-        await file.close();
-      }
-      return record.treeDigest;
-    } catch {
-      throw mismatch();
-    }
+  const checkRecord = (record: DependencySealRecord) => {
+    if (record.platform !== platform || record.archiveSha256 !== sha256 || record.executables[executable] !== relative
+      || (manifestDigest !== undefined && record.treeDigest !== manifestDigest)) throw mismatch();
+    return record.treeDigest;
   };
-  const reviewedDigest = await verify();
+  let canonicalRoot: string;
+  let reviewedDigest: string;
+  try {
+    canonicalRoot = posix.join(realpathSync.native(aveHome()), AVE_HOME_RUNTIME_DIRECTORY, "plugin-deps", pluginId, id, sealKey);
+    if (realpathSync.native(root) !== canonicalRoot) throw mismatch();
+    reviewedDigest = checkRecord(await store.reviewSeal(pluginId, id, sealKey));
+  } catch {
+    throw mismatch();
+  }
+  const checkPath = () => {
+    if (realpathSync.native(root) !== canonicalRoot || realpathSync.native(image) !== posix.join(canonicalRoot, relative)) throw mismatch();
+  };
   return Object.freeze({
     pin: Object.freeze({ root, image }),
     assertBound(owner: string | undefined, command: string) {
       if (owner !== pluginId || command !== image) throw mismatch();
     },
+    measureIdentity(expected?: string) {
+      try {
+        checkPath();
+        const identity = measurePosixExecutableIdentity(image);
+        if (expected !== undefined && identity !== expected) throw mismatch();
+        return identity;
+      } catch {
+        throw mismatch();
+      }
+    },
     async verifyBeforeLaunch() {
-      if (await verify() !== reviewedDigest) throw mismatch();
+      try {
+        checkPath();
+        const resolved = await store.resolveExecutable(pluginId, id, sealKey, executable);
+        if (resolved.root !== root || resolved.path !== image || checkRecord(resolved.record) !== reviewedDigest) throw mismatch();
+        const file = await openReadOnlyFile(image);
+        try {
+          if (((await file.stat()).mode & 0o100) === 0 || !await isNativeExecutableFile(file)) throw mismatch();
+        } finally {
+          await file.close();
+        }
+      } catch {
+        throw mismatch();
+      }
     },
   });
 }

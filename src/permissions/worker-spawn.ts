@@ -448,6 +448,16 @@ async function spawnContainedWorker(
     const unverified = error instanceof MxcProcessCleanupError;
     releaseWorkerReservation(unverified);
     if (unverified) void released?.then(() => releaseWorkerReservation());
+    if (unverified && posixDependency) {
+      // Gate and lifetime cleanup each wrap the original refusal first. Keep quarantine above,
+      // then report only the original seal refusal to the plugin.
+      let refusal: unknown = error;
+      while (refusal instanceof MxcProcessCleanupError) {
+        refusal = refusal.cause instanceof AggregateError ? refusal.cause.errors[0] : refusal.cause;
+      }
+      const { HostApiBoundaryError } = await import("../plugins/isolation/host-api-wire.js");
+      if (refusal instanceof HostApiBoundaryError && refusal.code === "dependency-seal-mismatch") throw refusal;
+    }
     throw error;
   }
   const events = new EventEmitter();

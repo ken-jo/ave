@@ -11,6 +11,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { sha256Hex, SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { KeyedMutex } from "../../marketplace/app/keyed-mutex.js";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
@@ -534,6 +535,25 @@ export class PluginDependencyStore {
     return treeDigest(lines);
   }
 
+  /** Review only the receipt and its mirror. Execution still requires resolveExecutable at the gate. */
+  async reviewSeal(pluginId: string, dependencyId: string, sealKey: string): Promise<DependencySealRecord> {
+    const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
+    if (!record) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}"`);
+    const root = this.rootOf(pluginId, dependencyId, sealKey);
+    await this.mutex.run([this.rootKey(pluginId, dependencyId, sealKey)], () => this.checkSealMirror(root, record));
+    return record;
+  }
+
+  private async checkSealMirror(root: string, record: DependencySealRecord): Promise<void> {
+    if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
+    const mirror = await this.readSealMirror(root);
+    if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
+    if (mirror?.sealKey !== record.sealKey || (process.platform !== "win32" && !isDeepStrictEqual(mirror, record))) {
+      this.mismatched.add(root);
+      throw new PluginDependencyError("dependency-seal-mismatch", `the seal of "${record.dependencyId}" differs from its receipt`);
+    }
+  }
+
   /** Rehash the complete tree, including each executable's full SHA-256, on every resolution. */
   async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
     const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
@@ -549,19 +569,14 @@ export class PluginDependencyStore {
 
   private async verifyRoot(pluginId: string, record: DependencySealRecord, root: string): Promise<void> {
     await this.mutex.run([this.rootKey(pluginId, record.dependencyId, record.sealKey)], async () => {
-      if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
-      // A writable directory allows replacement even when the file's read-only attribute was set.
-      const mirror = await this.readSealMirror(root);
-      if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
+      await this.checkSealMirror(root, record);
       let digest: string | null = null;
       try {
-        digest = mirror === null ? null : await this.digestOnDisk(root, record.executables);
+        digest = await this.digestOnDisk(root, record.executables);
       } catch (error) {
         if (!(error instanceof PluginDependencyError)) throw error;
       }
-      if (digest !== record.treeDigest || mirror?.sealKey !== record.sealKey
-        || (process.platform !== "win32" && (mirror.treeDigest !== digest || mirror.archiveSha256 !== record.archiveSha256
-          || mirror.platform !== record.platform || mirror.dependencyId !== record.dependencyId))) {
+      if (digest !== record.treeDigest) {
         this.mismatched.add(root);
         throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" no longer matches the digest recorded at sealing`);
       }
