@@ -5,7 +5,7 @@ import { LoopbackTransport } from "../../core-protocol/loopback-transport.js";
 import { CORE_FRAME_BYTES_MAX } from "../../core-protocol/framing.js";
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
-import { createDesktopPower } from "../desktop-loopback.js";
+import { createDesktopPower, wireObject } from "../desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import { mcpAppPartitionName } from "../../shared/mcp-app-partition.js";
 import { BrowserHandbacks } from "../../engine/browser-handbacks.js";
@@ -287,4 +287,12 @@ it.each(["corrupt offset", "failed send"])("rejects a fragmented reply on a late
   } finally {
     spy.mockRestore();
   }
+});
+
+it("leaves out absent members at any depth and keeps every other value as it is", () => {
+  const named = JSON.parse('{"__proto__":{"kept":1}}') as object;
+  const wire = wireObject({ gone: undefined, list: [{ gone: undefined, zero: 0 }, null, ""], named, off: false });
+  expect(JSON.stringify(wire)).toBe('{"list":[{"zero":0},null,""],"named":{"__proto__":{"kept":1}},"off":false}');
+  expect(Object.getPrototypeOf(wire.named)).toBe(Object.prototype);
+  expect(wire).not.toHaveProperty("gone");
 });

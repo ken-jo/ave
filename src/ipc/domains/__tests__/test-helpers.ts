@@ -1,4 +1,6 @@
-import { HOST_FRAME_URL, hostFrameEvent } from "../../../__tests__/test-helpers.js";
+import { expect, vi } from "vitest";
+import { HOST_FRAME_URL, foreignFrameEvent, hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
+import { LoopbackTransport } from "../../../core-protocol/loopback-transport.js";
 
 export function invokeAppIpcHandler(
   handlers: Map<string, (...args: unknown[]) => unknown>,
@@ -62,4 +64,34 @@ export function registeredIpcHandlers(
     if (!fn) throw new Error(`missing handler for ${channel}`);
     return fn as (...args: unknown[]) => Promise<unknown>;
   };
+}
+
+/**
+ * Every registered channel refuses a page that is not the app's, by reply or by throwing, and sends the core nothing.
+ * `emptyRefusals` names the ones that refuse with null.
+ */
+export async function expectForeignFramesRefused(
+  handlers: ReadonlyMap<string, (...args: never[]) => unknown>,
+  atLeast: number,
+  emptyRefusals: readonly string[] = [],
+): Promise<void> {
+  const answers: Record<string, unknown> = {};
+  const frames = vi.spyOn(LoopbackTransport.prototype, "send");
+  try {
+    expect(handlers.size).toBeGreaterThanOrEqual(atLeast);
+    for (const [channel, handler] of handlers) {
+      for (const event of [isolatedAppFrameEvent(), foreignFrameEvent("https://evil.example.com/")]) {
+        const refusal = await Promise.resolve().then(() => handler(event as never, "notes" as never, {} as never)).then(
+          (value) => {
+            const reply = value as { ok?: unknown; error?: unknown; code?: unknown } | null | undefined;
+            return reply === null ? null : reply?.error ?? reply?.code ?? "answered";
+          },
+          (error: unknown) => (error as Error).message.split(":")[0],
+        );
+        if (refusal !== "unauthorized-frame") answers[channel] = refusal;
+      }
+    }
+    expect(answers).toEqual(Object.fromEntries(emptyRefusals.map(channel => [channel, null])));
+    expect(frames).not.toHaveBeenCalled();
+  } finally { frames.mockRestore(); }
 }

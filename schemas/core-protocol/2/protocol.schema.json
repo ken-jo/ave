@@ -97,6 +97,115 @@
             "type": "object"
           }
         },
+        "extension/changed": {
+          "description": "An installed extension, or what it runs, changed.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "enabled",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "pluginId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "pluginId",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "uninstalled",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "error": {
+                        "type": "string"
+                      },
+                      "slug": {
+                        "type": "string"
+                      },
+                      "success": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "slug",
+                      "success"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "runtime",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "pluginId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "pluginId"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "content",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "mcp/serverDisconnected": {
           "description": "An MCP server disconnected.",
           "params": {
