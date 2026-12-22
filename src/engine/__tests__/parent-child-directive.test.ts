@@ -321,6 +321,15 @@ describe("SubAgentRunner.queueHostDirectiveToWorkBoardChild — authorization", 
     expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "work_board_steer_delivery", disposition: "dropped:unknown-recipient" }));
   });
 
+  it("keeps the host work item number but scans an invalid origin as caller text", () => {
+    const { runner } = stubbedRunner({});
+    const item = "701650484113";
+    runner.queueHostDirectiveToWorkBoardChild(`work-board:${item}`, OWNED_CHILD, "change direction");
+    runner.queueHostDirectiveToWorkBoardChild(item, OWNED_CHILD, "change direction");
+    expect(permissionEvents().filter(row => row.event === "work_board_steer_delivery").map(row => row.sessionId))
+      .toEqual([item, "unknown"]);
+  });
+
   it("refuses a child with no live turn and stores nothing for a later resume", async () => {
     const { runner, mailbox } = stubbedRunner({ [OWNED_CHILD]: suspendedChild(WORK_BOARD_ORIGIN) });
     expect(runner.queueHostDirectiveToWorkBoardChild(WORK_BOARD_ORIGIN, OWNED_CHILD, "change direction"))

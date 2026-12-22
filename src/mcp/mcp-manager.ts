@@ -1611,7 +1611,7 @@ export class McpManager {
           signal?.throwIfAborted();
           if (local) logPermissionEvent("local_component_started", {
             component: "mcp", source: local.source, scope: local.scope,
-            sourceId: permissionLogId(local.sourceId), reason: local.launchReason, transport: projection.config.transport,
+            sourceId: permissionLogId(local.sourceId, "local-source"), reason: local.launchReason, transport: projection.config.transport,
           });
         } catch (error) {
           if (oauthSession && stagedSessions.delete(oauthSession)) oauthSession.dispose();
@@ -2122,10 +2122,10 @@ export class McpManager {
 
     this.toolRegistry.unregisterByMcp(serverId);
     this.activeBundledServerIds.delete(serverId);
-    this.bundledOwners.delete(serverId);
+    const bundled = this.bundledOwners.delete(serverId);
     this.bundledStableIds.delete(serverId);
     this.governance.unregisterRuntimeApproval?.(serverId);
-    logPermissionEvent("mcp_kill_switch", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(serverId) });
+    logPermissionEvent("mcp_kill_switch", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(serverId, bundled ? "bundled-server" : "token") });
 
     this.onServerDisconnected?.(serverId);
 

@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isStructuralUuid } from "../shared/dlp-safe-id.js";
 import { maskSensitiveData } from "../shared/dlp.js";
+import { isPositiveSafeInteger } from "../shared/safe-integer.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { SHA256_HEX } from "./hex-digest-equal.js";
 import { createLogger } from "./logger.js";
 
 const CORRELATION_ID_DIGITS = "ghijklmnop";
@@ -13,7 +15,7 @@ let log: ReturnType<typeof createLogger> | undefined;
 
 type PermissionLogFields = Readonly<Record<string, string | number | boolean | undefined>>;
 type PermissionLogLevel = "info" | "warn";
-type PermissionLogIdFormat = "uuid" | "session" | "workflow-stage" | "workflow-proposal" | "quarantine-slot";
+type PermissionLogIdFormat = "token" | "bundled-server" | "local-source" | "graph-hash" | "uuid" | "session" | "workflow-stage" | "workflow-proposal" | "quarantine-slot";
 
 export function createPermissionCorrelationId(): string {
   // Keep UUID entropy while avoiding numeric PII matches in logs and exports.
@@ -48,6 +50,10 @@ function matchesSessionFormat(value: string): boolean {
 
 function matchesLogIdFormat(value: string, format: PermissionLogIdFormat): boolean {
   switch (format) {
+    case "token": return false;
+    case "bundled-server": return /^plugin_[a-f0-9]{24}$/.test(value);
+    case "local-source": return /^local-[a-f0-9]{32}$/.test(value);
+    case "graph-hash": return SHA256_HEX.test(value);
     case "uuid": return UUID_PATTERN.test(value);
     case "session": return matchesSessionFormat(value);
     case "workflow-stage": return COMPACT_STAGE_UUID_PATTERN.test(value);
@@ -56,9 +62,14 @@ function matchesLogIdFormat(value: string, format: PermissionLogIdFormat): boole
   }
 }
 
-export function permissionLogId(value: unknown, format?: PermissionLogIdFormat): string | undefined {
+/** Use a structural format only for an ID minted by the host or resolved against its record. */
+export function permissionLogId(value: unknown, format: PermissionLogIdFormat | "work-item" = "token"): string | undefined {
+  if (format === "work-item") {
+    if (!isPositiveSafeInteger(value)) return undefined;
+    value = String(value);
+  }
   if (typeof value !== "string" || value.length > LOG_ID_MAX_LENGTH || /\s/.test(value)) return undefined;
-  const structural = format !== undefined && matchesLogIdFormat(value, format);
+  const structural = format === "work-item" || matchesLogIdFormat(value, format);
   if (!structural && !LOG_ID_TOKEN_PATTERN.test(value)) return undefined;
   // Bound identifiers can contain incidental PII matches. Credentials still require scanning.
   return maskSensitiveData(value, { pii: !structural }).detections.length === 0 ? value : undefined;
