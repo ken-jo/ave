@@ -765,6 +765,21 @@ describe("saved turn usage", () => {
     await expect(getUsageSummary(sessions)).rejects.toThrow("Invalid version");
   });
 
+  it.each(["listSessions", "loadSession"] as const)("propagates unversioned %s contract failures", async (operation) => {
+    const sessions = {
+      listSessions: vi.fn(() => [{ id: "saved" }] as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),
+      loadSession: vi.fn(() => []),
+    };
+    for (const error of [new TypeError("Invalid reader"), new Error("Broken invariant")]) {
+      sessions[operation].mockImplementationOnce(() => { throw error; });
+      await expect(getUsageSummary(sessions)).rejects.toBe(error);
+    }
+    sessions[operation].mockImplementationOnce(() => {
+      throw Object.assign(new Error("Unreadable sessions"), { code: "EACCES", syscall: "open" });
+    });
+    expect(await getUsageSummary(sessions)).toMatchObject({ auditIncomplete: true, today: { totalTokens: 0 } });
+  });
+
   it("splits saved request input for usage totals and pricing", async () => {
     const now = new Date(2026, 5, 16, 12);
     const sessions = {
@@ -813,7 +828,7 @@ describe("saved turn usage", () => {
         { id: "primary" }, { id: "fork" }, { id: "unreadable" },
       ] as unknown as ReturnType<Parameters<typeof getUsageRange>[0]["listSessions"]>),
       loadSession: vi.fn((id: string) => {
-        if (id === "unreadable") throw new Error("Unreadable session");
+        if (id === "unreadable") throw Object.assign(new Error("Unreadable session"), { code: "EACCES", syscall: "open" });
         return id === "fork" ? [saved] : [
           saved,
           { role: "assistant", meta: { createdAt: now.getTime() } },

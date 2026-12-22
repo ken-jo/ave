@@ -45,6 +45,7 @@ import {
 import { countLines } from "../shared/tool-result-trim.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
+import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -1452,16 +1453,27 @@ export class SessionRepository {
   }
 
   // Recovery can change row identities without changing the transcript.
-  private usageVersion(sessionId: string): string | undefined {
-    if (this.isTurnJournalLive(sessionId) || fileVersion(turnInflightPath(this.sessionsDir, sessionId))
-      || fileVersion(join(this.checkpointsDir, sessionId))) return undefined;
-    return fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+  private usageVersion(sessionId: string, previousVersion?: string): string | undefined {
+    const hasRecoverySource = () => this.isTurnJournalLive(sessionId)
+      || statSync(turnInflightPath(this.sessionsDir, sessionId), { throwIfNoEntry: false })
+      || statSync(join(this.checkpointsDir, sessionId), { throwIfNoEntry: false });
+    try {
+      if (hasRecoverySource()) return undefined;
+      const version = fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
+      // Bracket the transcript check on a hit. A miss goes through recovery itself.
+      if (version && version === previousVersion && hasRecoverySource()) return undefined;
+      return version;
+    } catch (error) {
+      // An inconclusive probe disables reuse. Only the reader knows which files it needs.
+      if (!isSessionIoError(error)) throw error;
+      return undefined;
+    }
   }
 
   loadSessionForUsage(sessionId: string, previousVersion?: string):
     "unchanged" | { messages: unknown[]; version?: string } | null {
     if (!isValidSessionId(sessionId)) return null;
-    const version = this.usageVersion(sessionId);
+    const version = this.usageVersion(sessionId, previousVersion);
     if (version && version === previousVersion) return "unchanged";
     const loaded = this.loadSessionWithSource(sessionId);
     if (!loaded) return null;
@@ -2120,6 +2132,9 @@ export class SessionRepository {
     for (const id of missing) this.sessionSummaries.delete(id);
     const page: SessionListEntry[] = [];
     for (const session of candidates) {
+      if (!isValidSessionId(session.id)) {
+        throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
+      }
       const metadata = this.loadSessionMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
       // Checkpoint recovery can change the summary independently of the transcript.

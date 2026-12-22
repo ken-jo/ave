@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
@@ -29,6 +29,7 @@ vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
 });
 
 const transcriptReads = vi.hoisted(() => [] as string[]);
+const recoveryProbe = vi.hoisted(() => ({} as { afterStat?: (path: unknown) => void; beforeRead?: (path: unknown) => void }));
 const journalFault = vi.hoisted(() => ({
   path: "",
   error: Object.assign(new Error("Cannot read journal"), { code: "EACCES" }),
@@ -37,7 +38,13 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
+    statSync: (...args: Parameters<typeof actual.statSync>) => {
+      const stat = actual.statSync(...args);
+      recoveryProbe.afterStat?.(args[0]);
+      return stat;
+    },
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      recoveryProbe.beforeRead?.(args[0]);
       if (journalFault.path && args[0] === journalFault.path) throw journalFault.error;
       if (typeof args[0] === "string" && args[0].endsWith(".jsonl")) transcriptReads.push(args[0]);
       return actual.readFileSync(...args);
@@ -55,6 +62,8 @@ describe("SessionRepository", () => {
   });
 
   afterEach(async () => {
+    delete recoveryProbe.afterStat;
+    delete recoveryProbe.beforeRead;
     transcriptReads.length = 0;
     appendFault.datasync = false;
     vi.mocked(syncExistingFile).mockReset();
@@ -118,6 +127,69 @@ describe("SessionRepository", () => {
     list.mockReturnValue(listed.filter(row => row.id !== first));
     expect((await query()).map(reply => reply.perModel[0].outputTokens)).toEqual([30, 30, 30]);
     expect(transcriptReads).toEqual([]);
+  });
+
+  describe("usage during external session changes", () => {
+    const now = new Date(2026, 5, 16, 12);
+    const first = "aaaaaaaa-1111-2222-3333-444444444444";
+    const second = "bbbbbbbb-1111-2222-3333-444444444444";
+    const user = { role: "user", content: "question" };
+    const assistant = (tokensOut: number, messageId?: string) => ({
+      role: "assistant", content: "answer", meta: {
+        messageId, createdAt: now.getTime(), turnSummary: { freshInputTokens: 100, tokensOut },
+      },
+    });
+    const writeRows = (path: string, ...rows: unknown[]) =>
+      writeFileSync(path, `${rows.map(row => JSON.stringify(row)).join("\n")}\n`);
+    const transcript = (id: string) => join(dir, "sessions", `${id}.jsonl`);
+    const query = () => getUsageSummary(repository, 1, now);
+
+    it("deduplicates with recovered legacy IDs when a checkpoint appears during a warm query", async () => {
+      writeRows(transcript(first), assistant(10));
+      const [row] = repository.loadSession(first) as { meta: { messageId: string } }[];
+      const legacyId = row.meta.messageId;
+      writeRows(transcript(second), user, assistant(30, legacyId));
+      const older = new Date(2026, 5, 15);
+      utimesSync(transcript(second), older, older);
+      expect((await query()).today.outputTokens).toBe(10);
+
+      const checkpointDir = join(dir, "sessions", ".checkpoints", first);
+      const insert = vi.fn(() => {
+        delete recoveryProbe.afterStat;
+        delete recoveryProbe.beforeRead;
+        mkdirSync(checkpointDir, { recursive: true });
+        writeRows(join(checkpointDir, "1.jsonl"), { role: "user", content: "recovered", meta: { messageId: legacyId } });
+        writeFileSync(join(dir, "sessions", `${first}.meta.json`), JSON.stringify({ checkpoints: [{
+          id: "checkpoint", triggeredAt: now.toISOString(), trigger: "manual", ctxUsageAtTrigger: 0.8,
+          summary: null, messageCountAtTrigger: 1, compactNum: 1,
+        }] }));
+      });
+      // Interleave after the directory probe, or at transcript read for an uncached reader.
+      recoveryProbe.afterStat = path => { if (path === checkpointDir) insert(); };
+      recoveryProbe.beforeRead = path => { if (path === transcript(first)) insert(); };
+      const during = await query();
+      expect(insert).toHaveBeenCalledOnce();
+      expect(during.today.outputTokens).toBe(40);
+      expect(await query()).toStrictEqual(during);
+    });
+
+    it.skipIf(process.platform === "win32")("counts a readable user transcript behind a looping checkpoint path", async () => {
+      writeRows(transcript(first), user, assistant(10));
+      const warm = await query();
+      expect(warm.today.outputTokens).toBe(10);
+      symlinkSync(".checkpoints", join(dir, "sessions", ".checkpoints"));
+      expect(await query()).toStrictEqual(warm);
+    });
+
+    it("returns an empty incomplete summary for an invalid external transcript filename", async () => {
+      writeRows(transcript(first), user, assistant(10));
+      const warm = await query();
+      expect(warm.today.outputTokens).toBe(10);
+      writeRows(transcript("!invalid"));
+      expect(await query()).toMatchObject({ auditIncomplete: true, today: { totalTokens: 0 }, trend: [] });
+      unlinkSync(transcript("!invalid"));
+      expect(await query()).toStrictEqual(warm);
+    });
   });
 
   it("rereads usage during a live turn, orphan recovery and checkpoint recovery", async () => {

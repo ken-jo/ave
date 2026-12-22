@@ -1,4 +1,5 @@
 import type { SessionRepository } from "../memory/session-repository.js";
+import { InvalidSessionFilenameError, isSessionIoError } from "../memory/session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
 import type { ModelUsageSegment } from "../shared/model-pricing.js";
 import { localDateKey, localMonthStartKey, localMondayWeekStartKey, shiftLocalDateKey } from "../shared/local-date.js";
@@ -452,11 +453,6 @@ function toUsageTurn(sessionId: string, timestamp: string, summary: Record<strin
   };
 }
 
-// Unversioned readers expose only a generic read failure. Repository I/O has system error metadata.
-function isUsageReadFailure(sessions: UsageSessionSource, error: unknown): boolean {
-  return !sessions.loadSessionForUsage || (isRecord(error) && typeof error.code === "string" && "syscall" in error);
-}
-
 function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex, id: string): SessionUsageRow[] {
   const cached = cache.get(id);
   let loaded: ReturnType<SessionRepository["loadSessionForUsage"]>;
@@ -469,7 +465,7 @@ function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex
     }
   } catch (error) {
     cache.delete(id);
-    if (!isUsageReadFailure(sessions, error)) throw error;
+    if (!isSessionIoError(error)) throw error;
     return [];
   }
   if (loaded === "unchanged") {
@@ -508,7 +504,7 @@ export async function getUsageRange(
   try {
     listed = sessions.listSessions({ kind: "all" });
   } catch (error) {
-    if (!isUsageReadFailure(sessions, error)) throw error;
+    if (!(error instanceof InvalidSessionFilenameError) && !isSessionIoError(error)) throw error;
     return { ...computeUsageSummary(entries, now), ...incomplete };
   }
   const cache: SessionUsageIndex = sessionUsageCache.get(sessions) ?? new Map();
