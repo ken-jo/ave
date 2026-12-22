@@ -404,7 +404,8 @@ describe("Windows job root writer precondition", () => {
 
   function fixture(t) {
     const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "example-")));
-    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    // Windows can keep an exited process's image locked for a moment.
+    t.after(() => rmSync(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     const localRoot = join(parent, win32.basename(root));
     const held = join(localRoot, "example.log");
     const sentinel = join(parent, "shared");
