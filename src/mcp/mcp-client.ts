@@ -157,10 +157,19 @@ class McpHttpStatusError extends Error {
   }
 }
 
-/** The final spec's era-detection rule for the `server/discover` probe: fall back to `initialize` on stdio `-32601`, or on an HTTP 400/404/405 whose
- * body is not a recognized modern JSON-RPC error. A modern body (whatever the code) proves a modern server; the probe error then propagates instead. */
-function isLegacyFallbackSignal(err: unknown): boolean {
-  if (err instanceof McpRpcError) return err.code === RPC_METHOD_NOT_FOUND;
+/** The peer never answered within the request's own limit. */
+class McpRequestTimeoutError extends Error {}
+
+/** Only these codes prove a modern server. Pre-final servers answer the probe with any other code, commonly -32601, -32602 or -32000. */
+function isModernErrorCode(code: number): boolean {
+  return code === RPC_HEADER_MISMATCH || code === RPC_MISSING_REQUIRED_CLIENT_CAPABILITY || code === RPC_UNSUPPORTED_PROTOCOL_VERSION;
+}
+
+/** The final spec's era rule for the `server/discover` probe: a recognized modern error means a modern server. Any other JSON-RPC error,
+ * silence on stdio, or an HTTP 400/404/405 without a modern error means a pre-final server, which gets `initialize`. */
+function isLegacyFallbackSignal(err: unknown, transport: McpServerConfig["transport"]): boolean {
+  if (err instanceof McpRpcError) return !isModernErrorCode(err.code);
+  if (err instanceof McpRequestTimeoutError) return transport === "stdio";
   if (err instanceof McpHttpStatusError) {
     return !err.modernErrorBody && (err.status === 400 || err.status === 404 || err.status === 405);
   }
@@ -202,7 +211,7 @@ interface McpInitializeResult {
 }
 
 /** `server/discover` result (RC). `DiscoverResult extends CacheableResult`, so `resultType`/`ttlMs`/`cacheScope`
- * are required on the wire; we read only what this slice needs (`supportedVersions`/`capabilities`/`serverInfo`). */
+ * are required on the wire; we read only what this slice needs (`supportedVersions`/`capabilities`). */
 interface McpDiscoverResult {
   resultType?: string;
   ttlMs?: number;
@@ -216,11 +225,8 @@ interface McpDiscoverResult {
     experimental?: Record<string, unknown>;
     extensions?: Record<string, unknown>;
   };
-  serverInfo: {
-    name: string;
-    version: string;
-    title?: string;
-  };
+  /** Optional and self-reported; for the log only. */
+  _meta?: Record<string, unknown>;
   instructions?: string;
 }
 
@@ -335,6 +341,7 @@ import {
   META_PROTOCOL_VERSION,
   META_CLIENT_INFO,
   META_CLIENT_CAPABILITIES,
+  META_SERVER_INFO,
   RPC_HEADER_MISMATCH,
   RPC_METHOD_NOT_FOUND,
   RPC_MISSING_REQUIRED_CLIENT_CAPABILITY,
@@ -555,15 +562,15 @@ export class McpClient {
           {
             protocol: MCP_PROTOCOL_VERSION,
             supportedVersions: discover.supportedVersions,
-            server: `${discover.serverInfo.name}@${discover.serverInfo.version}`,
+            server: discover._meta?.[META_SERVER_INFO],
             apps: discover.capabilities?.extensions?.[MCP_APPS_UI_EXTENSION] !== undefined,
           },
       `${this.config.id} RC discovery completed`,
         );
       } catch (err) {
-        // Documented dual-era exception (design §0): an EXTERNAL pre-final server does not implement `server/discover`. On stdio that surfaces as `-32601`; on Streamable HTTP the final spec's detection rule applies; 400/404/405 with a body that is NOT a recognized modern
-        // JSON-RPC error means "legacy server" (a session-enforcing pre-final server answers the probe with a bare 400, never -32601). ANY other error is a real failure and propagates. Ave's own plugins always speak the final revision, so this never runs for first-party plugins.
-        if (!isLegacyFallbackSignal(err)) {
+        // Documented dual-era exception (design §0): only an EXTERNAL pre-final server gets `initialize`; see isLegacyFallbackSignal.
+        // Ave's own plugins always speak the final revision, so this never runs for first-party plugins.
+        if (!isLegacyFallbackSignal(err, this.config.transport)) {
           throw err;
         }
         this.mode = "legacy";
@@ -575,7 +582,10 @@ export class McpClient {
             clientInfo: CLIENT_INFO,
           },
           HANDSHAKE_TIMEOUT_MS,
-        );
+        ).catch(refusal => {
+          // A server that was only slow to start refuses `initialize`; the user needs to see the timeout.
+          throw err instanceof McpRequestTimeoutError ? err : refusal;
+        });
         // Legacy negotiation: the server may counter with its own revision. We continue only on a revision whose transport
         // behavior this client actually implements; anything else is a mutual-incompatibility error, not something to limp through.
         if (!MCP_SUPPORTED_LEGACY_VERSIONS.includes(initResult.protocolVersion)) {
@@ -1498,7 +1508,7 @@ export class McpClient {
         : setTimeout(() => {
             this.pendingRequests.delete(id);
             reject(
-              new Error(
+              new McpRequestTimeoutError(
                 `[mcp-client] ${t("be_mcpClient.requestTimeout", { timeout: String(timeout), method })}`,
               ),
             );
@@ -1770,7 +1780,7 @@ export class McpClient {
       const newTimer = setTimeout(() => {
         this.pendingRequests.delete(id);
         pending.reject(
-          new Error(`[mcp-client] ${t("be_mcpClient.requestTimeout", { timeout: String(timeoutMs), method })}`),
+          new McpRequestTimeoutError(`[mcp-client] ${t("be_mcpClient.requestTimeout", { timeout: String(timeoutMs), method })}`),
         );
       }, effectiveWindowMs);
       pending.timer = newTimer;
@@ -2561,7 +2571,7 @@ class HttpTransport implements McpTransport {
       throw new McpHttpStatusError(
         response.status,
         scrubSecrets(body),
-        rpcError !== null,
+        rpcError?.error !== undefined && isModernErrorCode(rpcError.error.code),
       );
     }
 
