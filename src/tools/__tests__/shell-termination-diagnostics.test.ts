@@ -410,7 +410,8 @@ describe("linux container run that lost its launcher", () => {
   afterEach(() => { setContainerShellSubstrate("linux", { state: "unavailable", reason: "shell-start-failed" }); });
 
   it("reports both a withheld write root and quarantine after a zero exit", async () => {
-    containerLaunch.narrowedWriteRoots = [{ root: "/work", reason: "routing-link", link: "/work/.vscode" }, { root: "/other", reason: "filesystem-access" }];
+    containerLaunch.narrowedWriteRoots = [{ root: "/work", reason: "routing-link", link: "/work/.vscode" }, { root: "/other", reason: "filesystem-access" },
+      { root: "/repository", reason: "git-stores" }];
     try {
       const pending = new BashTool().execute({ command: "echo ready", timeoutSeconds: 1 }, { cwd: process.cwd(), extraAllowedDirectories: [], metadata: {} });
       await vi.waitFor(() => expect(containerLaunch.settle).toBeTypeOf("function"));
@@ -420,6 +421,7 @@ describe("linux container run that lost its launcher", () => {
       expect(result.output).toContain("protected entry moved to quarantine");
       expect(result.output).toContain(t("sandboxPolicy.containerWriteWithheldLink", { root: "/work", link: "/work/.vscode" }));
       expect(result.output).toContain(t("sandboxPolicy.containerWriteWithheld", { root: "/other" }));
+      expect(result.output).toContain(t("sandboxPolicy.containerWriteWithheldGit", { root: "/repository" }));
     } finally {
       containerLaunch.narrowedWriteRoots = [];
     }

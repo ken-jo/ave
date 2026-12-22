@@ -1494,28 +1494,42 @@ describe("mandatory sandbox control-file writes", () => {
       expect(large.rows).toEqual(expect.arrayContaining([join(common, "modules"), ...targets]));
     });
 
-    it.each(platforms)("reads a bounded part of 40 linked worktrees with 30 submodules each on %s", platform => {
+    // 40 worktrees with 30 submodules, 1,500 submodules, and many folders beside one submodule.
+    const large = (common: string): Record<string, () => void> => ({
+      worktrees: () => {
+        for (let index = 0; index < 40; index++) for (let inner = 0; inner < 30; inner++) head(join(common, "worktrees", `w${index}`, "modules", `library-${inner}`));
+      },
+      submodules: () => { for (let index = 0; index < 1_500; index++) head(join(common, "modules", `library-${index}`)); },
+      folders: () => {
+        head(join(common, "modules", "vendor", "lib"));
+        for (let index = 0; index < 3_000; index++) mkdirSync(join(common, "modules", "vendor", `folder-${index}`));
+      },
+    });
+    it.each(platforms.flatMap(platform => ["worktrees", "submodules", "folders"].map(kind => [platform, kind] as const)))(
+      "withholds the project after a bounded read when it cannot read every store on %s (%s)", (platform, kind) => {
+        const project = join(root, "project");
+        const temporary = join(root, "temporary");
+        mkdirSync(temporary);
+        large(head(join(project, ".git")))[kind]?.();
+        writeFileSync(join(root, ".gitconfig"), `[user]\n name = x\n${"# comment\n".repeat(600)}`);
+        vi.mocked(filesystem.readSync).mockClear();
+        const policy = build(platform, [project, temporary]);
+        expect(vi.mocked(filesystem.readSync).mock.calls.length).toBeLessThan(2_000);
+        expect(policy.allowWrite).toEqual([temporary]);
+        expect(policy.narrowedWriteRoots).toEqual([{ root: project, reason: "git-stores" }]);
+      });
+
+    it.each(platforms)("keeps 5 linked worktrees with 10 submodules each writable on %s", platform => {
       const common = head(join(root, ".git"));
-      const stores: string[] = [];
-      for (let index = 0; index < 40; index++) {
-        const admin = head(join(common, "worktrees", `w${index}`));
-        writeFileSync(join(admin, "commondir"), "../..\n");
-        for (let inner = 0; inner < 30; inner++) {
-          const store = head(join(admin, "modules", `library-${inner}`));
-          writeFileSync(join(store, "config"), "[core]\n bare = false\n");
-          stores.push(store);
-        }
-      }
-      writeFileSync(join(root, ".gitconfig"), `[user]\n name = x\n${"# comment\n".repeat(600)}`);
-      vi.mocked(filesystem.readSync).mockClear();
+      const admins = Array.from({ length: 5 }, (_, index) => join(common, "worktrees", `w${index}`));
+      for (const admin of admins) for (let inner = 0; inner < 10; inner++) head(join(admin, "modules", `library-${inner}`));
       const policy = build(platform, [root]);
-      expect(vi.mocked(filesystem.readSync).mock.calls.length).toBeLessThan(2_000);
       expect(policy.allowWrite).toEqual([root]);
-      // Every linked worktree stays usable; a store is either held by its own rows or lies in a folder denied whole.
+      // The worktrees themselves stay usable.
       expect(policy.rows).not.toContain(join(common, "worktrees"));
-      const pins = new Set(policy.routingPins);
-      for (const store of stores) {
-        expect(policy.rows.includes(dirname(store)) || policy.rows.includes(join(store, "config")) || pins.has(store), store).toBe(true);
+      for (const admin of admins) {
+        const store = join(admin, "modules", "library-0");
+        expect([join(admin, "modules"), join(store, "config"), store].some(path => policy.rows.includes(path) || policy.routingPins.includes(path)), store).toBe(true);
       }
     });
 

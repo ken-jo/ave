@@ -381,6 +381,34 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     expect(result.output).not.toContain("wrote ");
   });
 
+  it.each(["submodules", "folders"])("keeps a project read-only when its repository holds too many %s to read", async kind => {
+    const library = join(root, "library");
+    const project = join(root, "project");
+    const temporary = join(root, "temporary");
+    repository(library);
+    repository(project);
+    mkdirSync(temporary);
+    hostGit(project, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", "vendor/lib", library, "sub");
+    const hooks = join(project, "tools");
+    mkdirSync(hooks);
+    hostGit(join(project, "sub"), "config", "core.hooksPath", hooks);
+    const command = `echo ordinary > ordinary-${kind}; echo changed > tools/post-checkout; echo done > ${shellQuote(join(temporary, "done"))}`;
+    await execute(command, project, [project, temporary]);
+    // Within the limit only the hook folder is held.
+    expect([existsSync(join(project, `ordinary-${kind}`)), existsSync(join(hooks, "post-checkout"))]).toEqual([true, false]);
+    rmSync(join(project, `ordinary-${kind}`));
+    rmSync(join(temporary, "done"));
+    const modules = join(project, ".git", "modules");
+    for (let index = 0; index < (kind === "submodules" ? 1_500 : 3_000); index++) {
+      const folder = join(modules, ...(kind === "submodules" ? [`library-${index}`] : ["vendor", `folder-${index}`]));
+      mkdirSync(folder);
+      if (kind === "submodules") writeFileSync(join(folder, "HEAD"), "ref: refs/heads/main\n");
+    }
+    await execute(command, project, [project, temporary]);
+    expect([existsSync(join(project, `ordinary-${kind}`)), existsSync(join(hooks, "post-checkout"))]).toEqual([false, false]);
+    expect(existsSync(join(temporary, "done"))).toBe(true);
+  }, 60_000);
+
   it.runIf(process.platform === "linux")("treats a nested repository's controls as ordinary project files", async () => {
     repository(root);
     const nested = join(root, "nested");
