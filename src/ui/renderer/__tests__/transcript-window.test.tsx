@@ -217,11 +217,11 @@ describe("transcript window", () => {
     }
   });
 
-  it("shows an answer and a steered turn's reasoning in full while they stream past one block and until they remount", () => {
+  it.each([["main chat", true], ["side chat", false]])("shows an answer and a steered turn's reasoning in full while they stream past one block and until they remount (%s)", (_name, windowed) => {
     vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
     const host = document.createElement("div");
     document.body.append(host);
-    const windowing = { viewport: { current: host }, hidden: false };
+    const windowing = windowed ? { viewport: { current: host }, hidden: false } : undefined;
     const long = "word ".repeat(BLOCK_UNITS / 5 + 100);
     const draw = (streaming: boolean, tail: string) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
       streaming={streaming} windowing={windowing} workGroupsForceOpen entries={[

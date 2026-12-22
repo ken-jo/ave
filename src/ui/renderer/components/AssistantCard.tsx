@@ -50,7 +50,7 @@ function AssistantCardImpl({
   isFinal?: boolean;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
-  /** The last row that streamed, set only while the transcript is windowed. */
+  /** Holds the last row that streamed; given only when the transcript window switch is on. */
   streamedRow?: { current?: string };
 }) {
   const { t } = useTranslation();

@@ -272,7 +272,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records);
   const windowed = !!range;
-  const streamedRow = useMemo<{ view: TranscriptView; current?: string } | undefined>(() => windowed ? { view } : undefined, [view, windowed]);
+  const streamedRow = useMemo<{ view: TranscriptView; current?: string } | undefined>(() => window.ave?.env?.transcriptWindow ? { view } : undefined, [view]);
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
   const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
