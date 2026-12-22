@@ -1,14 +1,12 @@
 // Observer configuration and apply require local host authority; the host validates and persists all proposals.
-import { ipcMain } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import {
   parseTailnetObserverConfigView,
   parseTailnetObserverSnapshot,
 } from "../../shared/tailnet-observer-config.js";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { createCoreChannels, createCoreCommands, type CommandBody } from "../core-command.js";
 import type { IpcDeps } from "../types.js";
-import { isRecord } from "../../shared/is-record.js";
 
 const DISABLED = Object.freeze({
   ok: false as const,
@@ -32,69 +30,50 @@ function rejection(err: unknown): { ok: false; error: string } {
   });
 }
 
+type Service = NonNullable<IpcDeps["tailnetObserverConfigService"]>;
+
 export function registerTailnetObserverHandlers(deps: IpcDeps): void {
   const service = deps.tailnetObserverConfigService;
+  const commands = createCoreCommands();
+  const { handleRead, handleChange } = createCoreChannels(commands);
+  /** Main refuses what it will not send. That the service is off is the core's answer, and it comes first. */
+  const off = commands.command(`${CHANNELS.tailnetObserver.snapshot}:off`, () => service ? null : DISABLED);
+  const refused = async (refusal: object) => await off({}) ?? refusal;
+  const { snapshot, apply, configureServe, guidedSetup, setOwnDeviceAdmission } = CHANNELS.tailnetObserver;
 
-  ipcMain.handle(CHANNELS.tailnetObserver.snapshot, async (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.snapshot)) return UNAUTHORIZED_FRAME;
+  handleRead(snapshot, async () => {
     if (!service) return DISABLED;
     try {
-      const snapshot = parseTailnetObserverSnapshot(await service.snapshot());
-      return snapshot === null ? UNAVAILABLE : { ok: true as const, snapshot };
+      const current = parseTailnetObserverSnapshot(await service.snapshot());
+      return current === null ? UNAVAILABLE : { ok: true as const, snapshot: current };
     } catch (err) {
       return rejection(err);
     }
   });
 
-  ipcMain.handle(CHANNELS.tailnetObserver.apply, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.apply)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    const config = isRecord(payload) ? parseTailnetObserverConfigView(payload.config) : null;
-    if (config === null) return INPUT_INVALID;
-    try {
-      const result = await service.apply(config);
-      return { ok: true as const, ...result };
-    } catch (err) {
-      return rejection(err);
-    }
-  });
+  const change = (channel: string, run: (service: Service, body: CommandBody) => Promise<object>, failed: (err: unknown) => object = rejection) =>
+    handleChange(channel, async (body: CommandBody) => {
+      if (!service) return DISABLED;
+      try {
+        return await run(service, body);
+      } catch (err) {
+        return failed(err);
+      }
+    }, undefined, payload => hasUserKeyboardIntentPayload(payload) ? undefined : refused(USER_KEYBOARD_REQUIRED));
+  const withoutOutput = (err: unknown) => ({ ...rejection(err), output: null });
 
+  change(apply, async (service, body) => {
+    const config = parseTailnetObserverConfigView(body.config);
+    return config === null ? INPUT_INVALID : { ok: true as const, ...await service.apply(config) };
+  });
   // Derive executable and port from host probes; renderer targets must never publish arbitrary listeners.
-  ipcMain.handle(CHANNELS.tailnetObserver.configureServe, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.configureServe)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    try {
-      return await service.configureServe();
-    } catch (err) {
-      return { ...rejection(err), output: null };
-    }
-  });
-
+  change(configureServe, service => service.configureServe(), withoutOutput);
   // Quick setup requires both apply and command authority and derives all configuration in the host.
-  ipcMain.handle(CHANNELS.tailnetObserver.guidedSetup, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.guidedSetup)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    try {
-      return await service.guidedSetup();
-    } catch (err) {
-      return { ...rejection(err), output: null };
-    }
-  });
-
+  change(guidedSetup, service => service.guidedSetup(), withoutOutput);
   // Accept only the boolean choice; derive own-account identity from the desktop probe.
-  ipcMain.handle(CHANNELS.tailnetObserver.setOwnDeviceAdmission, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.setOwnDeviceAdmission)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isRecord(payload) || typeof payload.enabled !== "boolean") return INPUT_INVALID;
-    try {
-      await service.setOwnDeviceAdmission(payload.enabled);
-      return { ok: true as const };
-    } catch (err) {
-      return rejection(err);
-    }
+  change(setOwnDeviceAdmission, async (service, { enabled }) => {
+    if (typeof enabled !== "boolean") return INPUT_INVALID;
+    await service.setOwnDeviceAdmission(enabled);
+    return { ok: true as const };
   });
 }

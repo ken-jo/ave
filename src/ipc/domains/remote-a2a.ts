@@ -1,7 +1,8 @@
 import { ipcMain } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { isValidRemoteA2ATargetAgentId, isValidRemoteA2ATaskHandle } from "../../shared/a2a-remote-input.js";
-import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
+import { hasUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { snapshotA2ARemoteGates } from "../../main/a2a-remote-gates.js";
@@ -13,6 +14,7 @@ function unavailable(deps: IpcDeps): { ok: false; error: "a2a-remote-disabled" }
   const reason = deps.remoteA2AStartFailureReason;
   return reason === undefined ? DISABLED : { ok: false, error: "a2a-remote-start-failed", reason };
 }
+const INPUT_INVALID = { ok: false, error: "a2a-remote-input-invalid" as const };
 const OPERATION_REJECTED = { ok: false, error: "a2a-remote-operation-rejected" as const };
 
 // Remote switches are boot-only; report pending restart when saved and running values differ.
@@ -37,106 +39,68 @@ function isValidUserIntent(value: unknown): value is string {
     && value.trim() === value;
 }
 
+type Controller = NonNullable<IpcDeps["remoteA2AActionController"]>;
+
+const recordOf = (payload: unknown): Record<string, unknown> =>
+  payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
+
 export function registerRemoteA2AHandlers(deps: IpcDeps): void {
-  ipcMain.handle(CHANNELS.remoteA2a.targets, (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.targets)) return UNAUTHORIZED_FRAME;
+  const commands = createCoreCommands();
+  const { handleRead } = createCoreChannels(commands);
+  const { targets, status, tasks, send, task, action } = CHANNELS.remoteA2a;
+  /** Main refuses what it will not send. That nothing runs is the core's answer, and it comes first. */
+  const off = commands.command(`${targets}:off`, () => deps.remoteA2AActionController ? null : unavailable(deps));
+  const refused = async (refusal: object) => await off({}) ?? refusal;
+  /** Runs in the core: no controller, or a failing one, answers with a fixed code. */
+  const withController = async <R extends object>(run: (controller: Controller) => R | Promise<R>) => {
     const controller = deps.remoteA2AActionController;
     if (!controller) return unavailable(deps);
     try {
-      return { ok: true, targets: controller.listTargets() };
+      return { ok: true, ...await run(controller) };
     } catch {
       return OPERATION_REJECTED;
     }
+  };
+
+  handleRead(targets, () => withController(controller => ({ targets: controller.listTargets() })));
+  handleRead(tasks, () => withController(controller => ({ tasks: controller.tasks() })));
+  // Tunnel the launch-specific receiver port; null means no receiver is running.
+  handleRead(status, async () => ({
+    ...await withController(controller => ({ status: controller.status() })),
+    ...restartPendingField(deps), receiverPort: activeRemoteA2AReceiverPort(),
+  }));
+
+  const readTask = commands.command(task, ({ taskHandle }: { taskHandle: string }) =>
+    withController(async controller => ({ status: await controller.get({ taskHandle }) })));
+  ipcMain.handle(task, (event, payload: unknown) => {
+    if (!admitHostRendererSender(event, task)) return UNAUTHORIZED_FRAME;
+    const value = recordOf(payload);
+    if (Object.keys(value).join(",") !== "taskHandle" || !isValidRemoteA2ATaskHandle(value.taskHandle)) return refused(INPUT_INVALID);
+    return readTask({ taskHandle: value.taskHandle });
   });
 
-  ipcMain.handle(CHANNELS.remoteA2a.status, (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.status)) return UNAUTHORIZED_FRAME;
-    const controller = deps.remoteA2AActionController;
-    // Tunnel the launch-specific receiver port; null means no receiver is running.
-    const runtimeFields = { ...restartPendingField(deps), receiverPort: activeRemoteA2AReceiverPort() };
-    if (!controller) return { ...unavailable(deps), ...runtimeFields };
-    try {
-      return { ok: true, status: controller.status(), ...runtimeFields };
-    } catch {
-      return { ...OPERATION_REJECTED, ...runtimeFields };
-    }
+  const sendTask = commands.gestureCommand(send, ({ targetAgentId, userIntent }: { targetAgentId: number; userIntent: string }) =>
+    withController(async controller => ({ status: await controller.send({ targetAgentId, intent: userIntent }) })));
+  ipcMain.handle(send, (event, payload: unknown) => {
+    if (!admitHostRendererSender(event, send)) return UNAUTHORIZED_FRAME;
+    const { intentToken, targetAgentId, userIntent } = recordOf(payload);
+    if (!hasUserKeyboardIntent(intentToken)) return refused(USER_KEYBOARD_REQUIRED);
+    if (!isValidRemoteA2ATargetAgentId(targetAgentId) || !isValidUserIntent(userIntent)) return refused(INPUT_INVALID);
+    return sendTask(event.sender, intentToken, { targetAgentId: targetAgentId as number, userIntent });
   });
 
-  ipcMain.handle(CHANNELS.remoteA2a.tasks, (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.tasks)) return UNAUTHORIZED_FRAME;
-    const controller = deps.remoteA2AActionController;
-    if (!controller) return unavailable(deps);
-    try {
-      return { ok: true, tasks: controller.tasks() };
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.remoteA2a.send, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.send)) return UNAUTHORIZED_FRAME;
-    const controller = deps.remoteA2AActionController;
-    if (!controller) return unavailable(deps);
-    const value = payload && typeof payload === "object" && !Array.isArray(payload)
-      ? payload as Record<string, unknown>
-      : {};
-    if (!hasUserKeyboardIntent(value.intentToken)) {
-      return { ok: false, error: "user-keyboard-required" as const };
-    }
-    if (!isValidRemoteA2ATargetAgentId(value.targetAgentId) || !isValidUserIntent(value.userIntent)) {
-      return { ok: false, error: "a2a-remote-input-invalid" as const };
-    }
-    try {
-      const status = await controller.send({
-        targetAgentId: value.targetAgentId as number,
-        intent: value.userIntent,
-      });
-      return { ok: true, status };
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.remoteA2a.task, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.task)) return UNAUTHORIZED_FRAME;
-    const controller = deps.remoteA2AActionController;
-    if (!controller) return unavailable(deps);
-    const value = payload && typeof payload === "object" && !Array.isArray(payload)
-      ? payload as Record<string, unknown>
-      : {};
-    if (Object.keys(value).sort().join(",") !== "taskHandle" || !isValidRemoteA2ATaskHandle(value.taskHandle)) {
-      return { ok: false, error: "a2a-remote-input-invalid" as const };
-    }
-    try {
-      const status = await controller.get({ taskHandle: value.taskHandle });
-      return { ok: true, status };
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.remoteA2a.action, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.action)) return UNAUTHORIZED_FRAME;
-    const controller = deps.remoteA2AActionController;
-    if (!controller) return unavailable(deps);
-    const value = payload && typeof payload === "object" && !Array.isArray(payload)
-      ? payload as Record<string, unknown>
-      : {};
-    if (!hasUserKeyboardIntent(value.intentToken)) return { ok: false, error: "user-keyboard-required" as const };
-    if ((value.action !== "resume" && value.action !== "cancel" && value.action !== "replay")
-      || !isValidRemoteA2ATaskHandle(value.taskHandle)
-      || (value.action === "resume" ? !isValidUserIntent(value.userIntent) : value.userIntent !== undefined)) {
-      return { ok: false, error: "a2a-remote-input-invalid" as const };
-    }
-    try {
-      const status = value.action === "resume"
-        ? await controller.resume({ taskHandle: value.taskHandle, intent: value.userIntent as string })
-        : value.action === "cancel"
-          ? await controller.cancel({ taskHandle: value.taskHandle })
-          : await controller.replay({ taskHandle: value.taskHandle });
-      return { ok: true, status };
-    } catch {
-      return OPERATION_REJECTED;
-    }
+  type Action = { taskHandle: string; action: "resume"; userIntent: string } | { taskHandle: string; action: "cancel" | "replay" };
+  const act = commands.gestureCommand(action, (request: Action) => withController(async controller => {
+    const { taskHandle } = request;
+    return { status: await (request.action === "resume" ? controller.resume({ taskHandle, intent: request.userIntent }) : controller[request.action]({ taskHandle })) };
+  }));
+  ipcMain.handle(action, (event, payload: unknown) => {
+    if (!admitHostRendererSender(event, action)) return UNAUTHORIZED_FRAME;
+    const { intentToken, taskHandle, action: kind, userIntent } = recordOf(payload);
+    if (!hasUserKeyboardIntent(intentToken)) return refused(USER_KEYBOARD_REQUIRED);
+    if (!isValidRemoteA2ATaskHandle(taskHandle)) return refused(INPUT_INVALID);
+    if (kind === "resume" && isValidUserIntent(userIntent)) return act(event.sender, intentToken, { taskHandle, action: kind, userIntent });
+    if ((kind === "cancel" || kind === "replay") && userIntent === undefined) return act(event.sender, intentToken, { taskHandle, action: kind });
+    return refused(INPUT_INVALID);
   });
 }

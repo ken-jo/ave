@@ -193,6 +193,8 @@ export interface CoreToMainNotifications {
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
   /** An installed extension, or what it runs, changed. */
   "extension/changed": M.ExtensionChangedParams;
+  /** Something the user keeps in Ave changed; windows read it again or take the payload. */
+  "state/changed": M.StateChangedParams;
   /** Cancels a request the core sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
   /** One fragment on a dedicated loopback call. */
@@ -303,6 +305,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "permission/changed": true,
   "mcp/serverDisconnected": true,
   "extension/changed": true,
+  "state/changed": true,
   "$/cancelRequest": true,
   "$/chunk": true,
 } as const satisfies NameTable<CoreToMainNotifications>;

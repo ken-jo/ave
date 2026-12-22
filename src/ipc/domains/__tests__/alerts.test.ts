@@ -30,30 +30,30 @@ describe("alerts IPC", () => {
     service = { cardClosed: vi.fn(() => true), listOpen: vi.fn(() => [card]) };
   });
 
-  it("forwards an accepted or dismissed card to the service", () => {
+  it("forwards an accepted or dismissed card to the service", async () => {
     const invoke = register(service);
-    expect(invoke(ALERTS.cardClosed, "abc", "accepted")).toEqual({ ok: true });
-    expect(invoke(ALERTS.cardClosed, "abc", "dismissed")).toEqual({ ok: true });
+    expect(await invoke(ALERTS.cardClosed, "abc", "accepted")).toEqual({ ok: true });
+    expect(await invoke(ALERTS.cardClosed, "abc", "dismissed")).toEqual({ ok: true });
     expect(service.cardClosed.mock.calls).toEqual([["abc", "accepted"], ["abc", "dismissed"]]);
   });
 
-  it("refuses an answer it cannot name without reaching the service", () => {
+  it("refuses an answer it cannot name without reaching the service", async () => {
     const invoke = register(service);
-    expect(invoke(ALERTS.cardClosed, "abc", "withdrawn")).toEqual({ ok: false, error: "invalid-arguments" });
-    expect(invoke(ALERTS.cardClosed, 7, "accepted")).toEqual({ ok: false, error: "invalid-arguments" });
+    expect(await invoke(ALERTS.cardClosed, "abc", "withdrawn")).toEqual({ ok: false, error: "invalid-arguments" });
+    expect(await invoke(ALERTS.cardClosed, 7, "accepted")).toEqual({ ok: false, error: "invalid-arguments" });
     expect(service.cardClosed).not.toHaveBeenCalled();
   });
 
-  it("serves the staged cards, and none without a service", () => {
+  it("serves the staged cards, and none without a service", async () => {
     const memoryManager = { sessions: { touchSessionTranscript: vi.fn() } };
-    expect(register(service, { memoryManager })(ALERTS.listOpen)).toEqual([card]);
+    expect(await register(service, { memoryManager })(ALERTS.listOpen)).toEqual([card]);
     expect(memoryManager.sessions.touchSessionTranscript).toHaveBeenCalledWith(SUGGESTIONS_SESSION_ID, { bump: false });
     memoryManager.sessions.touchSessionTranscript.mockClear();
     service.listOpen.mockReturnValueOnce([]);
-    expect(register(service, { memoryManager })(ALERTS.listOpen)).toEqual([]);
+    expect(await register(service, { memoryManager })(ALERTS.listOpen)).toEqual([]);
     expect(memoryManager.sessions.touchSessionTranscript).not.toHaveBeenCalled();
-    expect(register(undefined)(ALERTS.listOpen)).toEqual([]);
-    expect(register(undefined)(ALERTS.cardClosed, "abc", "accepted")).toEqual({ ok: false, error: "no-alerts-service" });
+    expect(await register(undefined)(ALERTS.listOpen)).toEqual([]);
+    expect(await register(undefined)(ALERTS.cardClosed, "abc", "accepted")).toEqual({ ok: false, error: "no-alerts-service" });
   });
 
   it("routes Settings through the alerts service and returns its resolution", async () => {
