@@ -170,7 +170,7 @@ async function main() {
     } as WebContents, 1);
     const gate = new ApprovalGate(attachment.surface);
     try {
-      const sample = await runTurn(gate);
+      const sample = await runTurn(gate, attachment.surface);
       if (!answers) throw new Error("No approval reached the registered surface");
       return { ...sample, answers };
     } finally {
@@ -178,7 +178,7 @@ async function main() {
     }
   }
 
-  async function runTurn(gate: InstanceType<typeof ApprovalGate>) {
+  async function runTurn(gate: InstanceType<typeof ApprovalGate>, keyboardSurface: import("../../src/core-protocol/messages.js").CoreSurfaceRef) {
     writeFileSync(file, "export const value = 0;\n");
     await save(sessionId, rows);
     const manager = new PermissionManager(permissionsFilePath());
@@ -210,8 +210,8 @@ async function main() {
     await loop.loadSession(sessionId);
     await Promise.all(pending);
     const text = "Review the project configuration and update the model value.";
-    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text);
-    const intent = receiveUserKeyboardIntent(record, sessionId, text);
+    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text, keyboardSurface);
+    const intent = receiveUserKeyboardIntent(record, sessionId, text, keyboardSurface);
     let succeeded = 0;
     totals = [];
     times = { history: 0, results: 0, schedule: 0, search: 0 };

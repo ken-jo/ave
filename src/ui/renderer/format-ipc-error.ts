@@ -57,6 +57,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "invalid-telemetry-endpoint": "diagnosticsTab.telemetryInvalidEndpoint",
   "invalid-security-settings": "formatIpcError.invalidInput",
   "security-settings-main-owned": "formatIpcError.userKeyboardRequired",
+  "input-attestation-refused": "formatIpcError.inputAttestationRefused",
   "user-keyboard-required": "formatIpcError.userKeyboardRequired",
   "invalid-hook-review": "formatIpcError.invalidRequest",
   "hook-review-unavailable": "permissionsTab.hookReviewFailed",

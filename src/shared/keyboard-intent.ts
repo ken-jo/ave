@@ -1,45 +1,47 @@
 import { randomUUID } from "node:crypto";
+import type { CoreKeyboardIntent } from "../core-protocol/messages.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { hasUserKeyboardIntent } from "./chat-origin.js";
-
-export interface KeyboardIntentRecord {
-  readonly intentId: string;
-  readonly origin: "user-keyboard";
-  readonly textDigest: string;
-}
+import { sameSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
+import { hasUserKeyboardIntent, InputAttestationError } from "./chat-origin.js";
 
 export interface VerifiedUserKeyboardIntent {
   readonly kind: "verified-user-keyboard-intent";
 }
 
-// The in-process channel admits only outstanding sends. The id travels with the
-// message, while the session binding stays on the authenticated side.
-let pending: Map<string, { sessionId: string; textDigest: string }> | undefined;
+// Only the record travels with the send. Match the caller independently against main's issuance.
+let pending: Map<string, { sessionId: string; textDigest: string; surface: SurfaceRef }> | undefined;
 let verified: WeakSet<VerifiedUserKeyboardIntent> | undefined;
 
 /** Main issues the record after expansion and redaction, immediately before forwarding. */
-export function mintUserKeyboardIntent(payload: unknown, sessionId: string, input: string): KeyboardIntentRecord | undefined {
+export function mintUserKeyboardIntent(
+  payload: unknown, sessionId: string, input: string, caller: SurfaceRef | null | undefined,
+): CoreKeyboardIntent | undefined {
   if (!hasUserKeyboardIntent(payload)) return undefined;
+  if (!caller) throw new InputAttestationError("attestation-surface-mismatch");
   const intentId = randomUUID();
   const textDigest = sha256Hex(input);
   pending ??= new Map();
   const sends = pending;
-  sends.set(intentId, { sessionId, textDigest });
+  sends.set(intentId, { sessionId, textDigest, surface: caller });
   // The handoff is synchronous. Discard an abandoned send without timing out a pending branch click.
   queueMicrotask(() => sends.delete(intentId));
   return { intentId, origin: payload.inputOrigin, textDigest };
 }
 
-/** Only the core receives records. Neither object identity nor a renderer's origin claim authenticates one. */
-export function receiveUserKeyboardIntent(value: unknown, sessionId: string, input: string): VerifiedUserKeyboardIntent | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const { intentId, origin, textDigest } = value as Partial<KeyboardIntentRecord>;
-  if (typeof intentId !== "string" || !pending) return undefined;
+/** The core spends the id before checking its binding. A failed handoff cannot be retried. */
+export function receiveUserKeyboardIntent(
+  value: unknown, sessionId: string, input: string, caller: SurfaceRef | null | undefined,
+): VerifiedUserKeyboardIntent {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new InputAttestationError("keyboard-intent-mismatch");
+  const { intentId, origin, textDigest } = value as Partial<CoreKeyboardIntent>;
+  if (typeof intentId !== "string" || !pending) throw new InputAttestationError("keyboard-intent-unavailable");
   const issued = pending.get(intentId);
-  if (!issued) return undefined;
-  pending.delete(intentId);
+  if (!issued || !pending.delete(intentId)) throw new InputAttestationError("keyboard-intent-unavailable");
+  if (!sameSurface(issued.surface, caller)) throw new InputAttestationError("attestation-surface-mismatch");
   if (issued.sessionId !== sessionId || origin !== "user-keyboard"
-    || issued.textDigest !== textDigest || textDigest !== sha256Hex(input)) return undefined;
+    || issued.textDigest !== textDigest || issued.textDigest !== sha256Hex(input)) {
+    throw new InputAttestationError("keyboard-intent-mismatch");
+  }
   const intent = Object.freeze({ kind: "verified-user-keyboard-intent" as const });
   verified ??= new WeakSet();
   verified.add(intent);

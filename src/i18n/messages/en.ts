@@ -2542,6 +2542,7 @@ export const en = {
   "formatIpcError.cannotRemoveDefaultRoot": "The default project folder can't be removed.",
   "formatIpcError.notAnAdditionalRoot": "That folder isn't a removable project folder.",
   "formatIpcError.removalPreviewFailed": "Couldn't check what removing this project would affect, so it wasn't removed.",
+  "formatIpcError.inputAttestationRefused": "We couldn’t verify your input. Try again in the active window.",
   "formatIpcError.userKeyboardRequired": "This permission change can only be performed from active user input.",
   "formatIpcError.transcriptPagesDisabled": "Viewing conversation history by page is turned off.",
   "formatIpcError.unauthorized": "You are not authorized.",

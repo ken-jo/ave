@@ -1,3 +1,4 @@
+import { keyboardSurface } from "../../__tests__/support/user-keyboard-turn.js";
 import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { describe, expect, it, vi } from "vitest";
 import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
@@ -275,7 +276,7 @@ describe("ConversationCommandPort", () => {
     const { port, markMainActiveFresh } = makeFixture();
 
     await expect(port.execute(DESKTOP_CONVERSATION_ACTOR, {
-      kind: "message.send",
+      kind: "message.send", keyboardSurface,
       payload: { input: "/new", inputOrigin: "user-keyboard", userActivation: true },
     })).resolves.toEqual(completedTurn);
 
@@ -306,14 +307,14 @@ describe("desktop admission cancellation", () => {
   it("cancels before deferred preparation without entering the model", async () => {
     const { port, runtime, runTurn } = makeFixture();
     const pending = port.execute(DESKTOP_CONVERSATION_ACTOR, {
-      kind: "message.send", payload: { input: "ordinary input", inputOrigin: "user-keyboard", userActivation: true },
+      kind: "message.send", keyboardSurface, payload: { input: "ordinary input", inputOrigin: "user-keyboard", userActivation: true },
     });
     expect(runtime.activity.isBusy()).toBe(true);
     runtime.activity.abortActiveTurn();
     await expect(pending).resolves.toMatchObject({ stopReason: "interrupted" });
     expect(runTurn).not.toHaveBeenCalled();
     expect(runtime.activity.isBusy()).toBe(false);
-    await expect(port.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload: { input: "next", inputOrigin: "user-keyboard", userActivation: true } })).resolves.toEqual(completedTurn);
+    await expect(port.execute(DESKTOP_CONVERSATION_ACTOR, { keyboardSurface, kind: "message.send", payload: { input: "next", inputOrigin: "user-keyboard", userActivation: true } })).resolves.toEqual(completedTurn);
     expect(runTurn).toHaveBeenCalledOnce();
     expect((runTurn.mock.calls[0]?.[2] as AbortSignal).aborted).toBe(false);
   });
@@ -332,7 +333,7 @@ describe("desktop active turn cancellation", () => {
       started();
     }));
     const pending = port.execute(DESKTOP_CONVERSATION_ACTOR, {
-      kind: "message.send", payload: { input: "ordinary input", inputOrigin: "user-keyboard", userActivation: true },
+      kind: "message.send", keyboardSurface, payload: { input: "ordinary input", inputOrigin: "user-keyboard", userActivation: true },
     });
     await entered;
     runtime.activity.abortActiveTurn();

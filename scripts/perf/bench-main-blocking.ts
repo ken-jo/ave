@@ -149,11 +149,12 @@ const { createWindowlessHost } = await import("../../src/main/windowless-host.js
 const { approvalSurfaceResolver } = await import("../../src/boot/approval-surface.js");
 const { desktopApprovalCardPresenters } = await import("../../src/main/desktop-approval-presentation.js");
 const { installApprovalCardPresenters } = await import("../../src/permissions/approval-presentation.js");
+const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
 const { updateApprovalSurface } = await import("../../src/permissions/approval-surface-registry.js");
 const { IPC_APPROVAL_REQUEST } = await import("../../src/permissions/approval-gate.js");
 const { runStreamedTurn } = await import("../../src/ipc/handlers/chat-stream.js");
 const { createLegacyChatStreamEventSink } = await import("../../src/api/platform-conversation-legacy-adapter.js");
-const { mintUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
+const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
 const { createEventLoopTrace } = await import("../../src/lib/event-loop-trace.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type GenericMessage = import("../../src/engine/llm/types.js").GenericMessage;
@@ -206,21 +207,20 @@ const renderer = {
     cardsThisTurn += 1;
     if (card.toolName === "bash") bashRoutes.add(card.commandRoute ? `${card.commandRoute.kind}:${card.commandRoute.reason ?? ""}` : "none");
     queueMicrotask(() => {
-      gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, { surface, frame: "main" }).then(
+      gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, { surface: keyboardSurface, frame: "main" }).then(
         (decision) => { if (decision === null) rendererFailures.push(`${card.toolName}: the gate refused the stand-in renderer's answer`); },
         (error: unknown) => { rendererFailures.push(`${card.toolName}: ${String(error)}`); },
       );
     });
   },
 };
-const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
-const { surface } = attachApprovalSurface(renderer as never, renderer.id);
 installApprovalCardPresenters(desktopApprovalCardPresenters);
 gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
 loopInternals.deps.approvalSurface = "interactive";
 loopInternals.sessionProjectRoot = project;
-updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface });
+const keyboardSurface = attachApprovalSurface(renderer as unknown as import("electron").WebContents, renderer.id).surface;
+updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: keyboardSurface });
 
 // The scripted model: one tool call per round, then text. Round gaps (model asks -> next request) are timed per tool.
 let callIndex = 0;
@@ -256,8 +256,8 @@ async function runOneTurn() {
   cardsThisTurn = 0;
   rendererFailures.length = 0;
   for (const kind of TOOL_CYCLE) gaps[kind].length = 0;
-  const userKeyboardIntent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.");
-  if (userKeyboardIntent === undefined) throw new Error("bench-main-blocking: keyboard intent was refused");
+  const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
+  const userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
   let frames = 0;
   const trace = createEventLoopTrace("main");
   trace.start();

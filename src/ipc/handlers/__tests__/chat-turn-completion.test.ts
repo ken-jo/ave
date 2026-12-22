@@ -1,3 +1,4 @@
+import { keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
 import { describe, expect, it, vi } from "vitest";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import type { IpcDeps } from "../../types.js";
@@ -38,6 +39,7 @@ function fixture(markMainActiveResume: () => Promise<void>) {
     memoryManager: { sessions: { markMainActiveResume } },
   } as unknown as IpcDeps;
   const context: ChatSendContext = {
+    keyboardSurface,
     createStreamEventSink: () => sink,
     allocateStreamId: () => ++streamId,
     trackStreamTurn: activity.trackTurn,
