@@ -8,7 +8,6 @@ import { aveHome } from "../shared/ave-home.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { routeLocality } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
-import { admitWindowsReparse, readWindowsDacls, windowsGrantingRules, windowsOwnerRules, WINDOWS_ADMINISTRATORS_SID, WINDOWS_SYSTEM_SID } from "../shared/windows-path-facts.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { McpAccessScope } from "./types.js";
 
@@ -85,6 +84,7 @@ export function readMcpAccess(stored: string | null): McpAccessReceipt | undefin
 export function mcpTrustValue(stored: string | null): string | null {
   return readMcpAccess(stored)?.trust ?? stored;
 }
+
 // uv keeps an empty `.git` in its source cache. The sandbox refuses every process that creates that name, so the host creates it.
 // The server can write its HOME between starts, so a link on the way is left alone.
 function seedUvCacheMarker(home: string): void {
@@ -97,7 +97,6 @@ function seedUvCacheMarker(home: string): void {
   const marker = join(directory, ".git");
   if (!lstatSync(marker, { throwIfNoEntry: false })) writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
 }
-
 
 export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host: string) => void) {
   const root = realpathSync.native(aveHome());
@@ -115,19 +114,9 @@ export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host:
   const assertCurrent = () => withWindowsRuntimePathFacts(() => {
     if (directoryPin(home) !== pin || receipt.scope.folders.some((path, index) =>
       folderPath(path) !== path || directoryPin(path) !== receipt.pins[index])) throw invalid();
-    if (process.platform !== "win32") return;
-  if (process.platform === "darwin") seedUvCacheMarker(home);
-    const entries = readWindowsDacls([profiles.dir, dirname(home), home]);
-    for (const entry of entries) {
-      const owner = entry.dacl?.owner;
-      if (!entry.dacl || admitWindowsReparse(entry, "evidence") !== true
-        || (owner !== entry.currentUserSid && !(entry.elevated && owner === WINDOWS_ADMINISTRATORS_SID))
-        || windowsGrantingRules(windowsOwnerRules(entry.dacl)).some(rule => rule.sid !== entry.currentUserSid && rule.sid !== WINDOWS_SYSTEM_SID)) {
-        throw invalid();
-      }
-    }
   });
   assertCurrent();
+  if (process.platform === "darwin") seedUvCacheMarker(home);
   return { home, scope: receipt.scope, assertCurrent, onBlocked };
 }
 

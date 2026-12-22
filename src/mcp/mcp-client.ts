@@ -1903,7 +1903,7 @@ class StdioTransport implements McpTransport {
         `[mcp-client] stdio MCP server '${this.config.id}' cannot start before the OS sandbox gate has decided this boot's confinement`,
       );
     }
-    const spawnCommand = this.resolveSpawnCommand(this.config.sandboxEnabled === true);
+    const spawnCommand = this.resolveSpawnCommand();
     if (isRelativeHostProgram(spawnCommand.command)) {
       throw new Error(`${MCP_COMMAND_RELATIVE_PATH}: ${HOST_PROGRAM_PATH_GUIDANCE}`);
     }
@@ -1943,7 +1943,7 @@ class StdioTransport implements McpTransport {
         const result = await start({
           mxc: admission => {
             const variables = this.launchVariables();
-            return this.prepareContained(this.resolveSpawnCommand(true), this.safeLaunchEnvironment(variables), variables, admission);
+            return this.prepareContained(this.resolveSpawnCommand(), this.safeLaunchEnvironment(variables), variables, admission);
           },
           readDefinition: () => {
             if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
@@ -1976,11 +1976,11 @@ class StdioTransport implements McpTransport {
     return this.config.bundledPayloadRoot !== undefined && this.config.pluginDataDir !== undefined;
   }
 
-  private resolveSpawnCommand(confined = false): StdioSpawnCommand {
+  private resolveSpawnCommand(): StdioSpawnCommand {
     const { command, args = [] } = this.config;
     // Portable commands are one token. Only the exact bare launcher uses the packaged adapter.
     if (this.isPortable && command !== "uvx") return { command, args };
-    return resolveStdioSpawnCommand(command, args, confined ? { confined } : undefined);
+    return resolveStdioSpawnCommand(command, args);
   }
 
   private overlayEnvironment<T extends string | undefined>(

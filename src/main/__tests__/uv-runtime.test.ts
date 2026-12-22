@@ -111,7 +111,7 @@ describe("materializing the packaged uv binary into the runtime boundary", () =>
 it("runs the verified packaged uv image in place for a confined Windows time server", () => {
   const resourcesPath = mkdtempSync(join(tmpdir(), "ave-uv-image-"));
   try {
-    const options = { resourcesPath, platform: "win32", arch: "x64", confined: true } as const;
+    const options = { resourcesPath, platform: "win32", arch: "x64" } as const;
     const target = currentUvTarget(options);
     const binary = join(resourcesPath, "uv", target.dir, target.bin);
     const bytes = Buffer.from("uv-image-fixture");

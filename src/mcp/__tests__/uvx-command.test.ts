@@ -41,12 +41,6 @@ describe("resolveStdioSpawnCommand", () => {
   });
 });
 
-it("uses the packaged Windows uv image for a confined uvx time server", async () => {
-  const { resolveBundledUvBinaryPath } = await import("../../main/uv-runtime.js");
-  resolveStdioSpawnCommand("uvx", ["mcp-server-time"], { platform: "win32", confined: true });
-  expect(resolveBundledUvBinaryPath).toHaveBeenLastCalledWith({ platform: "win32", confined: true });
-});
-
 it("opens the npx filesystem launcher through its adjacent executable and entry script on Windows", () => {
   const dir = mkdtempSync(join(tmpdir(), "ave-npx-"));
   try {
