@@ -152,6 +152,13 @@ function createSecuritySettingsGestureTracker() {
       }
       return recipient;
     },
+    /** The core asks again, up to the effect itself, whether the window still stands behind the input it spent. */
+    stands(record: SecuritySettingsDecision, operation: SecuritySettingsOperation): boolean {
+      const contents = contentsForSurface(record.surface);
+      const proof = contents && latest?.get(contents)?.proof;
+      return !!proof && record.epoch === epoch && proof.sequence === record.attestation.inputSeq
+        && contents.isFocused() && this.matches(contents, proof, operation);
+    },
   };
 }
 
