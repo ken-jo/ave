@@ -43,9 +43,7 @@ const { PermissionManager } = await import("../../src/permissions/permission-man
 const { SessionRepository } = await import("../../src/memory/session-repository.js");
 const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-builder.js");
 const { freshAllVendorBlocks } = await import("../../src/shared/llm-vendor-defaults.js");
-const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
-const keyboardSurface = attachApprovalSurface({ isDestroyed: () => false } as import("electron").WebContents, 1).surface;
-const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
+const { userKeyboardTurn } = await import("../../src/__tests__/support/user-keyboard-turn.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
 const { FallbackProvider } = await import("../../src/engine/llm/vercel/fallback-chain.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
@@ -372,9 +370,7 @@ async function runSession(extendedTtl: boolean): Promise<{ requests: Recorded[];
     }
     provider.script.push([{ type: "text_delta", text: `Turn ${turn}: the probe shows ${turn * 3 + 1} handles in use.` }, { type: "message_complete", stopReason: "end_turn" }]);
     const text = `Check the workspace probe and the dashboard, pass ${turn}.`;
-    const sessionId = loop.getSessionId();
-    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text, keyboardSurface);
-    const intent = receiveUserKeyboardIntent(record, sessionId, text, keyboardSurface);
+    const intent = userKeyboardTurn().userKeyboardIntent;
     const start = performance.now();
     await loop.runTurn(text, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
     turnMs.push(performance.now() - start);

@@ -40,6 +40,11 @@ function occurrences(text: string): number {
 /** Bounded page walk so a hostile `nextCursor` loop cannot hang the handshake. */
 export const MCP_RESOURCE_MAX_PAGES = 20;
 
+/** Tool list limits of one server, the same as Codex uses. A list beyond either is refused with its reason, never cut short.
+ * A managed approval may set its own tool count. */
+export const MCP_MAX_TOOLS_PER_SERVER = 2_048;
+export const MCP_TOOL_LIST_MAX_PAGES = 100;
+
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 
 /** Reject raw RFC-excluded characters before they can break provenance attributes, audit lines, or labels. */

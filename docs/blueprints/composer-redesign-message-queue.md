@@ -72,8 +72,9 @@ Store rules:
   marker carries its path. Images and resources are never queued: the draft stays
   in the composer with them, and a notice says that it can be sent after the
   response.
-- Caps: 50 items, 524,288 characters per item, a sanity bound. `add` and `update`
-  refuse past either cap and on empty text; the composer keeps its text when `add`
+- Caps: 50 items, 524,288 characters per item, and 2,097,152 characters in all, so
+  that the queue fits one protocol frame to the window. `add` and `update`
+  refuse past a cap and on empty text; the composer keeps its text when `add`
   fails. A steer longer than the running turn accepts (8,000 characters) stays in
   the queue, says so, and is sent whole after the turn. Later steers still go to
   the turn, and an edit tries the long one again.

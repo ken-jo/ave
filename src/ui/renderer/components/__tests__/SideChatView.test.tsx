@@ -1378,7 +1378,7 @@ describe("SideChatView — Getting Started's first reply", () => {
       const hook = deferStopHookRevision();
       spies.send.mockImplementationOnce(async (_input, _attachments, _originSessionId, sendRequestId) => ({
         ok: true,
-        result: await hook.run(emit, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }),
+        result: await hook.run(emit, { streamId: 1, conversationId: "side-1", includeSessionId: true, includeAnswerSucceeded: true, sendRequestId }),
       }));
       try {
         await startTurn("Question");
@@ -1436,7 +1436,7 @@ describe("SideChatView — Getting Started's first reply", () => {
         if (afterReasoning && frame.type === "assistant_round" && frame.roundIndex === 1) {
           emit({ type: "text_delta", streamId: 1, roundIndex: 1, text: "Late completed text" });
         }
-      }, { streamId: 1, sessionId: "side-1", answerConversationId: "side-1", sendRequestId }, abort.signal);
+      }, { streamId: 1, conversationId: "side-1", includeSessionId: true, includeAnswerSucceeded: true, sendRequestId }, abort.signal);
       return { ok: true, result };
     });
     try {

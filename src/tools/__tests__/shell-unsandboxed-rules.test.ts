@@ -1052,6 +1052,7 @@ describe("headless saved shell rules", () => {
     if (completion === undefined) throw new Error("Expected a tool completion");
 
     const engine = new RoutineEngine({ createConversationLoop: () => ({
+      deps: { settingsService: { get: () => ({ piiRedactEnabled: false }) } },
       startRoutineConversation: async () => "scheduled-session",
       runTurn: async (_prompt: string, callbacks: TurnCallbacks) => {
         callbacks.onToolEnd?.(...completion);

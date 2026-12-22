@@ -215,7 +215,7 @@ export function useConversationInput({
   const queueIsFull = useCallback(() => {
     const now = Date.now();
     return (stateRef.current?.snapshot.rows.filter(row =>
-      row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off"
+      row.expiresAt === undefined || row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off"
     ).length ?? 0) >= CONVERSATION_INPUT_MAX_ROWS;
   }, []);
   const streaming = state?.running === true;

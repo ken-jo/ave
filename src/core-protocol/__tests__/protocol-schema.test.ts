@@ -108,20 +108,17 @@ describe("core protocol schema", () => {
     const turnStart = compile(entryOf(SCHEMA.$defs.mainToCore.requests, "turn/start").params);
     const params = {
       deadlineMs: 1000,
-      threadId: "th",
       loop: "pane:3",
-      input: "hello",
-      origin: "user",
-      clientRequestId: "c1",
-      attachments: [{ artifactId: "a1" }],
+      request: { kind: "edit", messageId: "m1", text: "hello" },
+      keyboard: { intent: { intentId: "i1", origin: "user-keyboard", textDigest: "d1" }, surface: { surfaceId: "s1", generation: 1 } },
     };
     expect(turnStart(params)).toBe(true);
     expect(turnStart({ ...params, loop: "elsewhere" })).toBe(false);
     expect(turnStart({ ...params, extra: true })).toBe(false);
-    expect(turnStart({ ...params, attachments: [{ artifactId: "a1", bytes: "AAAA" }] })).toBe(false);
+    expect(turnStart({ ...params, request: { ...params.request, origin: "user-keyboard" } })).toBe(false);
 
     const turnEvent = compile(entryOf(SCHEMA.$defs.coreToMain.notifications, "turn/event").params);
-    const event = { epoch: 1, threadId: "th", turnId: "t", seq: 0, event: { kind: "assistant.text.delta", text: "hi" } };
+    const event = { epoch: 1, loop: "main", threadId: "th", turnId: "t", seq: 0, event: { kind: "assistant.text.delta", text: "hi" } };
     expect(turnEvent(event)).toBe(true);
     expect(turnEvent({ ...event, event: { text: "no kind" } })).toBe(false);
     expect(turnEvent({ ...event, event: { kind: "assistant.unknown", text: "hi" } })).toBe(false);

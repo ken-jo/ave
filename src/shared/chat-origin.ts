@@ -222,6 +222,12 @@ export const INPUT_ATTESTATION_REFUSED = Object.freeze({
   error: "input-attestation-refused" as const,
 });
 
+/** A failed attestation is a refusal the window shows, not an error on the wire. */
+export function refuseFailedAttestation(error: unknown): typeof INPUT_ATTESTATION_REFUSED {
+  if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
+  throw error;
+}
+
 /** How long one user gesture can authorize an action, in preload (its intent token) and in main (its native input receipt). */
 export const USER_GESTURE_LIFETIME_MS = 5_000;
 
@@ -269,6 +275,9 @@ export function captureKeyboardGesture(payload: unknown): UserKeyboardIntent | u
   if (!hasUserKeyboardIntent(payload)) return undefined;
   return Object.freeze({ inputOrigin: payload.inputOrigin, userActivation: payload.userActivation });
 }
+
+/** A gesture that preload consumed and reported as a flag, or that main already checked. */
+export const USER_GESTURE: UserKeyboardIntent = Object.freeze({ inputOrigin: "user-keyboard", userActivation: true });
 
 /** Share the missing-keyboard-intent error code across mutation IPC domains. */
 export const USER_KEYBOARD_REQUIRED = Object.freeze({

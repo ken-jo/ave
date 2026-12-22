@@ -25,8 +25,8 @@ import { isRewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
-  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED,
-  type StagedChatInputOrigin, type UserKeyboardIntent,
+  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, InputAttestationError, refuseFailedAttestation, USER_GESTURE, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED,
+  type UserKeyboardIntent,
 } from "../../shared/chat-origin.js";
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
@@ -51,6 +51,11 @@ import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../..
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { sendWithAttachments, takeAttachments } from "../turn-attachments.js";
+import { loopbackRequest } from "../../core-protocol/loopback-method.js";
+import {
+  keyboardTextOf, keyboardTextOfCommand, receiveUserKeyboardIntent, sendWithKeyboardProof, type VerifiedUserKeyboardIntent,
+} from "../../shared/keyboard-intent.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
@@ -64,11 +69,9 @@ import {
   setRoutineChatWaker,
   setSessionContentsLookup,
 } from "../../main/app-state.js";
-import {
-  createPlatformConversationLegacyStreamAdapter,
-  createPlatformTurnId,
-} from "../../api/platform-conversation-legacy-adapter.js";
-import { createPlatformConversationEventSink } from "../../engine/conversation-platform-protocol.js";
+import { createPlatformConversationEventSink, createPlatformTurnId } from "../../engine/conversation-platform-protocol.js";
+import type { CoreTurnLoop, CoreTurnAttachments, CoreTurnRequest } from "../../core-protocol/messages.js";
+import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-stream.js";
 import {
   createConversationCommandPort,
   DESKTOP_CONVERSATION_ACTOR,
@@ -94,9 +97,6 @@ import {
   handleChatSessionHistory,
   personaPromptIdFromUserMessage,
   resolvePersonaRolePrompt,
-  prepareOutgoingTurn,
-  reportRedaction,
-  type PreparedOutgoingTurn,
   redactOutgoingDisplayText,
   sanitizeOutgoingInput,
   markMainActiveAfterTurn,
@@ -508,6 +508,9 @@ export interface ChatRegistration {
   memoryRetrievalEmbedder: MemoryRetrievalEmbedder;
 }
 
+/** A turn is answered when it settles, so only its own end or Stop bounds it. */
+const TURN_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
+
 export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmission): ChatRegistration {
   const {
     conversationLoop,
@@ -556,7 +559,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   // Production transports share one host-owned runtime; registrar tests use a private instance.
   const STREAMING_ACTIVE = "streaming-active" as const;
   type StreamTurnTransport = {
-    readonly keyboardSurface: SurfaceRef;
     readonly sessionId: string;
     readonly sink: ConversationStreamEventSink;
     readonly abortSignal?: AbortSignal;
@@ -579,7 +581,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         return factory();
       });
     const allocateStreamId = () => surfaceRuntime.activity.allocateStreamId();
-    const createStreamTurnTransport = (keyboardSurface: SurfaceRef): StreamTurnTransport => {
+    const createStreamTurnTransport = (): StreamTurnTransport => {
       const streamId = allocateStreamId();
       const publish = buildSink(streamId);
       const sink: ConversationStreamEventSink = event => {
@@ -592,87 +594,61 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         }
         publish(event);
       };
-      return { sink, keyboardSurface, sessionId: loop.getSessionId() };
-    };
-    const prepareReplay = (
-      { keyboardSurface, sessionId }: StreamTurnTransport,
-      gesture: UserKeyboardIntent,
-      input: string,
-      attachments?: import("../../engine/llm/types.js").UserContentPart[],
-    ) => {
-      // A staged envelope keeps its original provenance even when replayed by a click.
-      const replayStagedInputOrigin = parseStagedEnvelope(input)?.kind.inputOrigin;
-      const sanitized = prepareOutgoingTurn(settingsService, input, attachments, replayStagedInputOrigin ? undefined : {
-        gesture, surface: keyboardSurface, sessionId, loop,
-      });
-      if ("error" in sanitized) return sanitized;
-      return { ...sanitized, replayStagedInputOrigin };
+      return { sink, sessionId: loop.getSessionId() };
     };
     const runStreamTurn = async (
-      { sink, abortSignal, afterCompletion }: StreamTurnTransport,
-      sanitized: PreparedOutgoingTurn & { replayStagedInputOrigin?: StagedChatInputOrigin },
+      { sink, sessionId, abortSignal, afterCompletion }: StreamTurnTransport,
+      intent: VerifiedUserKeyboardIntent,
+      input: string,
+      attachments: import("../../engine/llm/types.js").UserContentPart[] | undefined,
       rolePrompt: ActiveRolePrompt | undefined,
       displayText: string | undefined,
       replayFrom: { from: number; replacesMessageId: string } | "resume",
       thinkingOverride?: RunTurnOptions["thinkingOverride"],
     ) => {
-      // A replay publishes privacy notices after truncation, before its input. A refusal
-      // still reports redaction, but cannot change the transcript or the next-launch session.
-      const notices: Parameters<ConversationStreamEventSink>[0][] = [];
-      const noticeSink: ConversationStreamEventSink = replayFrom === "resume" ? sink : event => notices.push(event);
-      const publishNotices = () => {
-        for (const notice of notices.splice(0)) sink(notice);
-      };
+      // A staged envelope keeps its original provenance even when replayed by a click.
+      const stagedOrigin = parseStagedEnvelope(input)?.kind.inputOrigin;
       const sessionEpoch = loop.sessionEpoch;
       let accepted = replayFrom === "resume";
-      const replay = replayFrom === "resume" ? undefined : {
-        ...replayFrom,
-        accept() {
-          loop.getHistory().truncate(replayFrom.from);
-          accepted = true;
-          publishNotices();
-        },
-      };
-      reportRedaction(noticeSink, sanitized);
-      const { replayStagedInputOrigin } = sanitized;
-      const safeDisplayText = displayText === undefined ? undefined
-        : sanitizeOutgoingInput(settingsService, noticeSink, displayText);
       const result = await runStreamedTurn(
         loop,
-        sanitized.input,
+        input,
         sink,
         {
+          settingsService,
           ...(abortSignal ? { abortSignal } : {}),
-          ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : {
-            inputOrigin: "user-keyboard" as const, userKeyboardIntent: sanitized.userKeyboardIntent,
+          ...(stagedOrigin ? { inputOrigin: stagedOrigin } : {
+            inputOrigin: "user-keyboard" as const, keyboard: { intent, sessionId },
+            suggestionInput: displayText ?? input, afterCompletion,
           }),
-          ...(sanitized.attachments && sanitized.attachments.length > 0
-            ? { attachments: sanitized.attachments }
-            : {}),
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
           ...(rolePrompt ? { rolePrompt } : {}),
           ...(thinkingOverride ? { thinkingOverride } : {}),
-          ...(safeDisplayText !== undefined ? { displayText: safeDisplayText } : {}),
-          ...(!replayStagedInputOrigin ? { suggestionInput: safeDisplayText ?? sanitized.input, afterCompletion } : {}),
-          ...(replay ? { replay } : { resumesInterruptedTurn: true }),
+          ...(displayText !== undefined ? { displayText } : {}),
+          ...(replayFrom === "resume" ? { resumesInterruptedTurn: true } : {
+            replay: { ...replayFrom, accept() { loop.getHistory().truncate(replayFrom.from); accepted = true; } },
+          }),
         },
-      ).finally(publishNotices);
-      if (accepted || loop.sessionEpoch !== sessionEpoch) await markMainActiveAfterTurn(groupDeps, sanitized.input, replayStagedInputOrigin ?? "user-keyboard");
+      );
+      if (accepted || loop.sessionEpoch !== sessionEpoch) await markMainActiveAfterTurn(groupDeps, input, stagedOrigin ?? "user-keyboard");
       return result;
     };
     const tryStreamTurn = <T>(
-      keyboardSurface: SurfaceRef,
       factory: (transport: StreamTurnTransport) => Promise<T>,
-    ): Promise<T> | null => {
-      const transport = createStreamTurnTransport(keyboardSurface);
+    ): Promise<T | typeof INPUT_ATTESTATION_REFUSED> | null => {
+      const transport = createStreamTurnTransport();
       return tryTrackStreamTurn((abortSignal) => {
         const completion = deferTurnCompletion(transport.sink);
         completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
-        return factory({ ...transport, sink: completion.sink, abortSignal, afterCompletion: completion.afterPublish });
+        return factory({ ...transport, sink: completion.sink, abortSignal, afterCompletion: completion.afterPublish }).catch((error: unknown) => {
+          if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
+          throw error;
+        });
       });
     };
 
     const continueFromLastUserTurnWithinLease = async (
-      opts: { requireTerminalUser: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; userKeyboardIntent: VerifiedUserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       transport: StreamTurnTransport,
     ) => {
       const messages = loop.getHistory().getMessages();
@@ -726,11 +702,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
       if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
       if (resumeInterrupted) {
-        const prepared = prepareReplay(transport, opts.userKeyboardIntent, t("be_conversationLoop.resumeInterruptedTurnInput"));
-        if ("error" in prepared) return prepared;
         const result = await runStreamTurn(
           transport,
-          prepared,
+          opts.userKeyboardIntent,
+          t("be_conversationLoop.resumeInterruptedTurnInput"),
+          undefined,
           personaPrompt.rolePrompt,
           t("be_conversationLoop.resumeInterruptedTurnDisplay"),
           "resume",
@@ -746,11 +722,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       const replayed = retriedGuidance.length === 0 ? undefined
         : [{ text: lastUserText, display: priorDisplayText ?? lastUserText }, ...retriedGuidance];
       const replayInput = replayed === undefined ? lastUserText : replayed.map((part) => part.text).join("\n\n");
-      const prepared = prepareReplay(transport, opts.userKeyboardIntent, replayInput, lastUserAttachments);
-      if ("error" in prepared) return prepared;
       const result = await runStreamTurn(
         transport,
-        prepared,
+        opts.userKeyboardIntent,
+        replayInput,
+        lastUserAttachments,
         personaPrompt.rolePrompt,
         replayed === undefined ? priorDisplayText : formatQueueDisplay(replayed.map((part) => ({ text: part.display }))),
         { from: lastUserIdx, replacesMessageId },
@@ -759,11 +735,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
     };
     const continueFromLastUserTurn = async (
-      keyboardSurface: SurfaceRef,
-      opts: { requireTerminalUser: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; userKeyboardIntent: VerifiedUserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       expectedSessionId?: string,
     ) => {
-      const turn = tryStreamTurn(keyboardSurface, async (transport) => {
+      const turn = tryStreamTurn(async (transport) => {
         if (expectedSessionId !== undefined && expectedSessionId !== loop.getSessionId()) {
           return { ok: false, error: "session-mismatch" };
         }
@@ -775,7 +750,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       trackStreamTurn,
       trackSessionMutation,
       allocateStreamId,
-      prepareReplay,
       runStreamTurn,
       tryStreamTurn,
       continueFromLastUserTurnWithinLease,
@@ -791,6 +765,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   };
 
   interface ChatGroupContext {
+    address: CoreTurnLoop;
     rendererGroupId: string;
     loop: ConversationLoop;
     deps: IpcDeps;
@@ -859,7 +834,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         input,
         completion.sink,
         // Scheduled text is host-authored, not the user's keyboard; the row carries the scheduled-prompt marker.
-        { inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope },
+        { settingsService, inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope },
       );
     });
     if (!running) return { status: "busy" };
@@ -935,18 +910,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const commandPort = isMain
       ? deps.conversationCommandPort ?? createConversationCommandPort(groupDeps, surfaceRuntime)
       : createConversationCommandPort(groupDeps, surfaceRuntime);
-    const legacyStreamAdapter = createPlatformConversationLegacyStreamAdapter(
-      surfaceRuntime.timeline,
-      { includeAnswerSucceeded: true },
-    );
-    // The semantic timeline is canonical; stamp the group before adapting frames for the renderer.
-    const unsubscribeStream = legacyStreamAdapter.subscribe((channel, payload) => {
-      const labelled = payload && typeof payload === "object"
-        ? { ...(payload as Record<string, unknown>), chatGroupId: rendererGroupId }
-        : payload;
-      if (!record || lifecycle?.isActive(record)) sendToWebContents(groupTargetContents(sender ?? null), channel, labelled, log);
-    });
-    detach.push(unsubscribeStream);
+    const address: CoreTurnLoop = record ? `group:${record.label}` : "main";
+    detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
+      if (record && !lifecycle?.isActive(record)) return;
+      sendToWebContents(groupTargetContents(sender ?? null), channel, { ...payload, chatGroupId: rendererGroupId }, log);
+    }));
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
       createPlatformConversationEventSink(surfaceRuntime.timeline, {
         conversationId: loop.getSessionId(),
@@ -956,7 +924,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     detach.push(surfaceRuntime.activity.onTurnAcquired(() => loop.cancelSuggestedReplies?.()));
     releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
-      record, sender,
+      address, record, sender,
       rendererGroupId,
       loop,
       deps: groupDeps,
@@ -982,6 +950,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           const completion = deferTurnCompletion(buildGroupSink(turns.allocateStreamId()));
           completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
           await runStreamedTurn(loop, input, completion.sink, {
+            settingsService,
             // Autonomous continuation is host-authored and must retain non-keyboard provenance.
             inputOrigin: "agent-message",
             displayText,
@@ -1113,7 +1082,20 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     settled();
   });
 
-  ipcMain.handle(CHANNELS.chat.queueInput, (event, command: unknown, chatGroupId: unknown, keyboard?: unknown) => {
+  /** The core finds a group by its address; a group retired on the way is closed. */
+  const groupAt = (address: CoreTurnLoop): ChatGroupContext => {
+    const group = chatGroupRuntimes(lifecycle?.active()).find((candidate) => candidate.address === address);
+    if (!group) throw new ChatGroupAddressError("chat-group-closed");
+    return group;
+  };
+
+  const commandInput = desktopCalls.request("main", "turn/input", ({ loop, command, keyboard }) => {
+    const { inputQueue } = groupAt(loop);
+    if (!inputQueue) throw new ChatGroupAddressError("chat-group-closed");
+    const intent = receiveUserKeyboardIntent(keyboard, keyboardTextOfCommand(command));
+    return { reply: wireObject(inputQueue.command(command, true, intent)) };
+  });
+  ipcMain.handle(CHANNELS.chat.queueInput, async (event, command: unknown, chatGroupId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.chat.queueInput)) return UNAUTHORIZED_FRAME;
     const keyboardSurface = keyboard === true ? captureKeyboardSurface(event.sender) : undefined;
     if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
@@ -1126,7 +1108,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       primaryInputDocument = address.document;
     }
     group.inputQueue ??= bindGroupInput(group, address);
-    return group.inputQueue.command(command, true, keyboardSurface);
+    const keyboardUse = keyboardSurface && { gesture: USER_GESTURE, surface: keyboardSurface };
+    return (await sendWithKeyboardProof(keyboardUse, keyboardTextOfCommand(command), proof => commandInput({
+      deadlineMs: TURN_DEADLINE_MS, loop: group.address, command: wireObject(command as object), ...(proof && { keyboard: proof }),
+    }))).reply;
   });
 
   const bindGroupInput = (group: ChatGroupContext, address: ReturnType<typeof captureGroupAddress>): ConversationInputBinding => {
@@ -1145,18 +1130,18 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       isResetting: () => group.resetting === true,
       isBusy: () => activity.isBusy() || loop.hasActiveTurn(),
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
-      send: (claim, admission, finish, keyboardSurface) => {
+      send: (claim, admission, finish, keyboardIntent) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
         const result = handleChatSend(group.deps, {
           input: source === undefined ? text : formatAppMessageEnvelope(text, source),
-          inputOrigin: source === undefined ? (keyboardSurface ? "user-keyboard" : "queue-auto") : "app-emitted",
-          ...(keyboardSurface ? { userActivation: true } : {}),
+          inputOrigin: source === undefined ? (keyboardIntent ? "user-keyboard" : "queue-auto") : "app-emitted",
+          ...(keyboardIntent ? { userActivation: true } : {}),
           expectedSessionId: loop.getSessionId(),
           sendRequestId: claim.requestId,
         }, {
-          keyboardSurface,
+          keyboardIntent,
           createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
             conversationId: loop.getSessionId(),
             turnId: createPlatformTurnId(streamId),
@@ -1186,7 +1171,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       steer: createConversationInputSteerer(loop, activity.activeTurn,
         (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
           : sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
-      publish: state => sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log),
+      publish: desktopTurnQueue(group.address, state => {
+        sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log);
+      }),
     });
     binding.observe(
       readiness.dispose,
@@ -1372,6 +1359,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           mailboxTurn.initialGuidance,
           completion.sink,
           {
+            settingsService,
             inputOrigin: "agent-message",
             abortSignal,
             approvalReasonPrefix: mailboxTurn.approvalReasonPrefix,
@@ -1416,40 +1404,31 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     typeof payload === "object" && payload !== null
     && (payload as { interrupt?: unknown }).interrupt === true;
 
-  ipcMain.handle(CHANNELS.chat.send, async (e, payload: unknown, chatGroupId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
-    const admitted = parseChatSendPayload(payload);
-    if (!admitted.ok) return admitted;
-    const interrupt = isInterruptSend(payload);
-    const keyboard = hasUserKeyboardIntent(admitted.payload);
-    const appInterrupt = interrupt && admitted.payload.inputOrigin === "app-emitted" && admitted.payload.userActivation === true;
-    const keyboardSurface = keyboard || appInterrupt ? captureKeyboardSurface(e.sender) : undefined;
-    if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.send);
+  const sendMessage = async (
+    group: ChatGroupContext,
+    { payload: { input, expectedSessionId }, interrupt, ownerInput }: Extract<CoreTurnRequest, { kind: "send" }>,
+    payload: object,
+    keyboardIntent: VerifiedUserKeyboardIntent | undefined,
+  ) => {
     const { activity } = group.surfaceRuntime;
     // Abort inside the interrupt send so a separate round-trip cannot expire keyboard activation.
     let admission: ReturnType<typeof activity.beginTurnHandoff> = null;
     let interrupted = false;
     try {
       if (interrupt) {
-        if (admitted.payload.expectedSessionId !== undefined
-          && admitted.payload.expectedSessionId !== group.loop.getSessionId()) {
+        if (expectedSessionId !== undefined && expectedSessionId !== group.loop.getSessionId()) {
           return { ok: false, error: "session-mismatch" };
         }
-        if (keyboard || appInterrupt) {
+        // Main asks to take over only for the user's own send, or for an app message they pressed.
+        if (interrupt === "take-over") {
           admission = activity.beginTurnHandoff();
           if (!admission) return { error: STREAMING_ACTIVE };
           await interruptActiveTurn(group);
           interrupted = true;
         }
       }
-      const send = () => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload, keyboardSurface });
-      const claimed = (payload as { skillMemoryOwnerInput?: unknown } | null)?.skillMemoryOwnerInput === true;
-      const verifiedInput = claimed && admitted.payload.inputOrigin === "user-keyboard"
-        && isAttendedSkillMemoryOwner(e) && securitySettingsGestures.consume(e.sender, {
-          channel: CHANNELS.chat.send, payload: admitted.payload.input,
-        }) !== null;
-      const start = () => verifiedInput ? runWithSkillMemoryOwnerInput(admitted.payload.input, send) : send();
+      const send = () => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload, keyboardIntent });
+      const start = () => ownerInput ? runWithSkillMemoryOwnerInput(input as string, send) : send();
       const result = await (admission ? admission.handoff(start) : start());
       return interrupted ? flagInterruptedRefusal(result) : result;
     } catch (error) {
@@ -1460,6 +1439,27 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     } finally {
       admission?.release();
     }
+  };
+
+  ipcMain.handle(CHANNELS.chat.send, async (e, payload: unknown, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
+    const admitted = parseChatSendPayload(payload);
+    if (!admitted.ok) return admitted;
+    const interrupt = isInterruptSend(payload);
+    const keyboard = hasUserKeyboardIntent(admitted.payload);
+    const appInterrupt = interrupt && admitted.payload.inputOrigin === "app-emitted" && admitted.payload.userActivation === true;
+    const keyboardSurface = keyboard || appInterrupt ? captureKeyboardSurface(e.sender) : undefined;
+    if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
+    const group = groupOf(e, chatGroupId, CHANNELS.chat.send);
+    const claimed = (payload as { skillMemoryOwnerInput?: unknown }).skillMemoryOwnerInput === true;
+    const ownerInput = claimed && admitted.payload.inputOrigin === "user-keyboard"
+      && isAttendedSkillMemoryOwner(e) && securitySettingsGestures.consume(e.sender, {
+        channel: CHANNELS.chat.send, payload: admitted.payload.input,
+      }) !== null;
+    return sendWithAttachments(e.sender.id, group.address, payload as object, (sent, attachments) => requestTurn(group, {
+      kind: "send", payload: sent, ownerInput,
+      ...(interrupt ? { interrupt: keyboardSurface ? "take-over" : "check-session" } : {}),
+    }, keyboard && keyboardSurface ? { gesture: admitted.payload, surface: keyboardSurface } : undefined, attachments));
   });
 
   ipcMain.handle(CHANNELS.chat.sendRoutineRequest, async (e, input: unknown, userActivation: unknown, chatGroupId?: unknown) => {
@@ -1470,22 +1470,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const keyboardSurface = captureKeyboardSurface(e.sender);
     if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.sendRoutineRequest);
-    return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
-      kind: "message.send",
-      keyboardSurface,
-      payload: {
-        input: t("routinePanel.naturalRoutinePrompt", { input }),
-        inputOrigin: "user-keyboard",
-        userActivation: true,
-      },
-    }));
+    return requestTurn(group, { kind: "routine", input }, { gesture: USER_GESTURE, surface: keyboardSurface });
   });
 
   // Guide input queues for the next assistant-round boundary without interrupting the turn.
   ipcMain.handle(CHANNELS.chat.guide, async (e, input: string, chatGroupId?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.guide)) return UNAUTHORIZED_FRAME;
     const keyboard = hasUserKeyboardIntent(intent);
-    if (keyboard && !captureKeyboardSurface(e.sender)) return INPUT_ATTESTATION_REFUSED;
+    const keyboardSurface = keyboard ? captureKeyboardSurface(e.sender) : undefined;
+    if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.guide);
     if (typeof input !== "string" || input.trim().length === 0) {
       return { ok: false, error: "empty-text" };
@@ -1500,22 +1493,33 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (appIntent && (typeof appSource !== "string" || !isAppMessageOrigin(appSource))) return { ok: false, error: "invalid-content" };
     // App guidance is enveloped at the host boundary and can never claim keyboard authority.
     const outgoing = typeof appSource === "string" ? formatAppMessageEnvelope(input, appSource) : input;
-    const effective = sanitizeOutgoingInput(settingsService, group.buildSink(), outgoing);
+    const keyboardUse = keyboardSurface && !appIntent ? { gesture: intent, surface: keyboardSurface } : undefined;
+    const { outcome } = await sendWithKeyboardProof(keyboardUse, outgoing, proof => steerTurn({
+      deadlineMs: TURN_DEADLINE_MS, loop: group.address, guidance: outgoing, ...(proof && { keyboard: proof }),
+    }));
+    return outcome === "queued" ? { ok: true } : { ok: false, error: outcome };
+  });
+
+  const steerTurn = desktopCalls.request("main", "turn/steer", ({ loop: address, guidance, keyboard }) => {
+    const { loop, buildSink } = groupAt(address);
+    const typed = receiveUserKeyboardIntent(keyboard, guidance) !== undefined;
+    const effective = sanitizeOutgoingInput(settingsService, buildSink(), guidance);
     // Only a guide carrying the composer gesture's consumed keyboard intent is the user's own words; anything else (a queue flush, a
     // replayed or forged call) is queued as another principal's, which ends host terminal typing for the rest of the turn.
-    const queueResult = !appIntent && !parseStagedEnvelope(effective) && keyboard
-      ? group.loop.queueUserGuidance(effective) : group.loop.queueGuidance(effective);
-    if (queueResult === "queued") {
-      // Audit guide acceptance as a mutation, recording metadata without user text.
-      logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(group.loop.getSessionId(), "session") });
-      return { ok: true };
-    }
-    return { ok: false, error: queueResult };
+    const outcome = typed && !parseStagedEnvelope(effective) ? loop.queueUserGuidance(effective) : loop.queueGuidance(effective);
+    // Audit guide acceptance as a mutation, recording metadata without user text.
+    if (outcome === "queued") logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
+    return { outcome };
   });
 
   ipcMain.handle(CHANNELS.chat.abort, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.abort)) return UNAUTHORIZED_FRAME;
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.abort);
+    await cancelTurn({ deadlineMs: TURN_DEADLINE_MS, loop: groupOf(e, chatGroupId, CHANNELS.chat.abort).address });
+    return { ok: true };
+  });
+
+  const cancelTurn = desktopCalls.request("main", "turn/cancel", async ({ loop }) => {
+    const group = groupAt(loop);
     group.inputQueue?.pauseForStop();
     // Pause the goal on Stop so it cannot immediately revive; retain the goal for explicit resume.
     const goalSessionId = group.loop.getSessionId();
@@ -1527,7 +1531,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     try {
       if (pausingGoal) await deps.sessionGoalStore!.pause(goalSessionId);
       await interruptActiveTurn(group);
-      return { ok: true };
+      return null;
     } finally { admission?.release(); }
   });
 
@@ -1733,18 +1737,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return handleChatSessionHistory(deps, sessionId);
   });
 
-  ipcMain.handle(CHANNELS.chat.editResend, async (e, messageId: string, newText: string, chatGroupId?: unknown, intent?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.editResend)) return UNAUTHORIZED_FRAME;
-    // Resending edited text is the user's own turn only with the click's consumed gesture intent; without one it is refused.
-    const userKeyboardIntent = captureKeyboardGesture(intent);
-    if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
-    const keyboardSurface = captureKeyboardSurface(e.sender);
-    if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
-    const group = groupOf(e, chatGroupId, CHANNELS.chat.editResend);
+  const resendEdited = (
+    group: ChatGroupContext, { messageId, text }: Extract<CoreTurnRequest, { kind: "edit" }>, intent: VerifiedUserKeyboardIntent,
+  ) => {
     const conversationLoop = group.loop;
-    if (typeof messageId !== "string" || messageId.length === 0) return { ok: false, error: "invalid-message-id" };
-    if (typeof newText !== "string" || newText.trim().length === 0) return { ok: false, error: "empty-text" };
-    const turn = group.turns.tryStreamTurn(keyboardSurface, async (transport) => {
+    const turn = group.turns.tryStreamTurn(async (transport) => {
       // Publish the exclusive lease before reading or truncating replay history.
       const history = conversationLoop.getHistory().getMessages() as GenericMessage[];
       const historyIndex = historyIndexOfMessageId(history, messageId);
@@ -1757,12 +1754,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
         if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
         // Resolve fresh selectors before history mutation under the same cancellable turn admission.
-        const expanded = await expandFileMentionContext(conversationLoop, newText, "user-keyboard", [], transport.abortSignal);
+        const expanded = await expandFileMentionContext(conversationLoop, text, "user-keyboard", [], transport.abortSignal);
         transport.abortSignal?.throwIfAborted();
-        const prepared = group.turns.prepareReplay(transport, userKeyboardIntent, expanded.input);
-        if ("error" in prepared) return prepared;
         replayEntered = true;
-        const result = await group.turns.runStreamTurn(transport, prepared, personaPrompt.rolePrompt, expanded.displayText, {
+        const result = await group.turns.runStreamTurn(transport, intent, expanded.input, undefined, personaPrompt.rolePrompt, expanded.displayText, {
           from: historyIndex, replacesMessageId: messageId,
         });
         return { ok: true, result };
@@ -1775,6 +1770,19 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       }
     });
     return turn ?? { ok: false, error: STREAMING_ACTIVE };
+  };
+
+  ipcMain.handle(CHANNELS.chat.editResend, async (e, messageId: string, newText: string, chatGroupId?: unknown, intent?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.editResend)) return UNAUTHORIZED_FRAME;
+    // Resending edited text is the user's own turn only with the click's consumed gesture intent; without one it is refused.
+    const gesture = captureKeyboardGesture(intent);
+    if (!gesture) return USER_KEYBOARD_REQUIRED;
+    const keyboardSurface = captureKeyboardSurface(e.sender);
+    if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
+    const group = groupOf(e, chatGroupId, CHANNELS.chat.editResend);
+    if (typeof messageId !== "string" || messageId.length === 0) return { ok: false, error: "invalid-message-id" };
+    if (typeof newText !== "string" || newText.trim().length === 0) return { ok: false, error: "empty-text" };
+    return requestTurn(group, { kind: "edit", messageId, text: newText }, { gesture, surface: keyboardSurface });
   });
 
   /**
@@ -1945,18 +1953,39 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!admitHostRendererSender(e, CHANNELS.chat.continueLastUser)) return UNAUTHORIZED_FRAME;
     const p = payload as { sessionId?: unknown; intent?: unknown; branchContinuation?: unknown };
     if (typeof p?.sessionId !== "string") return { ok: false, error: "invalid-args" };
+    const { sessionId, branchContinuation } = p;
     // Auto-continue spends the branch click's single-use grant. Other requests need their own click.
-    const clickIntent = p.branchContinuation === undefined ? captureKeyboardGesture(p.intent) : undefined;
-    if (p.branchContinuation === undefined && !clickIntent) return USER_KEYBOARD_REQUIRED;
+    const click = branchContinuation === undefined ? captureKeyboardGesture(p.intent) : undefined;
+    if (branchContinuation === undefined && !click) return USER_KEYBOARD_REQUIRED;
     const keyboardSurface = captureKeyboardSurface(e.sender);
     const group = groupOf(e, chatGroupId, CHANNELS.chat.continueLastUser);
     // Spend the grant before any refusal so an attempt from an offline window cannot be repeated.
-    const userKeyboardIntent = clickIntent ?? redeemBranchContinuation(group, group.loop, p.branchContinuation, p.sessionId);
+    const gesture = click ?? redeemBranchContinuation(group, group.loop, branchContinuation, sessionId);
     if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
-    if (p.sessionId !== group.loop.getSessionId()) return { ok: false, error: "session-mismatch" };
-    if (!userKeyboardIntent) return BRANCH_CONTINUATION_REFUSED;
-    return group.turns.continueFromLastUserTurn(keyboardSurface, { requireTerminalUser: true, userKeyboardIntent }, p.sessionId);
+    if (sessionId !== group.loop.getSessionId()) return { ok: false, error: "session-mismatch" };
+    if (!gesture) return BRANCH_CONTINUATION_REFUSED;
+    return requestTurn(group, { kind: "continue", threadId: sessionId }, { gesture, surface: keyboardSurface });
   });
+
+  const retryTurn = (group: ChatGroupContext, options: Extract<CoreTurnRequest, { kind: "retry" }>, intent: VerifiedUserKeyboardIntent) => {
+    const turn = group.turns.tryStreamTurn(async (transport) => {
+      const prevLlm = settingsService.get("llm");
+      const provider = prevLlm.provider;
+      const prevBlock = getLlmVendorSettings(prevLlm.vendors, provider);
+      const retryThinking = {
+        enableThinking: options.enableThinking ?? true,
+        thinkingBudgetTokens: normalizeLlmThinkingBudgetTokens(
+          options.thinkingBudgetTokens ?? getLlmThinkingBudgetLimit(prevBlock.outputTokenLimit),
+          prevBlock.outputTokenLimit,
+        ),
+      };
+      return group.turns.continueFromLastUserTurnWithinLease(
+        { requireTerminalUser: false, userKeyboardIntent: intent, thinkingOverride: retryThinking },
+        transport,
+      );
+    });
+    return turn ?? { ok: false, error: STREAMING_ACTIVE };
+  };
 
   ipcMain.handle(CHANNELS.chat.retryEffort, async (
     e,
@@ -1966,30 +1995,45 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   ) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.retryEffort)) return UNAUTHORIZED_FRAME;
     // Retrying replays the user's request: their turn only with the click's consumed gesture intent.
-    const userKeyboardIntent = captureKeyboardGesture(intent);
-    if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
+    const gesture = captureKeyboardGesture(intent);
+    if (!gesture) return USER_KEYBOARD_REQUIRED;
     const keyboardSurface = captureKeyboardSurface(e.sender);
     if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
     if (opts?.enableThinking !== undefined && typeof opts.enableThinking !== "boolean") return { ok: false, error: "invalid-args" };
     const group = groupOf(e, chatGroupId, CHANNELS.chat.retryEffort);
-    const turn = group.turns.tryStreamTurn(keyboardSurface, async (transport) => {
-      const prevLlm = settingsService.get("llm");
-      const provider = prevLlm.provider;
-      const prevBlock = getLlmVendorSettings(prevLlm.vendors, provider);
-      const retryThinking = {
-        enableThinking: opts?.enableThinking ?? true,
-        thinkingBudgetTokens: normalizeLlmThinkingBudgetTokens(
-          opts?.thinkingBudgetTokens ?? getLlmThinkingBudgetLimit(prevBlock.outputTokenLimit),
-          prevBlock.outputTokenLimit,
-        ),
-      };
-      return group.turns.continueFromLastUserTurnWithinLease(
-        { requireTerminalUser: false, userKeyboardIntent, thinkingOverride: retryThinking },
-        transport,
-      );
-    });
-    return turn ?? { ok: false, error: STREAMING_ACTIVE };
+    const { enableThinking, thinkingBudgetTokens } = opts ?? {};
+    return requestTurn(group, {
+      kind: "retry", ...(enableThinking === undefined ? {} : { enableThinking }), ...(thinkingBudgetTokens === undefined ? {} : { thinkingBudgetTokens }),
+    }, { gesture, surface: keyboardSurface });
   });
+
+  // The core's side of the turns this window starts.
+  const startTurn = loopbackRequest("main", "turn/start", async ({ loop, request, keyboard, attachments }) => {
+    const group = groupAt(loop);
+    const start = async () => {
+      const intent = receiveUserKeyboardIntent(keyboard, keyboardTextOf(request));
+      if (request.kind === "send") return sendMessage(group, request, takeAttachments(loop, request.payload, attachments), intent);
+      if (!intent) return INPUT_ATTESTATION_REFUSED;
+      if (request.kind === "continue") {
+        return group.turns.continueFromLastUserTurn({ requireTerminalUser: true, userKeyboardIntent: intent }, request.threadId);
+      }
+      if (request.kind === "edit") return resendEdited(group, request, intent);
+      if (request.kind === "retry") return retryTurn(group, request, intent);
+      if (request.kind === "side") throw new Error("A side chat turn has its own core side");
+      return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
+        kind: "message.send",
+        keyboardIntent: intent,
+        payload: { ...USER_GESTURE, input: t("routinePanel.naturalRoutinePrompt", { input: request.input }) },
+      }));
+    };
+    return { outcome: wireObject(await start().catch(refuseFailedAttestation) as object) };
+  });
+  const requestTurn = async (
+    group: ChatGroupContext, request: CoreTurnRequest, keyboard?: { gesture: unknown; surface: SurfaceRef }, attachments?: CoreTurnAttachments,
+  ) =>
+    (await sendWithKeyboardProof(keyboard, keyboardTextOf(request), proof => startTurn({
+      deadlineMs: TURN_DEADLINE_MS, loop: group.address, request, ...(proof && { keyboard: proof }), ...(attachments && { attachments }),
+    }))).outcome;
 
   // Export the named session, never whichever conversation happens to be loaded.
   ipcMain.handle(CHANNELS.chat.export, async (

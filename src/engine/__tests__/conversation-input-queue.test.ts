@@ -1,9 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
+import { CONVERSATION_INPUT_MAX_CHARS } from "../../shared/conversation-input-limits.js";
 import { pastedAttachmentSpans } from "../../shared/file-mention-reference.js";
 import { createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../conversation-input-queue.js";
+
+it("bounds the text of all rows together, for a new row and for an edit", () => {
+  const queue = new ConversationInputQueue();
+  const largest = "x".repeat(CONVERSATION_INPUT_MAX_CHARS);
+  for (let row = 0; row < 3; row += 1) queue.add(largest, "queue");
+  const short = queue.add("short", "queue");
+  if (!short) throw new Error("Row was not added");
+  expect(queue.add(largest, "queue")).toBeUndefined();
+  expect(queue.edit(short, largest)).toBeUndefined();
+  expect(queue.edit(short, `${largest.slice(1)}y`)).toBeUndefined();
+  expect(queue.add("one more", "queue")).toBeUndefined();
+  queue.edit(short, "short");
+  const last = queue.add("one more", "queue");
+  if (!last) throw new Error("Row was not added");
+  expect(queue.edit(last, largest)).toBe("queue-full");
+  expect(queue.snapshot().rows.at(-1)?.text).toBe("one more");
+});
 
 describe("steering a running turn", () => {
   const long = "x".repeat(8_001);
@@ -128,7 +146,7 @@ describe("conversation input queue claims", () => {
       const live = queue.add("live", "steer");
       const [expiring] = queue.snapshot().rows;
       expect(queue.tryClaim(claim => queue.handOff(claim.requestId, "handoff"), { turnId: "turn" })).toBe(true);
-      now.mockReturnValue(expiring.expiresAt);
+      now.mockReturnValue(expiring.expiresAt ?? 0);
       queue.settleHandoff("turn", "handoff", false);
       expect(queue.snapshot().rows).toEqual([expect.objectContaining({ id: live, delivery: { state: "pending" } })]);
     } finally {
@@ -144,7 +162,7 @@ describe("conversation input queue claims", () => {
       const later = queue.add("typed later", "queue");
       queue.add("from an app", "queue", "app:demo");
       now.mockReturnValue(1_000 + 24 * 60 * 60 * 1000);
-      expect(queue.isFull()).toBe(false);
+      expect(queue.isFull("next")).toBe(false);
       expect(queue.snapshot().rows.map(row => row.id)).toEqual([steer, later]);
     } finally {
       now.mockRestore();

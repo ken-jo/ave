@@ -12,7 +12,7 @@ import { requiredValue } from "../../__tests__/support/required-value.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { terminalSessionFixture } from "../../__tests__/support/terminal-session-fixtures.js";
 import { TERMINAL_TEST_NONCE, terminalMarker as mark } from "../../__tests__/support/terminal-markers.js";
-import { currentHostTerminalTurn, runWithHostTerminalTurn } from "../../tools/host-terminal-turn.js";
+import { currentHostTerminalTurn, runWithHostTerminalTurn, type HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { desktopTerminalCommands } from "../desktop-terminal-commands.js";
 
 const resources = new PermissionTestResources();
@@ -46,9 +46,9 @@ function fixture(options: { type?: (request: HostTerminalTypingRequest, signal?:
   const rulesFile = join(dir, "permissions.json");
   writeFileSync(rulesFile, "{}");
   const identity = requiredValue(captureShellWorkingDirectoryIdentity(dir));
-  const type = (effectCheck: HostTerminalTypingRequest["effectCheck"], versions = [requiredValue(capturePersistedPolicyVersion(rulesFile))] as never, signal?: AbortSignal) =>
+  const type = (effectCheck: HostTerminalTypingRequest["effectCheck"], versions = [requiredValue(capturePersistedPolicyVersion(rulesFile))] as never, signal?: AbortSignal, turn?: HostTerminalTurn) =>
     runWithHostTerminalTurn(TURN, () => commands.typeCommand(session, 7, {
-      requestingSessionId: "pane", turn: requiredValue(currentHostTerminalTurn("pane")), line: "true", expectedCwd: dir, bound: () => true, effectCheck,
+      requestingSessionId: "pane", turn: turn ?? requiredValue(currentHostTerminalTurn("pane")), line: "true", expectedCwd: dir, bound: () => true, effectCheck,
     }, signal, {
       kind: "terminal-command", lane: "manual", commandSha256: "0", tabId: session.tabId, terminalSessionId: session.terminalSessionId, ...TURN,
       shell: "zsh", cwd: dir, physicalCwd: canonicalizePathForMatch(identity.realpath), cwdDevice: identity.dev.toString(), cwdInode: identity.ino.toString(), controlGeneration: 1, cwdForMatch: dir,
@@ -84,6 +84,26 @@ describe("host terminal commands over the desktop protocol", () => {
     await expect(f.type(async () => ({ ok: true }), null as never)).resolves.toMatchObject({ ok: false, reason: "effect-refused" });
     tabId = "terminal:other";
     await expect(f.type(async () => ({ ok: true }))).resolves.toMatchObject({ ok: false, reason: "no-terminal" });
+    expect(f.typeCommand).toHaveBeenCalledOnce();
+  });
+
+  it("tells the typing terminal when the turn ends, and types nothing for an ended turn", async () => {
+    let typed!: HostTerminalTypingRequest;
+    const ended = vi.fn();
+    const f = fixture({ type: async request => {
+      typed = request;
+      request.turn.onEnd(ended);
+      expect(request.turn.isCurrent()).toBe(true);
+      return { ok: true, firstBlockId: 3 };
+    } });
+    let kept!: HostTerminalTurn;
+    await runWithHostTerminalTurn(TURN, async () => { kept = requiredValue(currentHostTerminalTurn("pane")); await f.type(async () => ({ ok: true })); });
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+    expect(typed.turn.isCurrent()).toBe(false);
+    const late = vi.fn();
+    typed.turn.onEnd(late);
+    expect(late).toHaveBeenCalledOnce();
+    await expect(f.type(async () => ({ ok: true }), undefined, undefined, kept)).resolves.toMatchObject({ ok: false, reason: "aborted" });
     expect(f.typeCommand).toHaveBeenCalledOnce();
   });
 

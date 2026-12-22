@@ -7,7 +7,7 @@ import { renderApp } from "../../../../test/renderer/render-app.js";
 import { deferred, focusTile, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
-import { createLegacyChatStreamEventSink } from "../../../api/platform-conversation-legacy-adapter.js";
+import { legacyChatSink } from "../../../__tests__/support/legacy-chat-sink.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import { t } from "../../../i18n/runtime.js";
@@ -201,7 +201,7 @@ describe("ChatView", () => {
     const ghost = (tile: typeof primary) =>
       within(tile.element).queryByTestId("suggested-replies-ghost");
     const sink = (tile: typeof primary, streamId: number) =>
-      createLegacyChatStreamEventSink((_channel, frame) => emitChatStream(frame, tile.chatGroupId), { streamId });
+      legacyChatSink((_channel, frame) => emitChatStream(frame, tile.chatGroupId), { streamId });
     const first = sink(primary, 1);
     const second = sink(secondary, 2);
     await waitFor(() => expect(compose(primary)).toBeEnabled());

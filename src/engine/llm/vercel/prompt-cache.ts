@@ -87,6 +87,8 @@ function withLastBlockBreakpoint(message: ModelMessage, lifetime: PromptCacheLif
   return undefined;
 }
 
+const isUserSideRole = (role: unknown): boolean => role === "user" || role === "tool";
+
 /**
  * Mark the last cacheable block of the two most recent cacheable messages. With the tool and system breakpoints this is
  * four, the provider's per-request limit. The tail mark extends the cache each round; the older one keeps a hit
@@ -95,14 +97,13 @@ function withLastBlockBreakpoint(message: ModelMessage, lifetime: PromptCacheLif
  */
 export function withCachedConversationPrefix(conversation: ModelMessage[], ttl?: PromptCacheTtl): ModelMessage[] {
   const out = conversation.slice();
-  const isUserSide = (m: ModelMessage) => m.role === "user" || m.role === "tool";
   let end = out.length - 1;
   while (end >= 0 && out[end]!.role === "assistant") end -= 1;
   let marked = 0;
   while (end >= 0 && marked < 2) {
     // Adjacent user and tool messages are one provider message; mark it once.
     let start = end;
-    if (isUserSide(out[end]!)) while (start > 0 && isUserSide(out[start - 1]!)) start -= 1;
+    if (isUserSideRole(out[end]!.role)) while (start > 0 && isUserSideRole(out[start - 1]!.role)) start -= 1;
     for (let i = end; i >= start; i--) {
       // The newest mark is read within seconds and moves every round; the older one is what a later turn reads.
       const message = withLastBlockBreakpoint(out[i]!, marked === 0 ? "5m" : earlierLifetime(ttl));
@@ -114,4 +115,54 @@ export function withCachedConversationPrefix(conversation: ModelMessage[], ttl?:
     end = start - 1;
   }
   return out;
+}
+
+type WireMessage = { role?: unknown; content?: unknown };
+type WireContent = Array<Record<string, unknown>>;
+
+/** The message with its last text block marked, or undefined when it has no text (a bare tool-call message). */
+function withMarkedText(message: WireMessage): WireMessage | undefined {
+  const content: WireContent = typeof message.content === "string"
+    ? [{ type: "text", text: message.content }]
+    : Array.isArray(message.content) ? message.content.slice() as WireContent : [];
+  const last = content.findLastIndex((part) => part.type === "text" && typeof part.text === "string" && part.text.length > 0);
+  if (last < 0) return undefined;
+  content[last] = { ...content[last], cache_control: { type: "ephemeral" } };
+  return { ...message, content };
+}
+
+/**
+ * The models OpenRouter caches only at explicit breakpoints: Claude, by id or `~…-latest` alias, and the ones its
+ * documentation lists for Alibaba (https://openrouter.ai/docs/features/prompt-caching).
+ */
+export const OPENROUTER_MARKED_MODELS =
+  /^(?:~?anthropic\/.+|deepseek\/deepseek-v3\.2|qwen\/(?:qwen3-max|qwen-plus|qwen3\.6-plus|qwen3-coder-plus|qwen3-coder-flash))$/u;
+
+/**
+ * The same four breakpoints on a Chat Completions body bound for one of those models on OpenRouter, which caches them
+ * only where the request carries `cache_control` (https://openrouter.ai/docs/features/prompt-caching). They are set on the
+ * finished body because that wire takes the field on text blocks and tool definitions, places the SDK cannot address. An
+ * assistant row holding only tool calls has no such block, so the older mark then sits where the previous round's newest
+ * one was. The lifetime stays at five minutes: this wire reports no one-hour write, so a one-hour prefix would be paid
+ * for at double price and still be judged lapsed after five minutes.
+ */
+export function withOpenRouterCacheBreakpoints(body: Record<string, unknown>): Record<string, unknown> {
+  const tools = Array.isArray(body.tools) ? body.tools.slice() as Array<Record<string, unknown>> : undefined;
+  if (tools && tools.length > 0) tools[tools.length - 1] = { ...tools[tools.length - 1], cache_control: { type: "ephemeral" } };
+  const messages = (body.messages as WireMessage[]).slice();
+  const system = messages[0]?.role === "system" ? messages[0] : undefined;
+  if (system) messages[0] = withMarkedText(system) ?? system;
+  const firstRow = system ? 1 : 0;
+  const isUserSide = messages.map((message) => isUserSideRole(message.role));
+  let marked = 0;
+  // From the newest user-side row back to the system row; a trailing assistant row is a prefill and is not marked.
+  for (let index = isUserSide.lastIndexOf(true); index >= firstRow && marked < 2; index -= 1) {
+    const message = withMarkedText(messages[index] ?? {});
+    if (message === undefined) continue;
+    messages[index] = message;
+    marked += 1;
+    // Adjacent user and tool messages are one provider message; mark it once.
+    if (isUserSide[index]) while (index > firstRow && isUserSide[index - 1]) index -= 1;
+  }
+  return { ...body, messages, ...(tools ? { tools } : {}) };
 }
