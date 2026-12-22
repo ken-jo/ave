@@ -194,12 +194,57 @@
                 "additionalProperties": false,
                 "properties": {
                   "change": {
-                    "const": "content",
+                    "enum": [
+                      "content",
+                      "catalog"
+                    ],
                     "type": "string"
                   }
                 },
                 "required": [
                   "change"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "syncProgress",
+                      "installProgress",
+                      "updates",
+                      "updateStatus"
+                    ],
+                    "type": "string"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/types/JsonValue"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "bootInstalls",
+                      "bootstrap"
+                    ],
+                    "type": "string"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/types/JsonObject"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
                 ],
                 "type": "object"
               }
@@ -745,6 +790,9 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
               "parentWindowId": {
                 "type": "number"
               },
@@ -781,6 +829,9 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
               "parentWindowId": {
                 "type": "number"
               },
@@ -806,6 +857,34 @@
             "required": [
               "paths"
             ],
+            "type": "object"
+          }
+        },
+        "dialog/pickSavePath": {
+          "description": "Asks where to save a file.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
             "type": "object"
           }
         },
