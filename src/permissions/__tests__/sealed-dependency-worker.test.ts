@@ -90,7 +90,9 @@ describe("sealed dependency verification at launch", () => {
     { scenario: "valid" },
     { scenario: "junction" },
     { scenario: "symlink" },
-    { scenario: "untrusted" },
+    { scenario: "untrusted sibling owner", weakAcl: "sibling" },
+    { scenario: "writable image at inspection", weakAcl: "initial" },
+    { scenario: "writable replacement", weakAcl: "final", replacement: "before", changed: image },
     { scenario: "missing image" },
     { scenario: "changed image", changed: image },
     { scenario: "changed sibling", changed: dll },
@@ -99,7 +101,7 @@ describe("sealed dependency verification at launch", () => {
     { scenario: "restored during walk", replacement: "transient" },
     { scenario: "changed replacement before verification", replacement: "before", changed: image },
     { scenario: "changed replacement during walk", replacement: "during", changed: image },
-  ])("checks the installed tree for $scenario", ({ scenario, replacement, changed }) => {
+  ])("checks the installed tree for $scenario", ({ scenario, replacement, changed, weakAcl }) => {
     const names = new Map<number, string>();
     const closed: number[] = [];
     const read = new Set<number>();
@@ -153,9 +155,15 @@ describe("sealed dependency verification at launch", () => {
       authorized = false;
       walking = false;
       read.clear();
-      const selection = inspectMxcSealedDependency(kernel, pin,
-        handle => ({ owner: scenario === "untrusted" && names.get(Number(handle)) === dll ? "other" : "user", nullDacl: false, aces: [] }),
-        new Set(["user"]));
+      const selection = inspectMxcSealedDependency(kernel, pin, handle => {
+        const path = names.get(Number(handle));
+        const writable = path === image && (weakAcl === "initial" || (authorized && weakAcl === "final"));
+        return {
+          owner: weakAcl === "sibling" && path === dll ? "other" : "user",
+          nullDacl: false,
+          aces: writable ? [{ type: 0, flags: 0, mask: 0x2, sid: "other" }] : [],
+        };
+      }, new Set(["user"]));
       expect(selection.chain.at(-1)?.path).toBe(image);
       expect(read.size).toBe(0);
       authorized = true;
@@ -164,6 +172,11 @@ describe("sealed dependency verification at launch", () => {
     if (scenario === "valid") {
       verify();
       expect([...read].map(id => names.get(id))).toEqual([image, dll]);
+    } else if (weakAcl) {
+      tampered = !!changed;
+      expect(verify).toThrow(expect.objectContaining({ code: "install-acl-weak" }));
+      expect(authorized).toBe(weakAcl !== "initial");
+      if (weakAcl !== "sibling") expect(read.size).toBe(0);
     } else if (changed || scenario === "missing image") {
       if (changed && !replacement) verify();
       tampered = !!changed;

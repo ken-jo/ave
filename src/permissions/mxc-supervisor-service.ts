@@ -223,7 +223,8 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   try { dependency.verifyBeforeLaunch(); }
                   catch (cause) {
                     // Only a completed comparison can establish a seal mismatch. An unreadable tree is unverified.
-                    if (cause instanceof DependencySealMismatchError || cause instanceof MxcImagePathUnverifiedError) throw cause;
+                    if (cause instanceof DependencySealMismatchError || cause instanceof MxcImagePathUnverifiedError
+                      || cause instanceof MxcInstallAclWeakError) throw cause;
                     throw new MxcImagePathUnverifiedError({ cause });
                   }
                   if (release !== true) assertMxcStartAuthorization(release);

@@ -648,7 +648,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
   });
 
-  it.each(["valid", "mismatch", "unreadable", "wrong identity"])("checks dependency launch with %s evidence", async scenario => {
+  it.each(["valid", "mismatch", "unreadable", "wrong identity", "weak initial ACL", "weak final ACL"])("checks dependency launch with %s evidence", async scenario => {
     const root = `C:\\home\\runtime\\plugin-deps\\sample\\tool\\${"a".repeat(64)}`;
     const image = win32.join(root, "tool.exe");
     const sealedDependency = { root, image, treeDigest: "b".repeat(64), executables: ["tool.exe"] };
@@ -658,20 +658,25 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const authorize = vi.fn(() => {});
     const verifyBeforeLaunch = vi.fn(() => {
       if (scenario === "mismatch") throw new DependencySealMismatchError();
+      if (scenario === "weak final ACL") throw new MxcInstallAclWeakError();
       if (scenario === "unreadable") throw new Error("Cannot enumerate dependency");
     });
     const chain = [{ ...IMAGE_CHAIN[0], path: root }, { ...IMAGE_CHAIN[1], path: image }];
     if (scenario === "wrong identity") chain[1].identity = "f".repeat(48);
-    f.runtime.inspectDependency = vi.fn(() => ({ chain, verifyBeforeLaunch }));
+    f.runtime.inspectDependency = vi.fn(() => {
+      if (scenario === "weak initial ACL") throw new MxcInstallAclWeakError();
+      return { chain, verifyBeforeLaunch };
+    });
     const starting = f.launch(undefined, event => {
       if (event.type === "creating") expect(event.originalImageChain).toEqual(chain);
     }, authorize, undefined, { sealedDependency });
     if (scenario !== "valid") {
-      const refusal = scenario === "mismatch" ? DependencySealMismatchError : MxcImagePathUnverifiedError;
+      const refusal = scenario === "mismatch" ? DependencySealMismatchError
+        : scenario === "weak initial ACL" || scenario === "weak final ACL" ? MxcInstallAclWeakError : MxcImagePathUnverifiedError;
       await expect(starting).rejects.toBeInstanceOf(refusal);
       await expect(f.service).rejects.toBeInstanceOf(refusal);
       expect(f.spawn).not.toHaveBeenCalled();
-      if (scenario === "wrong identity") {
+      if (scenario === "wrong identity" || scenario === "weak initial ACL") {
         expect(authorize).not.toHaveBeenCalled();
         expect(verifyBeforeLaunch).not.toHaveBeenCalled();
         return;
