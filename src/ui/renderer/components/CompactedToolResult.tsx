@@ -1,5 +1,5 @@
 import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
-import { ProgressiveContent } from "./LargeContentDialog.js";
+import { ProgressiveContent } from "./ProgressiveContent.js";
 import { useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { type CapturedResultState, type TranscriptControl, useControlValue } from "../state/transcript-view.js";
@@ -120,7 +120,7 @@ export function CompactedToolResult({
           style={{ backgroundColor: "hsl(var(--code-bg))", color: "hsl(var(--code-fg))" }}
         >
           {formattedContent.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
-            ? <ProgressiveContent text={formattedContent} /> : (() => {
+            ? <ProgressiveContent source={state} text={formattedContent} /> : (() => {
             const MAX_DISPLAY_LINES = 1000;
             const { lines: displayLines, truncated } = splitLines(formattedContent, MAX_DISPLAY_LINES);
             return (

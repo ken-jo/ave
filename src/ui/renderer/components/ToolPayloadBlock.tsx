@@ -1,5 +1,5 @@
 import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
-import { ProgressiveContent, useContentMatch } from "./LargeContentDialog.js";
+import { markMatch, ProgressiveContent, useContentMatch } from "./ProgressiveContent.js";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { formatToolPayloadValue } from "../utils/tool-payload-format.js";
@@ -30,7 +30,7 @@ export function ToolPayloadBlock({ value, isError = false, result = false, sourc
       data-testid="tool-payload"
     >
       {progressive ? <ProgressiveContent source={source} text={formatted} searchable={result} />
-        : match ? <>{formatted.slice(0, match.start)}<mark data-transcript-hit="">{formatted.slice(match.start, match.end)}</mark>{formatted.slice(match.end)}</> : formatted}
+        : markMatch(formatted, 0, formatted.length, match)}
     </pre>
   );
   return (

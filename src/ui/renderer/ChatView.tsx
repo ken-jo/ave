@@ -73,7 +73,7 @@ import type { ComposerSendOptions } from "./hooks/use-send-message.js";
 import { useConversationInput } from "./hooks/use-conversation-input.js";
 import { isApprovalSentenceInput } from "./hooks/use-approval-sentence.js";
 import { useAttachmentPicker } from "./hooks/use-attachment-picker.js";
-import { ContentTransferContext } from "./components/LargeContentDialog.js";
+import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
@@ -990,10 +990,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         hasAskQuestions={hasAskQuestions}
         suggestedRepliesActive={suggestedRepliesActive}
         transcriptEntries={<>
-          {windowed ? <ContentTransferContext.Provider value={{ sessionId: currentSessionId, transfer: api.transcriptTransfer,
-            query: searchHighlight, sensitive: searchCase }}>
+          {windowed ? <ContentSearchContext.Provider value={{ query: searchHighlight, sensitive: searchCase }}>
             {transcriptEntries}
-          </ContentTransferContext.Provider> : transcriptEntries}
+          </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
         </>}
         chatEndRef={chatEndRef}

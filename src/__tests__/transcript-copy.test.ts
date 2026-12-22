@@ -24,7 +24,6 @@ vi.mock("../main/storage/feature-namespace.js", async importOriginal => {
     }),
   };
 });
-vi.mock("../main/desktop-approval-presentation.js", () => ({ pickNativeSavePath: vi.fn() }));
 
 const window = { isFocused: () => true, isDestroyed: () => false } as BaseWindow;
 const text = "😀".repeat(COPY_FILE_BYTES / 4);

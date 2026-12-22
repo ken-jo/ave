@@ -1,12 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, readdir, unlink, writeFile } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, type BaseWindow, clipboard, ClipboardItem, shell } from "electron";
 import { COPY_FILE_BYTES, type TranscriptTransfer, type TransferResult } from "../shared/transcript-blocks.js";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY } from "../shared/ave-home.js";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
-import { pickNativeSavePath } from "./desktop-approval-presentation.js";
 
 const runtime = openFeatureNamespace(AVE_HOME_RUNTIME_DIRECTORY, undefined, { role: "ordinary" });
 const LIFETIME = 24 * 60 * 60 * 1000;
@@ -57,13 +56,6 @@ export async function transferTranscript(
   const active = () => !document.aborted && !window.isDestroyed() && window.isFocused() && current();
   try {
     if (!active()) return refused;
-    if (request.action === "save") {
-      const result = await pickNativeSavePath(window, { defaultPath: "transcript.txt", filters: [{ name: "Text", extensions: ["txt"] }] });
-      if (!result.filePath || result.canceled) return { ok: false, error: "cancelled" };
-      if (!active() || !result.filePath.toLowerCase().endsWith(".txt")) return refused;
-      await writeFile(result.filePath, request.text, { encoding: "utf8", mode: 0o600 });
-      return { ok: true };
-    }
     const files = receipts.get(document) ?? new Map();
     if (request.action === "show") {
       const file = files.get(request.receipt);

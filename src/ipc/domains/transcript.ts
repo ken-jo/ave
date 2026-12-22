@@ -20,7 +20,7 @@ export function registerTranscriptHandlers(
   if (enabled()) void expireTranscriptCopies().catch(() => {});
   const sessionId = z.string().max(128).refine(isValidSessionId);
   const transfer = z.union([
-    z.strictObject({ action: z.enum(["copy", "save"]), sessionId, text: z.string().min(1) }),
+    z.strictObject({ action: z.literal("copy"), sessionId, text: z.string().min(1) }),
     z.strictObject({ action: z.literal("show"), sessionId, receipt: z.uuid() }),
   ]);
   ipcMain.handle(CHANNELS.transcript.transfer, (event, input: unknown, group: unknown) => {

@@ -1,5 +1,4 @@
-import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
-import { ProgressiveBlocksContext, ProgressiveContent } from "./LargeContentDialog.js";
+import { ProgressiveBlocksContext } from "./ProgressiveContent.js";
 import { RenderBudget, offscreenControls } from "../state/transcript-range.js";
 import { useTranscriptWindow, type WindowOptions } from "../hooks/use-transcript-window.js";
 import { transcriptRow } from "../hooks/use-transcript-interactions.js";
@@ -9,7 +8,7 @@ import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
-import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -272,7 +271,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records);
   const windowed = !!range;
-  const streamedRow = useMemo<{ view: TranscriptView; current?: string } | undefined>(() => window.ave?.env?.transcriptWindow ? { view } : undefined, [view]);
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
   const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
@@ -552,9 +550,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               </div>
               {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
-                  ? <ProgressiveContent source={entry} text={entry.text} />
-                  : searchHighlight ? highlightText(entry.text, searchHighlight) : entry.text}
+                {searchHighlight ? highlightText(entry.text, searchHighlight) : entry.text}
               </div>
             </div>
           </div>,
@@ -623,11 +619,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               ) : null}
               {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
-                  ? <ProgressiveContent source={entry} text={entry.text}
-                    renderSlice={onPreviewTarget && ((start, end, match) =>
-                      renderUserMessageText(entry.text, "", onPreviewTarget, start, end, match))} />
-                  : renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
+                {renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
               </div>
             </div>
             {/* Keep a fixed footer slot outside the bubble. The send time holds
@@ -720,7 +712,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           data-testid="system-entry"
           className="mx-auto text-center text-micro text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
         >
-          {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
+          {entry.text}
         </div>,
       );
       i++;
@@ -878,7 +870,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                     isStarred={starred}
                     isFinal={false}
                     enterId={`entry:${i}`}
-                    streamedRow={streamedRow}
                   />
                 ),
               });
@@ -997,7 +988,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 isStarred={!!stars?.has(idx)}
                 isFinal={true}
                 enterId={`entry:${idx}`}
-                streamedRow={streamedRow}
               />
             </div>
           );
@@ -1030,7 +1020,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             isStarred={!!stars?.has(idx)}
             isFinal={true}
             enterId={`entry:${idx}`}
-            streamedRow={streamedRow}
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -1064,7 +1053,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }, [
     hasSteering,
     windowed,
-    streamedRow,
     view,
     editor,
     t,
@@ -1187,43 +1175,32 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   );
 });
 
-function renderUserMessageText(
-  text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void,
-  from = 0, to = text.length, match?: { start: number; end: number },
-): React.ReactNode {
-  const labelText = (value: string) => searchHighlight ? highlightText(value, searchHighlight) : value;
-  const plain = (start: number, end: number) => {
-    if (!match || start === end || match.start >= end || match.end <= start) return labelText(text.slice(start, end));
-    const hitStart = Math.max(start, match.start);
-    const hitEnd = Math.min(end, match.end);
-    return <>{text.slice(start, hitStart)}<mark data-transcript-hit="">{text.slice(hitStart, hitEnd)}</mark>{text.slice(hitEnd, end)}</>;
-  };
-  if (!onPreviewTarget) return plain(from, to);
+function renderUserMessageText(text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void): React.ReactNode {
+  const plain = (value: string) => searchHighlight ? highlightText(value, searchHighlight) : value;
+  if (!onPreviewTarget) return plain(text);
   let references: ReturnType<typeof parseFileMentionReferences>;
   try {
     references = parseFileMentionReferences(text);
   } catch {
-    return plain(from, to);
+    return plain(text);
   }
-  if (references.length === 0) return plain(from, to);
+  if (references.length === 0) return plain(text);
   const parts: React.ReactNode[] = [];
-  let position = from;
+  let position = 0;
   for (const { start, end, reference } of references) {
-    if (end <= from || start >= to) continue;
-    parts.push(<span key={`text-${position}`}>{plain(position, Math.max(position, start))}</span>);
+    parts.push(<span key={`text-${position}`}>{plain(text.slice(position, start))}</span>);
     const label = fileMentionReferenceLabel(reference);
     parts.push(
       <button key={`reference-${start}`} type="button" data-file-mention={window.ave?.env?.transcriptWindow || undefined}
         className="inline rounded bg-message-user-muted/(--opacity-soft) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-muted) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         title={reference.turnId}
         onClick={() => onPreviewTarget(fileMentionPreviewTarget(reference))}>
-        {match && match.start < end && match.end > start
-          ? <mark data-transcript-hit="">{label}</mark> : labelText(label)}
+        {plain(label)}
       </button>,
     );
     position = end;
   }
-  parts.push(<span key={`text-${position}`}>{plain(position, Math.max(position, to))}</span>);
+  parts.push(<span key={`text-${position}`}>{plain(text.slice(position))}</span>);
   return parts;
 }
 
@@ -1358,7 +1335,6 @@ export function ReasoningCard({
   const { locale, t } = useTranslation();
   const enter = useEntersLive(enterId);
   const streaming = entry.streaming === true;
-  const [streamed] = useState(streaming);
   // Always collapsed by default — even while streaming. Expands only on click.
   const { open, toggle } = useExpansion(control);
 
@@ -1395,7 +1371,7 @@ export function ReasoningCard({
       </button>
       {bodyVisible && (
         <div className="ml-3 min-w-0 whitespace-pre-wrap break-words border-l-2 border-muted py-1 pl-3 text-dense italic leading-5 text-muted-foreground/(--opacity-intense) [overflow-wrap:anywhere] ave-anim-fade-in">
-          {!streaming && !streamed && entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
+          {entry.text}
         </div>
       )}
     </div>

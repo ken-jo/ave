@@ -70,7 +70,6 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "hook-project-untrusted": "permissionsTab.hookProjectUntrusted",
   "disabled": "formatIpcError.transcriptPagesDisabled",
   "transfer-failed": "transcriptContent.failed",
-  "cancelled": "formatIpcError.operationCancelled",
   "unauthorized": "formatIpcError.unauthorized",
   "event-target-forbidden": "formatIpcError.eventTargetForbidden",
   "process-entry-unconfined": "formatIpcError.processEntryUnconfined",

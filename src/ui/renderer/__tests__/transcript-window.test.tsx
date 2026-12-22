@@ -1,6 +1,5 @@
-import "../../../../test/renderer/setup.js";
+import { triggerIntersection } from "../../../../test/renderer/setup.js";
 import { act, fireEvent, render, within } from "@testing-library/react";
-import { Fragment } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
@@ -8,8 +7,8 @@ import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { type ChatEntry, upsertPermissionReview } from "../../../lib/chat-stream-state.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
-import { BLOCK_UNITS, blockEnd, lineOffset } from "../../../shared/transcript-blocks.js";
-import { ContentTransferContext, ProgressiveContent } from "../components/LargeContentDialog.js";
+import { BLOCK_UNITS, blockEnd } from "../../../shared/transcript-blocks.js";
+import { ContentSearchContext, ProgressiveContent } from "../components/ProgressiveContent.js";
 import { ToolPayloadBlock } from "../components/ToolPayloadBlock.js";
 import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
 import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
@@ -150,9 +149,9 @@ describe("transcript window", () => {
       return new DOMRect(0, this.hasAttribute("data-transcript-hit") ? 900 : 0, 700, 20);
     });
     const draw = (query: string) => <TooltipProvider><div role="log">
-      <ContentTransferContext.Provider value={{ sessionId: "s", query }}>
+      <ContentSearchContext.Provider value={{ query }}>
         <ToolPayloadBlock value={text} result isError />
-      </ContentTransferContext.Provider></div></TooltipProvider>;
+      </ContentSearchContext.Provider></div></TooltipProvider>;
     const mounted = render(draw(""));
     try {
       const box = mounted.container.querySelector("[data-radix-scroll-area-viewport]");
@@ -168,6 +167,51 @@ describe("transcript window", () => {
     }
   });
 
+  it("continues a long tool result by one block each time its end comes near, until it is complete", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const text = "col1   col2\n".repeat(BLOCK_UNITS / 4);
+    const ends = [blockEnd(text, 0)];
+    while (ends[ends.length - 1] < text.length) ends.push(blockEnd(text, ends[ends.length - 1]));
+    const mounted = render(<TooltipProvider><ToolPayloadBlock value={text} result /></TooltipProvider>);
+    try {
+      const box = mounted.container.querySelector("[data-radix-scroll-area-viewport]");
+      const code = mounted.getByTestId("tool-payload");
+      expect(ends.length).toBeGreaterThan(2);
+      for (const end of ends) {
+        expect(code.textContent?.length).toBe(end);
+        const more = code.querySelector("[data-transcript-more]");
+        expect(Boolean(more)).toBe(end < text.length);
+        if (more) act(() => { expect(triggerIntersection(more, true, box)).toBe(1); });
+      }
+      expect(code.textContent).toBe(text);
+    } finally {
+      mounted.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders an answer and its reasoning over one block in full, the answer as Markdown", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const long = "word ".repeat(BLOCK_UNITS / 5 + 100);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s" streaming={false}
+      windowing={{ viewport: { current: host }, hidden: false }} workGroupsForceOpen entries={[
+        { kind: "user", text: "write a report", messageId: "u" },
+        { kind: "reasoning", text: `${long}last thought` },
+        { kind: "assistant", text: `${long}\n\n**last words**` },
+      ]} /></TooltipProvider>, { container: host });
+    try {
+      act(() => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="1"] button')?.click());
+      expect(host.querySelector('[data-chat-entry-index="1"]')?.textContent).toContain("last thought");
+      expect(host.querySelector('[data-chat-entry-index="2"] strong')?.textContent).toBe("last words");
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("copies table cells, empty ones included, as tab-separated rows", () => {
     expect(retainedCopy({ kind: "assistant", messageId: "a", text: "Costs\n\n| a | b | c |\n| - | - | - |\n| 1 | | 3 |\n| | 5 | |\n\nDone" }))
       .toContain("Costs\n\na\tb\tc\n1\t\t3\n\t5\t\n\nDone");
@@ -176,40 +220,51 @@ describe("transcript window", () => {
   it("finds a case-sensitive match across an inline block edge and restores the original excerpt", () => {
     const text = `needle${"a".repeat(BLOCK_UNITS - 8)}Needle😀`;
     const draw = (query: string) => (
-      <ContentTransferContext.Provider value={{ sessionId: "s", query, sensitive: true }}>
+      <ContentSearchContext.Provider value={{ query, sensitive: true }}>
         <ProgressiveContent text={text} />
-      </ContentTransferContext.Provider>
+      </ContentSearchContext.Provider>
     );
     const result = render(draw("Needle"));
+    const more = () => result.container.querySelector("[data-transcript-more]");
     expect(result.container.querySelector("[data-transcript-hit]")?.textContent).toBe("Needle");
+    // Loading above the excerpt would move the match away.
+    expect(more()).toBeNull();
     result.rerender(draw(""));
     expect(result.container.firstChild?.textContent).toBe(text.slice(0, BLOCK_UNITS));
+    expect(more()).toBeTruthy();
     result.unmount();
   });
 
-  it("restores progressive blocks after eviction and starts a new revision at the first block", () => {
+  it("restores the shown part of a tool result after eviction and starts a new result at the first block", () => {
     vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
     const host = document.createElement("div");
     document.body.append(host);
-    const entries: ChatEntry[] = Array.from({ length: 180 }, (_, i) => ({
-      kind: "user", messageId: String(i), text: i === 179 ? `${"x".repeat(BLOCK_UNITS)}끝` : String(i),
-    }));
+    const prompts: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", messageId: String(i), text: String(i) }));
+    const withResult = (result: string): ChatEntry[] => [...prompts, {
+      kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ name: "read", status: "done", toolUseId: "tool", displayOrder: 0, result }],
+    }, { kind: "assistant", text: "done" }];
     const windowing = { viewport: { current: host }, hidden: false };
     const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer entries={items}
-      currentSessionId="s" streaming={false} windowing={windowing} /></TooltipProvider>;
-    const mounted = render(draw(entries), { container: host });
+      currentSessionId="s" streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const mounted = render(draw(withResult(`${"x".repeat(BLOCK_UNITS)}끝`)), { container: host });
     try {
-      const last = () => host.querySelector('[data-chat-entry-index="179"]');
-      act(() => last()?.querySelector("button")?.click());
-      expect(last()?.textContent).toContain("끝");
+      const body = within(host);
+      const open = () => act(() => body.getByTestId("tool-row-header").click());
+      const shown = () => body.getByTestId("tool-payload").textContent;
+      open();
+      expect(shown()).toBe("x".repeat(BLOCK_UNITS));
+      const more = host.querySelector("[data-transcript-more]");
+      if (!more) throw new Error("Missing continuation");
+      act(() => { triggerIntersection(more); });
+      expect(shown()).toBe(`${"x".repeat(BLOCK_UNITS)}끝`);
       act(() => windowNavigation(host)?.around(5));
-      expect(host.querySelector('[data-chat-entry-index="5"]')).toBeTruthy();
+      expect(body.queryByTestId("tool-payload")).toBeNull();
       act(() => windowNavigation(host)?.latest());
-      expect(last()?.textContent).toContain("끝");
-      const next = entries.slice();
-      next[179] = { kind: "user", messageId: "179", text: `${"y".repeat(BLOCK_UNITS)}끝` };
-      mounted.rerender(draw(next));
-      expect(last()?.querySelector(".select-text > span")?.textContent).toBe("y".repeat(BLOCK_UNITS));
+      expect(shown()).toContain("끝");
+      mounted.rerender(draw(withResult(`${"y".repeat(BLOCK_UNITS)}끝`)));
+      if (!body.queryByTestId("tool-payload")) open();
+      expect(shown()).toBe("y".repeat(BLOCK_UNITS));
     } finally {
       mounted.unmount();
       host.remove();
@@ -217,64 +272,27 @@ describe("transcript window", () => {
     }
   });
 
-  it.each([["main chat", true], ["side chat", false]])("shows an answer and a steered turn's reasoning in full while they stream past one block and until they remount (%s)", (_name, windowed) => {
-    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+  it("keeps a selection around a tool result that grows", async () => {
     const host = document.createElement("div");
     document.body.append(host);
-    const windowing = windowed ? { viewport: { current: host }, hidden: false } : undefined;
-    const long = "word ".repeat(BLOCK_UNITS / 5 + 100);
-    const draw = (streaming: boolean, tail: string) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
-      streaming={streaming} windowing={windowing} workGroupsForceOpen entries={[
-        { kind: "user", text: "write a long report", messageId: "u" },
-        { kind: "reasoning", text: `${long} thought ${tail}`, streaming },
-        { kind: "user", text: "and a summary", messageId: "steer" },
-        { kind: "assistant", text: `${long} answer ${tail}`, streaming },
-      ]} /></TooltipProvider>;
-    const openReasoning = () => act(() => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="1"] button')?.click());
-    const mounted = render(draw(true, "one"), { container: host });
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = [makeTurn(0, [{ kind: "user", text: "turn" }])];
+    const marker = document.createElement("span");
+    marker.dataset.windowTurn = "0";
+    const body = document.createElement("div");
+    body.append("before ", "first ", "after");
+    host.append(marker, body);
+    const selection = new TranscriptSelection();
+    selection.anchor = { turn: 0, offset: 3 };
+    selection.focus = { turn: 0, offset: "before first aft".length };
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn());
     try {
-      openReasoning();
-      expect(host.textContent).toContain("thought one");
-      expect(host.textContent).toContain("answer one");
-      mounted.rerender(draw(true, "one two"));
-      expect(host.textContent).toContain("thought one two");
-      expect(host.textContent).toContain("answer one two");
-      mounted.rerender(draw(false, "one two"));
-      expect(host.textContent).toContain("thought one two");
-      expect(host.textContent).toContain("answer one two");
-      mounted.rerender(<Fragment key="again">{draw(false, "one two")}</Fragment>);
-      openReasoning();
-      expect(host.querySelector('[data-chat-entry-index="1"]')?.textContent).toContain("word word");
-      expect(host.textContent).not.toContain("thought one two");
-      expect(host.textContent).not.toContain("answer one two");
+      body.insertBefore(document.createTextNode("second "), body.lastChild);
+      await Promise.resolve();
+      expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBe("ore first second aft");
     } finally {
-      mounted.unmount();
+      release?.();
       host.remove();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("shows one block of a settled answer when another chat streamed the same row", () => {
-    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
-    const host = document.createElement("div");
-    document.body.append(host);
-    const windowing = { viewport: { current: host }, hidden: false };
-    const long = "word ".repeat(BLOCK_UNITS / 5 + 100);
-    const draw = (chat: string, streaming: boolean) => <TooltipProvider><TranscriptRenderer currentSessionId={chat}
-      streaming={streaming} windowing={windowing} workGroupsForceOpen entries={[
-        { kind: "user", text: `question ${chat}`, messageId: chat },
-        { kind: "assistant", text: `${long} answer ${chat}`, streaming },
-      ]} /></TooltipProvider>;
-    const mounted = render(draw("a", true), { container: host });
-    try {
-      expect(host.textContent).toContain("answer a");
-      mounted.rerender(draw("b", false));
-      expect(host.querySelector('[data-chat-entry-index="1"]')?.textContent).toContain("word word");
-      expect(host.textContent).not.toContain("answer b");
-    } finally {
-      mounted.unmount();
-      host.remove();
-      vi.unstubAllGlobals();
     }
   });
 
@@ -372,7 +390,6 @@ describe("transcript window", () => {
     const value = `${"x".repeat(BLOCK_UNITS - 1)}😀\r\n한글`;
     const end = blockEnd(value, 0);
     expect(value.slice(end)).toBe("😀\r\n한글");
-    expect(value.slice(lineOffset(value, 2))).toBe("한글");
     expect(blockEnd(value, end)).toBe(value.length);
   });
 

@@ -1,9 +1,7 @@
-import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
-import { ProgressiveContent } from "./LargeContentDialog.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import { memo, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -42,7 +40,6 @@ function AssistantCardImpl({
   isStarred,
   isFinal = true,
   enterId,
-  streamedRow,
 }: {
   entry: Extract<ChatEntry, { kind: "assistant" }>;
   actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
@@ -50,23 +47,8 @@ function AssistantCardImpl({
   isFinal?: boolean;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
-  /** Holds the last row that streamed; given only when the transcript window switch is on. */
-  streamedRow?: { current?: string };
 }) {
   const { t } = useTranslation();
-  // Text that streamed in full stays in full. An answer leaves its work group when it settles, so the flag must also
-  // reach the card that replaces this one.
-  const [streamed] = useState(() => entry.streaming === true || (streamedRow !== undefined && streamedRow.current === enterId));
-  useLayoutEffect(() => {
-    if (!streamedRow) return;
-    if (entry.streaming) {
-      streamedRow.current = enterId;
-      return;
-    }
-    return () => {
-      if (streamedRow.current === enterId) streamedRow.current = undefined;
-    };
-  }, [entry.streaming, enterId, streamedRow]);
   const starConfirm = useToggleConfirm(isStarred === true);
   const enter = useEntersLive(enterId) ? " ave-anim-message-in" : "";
   const paneChatNavigation = usePaneChatNavigation();
@@ -202,14 +184,13 @@ function AssistantCardImpl({
         data-testid="assistant-message-body"
       >
         {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
-        {!entry.streaming && !streamed && markdownText.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
-          ? <ProgressiveContent source={entry} text={markdownText} /> : <ReactMarkdown
+        <ReactMarkdown
           remarkPlugins={MARKDOWN_REMARK_PLUGINS}
           urlTransform={markdownUrlTransform}
           components={ASSISTANT_MARKDOWN_COMPONENTS}
         >
           {entry.streaming ? clampDanglingMarkdownLink(markdownText) : markdownText}
-        </ReactMarkdown>}
+        </ReactMarkdown>
       </div>
 
       {noticePane ? (
