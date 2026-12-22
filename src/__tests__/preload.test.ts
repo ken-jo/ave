@@ -622,6 +622,25 @@ describe("preload — plugin webview asset URLs", () => {
     expect(mockInvoke.mock.calls).toEqual([[CHANNELS.sidechat.getSubAgentTranscript, request]]);
   });
 
+  it.each([MAIN_CHAT_GROUP_ID, "group-2"])("stamps every display page operation for %s", async (chatGroupId) => {
+    const { buildPublicSurface } = await import("../preload/public-surface.js");
+    const api = buildPublicSurface();
+    const surface = chatGroupId === MAIN_CHAT_GROUP_ID ? api : api.chatGroup(chatGroupId);
+    const pages = surface.transcriptPages;
+    const binding = { handle: "1".repeat(32), version: "2".repeat(32) };
+    const requestId = "3".repeat(32);
+    const ticket = { ...binding, requestId };
+    await pages.open({ requestId, sessionId: "aaaaaaaa-1111-4222-8333-444444444444", surface: { kind: "saved" } });
+    await pages.read({ ...ticket, range: { direction: "latest" } });
+    await pages.locate({ ...ticket, target: { kind: "user", rank: 0 } });
+    await pages.ack(ticket);
+    await pages.cancel(ticket);
+    await pages.close(binding);
+    expect(mockInvoke.mock.calls.map(([channel, , group]) => [channel, group])).toEqual(
+      (["open", "read", "locate", "ack", "cancel", "close"] as const).map(key => [CHANNELS.transcript[key], chatGroupId]),
+    );
+  });
+
   it.each([MAIN_CHAT_GROUP_ID, "group-2"])("keeps tile child transcript reads scoped to %s", async (chatGroupId) => {
     const request: SubAgentTranscriptRequest = {
       originSessionId: "tile-origin",

@@ -2198,8 +2198,8 @@ export class SubAgentRunner {
     return session?.sessionKind === "subagent" ? session : null;
   }
 
-  listSubAgentSessionParents(): { originSessionId: string; projectRoot?: string }[] {
-    return this.deps.subAgentMemoryManager.sessions.listSubAgentSessionParents();
+  createSidebarListing() {
+    return this.deps.subAgentMemoryManager.sessions.createSidebarListing();
   }
 
   getSessionActivity(sessionId: string): SessionActivity | undefined {
@@ -2221,6 +2221,19 @@ export class SubAgentRunner {
     if (!isValidSessionId(originSessionId) || !isValidSessionId(childSessionId)) return false;
     const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(childSessionId);
     return meta?.sessionKind === "subagent" && meta.originSessionId === originSessionId;
+  }
+
+  /** Bind the isolated display reader to the host's persisted spawn relationship. */
+  childTranscriptRepository(originSessionId: string, childSessionId: string) {
+    if (!isValidSessionId(originSessionId) || !isValidSessionId(childSessionId)) return;
+    const sessions = this.deps.subAgentMemoryManager.sessions;
+    try {
+      const source = sessions.transcriptSource(childSessionId);
+      if (source.family === "subagent" && source.origin === originSessionId) return sessions;
+    } catch {
+      // Invalid or unavailable dependencies cannot establish ownership.
+      return;
+    }
   }
 
   getPersistedTranscript(

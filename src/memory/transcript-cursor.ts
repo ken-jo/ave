@@ -247,7 +247,7 @@ export class Cursors {
       for (const id of toolIds(message)) ids.add(id);
       messages.push(message);
       const group = get(b, 48);
-      rows.push({ ordinal, turn, group: group ? group - 1 : undefined, order: get(b, 56), flags: b.readUInt32LE(64) });
+      rows.push({ ordinal, turn, group: group ? group - 1 : undefined, order: get(b, 56), flags: b.readUInt16LE(64) });
     }
     check(messages.length === last - first);
     for (const id of ids) {

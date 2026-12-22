@@ -1,7 +1,7 @@
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
-import { ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
 import { commitWindowsExtensionStart } from "./windows-extension-start-integrity.js";
@@ -89,12 +89,13 @@ export async function admitMxcExtensionStart(admission: MxcExtensionAdmission, i
     }
     let startSignal: AbortSignal | undefined;
     let observed: WindowsExtensionMxcState | undefined;
-    let startFailure: MxcCapabilityUnavailableError | MxcImagePathUnverifiedError | MxcInstallAclWeakError | ManagedPythonUnverifiedError | undefined;
+    let startFailure: MxcCapabilityUnavailableError | MxcImagePathUnverifiedError | MxcInstallAclWeakError | ManagedPythonUnverifiedError | DependencySealMismatchError | undefined;
     const result = await settleWindowsExtensionReadiness({
       probe: async (signal) => {
         startSignal = signal;
         const started = await input.start(signal).catch((error: unknown) => {
-          if (error instanceof MxcCapabilityUnavailableError || error instanceof MxcImagePathUnverifiedError || error instanceof MxcInstallAclWeakError || error instanceof ManagedPythonUnverifiedError) startFailure = error;
+          if (error instanceof MxcCapabilityUnavailableError || error instanceof MxcImagePathUnverifiedError || error instanceof MxcInstallAclWeakError || error instanceof ManagedPythonUnverifiedError
+            || error instanceof DependencySealMismatchError) startFailure = error;
           throw error;
         });
         if (!record.spent) throw new MxcProcessContractError("Extension start did not pass admission at the native boundary");

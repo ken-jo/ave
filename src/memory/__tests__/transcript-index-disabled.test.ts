@@ -22,6 +22,22 @@ vi.mock("node:fs/promises", async () => {
   return { ...promises, default: promises };
 });
 
+it.each([[undefined, "1"], ["0", "1"], ["1", undefined]])("refuses page work before admission or I/O (%s, %s)", async (pages, index) => {
+  vi.stubEnv("AVE_TRANSCRIPT_INDEX", index);
+  vi.stubEnv("AVE_TRANSCRIPT_PAGES", pages);
+  try {
+    const { TranscriptPageService } = await import("../../ipc/transcript-page-service.js");
+    const owner = { group: "main", document: new AbortController().signal, current: () => true, notify: vi.fn(), admit: vi.fn() };
+    io.mockClear();
+    const service = new TranscriptPageService();
+    for (const action of ["open", "read", "locate", "ack", "cancel", "close"] as const) {
+      expect(await service.dispatch(owner, action, {})).toEqual({ ok: false, error: "disabled" });
+    }
+    expect(owner.admit).not.toHaveBeenCalled();
+    expect(io.mock.calls).toEqual([]);
+  } finally { vi.unstubAllEnvs(); }
+});
+
 it.each([undefined, "0"])("rejects disabled diagnostics before repository or filesystem access (%s)", async flag => {
   vi.stubEnv("AVE_TRANSCRIPT_INDEX", flag);
   try {

@@ -8,6 +8,7 @@ import {
   repositoryTable,
   summarize,
 } from "../../scripts/perf/transcript-scale/results.js";
+import { pageTable } from "../../scripts/perf/transcript-scale/page-results.js";
 import { useTempDirs } from "../../src/__tests__/test-helpers.js";
 
 describe("transcript benchmark cleanup", () => {
@@ -58,6 +59,21 @@ describe("transcript scale benchmark", () => {
   it.each([["--sizes"], ["--sizes", "0M"], ["--sizes", "1G,1024M"], ["--sizes", "10M,"],
     ["--sizes", "1.5G"], ["--compare", ""], ["--other"]])("rejects invalid arguments %s %s", (...args) => {
     expect(() => parseOptions(args)).toThrow();
+  });
+
+  it("compares only matching page fixtures and enforces maxima even outside the p90", () => {
+    expect(parseOptions(["--pages", "--trials", "30"])).toMatchObject({ pages: true, repositoryOnly: true, trials: 30 });
+    const base = { sizeMiB: 1024, digest: "sample", status: "unavailable" as const };
+    const head = { ...base, status: "ok" as const, trials: Array.from({ length: 30 }, (_, i) => ({
+      openMs: 3, receiveMs: 11, repeatMs: 2, firstByteMs: 5, verifyMs: 1, reads: i === 29 ? 2 : 1,
+      envelope: i === 29 ? 524289 : 524288, heapMiB: 20, externalMiB: 30, postGcMiB: 18, peakMiB: 70,
+    })) };
+    const report = pageTable([base], [head]);
+    expect(report).toContain("structuredClone");
+    expect(report).toMatch(/page-receive.*unavailable.*harness pass, IPC gate open/);
+    expect(report).toMatch(/page-envelope.*fail/);
+    expect(report).toMatch(/page-fan-in.*fail/);
+    expect(() => pageTable([base], [{ ...head, digest: "different" }])).toThrow("Fixture mismatch");
   });
 
   it("isolates repository trials and refuses unsupported sample counts", () => {

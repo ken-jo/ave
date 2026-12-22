@@ -106,6 +106,16 @@ function usageVersion(fd: number, journalPath?: string): string | undefined {
   return undefined;
 }
 
+// A failed sidecar probe cannot prove a cache hit. Let the metadata reader report the I/O error.
+function metadataVersion(path: string): string | undefined {
+  try {
+    return fileVersion(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).syscall !== "stat") throw error;
+    return undefined;
+  }
+}
+
 export interface FileSnapshot {
   content: string;
   mtime: Date;
@@ -855,7 +865,16 @@ export function normalizeCapture(store: ToolOutputArtifactStore, sessionId: stri
   };
 }
 
+interface SessionFile {
+  id: string;
+  modifiedAt: Date;
+  size: number;
+}
+
+type MetadataReader = (id: string) => SessionMetadata | null;
+
 export class SessionRepository {
+  private spawnVersions = new Map<string, { origin: string | undefined; version: string }>();
   protected readonly sessionsDir: string;
   private readonly artifactReferences = new Map<string, ArtifactReferences & { version: string }>();
   private readonly sessionSummaries = new Map<string, SessionSummary & { version: string }>();
@@ -1494,13 +1513,13 @@ export class SessionRepository {
     }
   }
 
-  private loadSessionWithSource(sessionId: string): { messages: unknown[]; transcriptOnly: boolean } | null {
+  private loadSessionWithSource(sessionId: string, readMetadata?: MetadataReader): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
     const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
-    return raw === null ? null : this.decodeSession(sessionId, raw);
+    return raw === null ? null : this.decodeSession(sessionId, raw, readMetadata);
   }
 
-  private decodeSession(sessionId: string, raw: string) {
+  private decodeSession(sessionId: string, raw: string, readMetadata?: MetadataReader) {
     const messages: unknown[] = [];
     for (const line of parseJsonlLines(raw)) {
       try {
@@ -1511,7 +1530,7 @@ export class SessionRepository {
       }
     }
     const journal = this.recoverOrphanedTurn(sessionId, messages);
-    const checkpoint = this.recoverLatestCheckpointUserIfMissing(sessionId, journal ?? messages);
+    const checkpoint = this.recoverLatestCheckpointUserIfMissing(sessionId, journal ?? messages, readMetadata);
     return {
       messages: stampLegacyRowIds(sessionId, orderToolResultRows(checkpoint ?? journal ?? messages)
         .map((message) => this.normalizeStoredOutputCapture(sessionId, message))),
@@ -1519,14 +1538,9 @@ export class SessionRepository {
     };
   }
 
-  private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[]): unknown[] | null {
+  private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[], readMetadata?: MetadataReader): unknown[] | null {
     if (messages.some(isRenderableUserRecord)) return null;
-    let metadata: SessionMetadata | null = null;
-    try {
-      metadata = this.loadSessionMetadata(sessionId);
-    } catch {
-      return null;
-    }
+    const metadata = readMetadata ? readMetadata(sessionId) : this.loadSessionMetadata(sessionId);
     const checkpoints = metadata?.checkpoints ?? [];
     const latestCompactNum = checkpoints
       .map((checkpoint) => checkpoint.compactNum)
@@ -1550,14 +1564,26 @@ export class SessionRepository {
     ];
   }
 
-  loadToolResultArtifact(sessionId: string, toolUseId: string): ToolResultArtifact | null {
+  /** Hydrate only validated child result stubs through the display reader's bounded file access. */
+  childDisplayMessage(sessionId: string, message: unknown, read: (path: string) => string | null) {
+    if (!isToolResultRecord(message) || !isToolResultStubContent(message.content)) return { message, hydrated: false };
+    const meta = isRecord(message.meta) ? message.meta : {};
+    const artifact = meta.outputArtifact !== undefined || normalizeArtifactUnavailable(meta.artifactUnavailable)
+      ? null : this.loadToolResultArtifact(sessionId, message.toolUseId, read);
+    return {
+      message: { ...message, content: artifact?.content ?? "", toolName: artifact?.toolName ?? message.toolName },
+      hydrated: !!artifact,
+    };
+  }
+
+  loadToolResultArtifact(sessionId: string, toolUseId: string, read = readUtf8FileIfPresent): ToolResultArtifact | null {
     if (!isValidSessionId(sessionId) || typeof toolUseId !== "string" || toolUseId.length === 0) {
       return null;
     }
     const paths = this.toolResultArtifactPaths(sessionId, toolUseId);
     try {
-      const content = readUtf8FileIfPresent(paths.contentPath);
-      const rawMeta = readUtf8FileIfPresent(paths.metaPath);
+      const content = read(paths.contentPath);
+      const rawMeta = read(paths.metaPath);
       if (content === null || rawMeta === null) return null;
       const meta = JSON.parse(rawMeta) as Record<string, unknown>;
       if (meta.toolUseId !== toolUseId) return null;
@@ -2070,44 +2096,82 @@ export class SessionRepository {
     index.set(tabId, ids);
   }
 
-  // Restore child panel rows from persisted metadata; live spawn events disappear on restart.
-
   listSubAgentSessionsForOrigin(originSessionId: string): RestoredSubAgentSession[] {
     if (!originSessionId) return [];
-    return readdirIfPresent(this.sessionsDir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .flatMap((f): RestoredSubAgentSession[] => {
-        const id = f.replace(".jsonl", "");
-        const stat = statPathIfPresent(join(this.sessionsDir, f));
-        if (!stat) return [];
-        const metadata = this.loadSessionMetadata(id);
-        if (metadata?.sessionKind !== "subagent") return [];
-        if (metadata.originSessionId !== originSessionId) return [];
-        // Skip children without stored spawnId; synthesized panel ids cannot join later live events.
-        if (!metadata.spawnId) return [];
-        return [{
-          spawnId: metadata.spawnId,
-          childSessionId: id,
-          title: metadata.subAgentTitle ?? metadata.title ?? "",
-          modifiedAt: stat.mtime,
-          ...(metadata.subAgentTaskState ? { taskState: metadata.subAgentTaskState } : {}),
-          ...(metadata.originToolUseId ? { toolUseId: metadata.originToolUseId } : {}),
-        }];
-      })
-      .sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
+    const rows: RestoredSubAgentSession[] = [];
+    const next: typeof this.spawnVersions = new Map();
+    // Check each exclusion in directory order. Reading an earlier child can race a later reparent.
+    for (const file of readdirIfPresent(this.sessionsDir)) {
+      if (!file.endsWith(".jsonl")) continue;
+      const id = file.slice(0, -".jsonl".length);
+      const path = join(this.sessionsDir, `${id}.meta.json`);
+      const version = metadataVersion(path);
+      const cached = this.spawnVersions.get(id);
+      if (cached && cached.origin !== originSessionId && cached.version === version) {
+        next.set(id, cached);
+        continue;
+      }
+      const stat = statPathIfPresent(join(this.sessionsDir, file));
+      if (!stat) continue;
+      const metadata = this.loadSessionMetadata(id);
+      const origin = metadata?.sessionKind === "subagent" && metadata.spawnId ? metadata.originSessionId : undefined;
+      // Never index a failed read or attribute metadata to a replacement file.
+      if (metadata && version && version === metadataVersion(path)) next.set(id, { origin, version });
+      if (origin !== originSessionId || !metadata?.spawnId) continue;
+      rows.push({
+        spawnId: metadata.spawnId,
+        childSessionId: id,
+        title: metadata.subAgentTitle ?? metadata.title ?? "",
+        modifiedAt: stat.mtime,
+        ...(metadata.subAgentTaskState ? { taskState: metadata.subAgentTaskState } : {}),
+        ...(metadata.originToolUseId ? { toolUseId: metadata.originToolUseId } : {}),
+      });
+    }
+    this.spawnVersions = next;
+    return rows.sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
+  }
+
+  /** Share only versioned sidecars. Pages, individual rows and final hints each see the directory at their own read. */
+  createSidebarListing() {
+    const cache = new Map<string, { version: string; metadata: SessionMetadata }>();
+    const readMetadata = (id: string) => {
+      const path = join(this.sessionsDir, `${id}.meta.json`);
+      const version = metadataVersion(path);
+      const cached = cache.get(id);
+      if (cached && cached.version === version) return cached.metadata;
+      const metadata = this.loadSessionMetadata(id);
+      if (metadata && version) cache.set(id, { version, metadata });
+      else cache.delete(id);
+      return metadata;
+    };
+    return {
+      listWorkBoardRunSessions: (options: ListSessionsOptions) =>
+        this.readSessionPage({ ...options, kind: "subagent", workBoardRuns: true }, readMetadata),
+      listSubAgentSessions: (options: ListSessionsOptions) =>
+        this.readSessionPage({ ...options, kind: "subagent", workBoardRuns: false }, readMetadata),
+      getSessionListEntry: (id: string) => {
+        const entry = this.readSessionListEntry(id, readMetadata);
+        return entry?.sessionKind === "subagent" ? entry : null;
+      },
+      listSubAgentSessionParents: () => this.listSubAgentSessionParents(readMetadata),
+    };
   }
 
   /** Parent affordances require metadata only, without reading child summaries. */
-  listSubAgentSessionParents(): { originSessionId: string; projectRoot?: string }[] {
+  private listSubAgentSessionParents(readMetadata: MetadataReader): { originSessionId: string; projectRoot?: string }[] {
     return readdirIfPresent(this.sessionsDir).flatMap((file) => {
       if (!file.endsWith(".jsonl")) return [];
-      const metadata = this.loadSessionMetadata(file.slice(0, -".jsonl".length));
+      const metadata = readMetadata(file.slice(0, -".jsonl".length));
       if (metadata?.sessionKind !== "subagent" || !isValidSessionId(metadata.originSessionId)) return [];
       return [{ originSessionId: metadata.originSessionId, ...(metadata.projectRoot ? { projectRoot: metadata.projectRoot } : {}) }];
     });
   }
 
   listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
+    return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
+  }
+
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -2147,10 +2211,10 @@ export class SessionRepository {
       if (!isValidSessionId(session.id)) {
         throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
       }
-      const metadata = this.loadSessionMetadata(session.id);
+      const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
       // Checkpoint recovery can change the summary independently of the transcript.
-      page.push(this.toSessionListEntry({ ...session, metadata, cacheSummary: !metadata?.checkpoints }));
+      page.push(this.toSessionListEntry({ ...session, metadata, cacheSummary: !metadata?.checkpoints }, readMetadata));
       if (page.length === limit) break;
     }
     return page;
@@ -2158,13 +2222,20 @@ export class SessionRepository {
 
   /** Read one row without enumerating unrelated histories. */
   getSessionListEntry(sessionId: string): SessionListEntry | null {
+    return this.readSessionListEntry(sessionId, (id) => this.loadSessionMetadata(id));
+  }
+
+  private readSessionListEntry(sessionId: string, readMetadata: MetadataReader): SessionListEntry | null {
     if (!isValidSessionId(sessionId)) return null;
     const stat = statPathIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
     if (!stat) return null;
-    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: this.loadSessionMetadata(sessionId) });
+    return this.toSessionListEntry({ id: sessionId, modifiedAt: stat.mtime, size: stat.size, metadata: readMetadata(sessionId) }, readMetadata);
   }
 
-  private toSessionListEntry(session: { id: string; modifiedAt: Date; size: number; metadata: SessionMetadata | null; cacheSummary?: boolean }): SessionListEntry {
+  private toSessionListEntry(
+    session: SessionFile & { metadata: SessionMetadata | null; cacheSummary?: boolean },
+    readMetadata?: MetadataReader,
+  ): SessionListEntry {
     const metadata = session.metadata;
     const sessionKind = metadata?.sessionKind ?? normalizeSessionKind(undefined);
     const workBoardItemId = sessionKind === "subagent"
@@ -2178,8 +2249,8 @@ export class SessionRepository {
           preview: t("be_memoryManager.sessionPreviewTooLarge"),
         }
       : session.cacheSummary
-        ? this.readSessionSummary(session.id)
-        : this.deriveSessionSummary(session.id, this.loadSession(session.id));
+        ? this.readSessionSummary(session.id, readMetadata)
+        : this.deriveSessionSummary(session.id, this.loadSessionWithSource(session.id, readMetadata)?.messages ?? null);
     return {
       id: session.id,
       modifiedAt: session.modifiedAt,
@@ -2726,14 +2797,14 @@ export class SessionRepository {
     if (version) return `${locale}:${version}`;
   }
 
-  private readSessionSummary(sessionId: string): SessionSummary {
+  private readSessionSummary(sessionId: string, readMetadata?: MetadataReader): SessionSummary {
     const version = this.summaryVersion(sessionId);
     const cached = this.sessionSummaries.get(sessionId);
     // A live journal can precede its file. An orphan can change without a transcript write.
     if (cached && cached.version === version && !this.isTurnJournalLive(sessionId)
       && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))) return cached;
     this.sessionSummaries.delete(sessionId);
-    const loaded = this.loadSessionWithSource(sessionId);
+    const loaded = this.loadSessionWithSource(sessionId, readMetadata);
     const summary = this.deriveSessionSummary(sessionId, loaded?.messages ?? null);
     // Recovery inputs can appear and disappear entirely within a single load.
     if (loaded?.transcriptOnly && version && version === this.summaryVersion(sessionId)) {

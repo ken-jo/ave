@@ -538,11 +538,12 @@ export class PluginDependencyStore {
   }
 
   /**
-   * The sealed executable for a worker of this plugin, from this plugin's own receipt. The first resolution of each root per boot
-   * recomputes its tree digest; a mismatch marks it and refuses, and nothing repairs it in place.
+   * Only a committed seal can launch a worker. Pending rows belong to the installer.
+   * Verify on every Windows resolution and once per boot elsewhere. A mismatch blocks the root for the session.
    */
   async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
-    const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
+    const receipt = await this.readReceipt(pluginId);
+    const record = receipt.committed.find(row => row.dependencyId === dependencyId && row.sealKey === sealKey);
     if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}" for its current declaration`);
     const relPath = Object.hasOwn(record.executables, executable) ? record.executables[executable] : undefined;
     if (relPath === undefined) throw new PluginDependencyError("dependency-executable-unknown", `dependency "${dependencyId}" declares no executable "${executable}"`);

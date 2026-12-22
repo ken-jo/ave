@@ -5,7 +5,7 @@ export const ITERATIONS = 7;
 export function parseOptions(args: string[]) {
   const { values } = parseArgs({
     args,
-    options: { "repository-only": { type: "boolean" }, trials: { type: "string" }, sizes: { type: "string", default: "10M" }, json: { type: "boolean", default: false }, compare: { type: "string" } },
+    options: { pages: { type: "boolean" }, "repository-only": { type: "boolean" }, trials: { type: "string" }, sizes: { type: "string", default: "10M" }, json: { type: "boolean", default: false }, compare: { type: "string" } },
   });
   const sizes = values.sizes.split(",").map(token => {
     const match = /^([1-9]\d*)(M|G)$/.exec(token);
@@ -16,10 +16,11 @@ export function parseOptions(args: string[]) {
   });
   if (new Set(sizes).size !== sizes.length) throw new Error("Duplicate size");
   if (values.compare !== undefined && !values.compare.trim()) throw new Error("Expected a git ref");
+  if (values.pages) values["repository-only"] = true;
   if (values.trials && !values["repository-only"]) throw new Error("Trials require repository-only mode");
   if (values.trials !== undefined && !["7", "30"].includes(values.trials)) throw new Error("Expected 7 or 30 trials");
   return { ...(values["repository-only"] ? { repositoryOnly: true, trials: Number(values.trials ?? ITERATIONS) } : {}),
-    sizes, json: values.json, compare: values.compare };
+    ...(values.pages ? { pages: true } : {}), sizes, json: values.json, compare: values.compare };
 }
 
 type Metric = { median: number; p90: number; n: number; over25?: number };

@@ -1,10 +1,11 @@
 import { win32 } from "node:path";
 import { currentDependencyPlatform, declaredRuntimeDependencies, selectDependencyArtifact } from "../plugins/dependencies/declaration.js";
+import { PluginDependencyError } from "../plugins/dependencies/errors.js";
 import { HostApiBoundaryError } from "../plugins/isolation/host-api-wire.js";
 import type { PluginManifestFields, PluginRuntimeDependencyDeclaration, PluginWorkerSpec } from "../plugins/public-contract.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../shared/ave-home.js";
 import { ordinaryManagedRuntimePathFacts } from "./managed-python-worker.js";
-import { DependencyLaunchUnsupportedError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
+import { DependencyLaunchUnsupportedError, DependencySealMismatchError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import { isMxcSealedDependencyPin, type MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
 
 /** Resolve only a declared logical name. The effect gate must review the same absolute image the holder starts. */
@@ -19,11 +20,14 @@ export async function resolveDependencyCommand(pluginId: string, manifest: Pick<
   if (typeof executable !== "string" || !Object.hasOwn(artifact.executables, executable)) {
     throw new HostApiBoundaryError("argument-marshalling-rejected", "Expected a declared worker executable name");
   }
-  // Only the Windows holder protects the verified image and its libraries through execution.
   if (process.platform !== "win32") throw new DependencyLaunchUnsupportedError();
   try {
     return await WindowsDependencyWorker.resolve(pluginId, declaration, executable);
-  } catch {
+  } catch (error) {
+    if (error instanceof DependencySealMismatchError) throw error;
+    if (error instanceof PluginDependencyError && (error.code === "dependency-seal-mismatch" || error.code === "dependency-executable-unknown")) {
+      throw new DependencySealMismatchError();
+    }
     throw new HostApiBoundaryError("host-internal", "Worker dependency is not sealed or could not be verified.");
   }
 }
@@ -52,7 +56,11 @@ export class WindowsDependencyWorker {
     const pin = Object.freeze({ root, image, executables, treeDigest: record.treeDigest });
     if (resolved.root !== root || resolved.path !== image || record.dependencyId !== id || record.sealKey !== sealKey
       || record.archiveSha256 !== artifact.sha256
-      || record.platform !== platform || !isMxcSealedDependencyPin(pin, image)) throw new MxcImagePathUnverifiedError();
+      || record.platform !== platform || !isMxcSealedDependencyPin(pin, image)
+      || Object.keys(record.executables).length !== executables.length
+      || Object.entries(artifact.executables).some(([key, path]) => record.executables[key] !== path)) {
+      throw new DependencySealMismatchError();
+    }
     return new WindowsDependencyWorker(pluginId, pin);
   }
 

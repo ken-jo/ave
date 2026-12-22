@@ -59,6 +59,7 @@ it.runIf(process.platform === "win32")("launches a protected system image throug
       const service = serveMxcSupervisor(supervisor, liveness, async () => ({
         ownerHandle: "1",
         holdExecutable: () => hold,
+        inspectDependency: () => { throw new Error("Unexpected dependency"); },
         pinProcess: () => { throw new Error("No native process should exist"); },
         sdk: { probe: probeExtension, spawn },
         auditModules: () => [],
