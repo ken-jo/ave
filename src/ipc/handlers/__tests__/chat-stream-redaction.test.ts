@@ -1,7 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import type { PlatformConversationEvent } from "../../../engine/conversation-platform-protocol.js";
-import { InputAttestationError } from "../../../shared/chat-origin.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { makeLoop, turnOptions } from "./chat-stream-test-helpers.js";
 
@@ -36,15 +35,17 @@ it("proves the keyboard on the redacted input, once", async () => {
   expect(kinds().filter(kind => kind === "privacy.redacted")).toHaveLength(1);
 });
 
-it.each(["proof", "session"])("sends nothing and keeps history when the keyboard's %s does not match", async (mismatch) => {
+it.each([
+  ["proof is missing", "keyboard-intent-unavailable"], ["proof belongs to another session", "keyboard-intent-mismatch"],
+])("sends nothing and keeps history when the keyboard %s", async (mismatch, code) => {
   const { loop, runTurn } = makeLoop();
   const { events, sink } = record();
   const { keyboard } = streamedKeyboardTurn(loop);
   const accept = vi.fn();
   await expect(runStreamedTurn(loop, `Write to ${SECRET}`, sink, {
     settingsService, inputOrigin: "user-keyboard", replay: { from: 0, replacesMessageId: "row", accept },
-    keyboard: mismatch === "proof" ? { ...keyboard, intent: undefined } : { ...keyboard, sessionId: "other" },
-  })).rejects.toBeInstanceOf(InputAttestationError);
+    keyboard: mismatch === "proof is missing" ? { ...keyboard, intent: undefined } : { ...keyboard, sessionId: "other" },
+  })).rejects.toMatchObject({ name: "InputAttestationError", code });
   expect(events).toEqual([]);
   expect(accept).not.toHaveBeenCalled();
   expect(runTurn).not.toHaveBeenCalled();
