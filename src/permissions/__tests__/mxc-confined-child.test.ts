@@ -441,6 +441,30 @@ describe("native confined holder admission", () => {
     await expect(spawnMxcConfinedChild({ ...spec(), assertDirectoryReadAuthorityCurrent })).rejects.toBe(refusal);
   });
 
+  it("refuses a final write grant redirected above a deny between supervisor preparation and creation", async () => {
+    const input = spec();
+    const grant = "D:\\writable";
+    const allowWrite = [input.cwd, grant];
+    const allowRead = [...(input.allowRead ?? []), "D:\\read"];
+    const denied = "D:\\read\\nested\\private";
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead, allowWrite, denyRead: [denied], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const nativeCreate = vi.fn();
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      options.beforeSupervisor();
+      await Promise.resolve();
+      expect(request.filesystem.readwritePaths.at(-1)).toBe(grant);
+      state.junctions.set(grant, "D:\\read");
+      options.beforeSpawn();
+      nativeCreate();
+    });
+    const start = spawnMxcConfinedChild({ ...input, allowRead, allowWrite,
+      filesystemOwnership: { ...input.filesystemOwnership, writeRoots: allowWrite } });
+    await expect(start).rejects.toMatchObject({ code: "writable-deny-ancestor", denied, grant });
+    expect(nativeCreate).not.toHaveBeenCalled();
+  });
+
   it("passes the measured inner image identity and grants only the helper leaf", async () => {
     const input = spec();
     const holder = await spawnMxcConfinedChild(input);
