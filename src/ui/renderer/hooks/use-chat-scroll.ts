@@ -194,7 +194,12 @@ export function useChatScroll({
     setShowJumpToBottom(false);
   }, [cancelAutoBottomPin, chatEndRef, scrollViewportRef]);
 
-  useEffect(() => () => cancelAutoBottomPin(), [cancelAutoBottomPin]);
+  useLayoutEffect(() => {
+    const binding = view;
+    return () => {
+      if (scrollSnapshotInputsRef.current.view === binding) cancelAutoBottomPin();
+    };
+  }, [cancelAutoBottomPin, view]);
 
   useEffect(() => {
     if (!searchOpen || searchMatches.length === 0) return;

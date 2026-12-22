@@ -1,3 +1,4 @@
+import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { BrowserAddressRow, SIDE_PANEL_ADDRESS_ROW_TEST_IDS } from "./BrowserAddressRow.js";
@@ -286,12 +287,14 @@ export function SubAgentTranscriptDetail({
     scope: JSON.stringify([transcriptScope ?? (isSideChatSpawn ? "side-chat" : "tile"), parentSessionId]),
     lineage: sessionId,
   });
+  const transcriptRoot = useRef<HTMLDivElement>(null);
+  useTranscriptInteractions(transcriptView, transcriptRoot, !visible);
   const isHydrating = Boolean(parentSessionId && spawn.childSessionId
     && typeof getSubAgentTranscript === "function"
     && (!activeHydration || activeHydration.status === "loading"));
   const isHydrationFailed = isTerminalSpawn && activeHydration?.status === "failed";
   return (
-    <div className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
+    <div ref={transcriptRoot} className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
       {isHydrating ? (
         <div role="status" className="py-1 text-micro text-muted-foreground">
           {t("subAgentCard.transcriptLoading")}

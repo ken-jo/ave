@@ -1,3 +1,4 @@
+import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
 /** Pane side chats bind every turn to their surface tab; rail side chats name no tab. Both use the shared transcript
  * renderer. */
 import { OnboardingSurfaceVisibilityContext } from "../../../components/ui/modal-presence.js";
@@ -417,6 +418,9 @@ function SideChatSession({
     searchIdx: 0,
     hidden: tileHidden || !shown,
   });
+
+  useTranscriptInteractions(transcriptView, scrollViewportRef,
+    tileHidden || !shown || approvalHead !== null || askQuestions.length > 0);
 
   const allocateN = useCallback(() => ++attachmentNCounter.current, []);
 

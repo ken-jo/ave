@@ -2290,6 +2290,66 @@ describe("opening a conversation while another is mid-turn", () => {
     });
   });
 
+  it("answers each request once across a live session change with both replies outstanding", async () => {
+    const sessionId = MOCK_DEFAULT_SESSION_ID;
+    const first = "Original message";
+    const second = "Other conversation";
+    const history = { sessionId, messages: [{ index: 0, role: "user", content: first }] };
+    const { container, api, emitApproval, emitAskUserQuestion } = await renderApp({
+      ...withOtherSession, history,
+      historyBySession: {
+        [sessionId]: history,
+        [OTHER_SESSION]: { sessionId: OTHER_SESSION, messages: [{ index: 0, role: "user", content: second }] },
+      },
+    });
+    await waitFor(() => expect(mountedTileIds(container)).toEqual([MAIN_CHAT_GROUP_ID]));
+    const tile = collectTiles(container)[0].element;
+    await waitFor(() => expect(within(tile).getByTestId("user-message-bubble")).toHaveTextContent(first));
+    const approval = deferred<{ ok: true }>();
+    const question = deferred<{ ok: true }>();
+    const respond = vi.mocked(window.ave.approval.respond);
+    respond.mockImplementationOnce(() => approval.promise);
+    api.respondAskUserQuestion.mockImplementationOnce(() => question.promise);
+    await act(async () => {
+      emitAskUserQuestion({ id: "question", sessionId, createdAt: 10,
+        questions: [{ question: "Which section?", choices: ["First", "Last"] }] });
+    });
+    const questionCard = await within(tile).findByTestId("question-overlay");
+    fireEvent.click(within(questionCard).getAllByRole("option")[0]);
+    await waitFor(() => expect(api.respondAskUserQuestion).toHaveBeenCalledOnce());
+    await act(async () => {
+      emitApproval(approvalRequest({ id: "decision", sessionId, nonce: "n", hmac: "h" }));
+    });
+    fireEvent.click(await within(tile).findByTestId("deny-button"));
+    await waitFor(() => expect(respond).toHaveBeenCalledOnce());
+
+    // The loop is idle, so navigation must replace the existing tile's binding.
+    const load = async (id: string, message: string) => {
+      await expandSidebar(container);
+      await act(async () => { fireEvent.click(await rowFor(container, id)); });
+      await waitFor(() => expect(within(tile).getByTestId("user-message-bubble")).toHaveTextContent(message));
+      expect(mountedTileIds(container)).toEqual([MAIN_CHAT_GROUP_ID]);
+      expect(collectTiles(container)[0].element).toBe(tile);
+    };
+    await load(OTHER_SESSION, second);
+    await load(sessionId, first);
+    // Try the controls again if either request is still drawn.
+    await act(async () => {
+      tile.querySelector<HTMLElement>('[data-testid="deny-button"]')?.click();
+      tile.querySelector<HTMLElement>('[data-testid="question-overlay"] [role="option"]')?.click();
+      question.resolve({ ok: true });
+      approval.resolve({ ok: true });
+    });
+    await waitFor(() => {
+      expect(tile.querySelector('[data-testid="question-overlay"]')).toBeNull();
+      expect(tile.querySelector("[data-approval-request-id]")).toBeNull();
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: "decision", choice: "deny-once" }));
+    expect(api.respondAskUserQuestion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: "question", answers: [{ choice: "First" }] }),
+    );
+  });
+
   it("keeps both decisions and the question with the hidden transcript through recovery", async () => {
     const pending = deferred<{ ok: true }>();
     const sessionId = MOCK_DEFAULT_SESSION_ID;

@@ -105,6 +105,23 @@ afterEach(() => {
 });
 
 describe("useChatScroll — bottom follow while a reply streams", () => {
+  it("cancels the old resize frame before restoring another session", () => {
+    let resize: (() => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    restoreGeometry = installGeometry({ scrollHeight: 900, clientHeight: 500 });
+    const { rerender } = render(<Transcript count={2} sessionId="first" />);
+    flushFrames();
+    act(() => resize?.());
+    const queued = [...frames.keys()];
+    expect(queued).toHaveLength(1);
+    rerender(<Transcript count={2} sessionId="second" />);
+    expect(frames.has(queued[0])).toBe(false);
+  });
+
   it("keeps following when the content grows before the pin's scroll event is dispatched", () => {
     const geometry: Geometry = { scrollHeight: 721, clientHeight: 625 };
     restoreGeometry = installGeometry(geometry);
