@@ -427,7 +427,8 @@ export function applyUserMessageFrame(
     const prefix = entries.slice(0, index);
     if (stagedOriginForInput(frame.origin)) {
       const next = applyUserMessageFrame(prefix, { origin: frame.origin, text: frame.text, messageId: frame.messageId });
-      return next === prefix ? entries : next;
+      // Retry sends only the card's visible body, so the same card continues under the new row id.
+      return next === prefix ? [...prefix, { ...entries[index]!, messageId: frame.messageId } as ChatEntry] : next;
     }
     return [...prefix, { kind: "user", text: frame.text, messageId: frame.messageId, createdAt: Date.now() }];
   }
