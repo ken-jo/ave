@@ -410,7 +410,7 @@ describe("permissions IPC handlers", () => {
     Object.assign(sender, { mainFrame: frame });
     const decision = { requestId: "host-approval", choice: "allow-once" };
     await fn({ sender, senderFrame: frame }, decision);
-    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("host-approval", decision, { surface: testSurface(sender), frame: "main" });
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("host-approval", decision, { surface: testSurface(sender), frame: "main" }, expect.any(AbortSignal));
     expect(deps.approvalGate.resolve).not.toHaveBeenCalled();
     deps.approvalGate.resolveWithFreshIdentity.mockClear();
     expect(await fn({ sender, senderFrame: { url: frame.url } }, decision)).toEqual(UNAUTHORIZED_FRAME);
@@ -427,7 +427,7 @@ describe("permissions IPC handlers", () => {
     const { deps, appWindows } = await setup();
     const answer = { requestId: "surface-card", choice: "allow-once", userOwnedSurfaceChoice, nonce: "signed-nonce", hmac: "signed-hmac" };
     expect(await invoke(PERMISSIONS.approvalRespond, answer)).toEqual({ ok: true });
-    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("surface-card", answer, { surface: testSurface(appWindows[0].webContents), frame: "main" });
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("surface-card", answer, { surface: testSurface(appWindows[0].webContents), frame: "main" }, expect.any(AbortSignal));
   });
 
   it.each([null, {}, { requestId: "surface-card", choice: "invalid" },
@@ -1649,7 +1649,7 @@ describe("shell egress grants in Settings", () => {
     const decision = { requestId: "egress-1", choice: "allow-once", egressScope: "workspace", nonce: "n", hmac: "h" };
     await handlers.get(PERMISSIONS.approvalRespond)!({ sender, senderFrame: frame }, decision);
     // The answering window goes to the gate: a terminal tab's ask is answered only from the window that owns the tab.
-    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("egress-1", decision, { surface: testSurface(sender), frame: "main" });
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledWith("egress-1", decision, { surface: testSurface(sender), frame: "main" }, expect.any(AbortSignal));
   });
 
   it("passes an extension-start card's per-start answers through to the gate, and refuses a malformed set before it", async () => {
@@ -1660,7 +1660,7 @@ describe("shell egress grants in Settings", () => {
     const decision = { requestId: "starts-1", choice: "allow-once", extensionStartChoices: { "row-1": "yes", "row-2": "no" }, nonce: "n", hmac: "h" };
     const respond = handlers.get(PERMISSIONS.approvalRespond);
     await respond?.({ sender, senderFrame: frame }, decision);
-    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledExactlyOnceWith("starts-1", decision, { surface: testSurface(sender), frame: "main" });
+    expect(deps.approvalGate.resolveWithFreshIdentity).toHaveBeenCalledExactlyOnceWith("starts-1", decision, { surface: testSurface(sender), frame: "main" }, expect.any(AbortSignal));
     for (const extensionStartChoices of [["yes"], "yes", { "row-1": "always" }, { "row-1": true }, null]) {
       expect(await respond?.({ sender, senderFrame: frame }, { ...decision, extensionStartChoices }))
         .toMatchObject({ ok: false, error: "invalid-payload" });

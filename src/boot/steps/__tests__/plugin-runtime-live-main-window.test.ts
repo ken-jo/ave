@@ -1,5 +1,5 @@
 import { createAlertMigrationPorts } from "../../../__tests__/support/alert-migration.js";
-import { createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { createPluginWindowsFixture, createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
 /** Resolve the live main window for every send; the boot-captured window can be destroyed and reopened. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -148,7 +148,9 @@ async function overlayHostApi(input: {
 }): Promise<OverlayHostApi> {
   runtimeTestState.capturedRuntimeOptions = null;
   await initPluginRuntime({
-    host: createBootHostFixture({ desktop: createDesktopHostFixture({ getAppWindows: () => runtimeTestState.browserWindows as never[] }) }),
+    host: createBootHostFixture({ desktop: createDesktopHostFixture({ getAppWindows: () => runtimeTestState.browserWindows as never[], pluginWindows: createPluginWindowsFixture({
+      mainWindow: (input.getMainWindow ?? (() => input.bootWindow)) as never,
+    }) }) }),
     projectRoot: "/tmp/ave-test/project",
     settingsService: {
       get: vi.fn((key: string) => {
@@ -175,11 +177,6 @@ async function overlayHostApi(input: {
     mainWindow: input.bootWindow as never,
     ...(input.getMainWindow ? { getMainWindow: input.getMainWindow as never } : {}),
     networkFetch: directHostFetchTransport(vi.fn() as unknown as typeof fetch),
-    openAuthWindowService: vi.fn(),
-    openLinkWindowService: vi.fn(),
-    openAuthPartitionViewerService: vi.fn(),
-    clearAuthPartitionService: vi.fn(async () => {}),
-    shellOpenExternal: vi.fn(),
     approvalGate: { requestAndWait: vi.fn() } as never,
     routinesStore: { list: () => [] } as never,
     getAlertsService: () => input.alertsService,

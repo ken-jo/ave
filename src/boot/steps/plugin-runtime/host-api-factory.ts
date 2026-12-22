@@ -1,9 +1,7 @@
 import { MODEL_CALL_FUNCTION_IDS } from "../../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../../lib/permission-log.js";
 import { serverRedirectHeadersAllowed } from "../../../permissions/reviewer/risk-classifier.js";
-import type { BaseWindow } from "electron";
 import { PluginDeviceAuth } from "../../../main/plugin-device-auth.js";
-import type { MainWindow } from "../../../main/main-window-host.js";
 import { requireDesktopHost, type BootHost } from "../../host-runtime.js";
 /** Resolve runtime bindings lazily; effect-wrapper order and the single HTTP-verb read are security invariants. */
 import { registerWorkerOutputFlow, workerOutputFlowOf } from "../../../permissions/worker-flow.js";
@@ -13,7 +11,6 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeAllowedHosts, urlHostMatchesAllowList } from "../../../main/host-allow-list.js";
 import type { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { resolveMappedDriveRoot } from "../../../main/host-api/mapped-drive-root.js";
-import { AudioCaptureService } from "../../../main/audio-capture.js";
 import type {
   AlertInput,
   AlertResult,
@@ -24,14 +21,10 @@ import type {
 import { FloatingDock } from "../../../main/floating-dock.js";
 import { onLocaleChange } from "../../../i18n/index.js";
 import { CREDENTIAL_HEADERS, evaluateHostFetch, runHostFetchHops, type HostFetchDenyReason, type HostFetchTransport } from "../../../main/host-fetch-guard.js";
-import {
-  partitionCookieHeaderForUrl,
-  partitionCookiesForUrl,
-} from "../../../main/auth-partition-cookie-jar.js";
 import type { PluginRuntime } from "../../../plugins/runtime.js";
 import { instrumentEffectsByPath } from "../../../permissions/hostapi-effect-recorder.js";
 import { enforceMutatingEffects, gateMutatingEffect, snapshotEffectArguments, assertSnapshotableRequestBody, currentEffectGateContext } from "../../../permissions/effect-enforcement.js";
-import { isRemoteControllerBoundToSession } from "../../../shared/chat-origin.js";
+import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../../../shared/chat-origin.js";
 import { recordEffect } from "../../../permissions/effect-ledger.js";
 import { methodEffect } from "../../../permissions/effect-kind.js";
 import type { PluginRegistryTrust } from "../../../plugins/types.js";
@@ -66,17 +59,15 @@ import {
 import { canonicalJSON } from "../../../plugins/secret-access/canonical-json.js";
 import { effectivePluginConfig } from "../../../plugins/effective-config.js";
 import { shouldRestartAfterPluginConfigWrite } from "../../../plugins/config-restart-policy.js";
-import { OVERLAY_V1 } from "../../../shared/ipc-channels.js";
+import { KeyedMutex } from "../../../marketplace/app/keyed-mutex.js";
 import {
   emitPluginConfigChange,
   subscribePluginConfigChange,
 } from "../../../plugins/config-change-bus.js";
 import type {
   AuthPartitionCookie,
-  AuthWindowCookie,
   ConversationTriggerSpec,
   OpenAuthWindowBaseOptions,
-  OpenAuthWindowFinalUrlResult,
   HostFetchInit,
   PluginHostApi,
   PluginManifest,
@@ -124,6 +115,7 @@ import { raceWithAbort } from "../../../shared/abortable-deadline.js";
 import { resolvePluginDisplayName } from "../../../shared/plugin-provenance.js";
 
 const log = createLogger("ave");
+const triggerDelivery = new KeyedMutex();
 
 function assertActiveHostApi(
   pluginId: string,
@@ -195,13 +187,6 @@ function enforceActiveHostApi(
   return wrap(hostApi, "hostApi") as PluginHostApi;
 }
 
-/** Create one capture service lazily; unused installations must not install display-media handlers. */
-let sharedAudioCaptureService: AudioCaptureService | null = null;
-function audioCaptureService(host: BootHost): AudioCaptureService {
-  sharedAudioCaptureService ??= new AudioCaptureService(requireDesktopHost(host).createAudioCaptureSurface());
-  return sharedAudioCaptureService;
-}
-
 /** Create one dock lazily and resolve its surface through the runtime getter after binding. */
 let sharedFloatingDock: FloatingDock | null = null;
 function floatingDock(host: BootHost, getPluginRuntime: () => PluginRuntime, settings: SettingsService): FloatingDock {
@@ -238,26 +223,8 @@ export interface CreateHostApiFactoryDeps {
   /** Reuse runtime audit transport so host and webview storage refusals share one record shape. */
   pluginRuntimeAuditLog: PluginStorageAuditLog;
   networkFetch: HostFetchTransport;
-  /** Boot-captured fallback only; use getMainWindow for live targeting after windows reopen. */
-  mainWindow: MainWindow | null;
-  /** Optional in minimal hosts; production resolves the live main window. */
-  getMainWindow?: () => MainWindow | null;
-  openAuthWindowService: (
-    parent: BaseWindow,
-    opts: OpenAuthWindowBaseOptions & { returnFinalUrl?: boolean },
-  ) => Promise<AuthWindowCookie[] | OpenAuthWindowFinalUrlResult>;
-  openLinkWindowService: (
-    parent: BaseWindow,
-    opts: { url: string; windowTitle?: string; persistPartition?: string },
-  ) => Promise<void>;
-  openAuthPartitionViewerService: (
-    parent: BaseWindow,
-    opts: import("../../../main/auth-partition-viewer-service.js").OpenAuthPartitionViewerOptions,
-  ) => Promise<void>;
-  clearAuthPartitionService: (partition: string) => Promise<void>;
   /** Share redirect catchers across plugins within one runtime; isolate registries between hosts. */
   authRedirectCatchers: AuthRedirectCatchers;
-  shellOpenExternal: (url: string) => Promise<void>;
   approvalGate: import("../../../permissions/approval-gate.js").ApprovalGate;
   permissionManager?: import("../../../permissions/permission-manager.js").PermissionManager;
   routinesStore: RoutinesStore;
@@ -293,14 +260,7 @@ export function createHostApiFactory(
     settingsService,
     pluginRuntimeAuditLog,
     networkFetch,
-    mainWindow,
-    getMainWindow,
-    openAuthWindowService,
-    openLinkWindowService,
-    openAuthPartitionViewerService,
-    clearAuthPartitionService,
     authRedirectCatchers,
-    shellOpenExternal,
     approvalGate,
     permissionManager,
     routinesStore,
@@ -313,14 +273,6 @@ export function createHostApiFactory(
     (pluginId) => permissionManager?.getPluginRevokeEpoch(pluginId) ?? 0,
   );
   const leaseDenialAudit = deps.leaseDenialAudit ?? new LeaseDenialAudit();
-
-  /** Resolve the current window on every send; null means no desktop surface. */
-  const liveMainWindow = (): MainWindow | null => getMainWindow ? getMainWindow() : mainWindow;
-  const requireMainWindow = (): MainWindow => {
-    const win = liveMainWindow();
-    if (!win || win.isDestroyed()) throw new Error("Host UI requires an active main window");
-    return win;
-  };
 
   return (
     pluginId: string,
@@ -365,6 +317,28 @@ export function createHostApiFactory(
       hostIncarnation.isActive() && !pluginRuntime.isShuttingDown();
     hostIncarnation.registerDisposer(() => credentialRegistry.endIncarnation(hostIncarnation));
     const hostEffects = hostIncarnation.generationScope;
+    const presentationLifetime = new AbortController();
+    const pluginWindows = () => requireDesktopHost(deps.host).pluginWindows;
+    const sendWindow = async <T,>(send: (signal: AbortSignal, admit: () => Promise<void>) => Promise<T>): Promise<T> => {
+      const context = currentEffectGateContext();
+      const controller = context?.permissionContext?.remoteControllerAuthority;
+      const signal = AbortSignal.any([
+        presentationLifetime.signal,
+        ...(context?.abortSignal ? [context.abortSignal] : []),
+        ...(permissionManager ? [permissionManager.getPluginRevokeSignal(pluginId)] : []),
+      ]);
+      const admit = async () => {
+        if (controller && !await refreshRemoteControllerBoundToSession(controller, context?.sessionId)) {
+          throw new Error("remote-controller-revoked");
+        }
+        signal.throwIfAborted();
+        assertActiveHostApi(pluginId, hostIncarnation, "hostApi.presentation");
+      };
+      await admit();
+      signal.throwIfAborted();
+      if (!isRemoteControllerBoundToSession(controller, context?.sessionId)) throw new Error("remote-controller-revoked");
+      return send(signal, admit);
+    };
     const registerOwnedDisposer = (dispose: () => void): (() => void) => {
       let disposed = false;
       const disposeOnce = () => {
@@ -376,6 +350,7 @@ export function createHostApiFactory(
       hostEffects?.registerDisposer(disposeOnce);
       return disposeOnce;
     };
+    registerOwnedDisposer(() => presentationLifetime.abort());
     // Candidate grants activate with their generation; failed candidates cannot mutate incumbent alerts or settings.
     const alertRegistration = getAlertsService()?.prepareRegistration(pluginId, manifest, () => hostIncarnation.isActive());
     if (alertRegistration) {
@@ -827,6 +802,7 @@ export function createHostApiFactory(
         try {
         const credentialPayload = init !== undefined && credentialPayloadInits.delete(init);
         const fetchEffectContext = currentEffectGateContext();
+        const fetchPolicy = permissionManager?.getPluginRevokeSignal(pluginId);
         // Use the host’s OS proxy and trust-store transport for declared network access.
         // The shared evaluator owns scheme, HTTPS, allow-list, and DNS-aware SSRF checks; audit stays here.
         const logEgressDenial = (reasonCode: HostFetchDenyReason | "redirect-cap" | "capability-missing" | "cookie-header-refused"): void => {
@@ -904,9 +880,7 @@ export function createHostApiFactory(
             );
           }
           const partition = `persist:plugin-auth:${encodeURIComponent(pluginId)}:${authCookieSub}`;
-          const partitionSession = requireDesktopHost(deps.host).getAuthPartition(partition);
-          injectSessionCookie = (target: URL) =>
-            partitionCookieHeaderForUrl(partitionSession, target);
+          injectSessionCookie = target => sendWindow(signal => pluginWindows().cookieHeader(partition, target, signal));
         }
         const redirectHeadersAllowed = serverRedirectHeadersAllowed(callerHeaders);
         return await runHostFetchHops({
@@ -914,6 +888,7 @@ export function createHostApiFactory(
           first: decision,
           assertSendAllowed: () => {
             fetchEffectContext?.abortSignal?.throwIfAborted();
+            fetchPolicy?.throwIfAborted();
             if (!isRemoteControllerBoundToSession(fetchEffectContext?.permissionContext?.remoteControllerAuthority, fetchEffectContext?.sessionId)) {
               throw new Error("remote-controller-revoked");
             }
@@ -997,8 +972,8 @@ export function createHostApiFactory(
           url,
           pluginId,
           settingsService,
-          openLinkWindowService: (opts) => openLinkWindowService(requireMainWindow(), opts),
-          shellOpenExternal,
+          openLinkWindowService: async opts => { await sendWindow(signal => pluginWindows().link(opts, signal)); },
+          shellOpenExternal: url => sendWindow(signal => pluginWindows().external(url, signal)),
         });
       },
       // Host DNS probing is a bounded UX hint, not a trust boundary.
@@ -1033,19 +1008,13 @@ export function createHostApiFactory(
         clear: options => deviceAuth.clear(options),
       },
       /** Bind chooser identity host-side; prefer the focused window and allow an unparented chooser when none exists. */
-      pickFolders: async () => {
-        const result = await requireDesktopHost(deps.host).pickFolders(pluginId,
-          () => requireDesktopHost(deps.host).getFocusedWindow() ?? getMainWindow?.() ?? null,
-        );
-        // Return a copied list so plugin mutations cannot change the host’s answer.
-        return { canceled: result.canceled, folders: [...result.folders] };
-      },
+      pickFolders: () => sendWindow((signal, admit) => pluginWindows().pick(pluginId, signal, admit)),
       /** Validate the drive letter in the resolver that constructs the host-owned command. */
       resolveMappedDriveRoot: async (drive: string) => resolveMappedDriveRoot(drive),
       /** One host capture service owns the physical devices; plugins supply only bounded capture settings. */
-      listAudioInputDevices: async () => audioCaptureService(deps.host).listInputDevices(),
-      startAudioCapture: async (request: AudioCaptureRequest) =>
-        audioCaptureService(deps.host).start(request),
+      listAudioInputDevices: () => sendWindow(signal => requireDesktopHost(deps.host).audioCapture.list(signal)),
+      startAudioCapture: (request: AudioCaptureRequest) =>
+        sendWindow(signal => requireDesktopHost(deps.host).audioCapture.start(request, signal)),
       /** The host owns dock placement and flags; plugins may attach only their own declared surface at a clamped height. */
       attachFloatingPanel: async (request: AttachFloatingPanelRequest) =>
         floatingDock(deps.host, deps.getPluginRuntime, settingsService).attach(pluginId, request),
@@ -1097,7 +1066,7 @@ export function createHostApiFactory(
         const effectiveOpts = requested
           ? opts
           : { ...opts, persistPartition: defaultPartition };
-        return openAuthWindowService(requireDesktopHost(deps.host).getFocusedWindow() ?? requireMainWindow(), effectiveOpts);
+        return sendWindow(signal => pluginWindows().auth(effectiveOpts, signal));
       }) as PluginHostApi["openAuthWindow"],
 
       // Auth viewers use the caller’s partition and the same capability gate as auth capture.
@@ -1128,21 +1097,9 @@ export function createHostApiFactory(
             `[plugin:${pluginId}] openAuthPartitionViewer: manifest.auth.partitionDomains must be a non-empty list`,
           );
         }
-        return openAuthPartitionViewerService(
-          requireDesktopHost(deps.host).getFocusedWindow() ?? requireMainWindow(),
-          {
-            pluginId,
-            url: opts.url,
-            allowedHosts,
-            windowTitle: opts.windowTitle,
-            parent: requireDesktopHost(deps.host).getFocusedWindow() ?? requireMainWindow(),
-            audit: (_event) => {
-              try {
-                logPermissionEvent("plugin_auth_viewer_outcome", { sessionId: permissionLogId("plugin"), pluginId: permissionLogId(pluginId) });
-              } catch { /* audit must not break host */ }
-            },
-          },
-        );
+        await sendWindow(signal => pluginWindows().viewer({
+          pluginId, url: opts.url, allowedHosts, windowTitle: opts.windowTitle,
+        }, signal));
       },
 
       // Clear only the caller’s auth partitions after sign-out to prevent residual-cookie SSO.
@@ -1176,7 +1133,7 @@ export function createHostApiFactory(
         try {
           logPermissionEvent("plugin_auth_partition_cleared", { sessionId: permissionLogId("plugin"), pluginId: permissionLogId(pluginId) });
         } catch { /* audit must not break host */ }
-        await clearAuthPartitionService(partition);
+        await sendWindow((signal, admit) => pluginWindows().clear(partition, signal, admit));
       },
 
       getAuthPartitionCookies: async (opts: {
@@ -1208,7 +1165,6 @@ export function createHostApiFactory(
           { allowLoopback: true },
         );
         const partition = `persist:plugin-auth:${encodeURIComponent(pluginId)}:${partitionSub}`;
-        const partitionSession = requireDesktopHost(deps.host).getAuthPartition(partition);
         const results: Array<{ url: string; cookies: AuthPartitionCookie[] }> = [];
         for (const rawUrl of urls) {
           let parsed: URL | null = null;
@@ -1221,7 +1177,7 @@ export function createHostApiFactory(
             results.push({ url: rawUrl, cookies: [] });
             continue;
           }
-          const scoped = await partitionCookiesForUrl(partitionSession, parsed);
+          const scoped = await sendWindow(signal => pluginWindows().cookies(partition, parsed, signal));
           results.push({ url: rawUrl, cookies: scoped });
         }
         try {
@@ -1232,14 +1188,12 @@ export function createHostApiFactory(
 
       // Stage suggestions in their dedicated conversation; confirmation imports the prompt without starting a new loop.
       // Declared suggestion sources are accepted once per 30 days; stage before charging and persist before resolving.
-      triggerConversation: async (spec: ConversationTriggerSpec) => {
+      triggerConversation: (spec: ConversationTriggerSpec) => triggerDelivery.run([pluginId], async () => {
         const declaredSuggestions = getDeclaredSuggestionSources(manifest, pluginId);
         if (declaredSuggestions !== null) await suggestionLedger.load();
         const eventId = randomUUID();
-        const decision = evaluateTriggerSpec({
-          stageDelivery: (source) => {
-            const overlayTarget = requireMainWindow();
-
+        const decision = await evaluateTriggerSpec({
+          stageDelivery: async source => {
             const overlayId = `plugin:${pluginId}:${eventId}`;
             const derivedSummary = deriveOverlaySummaryForDisplay(spec);
             const overlayItem = {
@@ -1255,9 +1209,8 @@ export function createHostApiFactory(
               originSessionId: SUGGESTIONS_SESSION_ID,
             };
             stageInSuggestionsSession();
-            overlayTarget.webContents.send(OVERLAY_V1.show, overlayItem);
+            await sendWindow(signal => pluginWindows().overlay(overlayItem, signal));
           },
-          assertDeliveryAvailable: () => { requireMainWindow(); },
           spec,
           pluginId,
           capabilities: manifest.capabilities ?? [],
@@ -1275,7 +1228,7 @@ export function createHostApiFactory(
         if (declaredSuggestions !== null) await suggestionLedger.flush();
 
         return { accepted: true, source: decision.source, eventId };
-      },
+      }),
 
       // Routine probes enumerate only the caller’s suggestion prefix; out-of-prefix requests return false.
       hasRoutineBySource: async (source: string): Promise<boolean> => {

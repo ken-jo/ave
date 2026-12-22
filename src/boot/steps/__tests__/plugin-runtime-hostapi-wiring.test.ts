@@ -3,7 +3,7 @@ import { useConfigurationOwner } from "../../../__tests__/support/configuration-
 
 useConfigurationOwner();
 
-import { createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { createPluginWindowsFixture, createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
 /** Drive the captured boot HostApi factory so config precedence and capability lifetimes are tested at their producer. */
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -246,7 +246,7 @@ async function initAndGetFactory(
   await initPluginRuntime({
     host: createBootHostFixture({ desktop: createDesktopHostFixture({
       getAppWindows: () => runtimeTestState.browserWindows as never[],
-      ...(options.getAuthPartition ? { getAuthPartition: options.getAuthPartition as never } : {}),
+      pluginWindows: createPluginWindowsFixture({ ...(options.getAuthPartition && { partition: options.getAuthPartition as never }) }),
     }) }),
     projectRoot: fixture.path("project"),
     settingsService: settingsService as never,
@@ -264,11 +264,6 @@ async function initAndGetFactory(
     pythonPath: undefined,
     mainWindow: {} as never,
     networkFetch: directHostFetchTransport(networkFetch),
-    openAuthWindowService: vi.fn(),
-    openLinkWindowService: vi.fn(),
-    openAuthPartitionViewerService: vi.fn(),
-    clearAuthPartitionService: vi.fn(async () => {}),
-    shellOpenExternal: vi.fn(),
     approvalGate: approvalGate as never,
     ...(options.permissionManager ? { permissionManager: options.permissionManager } : {}),
     routinesStore: { list: () => [] } as never,

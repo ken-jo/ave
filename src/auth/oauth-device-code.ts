@@ -14,8 +14,8 @@ export interface DeviceCodePrompt {
 }
 
 export interface DeviceCodePresentation {
-  available(): boolean;
-  show(prompt: DeviceCodePrompt, controller: AbortController, admitPresentation?: () => void): Promise<() => void>;
+  available(): boolean | Promise<boolean>;
+  show(prompt: DeviceCodePrompt, controller: AbortController, admitPresentation?: () => void, check?: () => Promise<void>): Promise<() => void>;
 }
 
 export type DeviceAuthorizationErrorCode =
@@ -195,7 +195,7 @@ async function requestBody(
 
 /** The caller selects this grant explicitly; the host owns all polling and cancellation. */
 export async function authorizeDeviceCode(options: DeviceAuthorizationOptions): Promise<OAuthTokens> {
-  if (!options.presentation.available()) throw new DeviceAuthorizationError("oauth-device-headless");
+  if (!await options.presentation.available()) throw new DeviceAuthorizationError("oauth-device-headless");
   if (options.metadata.device_authorization_endpoint === undefined) {
     throw new DeviceAuthorizationError("oauth-device-unsupported");
   }

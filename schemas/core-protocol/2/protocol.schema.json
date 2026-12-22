@@ -1,0 +1,2815 @@
+{
+  "$defs": {
+    "coreToMain": {
+      "notifications": {
+        "$/cancelRequest": {
+          "description": "Cancels a request the core sent earlier.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "$/chunk": {
+          "description": "One fragment on a dedicated loopback call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "offset": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "offset",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "approval/retire": {
+          "description": "A presented card is no longer pending on its surface.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "reason": {
+                "enum": [
+                  "settled",
+                  "rerouted",
+                  "shutdown"
+                ],
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "requestId",
+              "reason"
+            ],
+            "type": "object"
+          }
+        },
+        "core/bootStatus": {
+          "description": "Boot progress.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "bootStatus": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "bootStatus"
+            ],
+            "type": "object"
+          }
+        },
+        "core/ready": {
+          "description": "The core's services are ready.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "bootStatus": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "services": {
+                "const": "ready",
+                "type": "string"
+              }
+            },
+            "required": [
+              "services",
+              "bootStatus"
+            ],
+            "type": "object"
+          }
+        },
+        "mcp/serverDisconnected": {
+          "description": "An MCP server disconnected.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "serverId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "serverId"
+            ],
+            "type": "object"
+          }
+        },
+        "settings/changed": {
+          "description": "The settings the core owns changed.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "sections": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "snapshot": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "sections",
+              "snapshot"
+            ],
+            "type": "object"
+          }
+        },
+        "turn/completed": {
+          "description": "A turn settled.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "result": {
+                "enum": [
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "turnId",
+              "result",
+              "summary"
+            ],
+            "type": "object"
+          }
+        },
+        "turn/event": {
+          "description": "One canonical conversation event of a turn.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "type": "number"
+              },
+              "event": {
+                "$ref": "#/$defs/types/CoreConversationEvent"
+              },
+              "seq": {
+                "type": "number"
+              },
+              "threadId": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "epoch",
+              "threadId",
+              "turnId",
+              "seq",
+              "event"
+            ],
+            "type": "object"
+          }
+        },
+        "ui/overlay.send": {
+          "description": "A message for a plugin overlay window.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "message"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      "requests": {
+        "app/relaunch": {
+          "description": "Relaunches the app, as plugin install flows require.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "approval/present": {
+          "description": "Puts an approval card on a surface; fails `no-surface` when none is live.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "card": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "deliverBy": {
+                "type": "number"
+              },
+              "epoch": {
+                "type": "number"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/types/CoreSurfaceRef"
+                  },
+                  {
+                    "const": "focused-main",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "card",
+              "deadlineMs",
+              "deliverBy",
+              "epoch",
+              "requestId",
+              "target"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "delivered": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              }
+            },
+            "required": [
+              "delivered"
+            ],
+            "type": "object"
+          }
+        },
+        "browser/action": {
+          "description": "Runs one typed page action in a tab.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "lease": {
+                "type": "string"
+              },
+              "tabId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "deadlineMs",
+              "lease",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "browser/capture": {
+          "description": "Captures a tab; the bytes come back as an artifact reference.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "request": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "tabId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "request",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "artifact": {
+                "$ref": "#/$defs/types/CoreArtifactRef"
+              }
+            },
+            "required": [
+              "artifact"
+            ],
+            "type": "object"
+          }
+        },
+        "browser/code.call": {
+          "description": "Calls back into a browser code-mode script.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "call": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "call",
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "browser/tabs.close": {
+          "description": "Closes a browser tab.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "tabId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "browser/tabs.open": {
+          "description": "Opens a browser tab.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "request": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "request"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "tabs": {
+                "items": {
+                  "$ref": "#/$defs/types/JsonObject"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tabs"
+            ],
+            "type": "object"
+          }
+        },
+        "browser/tabs.query": {
+          "description": "Queries browser tabs.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "query": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "query"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "tabs": {
+                "items": {
+                  "$ref": "#/$defs/types/JsonObject"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tabs"
+            ],
+            "type": "object"
+          }
+        },
+        "card/retire": {
+          "description": "Retires a copy of a settled or rerouted card.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "approval",
+                  "question"
+                ],
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "resolution": {
+                "enum": [
+                  "desk",
+                  "tailnet-surface",
+                  "expired"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "kind",
+              "requestId",
+              "target"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "card/show": {
+          "description": "Delivers a card to its current renderer generation.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "card": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "approval",
+                  "question"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              }
+            },
+            "required": [
+              "card",
+              "deadlineMs",
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "core/ping": {
+          "description": "Liveness probe; three missed probes mean the peer is lost.",
+          "params": {
+            "$ref": "#/$defs/types/CoreRequestParams"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "dialog/message": {
+          "description": "Shows a message box; fails `presentation-unavailable` when unattended or windowless.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "message": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "parentWindowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "message"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "response": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "response"
+            ],
+            "type": "object"
+          }
+        },
+        "dialog/pickFiles": {
+          "description": "Shows a file picker; fails `presentation-unavailable` when unattended or windowless.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "parentWindowId": {
+                "type": "number"
+              },
+              "pluginId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "paths"
+            ],
+            "type": "object"
+          }
+        },
+        "dialog/pickFolders": {
+          "description": "Shows a folder picker; fails `presentation-unavailable` when unattended or windowless.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "parentWindowId": {
+                "type": "number"
+              },
+              "pluginId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "canceled": {
+                "type": "boolean"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "canceled",
+              "paths"
+            ],
+            "type": "object"
+          }
+        },
+        "net/resolveProxy": {
+          "description": "Resolve the host network proxy for one URL.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "url"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "notify/initialize": {
+          "description": "Register the native presenter before any cues.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
+        "notify/show": {
+          "description": "Shows an OS notification.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "notification": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "notification"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "toastGeneration": {
+                "type": "number"
+              },
+              "toastSurfaceId": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "power/idleTime": {
+          "description": "Reads the OS idle time.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "seconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "seconds"
+            ],
+            "type": "object"
+          }
+        },
+        "secret/available": {
+          "description": "Check whether the native secret store is ready.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
+        "secret/decrypt": {
+          "description": "Decrypts a secret with main's OS secret store.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "ciphertextB64": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "ciphertextB64",
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "plaintext": {
+                "type": "string"
+              },
+              "shouldReEncrypt": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "plaintext",
+              "shouldReEncrypt"
+            ],
+            "type": "object"
+          }
+        },
+        "secret/encrypt": {
+          "description": "Encrypts a secret with main's OS secret store.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "plaintext": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "plaintext"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ciphertextB64": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ciphertextB64"
+            ],
+            "type": "object"
+          }
+        },
+        "surface/waitResponsive": {
+          "description": "Waits until the target renderer recovers or is replaced.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "target": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "target"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
+        "terminal/disclosure.wait": {
+          "description": "Waits for a terminal disclosure.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "request": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "request"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "terminal/type": {
+          "description": "Types a command into a terminal session main owns.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "sessionId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "command",
+              "deadlineMs",
+              "sessionId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/alert.render": {
+          "description": "Shows or dismisses a staged alert on the current desktop.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/audioCapture.list": {
+          "description": "Lists main-owned audio inputs.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "ui/audioCapture.start": {
+          "description": "Starts audio capture and returns the sources actually opened.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "captureId": {
+                "type": "string"
+              },
+              "opened": {
+                "additionalProperties": false,
+                "properties": {
+                  "microphone": {
+                    "type": "boolean"
+                  },
+                  "systemAudio": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "microphone",
+                  "systemAudio"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "captureId",
+              "opened"
+            ],
+            "type": "object"
+          }
+        },
+        "ui/audioCapture.stop": {
+          "description": "Stops the capture bound to this call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/authWindow.open": {
+          "description": "Opens a plugin auth window.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "ui/deviceCode.available": {
+          "description": "Reports whether the current desktop can display a device code.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
+        "ui/deviceCode.show": {
+          "description": "Shows a device-code prompt.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/linkWindow.open": {
+          "description": "Opens a plugin link window.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/oauth.open": {
+          "description": "Opens an OAuth window.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "configPath": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "url"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "enum": [
+              "window-closed",
+              "timeout",
+              "crashed",
+              "browser-unavailable",
+              "load-failed",
+              "failed",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "ui/openExternal": {
+          "description": "Opens a URL in the OS browser.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "url"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/overlay.deliver": {
+          "description": "Delivers an overlay and returns only after the renderer send.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/partition.clear": {
+          "description": "Clears a session partition's storage.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "partition": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "partition"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "ui/partition.cookies": {
+          "description": "Reads cookies for the exact URL from a host-owned plugin partition.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "format": {
+                "enum": [
+                  "cookies",
+                  "header"
+                ],
+                "type": "string"
+              },
+              "partition": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "format",
+              "partition",
+              "url"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "ui/partitionViewer.open": {
+          "description": "Opens a partition viewer window.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "error": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "integer"
+        },
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "frame-malformed",
+                "payload-too-large",
+                "value-not-json",
+                "protocol-version-mismatch",
+                "method-unknown",
+                "channel-closed",
+                "peer-lost",
+                "timeout",
+                "cancelled",
+                "no-surface",
+                "presentation-unavailable",
+                "core-internal"
+              ]
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "data"
+      ],
+      "type": "object"
+    },
+    "errorCodes": {
+      "enum": [
+        "frame-malformed",
+        "payload-too-large",
+        "value-not-json",
+        "protocol-version-mismatch",
+        "method-unknown",
+        "channel-closed",
+        "peer-lost",
+        "timeout",
+        "cancelled",
+        "no-surface",
+        "presentation-unavailable",
+        "core-internal"
+      ]
+    },
+    "frameBytesMax": {
+      "const": 16777216
+    },
+    "mainToCore": {
+      "notifications": {
+        "$/ack": {
+          "description": "Credit for non-terminal notifications main has applied.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "seq": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "seq"
+            ],
+            "type": "object"
+          }
+        },
+        "$/cancelRequest": {
+          "description": "Cancels a request main sent earlier.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "$/chunk": {
+          "description": "One fragment on a dedicated loopback call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "offset": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "offset",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "app/state": {
+          "description": "Main's app state: shutdown, update install and relaunch intent.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "relaunchPending": {
+                "type": "boolean"
+              },
+              "shutdownStarted": {
+                "type": "boolean"
+              },
+              "updateInstallIntent": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "shutdownStarted",
+              "updateInstallIntent",
+              "relaunchPending"
+            ],
+            "type": "object"
+          }
+        },
+        "browser/handback": {
+          "description": "Pushes pending browser handback notices into the core's local mirror.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "notices": {
+                "items": {
+                  "$ref": "#/$defs/types/JsonObject"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "notices"
+            ],
+            "type": "object"
+          }
+        },
+        "initialized": {
+          "description": "Main finished processing the initialize result.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "epoch": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "epoch"
+            ],
+            "type": "object"
+          }
+        },
+        "notify/activated": {
+          "description": "A toast the core showed was activated.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "toastSurfaceId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "toastSurfaceId"
+            ],
+            "type": "object"
+          }
+        },
+        "power/changed": {
+          "description": "An OS power event.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "onBatteryPower": {
+                "type": "boolean"
+              },
+              "thermalState": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "type": "object"
+          }
+        },
+        "surface/attached": {
+          "description": "A window became a surface the core can present to.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "main-window",
+                  "floating-dock"
+                ],
+                "type": "string"
+              },
+              "projectRoot": {
+                "type": "string"
+              },
+              "sessionIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "surface": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              },
+              "windowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "surface",
+              "kind",
+              "windowId",
+              "sessionIds"
+            ],
+            "type": "object"
+          }
+        },
+        "surface/detached": {
+          "description": "A surface went away; pending cards on it re-route or deny.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "main-window",
+                  "floating-dock"
+                ],
+                "type": "string"
+              },
+              "projectRoot": {
+                "type": "string"
+              },
+              "sessionIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "surface": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              },
+              "windowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "surface",
+              "kind",
+              "windowId",
+              "sessionIds"
+            ],
+            "type": "object"
+          }
+        },
+        "surface/focused": {
+          "description": "A surface took focus.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "main-window",
+                  "floating-dock"
+                ],
+                "type": "string"
+              },
+              "projectRoot": {
+                "type": "string"
+              },
+              "sessionIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "surface": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              },
+              "windowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "surface",
+              "kind",
+              "windowId",
+              "sessionIds"
+            ],
+            "type": "object"
+          }
+        },
+        "surface/responsive": {
+          "description": "A surface responds again.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "main-window",
+                  "floating-dock"
+                ],
+                "type": "string"
+              },
+              "projectRoot": {
+                "type": "string"
+              },
+              "sessionIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "surface": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              },
+              "windowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "surface",
+              "kind",
+              "windowId",
+              "sessionIds"
+            ],
+            "type": "object"
+          }
+        },
+        "surface/unresponsive": {
+          "description": "A surface stopped responding.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "main-window",
+                  "floating-dock"
+                ],
+                "type": "string"
+              },
+              "projectRoot": {
+                "type": "string"
+              },
+              "sessionIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "surface": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              },
+              "windowId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "surface",
+              "kind",
+              "windowId",
+              "sessionIds"
+            ],
+            "type": "object"
+          }
+        },
+        "terminal/blocks": {
+          "description": "New terminal blocks for a session.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "blocks": {
+                "items": {
+                  "$ref": "#/$defs/types/JsonObject"
+                },
+                "type": "array"
+              },
+              "sessionId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sessionId",
+              "blocks"
+            ],
+            "type": "object"
+          }
+        },
+        "ui/audioCapture.event": {
+          "description": "Delivers an event from a main-owned capture.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "event": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "event"
+            ],
+            "type": "object"
+          }
+        },
+        "ui/deviceCode.ready": {
+          "description": "The local device-code prompt is visible.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      "requests": {
+        "app/invoke": {
+          "description": "Invokes an app command through the same table the command line uses.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "commandId": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "args",
+              "commandId",
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "approval/answer": {
+          "description": "Answers a presented approval card; the decision is made in the core.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "answerer": {
+                "additionalProperties": false,
+                "properties": {
+                  "attestation": {
+                    "$ref": "#/$defs/types/CoreNativeInputAttestation"
+                  },
+                  "frame": {
+                    "const": "main",
+                    "type": "string"
+                  },
+                  "surface": {
+                    "$ref": "#/$defs/types/CoreSurfaceRef"
+                  }
+                },
+                "required": [
+                  "surface",
+                  "frame"
+                ],
+                "type": "object"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "decision": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "requestId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "answerer",
+              "deadlineMs",
+              "decision",
+              "requestId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
+        "browser/site.authorize": {
+          "description": "Asks the core to authorize a site for a browser tab; this is a permission decision, so the core makes it.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "request": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "tabId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "request",
+              "tabId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/$defs/types/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            ]
+          }
+        },
+        "core/ping": {
+          "description": "Liveness probe; three missed probes mean the peer is lost.",
+          "params": {
+            "$ref": "#/$defs/types/CoreRequestParams"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "core/shutdown": {
+          "description": "Runs the core's teardown and answers with its receipt before the core exits.",
+          "params": {
+            "$ref": "#/$defs/types/CoreRequestParams"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "receipt": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "receipt"
+            ],
+            "type": "object"
+          }
+        },
+        "effect/check": {
+          "description": "Rechecks the core authority of a pending private presentation.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "requestId": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "requestId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "initialize": {
+          "description": "Opens the session; the protocol version must match exactly.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "capabilities": {
+                "$ref": "#/$defs/types/CoreMainCapabilities"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "epoch": {
+                "type": "number"
+              },
+              "host": {
+                "$ref": "#/$defs/types/CoreHostFacts"
+              },
+              "latchedBootVerdict": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/types/JsonObject"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "nonce": {
+                "type": "string"
+              },
+              "protocolVersion": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "capabilities",
+              "deadlineMs",
+              "epoch",
+              "host",
+              "latchedBootVerdict",
+              "nonce",
+              "protocolVersion"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "capabilities": {
+                "additionalProperties": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ]
+                },
+                "type": "object"
+              },
+              "coreVersion": {
+                "type": "string"
+              },
+              "instanceLock": {
+                "type": "string"
+              },
+              "protocolVersion": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "protocolVersion",
+              "coreVersion",
+              "capabilities",
+              "instanceLock"
+            ],
+            "type": "object"
+          }
+        },
+        "question/answer": {
+          "description": "Submits the current renderer's answer to a question.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "response": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "target": {
+                "$ref": "#/$defs/types/CoreSurfaceRef"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "response",
+              "target"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
+        "settings/get": {
+          "description": "Reads the settings snapshot the core owns.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "snapshot": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "snapshot"
+            ],
+            "type": "object"
+          }
+        },
+        "settings/patch": {
+          "description": "Patches settings; the core persists them.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "caller": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "patch": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "caller",
+              "deadlineMs",
+              "patch"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "snapshot": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "snapshot"
+            ],
+            "type": "object"
+          }
+        },
+        "thread/archive": {
+          "description": "Archives a thread.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "threadId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "thread/list": {
+          "description": "Lists threads, as today's session channel does.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "threads": {
+                "items": {
+                  "$ref": "#/$defs/types/JsonObject"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "threads"
+            ],
+            "type": "object"
+          }
+        },
+        "thread/open": {
+          "description": "Opens an existing thread.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "threadId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "thread": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "thread"
+            ],
+            "type": "object"
+          }
+        },
+        "thread/read": {
+          "description": "Reads one thread.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "threadId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "thread": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "thread"
+            ],
+            "type": "object"
+          }
+        },
+        "thread/replay": {
+          "description": "Replays a bounded run of a thread's events after a seq.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "afterSeq": {
+                "type": "number"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "threadId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "afterSeq",
+              "deadlineMs",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "items": {
+                  "$ref": "#/$defs/types/TurnEventParams"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "events"
+            ],
+            "type": "object"
+          }
+        },
+        "thread/start": {
+          "description": "Starts a new thread.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "threadId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "threadId"
+            ],
+            "type": "object"
+          }
+        },
+        "turn/cancel": {
+          "description": "Cancels a turn the caller owns.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "reason",
+              "turnId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        },
+        "turn/start": {
+          "description": "Starts a turn.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "attachments": {
+                "items": {
+                  "$ref": "#/$defs/types/CoreArtifactRef"
+                },
+                "type": "array"
+              },
+              "clientRequestId": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "input": {
+                "type": "string"
+              },
+              "intent": {
+                "$ref": "#/$defs/types/CoreKeyboardIntent"
+              },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "queueDelivery": {
+                "type": "string"
+              },
+              "rolePrompt": {
+                "type": "string"
+              },
+              "thinkingOverride": {
+                "type": "string"
+              },
+              "threadId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "clientRequestId",
+              "deadlineMs",
+              "input",
+              "loop",
+              "origin",
+              "threadId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "turnId": {
+                "type": "string"
+              },
+              "userMessageId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "turnId",
+              "userMessageId"
+            ],
+            "type": "object"
+          }
+        },
+        "turn/steer": {
+          "description": "Steers a running turn with guidance.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "guidance": {
+                "type": "string"
+              },
+              "intent": {
+                "$ref": "#/$defs/types/CoreKeyboardIntent"
+              },
+              "turnId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "guidance",
+              "turnId"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "protocolVersion": {
+      "const": "2"
+    },
+    "requestId": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        }
+      ],
+      "description": "A non-empty string or a safe integer; never null."
+    },
+    "types": {
+      "CoreArtifactRef": {
+        "additionalProperties": false,
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifactId"
+        ],
+        "type": "object"
+      },
+      "CoreConversationEvent": {
+        "additionalProperties": {
+          "$ref": "#/$defs/types/JsonValue"
+        },
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/types/CoreConversationEventKind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "CoreConversationEventKind": {
+        "enum": [
+          "turn.started",
+          "user.message",
+          "assistant.reasoning.delta",
+          "assistant.text.delta",
+          "assistant.text.replaced",
+          "assistant.round.completed",
+          "tool.started",
+          "tool.completed",
+          "tool.output.delta",
+          "permission.reviewed",
+          "turn.error",
+          "permission.mode.changed",
+          "compaction.started",
+          "compaction.failed",
+          "compaction.recovery.exhausted",
+          "compaction.completed",
+          "usage.reported",
+          "model.status",
+          "model.fallback",
+          "guidance.applied",
+          "guidance.dropped",
+          "loop.decision",
+          "suggestions.updated",
+          "turn.completed",
+          "privacy.redacted"
+        ],
+        "type": "string"
+      },
+      "CoreCorpCa": {
+        "additionalProperties": false,
+        "properties": {
+          "commonName": {
+            "type": "string"
+          },
+          "debugLog": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "commonName",
+          "debugLog"
+        ],
+        "type": "object"
+      },
+      "CoreHostFacts": {
+        "additionalProperties": false,
+        "properties": {
+          "appVersion": {
+            "type": "string"
+          },
+          "corpCa": {
+            "$ref": "#/$defs/types/CoreCorpCa"
+          },
+          "execPath": {
+            "type": "string"
+          },
+          "isPackaged": {
+            "type": "boolean"
+          },
+          "launch": {
+            "enum": [
+              "interactive",
+              "headless"
+            ],
+            "type": "string"
+          },
+          "resourcePath": {
+            "type": "string"
+          },
+          "secretBackend": {
+            "type": "string"
+          },
+          "singleInstanceLock": {
+            "type": "boolean"
+          },
+          "systemLocale": {
+            "type": "string"
+          },
+          "userDataPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "userDataPath",
+          "resourcePath",
+          "systemLocale",
+          "isPackaged",
+          "execPath",
+          "appVersion",
+          "secretBackend",
+          "singleInstanceLock",
+          "corpCa",
+          "launch"
+        ],
+        "type": "object"
+      },
+      "CoreKeyboardIntent": {
+        "additionalProperties": false,
+        "properties": {
+          "intentId": {
+            "type": "string"
+          },
+          "origin": {
+            "const": "user-keyboard",
+            "type": "string"
+          },
+          "textDigest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "intentId",
+          "origin",
+          "textDigest"
+        ],
+        "type": "object"
+      },
+      "CoreMainCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "browser": {
+            "type": "boolean"
+          },
+          "dialogs": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "enum": [
+              "main",
+              "core"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "browser",
+          "dialogs",
+          "terminal"
+        ],
+        "type": "object"
+      },
+      "CoreNativeInputAttestation": {
+        "additionalProperties": false,
+        "properties": {
+          "inputSeq": {
+            "type": "number"
+          },
+          "kind": {
+            "const": "native-input",
+            "type": "string"
+          },
+          "receivedAt": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "inputSeq",
+          "receivedAt"
+        ],
+        "type": "object"
+      },
+      "CoreRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "deadlineMs": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "deadlineMs"
+        ],
+        "type": "object"
+      },
+      "CoreSurfaceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "type": "number"
+          },
+          "surfaceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "surfaceId",
+          "generation"
+        ],
+        "type": "object"
+      },
+      "CoreTurnLoop": {
+        "pattern": "^(?:main|side|pane:.+|group:.+)$",
+        "type": "string"
+      },
+      "JsonObject": {
+        "additionalProperties": {
+          "$ref": "#/$defs/types/JsonValue"
+        },
+        "type": "object"
+      },
+      "JsonValue": {
+        "anyOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "$ref": "#/$defs/types/JsonValue"
+            },
+            "type": "array"
+          },
+          {
+            "$ref": "#/$defs/types/JsonObject"
+          }
+        ]
+      },
+      "TurnEventParams": {
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "type": "number"
+          },
+          "event": {
+            "$ref": "#/$defs/types/CoreConversationEvent"
+          },
+          "seq": {
+            "type": "number"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
+          "threadId",
+          "turnId",
+          "seq",
+          "event"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Generated by scripts/generate-core-protocol-schema.ts from src/core-protocol; do not edit. Every frame is one JSON-RPC 2.0 message serialized to JSON text without raw line breaks, at most frameBytesMax UTF-8 bytes. Requests and notifications always carry a params object; replies carry exactly one of result and error. Large binary crosses as an artifact reference, never inside a frame. mainToCore lists what main sends and coreToMain what the core sends.",
+  "title": "Ave core protocol 2"
+}

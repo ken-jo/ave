@@ -220,14 +220,16 @@ export function openAuthWindow(
 export function openAuthWindow(
   parent: BaseWindow,
   options: OpenAuthWindowOptions,
+  signal?: AbortSignal,
 ): Promise<AuthCookie[] | OpenAuthWindowResult>;
 export async function openAuthWindow(
   parent: BaseWindow,
   options: OpenAuthWindowOptions,
+  signal?: AbortSignal,
 ): Promise<AuthCookie[] | OpenAuthWindowResult> {
   const unattended = approvalPresentationDenial();
   if (unattended) throw new Error(unattended);
-  return openAuthWindowInternal(parent, options);
+  return openAuthWindowInternal(parent, options, undefined, signal);
 }
 
 /** OAuth uses the same isolated shell; only the host listener can complete it. */
@@ -280,7 +282,9 @@ async function openAuthWindowInternal(
   parent: BaseWindow,
   options: OpenAuthWindowOptions,
   oauth?: OAuthLoginOptions,
+  signal?: AbortSignal,
 ): Promise<AuthCookie[] | OpenAuthWindowResult> {
+  signal?.throwIfAborted();
   const policy = {
     harvestCookies: !oauth, clearOnClose: Boolean(oauth), escalateOnRefusal: true,
     devConsole: !oauth && isDevConsoleEnabled(), completion: oauth?.completion,
@@ -805,9 +809,12 @@ async function openAuthWindowInternal(
     authWindow.webContents.on("render-process-gone", clearOwnEntry);
   }
 
+  const cancel = () => { if (!authWindow.isDestroyed()) authWindow.destroy(); };
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
     return await authPromise;
   } finally {
+    signal?.removeEventListener("abort", cancel);
     await cleanUp();
   }
 }
@@ -826,11 +833,13 @@ function centerAuthWindowOnScreen(authWindow: BrowserWindow): void {
 
 // Sign-out must clear storage and separately clear HTTP/NTLM/Kerberos auth cache to prevent residual silent SSO.
 // Plugin callers are namespace-validated upstream; direct host callers must scope the partition themselves.
-export async function clearAuthPartition(partition: string): Promise<void> {
+export async function clearAuthPartition(partition: string, signal?: AbortSignal, check?: () => Promise<void>): Promise<void> {
   if (typeof partition !== "string" || partition.length === 0) {
     throw new Error("clearAuthPartition: partition must be a non-empty string");
   }
   await withAuthPartitionViewersClosed(partition, async () => {
+    if (check) await check();
+    signal?.throwIfAborted();
     const ses = session.fromPartition(partition);
     await ses.clearStorageData({
       storages: [

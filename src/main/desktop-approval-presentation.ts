@@ -15,16 +15,17 @@ export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
   retireQuestion(target, requestId) {
     contentsForSurface(target)?.send(CHANNELS.askUserQuestion.timeout, { requestId });
   },
-  onRecovery(target, listener) {
+  waitForRecovery: (target, signal) => new Promise(resolve => {
     const contents = contentsForSurface(target);
-    if (!contents) return listener(false);
+    if (!contents || signal?.aborted) return resolve(false);
     const finish = (recovered: boolean) => {
       contents.off("responsive", recover);
       contents.off("destroyed", detach);
       contents.off("render-process-gone", detach);
       contents.off("did-navigate", detach);
       contents.off("did-fail-provisional-load", handleCommittedErrorPage);
-      listener(recovered);
+      signal?.removeEventListener("abort", detach);
+      resolve(recovered);
     };
     const detach = () => finish(false);
     const recover = () => finish(true);
@@ -36,7 +37,8 @@ export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
     contents.once("render-process-gone", detach);
     contents.once("did-navigate", detach);
     contents.on("did-fail-provisional-load", handleCommittedErrorPage);
-  },
+    signal?.addEventListener("abort", detach, { once: true });
+  }),
   presentApprovalCard(target, card) {
     presentRequiredApproval(() => {
       const contents = contentsForSurface(target);

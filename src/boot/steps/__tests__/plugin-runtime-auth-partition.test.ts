@@ -1,4 +1,4 @@
-import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
+import { createDesktopHostFixture, createPluginWindowsFixture, createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
 /** Auth surfaces require capability checks; partition clearing is limited to the caller’s own partitions. */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +24,7 @@ afterAll(() => cleanupTmpDir(fixture.root));
 
 const runtimeTestState = vi.hoisted(() => ({
   capturedRuntimeOptions: null as Record<string, unknown> | null,
-  clearAuthPartitionService: vi.fn(async (_partition: string) => {}),
+  clearAuthPartitionService: vi.fn(async () => {}),
   runtime: {
     // Install partition policy for every loaded plugin before starting any plugin.
     load: vi.fn(async () => {}),
@@ -126,7 +126,9 @@ const ACTIVE_INCARNATION = {
 async function initAndGetFactory(): Promise<CreateHostApi> {
   runtimeTestState.capturedRuntimeOptions = null;
   await initPluginRuntime({
-    host: createBootHostFixture(),
+    host: createBootHostFixture({ desktop: createDesktopHostFixture({
+      pluginWindows: createPluginWindowsFixture({ clear: runtimeTestState.clearAuthPartitionService }),
+    }) }),
     projectRoot: fixture.path("project"),
     settingsService: {
       get: vi.fn((key: string) => {
@@ -152,11 +154,6 @@ async function initAndGetFactory(): Promise<CreateHostApi> {
     pythonPath: undefined,
     mainWindow: {} as never,
     networkFetch: directHostFetchTransport(vi.fn() as unknown as typeof fetch),
-    openAuthWindowService: vi.fn(async () => []),
-    openLinkWindowService: vi.fn(),
-    openAuthPartitionViewerService: vi.fn(),
-    clearAuthPartitionService: runtimeTestState.clearAuthPartitionService,
-    shellOpenExternal: vi.fn(),
     approvalGate: { requestAndWait: vi.fn() } as never,
     routinesStore: { list: () => [] } as never,
     getAlertsService: () => undefined,
@@ -263,6 +260,7 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
     await api.clearAuthPartition("persist:plugin-auth:plugin-a:tenant-1");
     expect(runtimeTestState.clearAuthPartitionService).toHaveBeenCalledWith(
       "persist:plugin-auth:plugin-a:tenant-1",
+      expect.any(AbortSignal), expect.any(Function),
     );
   });
 });

@@ -280,9 +280,7 @@ export interface CoreNativeInputAttestation {
 
 export interface ApprovalAnswerParams extends CoreRequestParams {
   readonly requestId: string;
-  readonly epoch: number;
-  readonly decision: string;
-  readonly scope: string;
+  readonly decision: JsonObject;
   readonly answerer: {
     readonly surface: CoreSurfaceRef;
     readonly frame: "main";
@@ -420,15 +418,6 @@ export interface PowerIdleTimeResult {
 
 // ── UI surfaces for plugins ─────────────────────────────────────────────────
 
-export interface UiRequestParams extends CoreRequestParams {
-  readonly request: JsonObject;
-}
-
-/** UI results name windows by id. */
-export interface UiWindowResult {
-  readonly windowId: number;
-}
-
 export interface UiPartitionClearParams extends CoreRequestParams {
   readonly partition: string;
 }
@@ -482,4 +471,53 @@ export interface AckParams {
 
 export interface CancelRequestParams {
   readonly id: string | number;
+}
+
+export interface PluginWindowParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+export interface PartitionCookiesParams extends UiPartitionClearParams {
+  readonly url: string;
+  readonly format: "cookies" | "header";
+}
+
+export interface CardPresentationParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+  readonly kind: "approval" | "question";
+  readonly card: JsonObject;
+}
+
+export interface CardRetirementParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+  readonly kind: "approval" | "question";
+  readonly requestId: string;
+  readonly resolution?: "desk" | "tailnet-surface" | "expired";
+}
+
+export interface EffectCheckParams extends CoreRequestParams {
+  readonly requestId: number;
+}
+
+export interface QuestionAnswerParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+  readonly response: JsonObject;
+}
+
+export interface SurfaceRecoveryParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+}
+
+export interface OAuthPresentationParams extends CoreRequestParams {
+  readonly url: string;
+  readonly configPath?: string;
+}
+
+export interface AudioCaptureStartResult {
+  readonly captureId: string;
+  readonly opened: { readonly microphone: boolean; readonly systemAudio: boolean };
+}
+
+export interface AudioCaptureEventParams {
+  readonly event: JsonObject;
 }

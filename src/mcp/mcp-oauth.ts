@@ -53,6 +53,7 @@ export interface McpOAuthDependencies {
   openAuthorizationUrl: OpenOAuthLogin;
   deviceCodePresentation?: DeviceCodePresentation;
   admitEffect?: () => void;
+  presentationConfigPath?: string;
 }
 
 export interface McpOAuthSessionOptions {
@@ -653,7 +654,7 @@ export class McpOAuthSession {
       if (!await this.dependencies.secrets.canStoreEncrypted()) throw new McpOAuthError("mcp-auth-storage-unavailable");
       this.credentialGeneration += 1;
       this.status = "authenticating";
-      if (this.config.oauth?.grantType === "device-code" && !this.dependencies.deviceCodePresentation?.available()) {
+      if (this.config.oauth?.grantType === "device-code" && !await this.dependencies.deviceCodePresentation?.available()) {
         throw new McpOAuthError("mcp-auth-device-headless");
       }
       const presentation = this.dependencies.deviceCodePresentation;
@@ -707,6 +708,7 @@ export class McpOAuthSession {
             await this.dependencies.openAuthorizationUrl(authorization.authorizationUrl.href, {
               completion: callback, onCancel: closeCatcher, timeoutMs: TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs,
               ...(admitPresentation ? { admitPresentation } : {}),
+              ...(this.dependencies.presentationConfigPath && { presentationConfigPath: this.dependencies.presentationConfigPath }),
             });
           } finally {
             signal.removeEventListener("abort", closeCatcher);

@@ -1,6 +1,5 @@
 import type { ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import type { BaseWindow } from "electron";
 import type { MainWindow } from "../../main/main-window-host.js";
 import type { BootHost } from "../host-runtime.js";
 import type { HostFetchTransport } from "../../main/host-fetch-guard.js";
@@ -29,9 +28,6 @@ import { resolvePluginPaths } from "../../plugins/plugin-paths.js";
 import { backgroundEffectApprovalsPath, PluginBackgroundEffectApprovals, registryInstallStamp } from "../../plugins/plugin-background-effects.js";
 import { vouchedInstalledPluginEntries } from "../../plugins/registry.js";
 import type {
-  AuthWindowCookie,
-  OpenAuthWindowBaseOptions,
-  OpenAuthWindowFinalUrlResult,
 } from "../../plugins/types.js";
 import type { ToolRegistry } from "../../tools/registry.js";
 import type { SettingsService } from "../../data/settings-store.js";
@@ -119,23 +115,6 @@ export interface InitPluginRuntimeInput {
   /** Use OS proxy and trust-store routing for gated hostFetch; transport exists at boot. */
   networkFetch: HostFetchTransport;
   getMainWindow?: () => MainWindow | null;
-  openAuthWindowService: (
-    parent: BaseWindow,
-    opts: OpenAuthWindowBaseOptions & { returnFinalUrl?: boolean },
-  ) => Promise<AuthWindowCookie[] | OpenAuthWindowFinalUrlResult>;
-  /** In-app link viewing has no auth cookie or completion-pattern behavior. */
-  openLinkWindowService: (
-    parent: BaseWindow,
-    opts: { url: string; windowTitle?: string; persistPartition?: string },
-  ) => Promise<void>;
-  /** Open inside the caller’s auth partition to reuse its sign-in cookies. */
-  openAuthPartitionViewerService: (
-    parent: BaseWindow,
-    opts: import("../../main/auth-partition-viewer-service.js").OpenAuthPartitionViewerOptions,
-  ) => Promise<void>;
-  /** Clear only the caller’s auth partitions after user sign-out. */
-  clearAuthPartitionService: (partition: string) => Promise<void>;
-  shellOpenExternal: (url: string) => Promise<void>;
   /** Production supplies the live permission manager so rule changes abort outstanding bearer requests. */
   permissionManager?: import("../../permissions/permission-manager.js").PermissionManager;
   /** The approval gate must exist before runtime creation so plugin handlers can settle approvals. */
@@ -185,11 +164,6 @@ export async function initPluginRuntime(
     mainWindow,
     networkFetch,
     getMainWindow,
-    openAuthWindowService,
-    openLinkWindowService,
-    openAuthPartitionViewerService,
-    clearAuthPartitionService,
-    shellOpenExternal,
     approvalGate,
     permissionManager,
     routinesStore,
@@ -289,14 +263,7 @@ export async function initPluginRuntime(
     leaseDenialAudit,
     pluginRuntimeAuditLog,
     networkFetch,
-    mainWindow,
-    getMainWindow,
-    openAuthWindowService,
-    openLinkWindowService,
-    openAuthPartitionViewerService,
-    clearAuthPartitionService,
     authRedirectCatchers,
-    shellOpenExternal,
     approvalGate,
     permissionManager,
     routinesStore,

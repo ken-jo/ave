@@ -148,11 +148,6 @@ async function buildRealHostApi(): Promise<{
     pythonPath: undefined,
     mainWindow: {} as never,
     networkFetch: networkFetch as never,
-    openAuthWindowService: vi.fn(),
-    openLinkWindowService: vi.fn(),
-    openAuthPartitionViewerService: vi.fn(),
-    clearAuthPartitionService: vi.fn(),
-    shellOpenExternal: vi.fn(),
     approvalGate: { requestAndWait: vi.fn(), resolve: vi.fn() } as never,
     routinesStore: { list: () => [] } as never,
     // This harness has no Work Board; the proposal verbs are not exercised here.

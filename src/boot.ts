@@ -664,11 +664,6 @@ export async function bootstrap(
     mainWindow,
     networkFetch: ctx.singleHopNetworkFetch,
     getMainWindow,
-    openAuthWindowService: (parent, opts) => requireDesktopHost(host).openAuthWindowService(parent, opts),
-    openLinkWindowService: (parent, opts) => requireDesktopHost(host).openLinkWindowService(parent, opts),
-    openAuthPartitionViewerService: (parent, opts) => requireDesktopHost(host).openAuthPartitionViewerService(parent, opts),
-    clearAuthPartitionService: (partition) => requireDesktopHost(host).clearAuthPartitionService(partition),
-    shellOpenExternal: (url) => requireDesktopHost(host).shellOpenExternal(url),
     approvalGate,
     // Wire PermissionManager so the per-plugin
     // resolveApiKey host implementation can abort outstanding bearers when
