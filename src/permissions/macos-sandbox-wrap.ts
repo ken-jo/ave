@@ -105,6 +105,14 @@ export function macWriteRootNameRules(writeRoots: readonly string[], literalRoot
   return rules.join("\n");
 }
 
+// A folder this user cannot enter is closed to the confined child too, which runs as the same user, so nothing behind it needs
+// following. The folder's owner is the exception: a command could open it with chmod. EPERM is macOS privacy protection, which
+// chmod does not lift.
+function isOutOfReach(error: unknown, folder: string): boolean {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  return error.code === "EPERM" || error.code === "EACCES" && lstatSync(folder).uid !== process.geteuid?.();
+}
+
 // Follow `entry` beneath `root` (a resolved path) one component at a time, the way the kernel will. `visited` is every name the
 // walk looks up, in order: links, real directories, the directories a `..` steps out of, and the first absent name, where the
 // walk ends. `linked` says whether any of them was a link. An absent tail is kept as spelled.
@@ -126,6 +134,7 @@ export function followNamedEntry(root: string, entry: string): { physical: strin
       if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
         return { physical: join(candidate, ...pending), visited, linked: links > 0 };
       }
+      if (isOutOfReach(error, current)) return { physical: join(candidate, ...pending), visited, linked: links > 0 };
       throw error;
     }
     if (!stat.isSymbolicLink()) { current = candidate; continue; }

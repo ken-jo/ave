@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { DEFAULT_TAILNET_OBSERVER_PORT } from "../../shared/tailnet-observer-config.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hardenMacSandboxGitMetadata, followNamedEntry, macAppOwnedDirectoryWriteRules, macLinkedNameTargetRules, macWriteRootNameRules } from "../macos-sandbox-wrap.js";
 import { parseSandboxWrappedWords, quoteSandboxWrappedWord } from "../sandbox-wrapped-command.js";
 import { t } from "../../i18n/index.js";
@@ -194,6 +194,29 @@ describe.skipIf(process.platform === "win32")("following a named entry", () => {
       symlinkSync("hooks", join(root, ".ave", "hooks"));
       expect(() => followNamedEntry(root, ".ave/hooks")).toThrow(t("sandboxPolicy.linkedEntryPathTooLong"));
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.geteuid?.() === 0)("ends at another user's closed folder, and refuses the user's own, which a command could open", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "named-entry-closed-")));
+    const closed = join(root, "closed");
+    try {
+      mkdirSync(closed);
+      symlinkSync("closed/inside", join(root, ".agents"));
+      chmodSync(closed, 0);
+      expect(() => followNamedEntry(closed, ".agents")).toThrow("EACCES");
+      expect(() => followNamedEntry(root, ".agents")).toThrow("EACCES");
+      const owner = process.geteuid?.() ?? 0;
+      vi.spyOn(process, "geteuid").mockReturnValue(owner + 1);
+      expect(followNamedEntry(closed, ".ave/hooks")).toEqual({ physical: join(closed, ".ave", "hooks"), linked: false, visited: [join(closed, ".ave")] });
+      // A link into the folder is still held.
+      expect(followNamedEntry(root, ".agents")).toEqual({
+        physical: join(closed, "inside"), linked: true, visited: [".agents", "closed", "closed/inside"].map(name => join(root, name)),
+      });
+    } finally {
+      vi.restoreAllMocks();
+      chmodSync(closed, 0o700);
       rmSync(root, { recursive: true, force: true });
     }
   });

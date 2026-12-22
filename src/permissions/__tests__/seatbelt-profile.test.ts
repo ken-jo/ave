@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -582,6 +582,38 @@ it.runIf(process.platform === "darwin")("preserves ordinary writes beside a read
       expect(native.status, native.stderr).toBe(0);
     }
   } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0)("runs beside another user's closed folder in a carved write root", () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "profile-closed-child-")));
+  const closed = join(work, "closed");
+  try {
+    const state = join(work, "state");
+    const own = join(state, "own");
+    mkdirSync(own, { recursive: true });
+    mkdirSync(closed);
+    chmodSync(closed, 0);
+    // The grant inside the denied folder splits the outer one, so each other child becomes a write root of its own.
+    const model = buildPolicyModel({ userGrants: [], extensionManifests: [],
+      launchGrants: [work, own].map(path => policyGrantRow(path, "rw", "launch-grant", true)), floors: [policyFloorRow(state, "denied", "read-boundary", true)] });
+    const build = () => buildSeatbeltShellRequest({ model, lookups: posixPolicyLookups(work, true), cwd: work, commandLine: "true",
+      env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+    expect(build).toThrow("EACCES");
+    vi.spyOn(process, "geteuid").mockReturnValue((process.geteuid?.() ?? 0) + 1);
+    const { request, grants } = build();
+    expect(grants.readwrite).toContain(closed);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      // The fixture's folder is really this user's, so the probe can open it: the name rules still hold.
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", request.seatbelt.profileOverride, "/bin/sh", "-c",
+        'echo ordinary > "$1/file" || exit 11; chmod 700 "$2" && echo ordinary > "$2/file" || exit 12; if mkdir "$2/.agents"; then exit 13; fi',
+        "probe", work, closed], { encoding: "utf8", timeout: 15_000, env: { PATH: "/usr/bin:/bin" } });
+      expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
+    vi.restoreAllMocks();
+    chmodSync(closed, 0o700);
     rmSync(work, { recursive: true, force: true });
   }
 });
