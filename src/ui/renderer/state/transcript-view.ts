@@ -69,7 +69,7 @@ const RECORD_BYTES = 512;
 
 export type CapturedResultState =
   | { status: "loading" | "missing" }
-  | { status: "loaded"; open: boolean; content?: string };
+  | { status: "loaded"; open: boolean; content: string };
 
 interface SavedControl {
   bytes: number;
@@ -162,15 +162,9 @@ export class TranscriptView {
   }
 
   private evictCapturedText(needed: number) {
-    for (const item of this.saved.values()) {
+    for (const [key, item] of this.saved) {
       if (this.bytes + needed <= STATE_BYTES) break;
-      const captured = item.captured;
-      if (captured?.status !== "loaded" || !captured.content?.length) continue;
-      const bytes = 2 * captured.content.length;
-      item.bytes -= bytes;
-      this.bytes -= bytes;
-      item.captured = { status: "loaded", open: captured.open };
-      this.notify(item.owner);
+      if (item.captured?.status === "loaded") this.remove(key);
     }
   }
 
@@ -189,19 +183,19 @@ export class TranscriptView {
   private store(key: string, item: SavedControl) {
     if (this.closed) return false;
     this.remove(key);
+    const { captured } = item;
+    if (captured?.status === "loaded") item.bytes += 2 * captured.content.length;
     if (item.bytes > STATE_BYTES) return false;
-    this.makeRoom(item.bytes);
-    const captured = item.captured;
-    if (captured?.status === "loaded" && captured.content !== undefined) {
-      const withText = item.bytes + 2 * captured.content.length;
-      if (withText <= STATE_BYTES) this.evictCapturedText(withText);
-      if (this.bytes + withText <= STATE_BYTES) item.bytes = withText;
-      else item.captured = { status: "loaded", open: captured.open };
+    if (captured?.status === "loaded") {
+      // Captured text may displace other captures, never what the user expanded.
+      this.evictCapturedText(item.bytes);
+      if (this.bytes + item.bytes > STATE_BYTES) return false;
     }
+    this.makeRoom(item.bytes);
     this.saved.set(key, item);
     this.bytes += item.bytes;
     this.notify(item.owner);
-    return item.captured === captured;
+    return true;
   }
 
   // Prune only on committed timeline changes. A filtered or unmounted

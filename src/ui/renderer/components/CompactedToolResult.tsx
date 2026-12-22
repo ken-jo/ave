@@ -81,7 +81,7 @@ export function CompactedToolResult({
   }
 
   async function handleExpand() {
-    if (state?.status === "loaded" && state.content !== undefined) {
+    if (state?.status === "loaded") {
       update({ ...state, open: true });
       return;
     }
@@ -100,8 +100,8 @@ export function CompactedToolResult({
   const headerLabel = inputStr ? `${toolName}(${inputStr})` : toolName;
 
   if (state?.status === "loaded" && state.open) {
-    const formattedContent = state.content === undefined ? undefined : formatToolPayloadString(state.content);
-    const formattedLineCount = formattedContent?.split("\n").length;
+    const formattedContent = formatToolPayloadString(state.content);
+    const formattedLineCount = formattedContent.split("\n").length;
     return (
       <div className="tool-result-expanded min-w-0 w-full max-w-full rounded-md text-dense">
         <button
@@ -113,10 +113,10 @@ export function CompactedToolResult({
           <span>▼</span>
           <span>📦</span>
           <span className="min-w-0 truncate font-medium text-muted-foreground">{headerLabel}</span>
-          {formattedLineCount !== undefined && <span className="shrink-0 text-muted-foreground/(--opacity-stronger)">· {t("compactedToolResult.lineCount", { count: formattedLineCount })}</span>}
+          <span className="shrink-0 text-muted-foreground/(--opacity-stronger)">· {t("compactedToolResult.lineCount", { count: formattedLineCount })}</span>
           <span className="ml-auto shrink-0 text-tiny text-primary">{t("compactedToolResult.collapseButton")}</span>
         </button>
-        {formattedContent !== undefined && <div className="tre-body min-w-0 rounded-b-md border-t max-h-[16rem] overflow-y-auto px-3 py-1 font-mono text-tiny leading-[1.4]"
+        <div className="tre-body min-w-0 rounded-b-md border-t max-h-[16rem] overflow-y-auto px-3 py-1 font-mono text-tiny leading-[1.4]"
           style={{ backgroundColor: "hsl(var(--code-bg))", color: "hsl(var(--code-fg))" }}
         >
           {formattedContent.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
@@ -139,7 +139,7 @@ export function CompactedToolResult({
               </div>
             );
           })()}
-        </div>}
+        </div>
       </div>
     );
   }
