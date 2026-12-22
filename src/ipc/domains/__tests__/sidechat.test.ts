@@ -281,9 +281,8 @@ describe("side-chat IPC domain", () => {
     const pending = deferred<{ route: string }>();
     const side = makeSideLoop();
     const main = makeMainLoop();
-    let preludeAtTurnStart: unknown;
-    side.runTurn.mockImplementation(async () => {
-      preludeAtTurnStart = sent.find(({ payload }) => (payload as { type?: string }).type === "user_message")?.payload;
+    side.runTurn.mockImplementation(async (_input, callbacks) => {
+      callbacks.onToolStart?.("read_file", {}, { groupId: "tools", toolUseId: "tool-1", displayOrder: 0 });
       return pending.promise;
     });
     register(side, main);
@@ -292,12 +291,11 @@ describe("side-chat IPC domain", () => {
       sendRequestId: "side-request",
     });
     try {
-      expect(side.runTurn).toHaveBeenCalledOnce();
-      expect(preludeAtTurnStart).toMatchObject({
-        type: "user_message", sessionId: side.getSessionId(), streamId: 1,
-        sendRequestId: "side-request",
-      });
-      expect((preludeAtTurnStart as { sessionId: string }).sessionId).not.toBe(main.getSessionId());
+      await vi.waitFor(() => expect(sent.map(({ payload }) => payload)).toMatchObject([
+        { type: "user_message", sessionId: side.getSessionId(), streamId: 1, sendRequestId: "side-request" },
+        { type: "tool_start", streamId: 1 },
+      ]));
+      expect(side.getSessionId()).not.toBe(main.getSessionId());
     } finally {
       pending.resolve({ route: "chat" });
       await turn;
@@ -736,8 +734,8 @@ describe("side-chat IPC domain", () => {
       });
       expect(firstSettled).toBe(false);
       expect(side.runTurn).toHaveBeenCalledTimes(2);
-      expect(sent.filter(({ payload }) => (payload as { type?: string }).type === "user_message")
-        .map(({ payload }) => (payload as { sendRequestId?: string }).sendRequestId)).toEqual(["first-request", "next-request"]);
+      await vi.waitFor(() => expect(sent.filter(({ payload }) => (payload as { type?: string }).type === "user_message")
+        .map(({ payload }) => (payload as { sendRequestId?: string }).sendRequestId)).toEqual(["first-request", "next-request"]));
     } finally {
       originReady.resolve(undefined);
       nextTurnReady.resolve({ route: "chat" });
@@ -1658,9 +1656,9 @@ describe("host input queue through the side-chat adapter", () => {
         expect.stringMatching(/^adjust the answer for /), expect.any(Object),
       );
       expect(loop.queueGuidanceWithDisposition.mock.calls[0]?.[0]).not.toContain("alice@example.com");
-      expect(sent).toContainEqual(expect.objectContaining({
+      await vi.waitFor(() => expect(sent).toContainEqual(expect.objectContaining({
         channel: CHANNELS.sidechat.stream, payload: expect.objectContaining({ type: "redact_notice", count: 1 }),
-      }));
+      })));
       expect(command({ kind: "snapshot" })).toMatchObject({
         snapshot: { rows: [
           { text: "after the turn", delivery: { state: "pending" } },

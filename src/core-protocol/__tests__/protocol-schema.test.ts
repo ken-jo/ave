@@ -121,7 +121,7 @@ describe("core protocol schema", () => {
     expect(turnStart({ ...params, attachments: [{ artifactId: "a1", bytes: "AAAA" }] })).toBe(false);
 
     const turnEvent = compile(entryOf(SCHEMA.$defs.coreToMain.notifications, "turn/event").params);
-    const event = { epoch: 1, threadId: "th", turnId: "t", seq: 0, event: { kind: "assistant.text.delta", text: "hi" } };
+    const event = { epoch: 1, loop: "main", threadId: "th", turnId: "t", seq: 0, event: { kind: "assistant.text.delta", text: "hi" } };
     expect(turnEvent(event)).toBe(true);
     expect(turnEvent({ ...event, event: { text: "no kind" } })).toBe(false);
     expect(turnEvent({ ...event, event: { kind: "assistant.unknown", text: "hi" } })).toBe(false);

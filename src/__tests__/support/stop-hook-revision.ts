@@ -1,4 +1,4 @@
-import { createLegacyChatStreamEventSink, type LegacyChatStreamProjectionOptions } from "../../api/platform-conversation-legacy-adapter.js";
+import { legacyChatSink } from "./legacy-chat-sink.js";
 import { ConversationLoop } from "../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
 import type { StreamEvent } from "../../engine/llm/types.js";
@@ -66,8 +66,8 @@ export function deferStopHookRevision(outcome?: "success" | "error" | "interrupt
     release: release.resolve,
     revisionStarted: revisionStarted.promise,
     finishRevision: finishRevision.resolve,
-    run: (emit: (frame: ChatStreamEvent) => void, projection: LegacyChatStreamProjectionOptions, abortSignal?: AbortSignal, suggestionInput?: string) =>
-      runStreamedTurn(loop, "Question", createLegacyChatStreamEventSink((_channel, payload) => {
+    run: (emit: (frame: ChatStreamEvent) => void, projection: Parameters<typeof legacyChatSink>[1], abortSignal?: AbortSignal, suggestionInput?: string) =>
+      runStreamedTurn(loop, "Question", legacyChatSink((_channel, payload) => {
         emit(payload as ChatStreamEvent);
       }, projection), { ...streamedKeyboardTurn(loop, "Question"), abortSignal, suggestionInput }),
   };

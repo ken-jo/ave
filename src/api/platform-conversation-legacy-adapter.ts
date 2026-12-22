@@ -7,7 +7,6 @@ import type {
   LegacyChatStreamSink,
   PlatformConversationEvent,
   PlatformConversationEventEnvelope,
-  PlatformConversationEventSink,
   PlatformConversationTimeline,
 } from "../engine/conversation-platform-protocol.js";
 export { createPlatformTurnId } from "../engine/conversation-platform-protocol.js";
@@ -17,10 +16,9 @@ export interface LegacyChatStreamEventSource {
   subscriberCount(): number;
 }
 
-export interface LegacyChatStreamProjectionOptions {
+interface LegacyChatStreamProjectionOptions {
   readonly streamId?: number;
   readonly sessionId?: string;
-  readonly sendRequestId?: string;
   readonly streamChannel?: string;
   readonly fallbackChannel?: string;
   /** Live renderer delivery may carry the owner-only answer identity. */
@@ -85,8 +83,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         origin: event.origin,
         messageId: event.ownerDetail.messageId,
         ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
-        ...((options.sendRequestId ?? event.ownerDetail.sendRequestId) !== undefined
-          ? { sendRequestId: options.sendRequestId ?? event.ownerDetail.sendRequestId } : {}),
+        ...(event.ownerDetail.sendRequestId !== undefined ? { sendRequestId: event.ownerDetail.sendRequestId } : {}),
         ...(event.ownerDetail.queueDelivery ? { queueDelivery: event.ownerDetail.queueDelivery } : {}),
         ...(event.ownerDetail.hostSubmitted
           ? { hostSubmitted: event.ownerDetail.hostSubmitted }
@@ -246,28 +243,43 @@ function projectPlatformConversationEventToLegacyChatFrame(
   }
 }
 
-export function createLegacyChatStreamEventSink(
-  sink: LegacyChatStreamSink,
-  options: LegacyChatStreamProjectionOptions,
-): PlatformConversationEventSink {
-  const project = createLegacyRoundProjection();
-  return (event) => {
-    const frame = project(event, options);
-    if (!frame) return;
-    try {
-      sink(frame.channel, frame.payload);
-    } catch {
+/** The one projection of conversation events to stream frames, whichever way the events arrive. */
+export function createLegacyStreamProjector(
+  { includeAnswerSucceeded, includeSessionId, ...channels }: {
+    readonly includeAnswerSucceeded?: boolean;
+    readonly includeSessionId?: boolean;
+    readonly streamChannel?: string;
+    readonly fallbackChannel?: string;
+  } = {},
+) {
+  const turns = new Map<string, { turnId: string; project: ReturnType<typeof createLegacyRoundProjection> }>();
+  return ({ conversationId, event, turnId }: Pick<PlatformConversationEventEnvelope, "conversationId" | "event" | "turnId">) => {
+    const streamId = readStreamIdFromTurnId(turnId);
+    // Each conversation runs one turn at a time. Keep round state only for the turn that announced its start.
+    if (event.kind === "turn.started" && turnId !== undefined && streamId !== undefined) {
+      turns.set(conversationId, { turnId, project: createLegacyRoundProjection() });
     }
+    const turn = turns.get(conversationId);
+    const options = {
+      ...channels,
+      streamId,
+      ...(includeSessionId ? { sessionId: conversationId } : {}),
+      ...(includeAnswerSucceeded ? { answerConversationId: conversationId } : {}),
+    };
+    const frame = turn && turn.turnId === turnId
+      ? turn.project(event, options)
+      : projectPlatformConversationEventToLegacyChatFrame(event, options);
+    if (turn && turn.turnId === turnId && event.kind === "turn.completed") turns.delete(conversationId);
+    return frame;
   };
 }
 
 // Display adapters may subscribe to the semantic timeline but cannot publish to it.
 export function createPlatformConversationLegacyStreamAdapter(
   timeline: PlatformConversationTimeline,
-  { includeAnswerSucceeded = false } = {},
 ): LegacyChatStreamEventSource {
   const broadcaster = createStreamBroadcaster();
-  const turns = new Map<string, { turnId: string; project: ReturnType<typeof createLegacyRoundProjection> }>();
+  let project = createLegacyStreamProjector();
   let unsubscribeTimeline: (() => void) | undefined;
 
   const attach = () => {
@@ -278,26 +290,11 @@ export function createPlatformConversationLegacyStreamAdapter(
     if (broadcaster.subscriberCount() !== 0 || !unsubscribeTimeline) return;
     unsubscribeTimeline();
     unsubscribeTimeline = undefined;
-    turns.clear();
+    project = createLegacyStreamProjector();
   };
   const deliver = (envelope: PlatformConversationEventEnvelope) => {
-    const { conversationId, event, turnId } = envelope;
-    const streamId = readStreamIdFromTurnId(turnId);
-    // Each conversation runs one turn at a time. Keep round state only for the turn that announced its start.
-    if (event.kind === "turn.started" && turnId !== undefined && streamId !== undefined) {
-      turns.set(conversationId, { turnId, project: createLegacyRoundProjection() });
-    }
-    const turn = turns.get(conversationId);
-    const options = {
-      streamId,
-      ...(includeAnswerSucceeded ? { answerConversationId: envelope.conversationId } : {}),
-    };
-    const frame = turn && turn.turnId === turnId
-      ? turn.project(event, options)
-      : projectPlatformConversationEventToLegacyChatFrame(event, options);
-    if (turn && turn.turnId === turnId && event.kind === "turn.completed") turns.delete(conversationId);
-    if (!frame) return;
-    broadcaster.sink(frame.channel, frame.payload);
+    const frame = project(envelope);
+    if (frame) broadcaster.sink(frame.channel, frame.payload);
   };
 
   return {

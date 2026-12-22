@@ -219,11 +219,19 @@ export interface CoreConversationEvent {
 
 export interface TurnEventParams {
   readonly epoch: number;
+  readonly loop: CoreTurnLoop;
   readonly threadId: string;
-  readonly turnId: string;
+  /** Absent for an event outside a turn, such as a manual compaction. */
+  readonly turnId?: string;
   /** Dense per thread; a reloaded consumer re-requests from its last applied seq. */
   readonly seq: number;
   readonly event: CoreConversationEvent;
+}
+
+/** The host-owned input queue of one loop, as its composer shows it. */
+export interface TurnQueueParams {
+  readonly loop: CoreTurnLoop;
+  readonly state: JsonObject;
 }
 
 export interface TurnCompletedParams {

@@ -173,6 +173,8 @@ export interface CoreToMainNotifications {
   "core/bootStatus": M.CoreBootStatusParams;
   /** One canonical conversation event of a turn. */
   "turn/event": M.TurnEventParams;
+  /** A loop's input queue changed. */
+  "turn/queue": M.TurnQueueParams;
   /** A turn settled. */
   "turn/completed": M.TurnCompletedParams;
   /** The settings the core owns changed. */
@@ -279,6 +281,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "core/ready": true,
   "core/bootStatus": true,
   "turn/event": true,
+  "turn/queue": true,
   "turn/completed": true,
   "settings/changed": true,
   "mcp/serverDisconnected": true,

@@ -153,7 +153,7 @@ const { attachApprovalSurface } = await import("../../src/main/approval-surfaces
 const { updateApprovalSurface } = await import("../../src/permissions/approval-surface-registry.js");
 const { IPC_APPROVAL_REQUEST } = await import("../../src/permissions/approval-gate.js");
 const { runStreamedTurn } = await import("../../src/ipc/handlers/chat-stream.js");
-const { createLegacyChatStreamEventSink } = await import("../../src/api/platform-conversation-legacy-adapter.js");
+const { createLegacyStreamProjector } = await import("../../src/api/platform-conversation-legacy-adapter.js");
 const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
 const { createEventLoopTrace } = await import("../../src/lib/event-loop-trace.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
@@ -262,7 +262,8 @@ async function runOneTurn() {
   const trace = createEventLoopTrace("main");
   trace.start();
   const started = performance.now();
-  const result = await runStreamedTurn(loop, "Run the scripted steps.", createLegacyChatStreamEventSink(() => { frames += 1; }, {}), {
+  const project = createLegacyStreamProjector();
+  const result = await runStreamedTurn(loop, "Run the scripted steps.", event => { if (project({ conversationId: "bench", event })) frames += 1; }, {
     inputOrigin: "user-keyboard",
     userKeyboardIntent,
   });

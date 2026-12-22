@@ -50,23 +50,16 @@ vi.mock("electron", () => ({
   },
 }));
 
-// Releasing a group must unsubscribe its stream adapter.
+// Releasing a group must end its stream to the desktop.
 const unsubscribes: ReturnType<typeof vi.fn>[] = [];
-vi.mock("../../../api/platform-conversation-legacy-adapter.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../api/platform-conversation-legacy-adapter.js")>();
+vi.mock("../../../boot/desktop-turn-stream.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../boot/desktop-turn-stream.js")>();
   return {
     ...actual,
-    createPlatformConversationLegacyStreamAdapter: (...args: Parameters<typeof actual.createPlatformConversationLegacyStreamAdapter>) => {
-      const adapter = actual.createPlatformConversationLegacyStreamAdapter(...args);
-      return {
-        ...adapter,
-        subscribe: (fn: Parameters<typeof adapter.subscribe>[0]) => {
-          const real = adapter.subscribe(fn);
-          const spy = vi.fn(real);
-          unsubscribes.push(spy);
-          return spy;
-        },
-      };
+    desktopTurnStream: (...args: Parameters<typeof actual.desktopTurnStream>) => {
+      const spy = vi.fn(actual.desktopTurnStream(...args));
+      unsubscribes.push(spy);
+      return spy;
     },
   };
 });

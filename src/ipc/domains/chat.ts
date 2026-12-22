@@ -64,11 +64,9 @@ import {
   setRoutineChatWaker,
   setSessionContentsLookup,
 } from "../../main/app-state.js";
-import {
-  createPlatformConversationLegacyStreamAdapter,
-  createPlatformTurnId,
-} from "../../api/platform-conversation-legacy-adapter.js";
-import { createPlatformConversationEventSink } from "../../engine/conversation-platform-protocol.js";
+import { createPlatformConversationEventSink, createPlatformTurnId } from "../../engine/conversation-platform-protocol.js";
+import type { CoreTurnLoop } from "../../core-protocol/messages.js";
+import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-stream.js";
 import {
   createConversationCommandPort,
   DESKTOP_CONVERSATION_ACTOR,
@@ -791,6 +789,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   };
 
   interface ChatGroupContext {
+    address: CoreTurnLoop;
     rendererGroupId: string;
     loop: ConversationLoop;
     deps: IpcDeps;
@@ -935,18 +934,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const commandPort = isMain
       ? deps.conversationCommandPort ?? createConversationCommandPort(groupDeps, surfaceRuntime)
       : createConversationCommandPort(groupDeps, surfaceRuntime);
-    const legacyStreamAdapter = createPlatformConversationLegacyStreamAdapter(
-      surfaceRuntime.timeline,
-      { includeAnswerSucceeded: true },
-    );
-    // The semantic timeline is canonical; stamp the group before adapting frames for the renderer.
-    const unsubscribeStream = legacyStreamAdapter.subscribe((channel, payload) => {
-      const labelled = payload && typeof payload === "object"
-        ? { ...(payload as Record<string, unknown>), chatGroupId: rendererGroupId }
-        : payload;
-      if (!record || lifecycle?.isActive(record)) sendToWebContents(groupTargetContents(sender ?? null), channel, labelled, log);
-    });
-    detach.push(unsubscribeStream);
+    const address: CoreTurnLoop = record ? `group:${record.label}` : "main";
+    detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
+      if (record && !lifecycle?.isActive(record)) return;
+      sendToWebContents(groupTargetContents(sender ?? null), channel, { ...payload, chatGroupId: rendererGroupId }, log);
+    }));
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
       createPlatformConversationEventSink(surfaceRuntime.timeline, {
         conversationId: loop.getSessionId(),
@@ -956,7 +948,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     detach.push(surfaceRuntime.activity.onTurnAcquired(() => loop.cancelSuggestedReplies?.()));
     releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
-      record, sender,
+      address, record, sender,
       rendererGroupId,
       loop,
       deps: groupDeps,
@@ -1186,7 +1178,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       steer: createConversationInputSteerer(loop, activity.activeTurn,
         (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
           : sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
-      publish: state => sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log),
+      publish: desktopTurnQueue(group.address, state => {
+        sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log);
+      }),
     });
     binding.observe(
       readiness.dispose,

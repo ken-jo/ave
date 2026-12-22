@@ -3,7 +3,7 @@ import "./setup.js";
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { createLegacyChatStreamEventSink } from "../../src/api/platform-conversation-legacy-adapter.js";
+import { legacyChatSink } from "../../src/__tests__/support/legacy-chat-sink.js";
 import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
 import { keyboardSurface, streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps } from "../../src/engine/__tests__/support/conversation-loop-fixtures.js";
@@ -192,8 +192,8 @@ function mountSurface(surface: typeof SURFACES[number]) {
     if (isMain) emitChatStream(frame);
     else sideListener?.(frame);
   };
-  const sink = (streamId: number, sendRequestId = send.mock.calls.at(-1)?.[3]) => createLegacyChatStreamEventSink(
-    (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, sessionId: SESSION_ID, sendRequestId },
+  const sink = (streamId: number, sendRequestId = send.mock.calls.at(-1)?.[3]) => legacyChatSink(
+    (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, conversationId: SESSION_ID, includeSessionId: true, sendRequestId },
   );
   return {
     wire, emit, sink, abort, setQuestion, draft: () => draft,
@@ -385,7 +385,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
               view.emit({ type: "text_delta", streamId: frame.streamId, roundIndex: replayRound, text: "Late completed text" });
             }
           }, {
-            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+            streamId: 10, conversationId: SESSION_ID, includeSessionId: true, includeAnswerSucceeded: true, sendRequestId: view.sendRequestId(),
           }),
         }));
         await hook.entered;
@@ -439,7 +439,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
         running = view.send("Question", async () => ({
           ok: true,
           result: await hook.run(view.emit, {
-            streamId: 10, sessionId: SESSION_ID, answerConversationId: SESSION_ID, sendRequestId: view.sendRequestId(),
+            streamId: 10, conversationId: SESSION_ID, includeSessionId: true, includeAnswerSucceeded: true, sendRequestId: view.sendRequestId(),
           }, abort.signal),
         }));
         await hook.entered;

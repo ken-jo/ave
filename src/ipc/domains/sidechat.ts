@@ -16,7 +16,11 @@ import { parseActiveSurface } from "./browser.js";
 import { terminalTabOwnerWindow } from "../../main/terminal/pty-manager.js";
 import { parseTabId } from "../../shared/tab-id.js";
 import { createLogger } from "../../lib/logger.js";
-import { createLegacyChatStreamEventSink } from "../../api/platform-conversation-legacy-adapter.js";
+import {
+  createPlatformConversationEventSink, createPlatformConversationTimeline, createPlatformTurnId,
+  type PlatformConversationTimeline,
+} from "../../engine/conversation-platform-protocol.js";
+import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-stream.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 import type { ConversationLoop, TurnResult } from "../../engine/conversation-loop.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
@@ -26,6 +30,7 @@ import {
   type ConversationStreamEventSink,
 } from "../handlers/chat-stream.js";
 import { isValidSessionId } from "../../shared/session-id.js";
+import type { CoreTurnLoop } from "../../core-protocol/messages.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
 import { captureKeyboardGesture, INPUT_ATTESTATION_REFUSED, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
@@ -173,6 +178,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     sink: ConversationStreamEventSink;
   }
   interface LoopTurns {
+    readonly address: CoreTurnLoop;
     active: SideTurnOwner | null;
     settling: Set<SideTurnOwner>;
     // Reserve from send admission through session loading until turn tracking is published.
@@ -181,6 +187,9 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     // If the agent closes its own pane, defer ending the chat until its turn finishes.
     endAfterTurn: { windowId: number; tabId: string } | null;
     queueTarget?: { window: MainWindow; surface?: PaneChatSurface };
+    /** The window that sent the current turn. */
+    streamTarget?: WebContents;
+    timeline: PlatformConversationTimeline;
   }
   const turnsByLoop = new WeakMap<ConversationLoop, LoopTurns>();
   const inputQueueByLoop = new WeakMap<ConversationLoop, ConversationInputBinding>();
@@ -209,8 +218,19 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
   const turnsOf = (loop: ConversationLoop): LoopTurns => {
     let turns = turnsByLoop.get(loop);
     if (!turns) {
-      turns = { active: null, settling: new Set(), reserved: false, restored: false, endAfterTurn: null };
+      const pane = loop === railLoop ? undefined : panes.holding(loop.getSessionId());
+      const created: LoopTurns = {
+        address: pane ? `pane:${pane.windowId}:${pane.tabId}` : "side",
+        active: null, settling: new Set(), reserved: false, restored: false, endAfterTurn: null, timeline: createPlatformConversationTimeline(),
+      };
+      turns = created;
       turnsByLoop.set(loop, turns);
+      desktopTurnStream(created.address, created.timeline, {
+        includeAnswerSucceeded: true,
+        includeSessionId: true,
+        streamChannel: CHANNELS.sidechat.stream,
+        fallbackChannel: CHANNELS.sidechat.fallback,
+      }, (channel, payload) => { sendToWebContents(created.streamTarget, channel, payload, log); });
     }
     return turns;
   };
@@ -288,7 +308,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
         (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
           : turns.active ? sanitizeOutgoingInput(settingsService, turns.active.sink, input) : undefined,
         () => binding.reconcile()),
-      publish: state => sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, state, log),
+      publish: desktopTurnQueue(turns.address, state => { sendToWebContents(contents, CHANNELS.sidechat.queueUpdated, state, log); }),
     });
     binding.observe(readiness.dispose, watchQueueTarget(loop, target));
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
@@ -303,9 +323,6 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
 
   const originWritesBySession = new Map<string, Promise<void>>();
   let nextSideStreamId = 0;
-
-  const buildSink = (wc: WebContents | undefined): ((channel: string, payload: unknown) => void) =>
-    (channel, payload) => sendToWebContents(wc, channel, payload, log);
 
   // Abort and await prior work before session mutation so remaining frames cannot enter the new transcript.
   const abortTurnOf = async (loop: ConversationLoop): Promise<void> => {
@@ -458,18 +475,12 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     if (pane === null) { setSideChatOwnerContents(sender); railShellOwnerId = sender.id; }
     rememberQueueTarget(loop, senderWindow, surface === null ? undefined
       : { ...surface, ...(typeof browserSlotEmpty === "boolean" ? { browserSlotEmpty } : {}) });
-    const streamTarget = sender;
-    const sink: ConversationStreamEventSink = createLegacyChatStreamEventSink(
-      buildSink(streamTarget),
-      {
-        streamId,
-        sessionId: turnSideChatSessionId,
-        answerConversationId: turnSideChatSessionId,
-        ...(typeof p.sendRequestId === "string" ? { sendRequestId: p.sendRequestId } : {}),
-        streamChannel: CHANNELS.sidechat.stream,
-        fallbackChannel: CHANNELS.sidechat.fallback,
-      },
-    );
+    turns.streamTarget = sender;
+    const sink: ConversationStreamEventSink = createPlatformConversationEventSink(turns.timeline, {
+      conversationId: turnSideChatSessionId,
+      turnId: createPlatformTurnId(streamId),
+      ...(typeof p.sendRequestId === "string" ? { sendRequestId: p.sendRequestId } : {}),
+    });
     // Apply the main-chat DLP boundary at this send site too.
     const sanitized = prepareOutgoingTurn(
       settingsService,

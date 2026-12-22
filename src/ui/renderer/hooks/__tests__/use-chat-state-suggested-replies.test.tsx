@@ -6,7 +6,7 @@ import { useSuggestedReplies } from "../use-suggested-replies.js";
 import type { AveApi } from "../../types.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
-import { createLegacyChatStreamEventSink } from "../../../../api/platform-conversation-legacy-adapter.js";
+import { legacyChatSink } from "../../../../__tests__/support/legacy-chat-sink.js";
 
 const TURN: ChatEntry[] = [
   { kind: "user", text: "Question" },
@@ -25,7 +25,7 @@ describe("useChatState suggested reply ownership", () => {
       }));
       act(() => result.current.chat.applyLoadedSession(TURN));
       let deliverDelayed!: () => void;
-      const send = createLegacyChatStreamEventSink((_channel, payload) => {
+      const send = legacyChatSink((_channel, payload) => {
         const frame = payload as Parameters<typeof emitChatStream>[0];
         if (frame.type === "suggested_replies") deliverDelayed = () => emitChatStream(frame);
         else emitChatStream(frame);

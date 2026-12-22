@@ -151,6 +151,9 @@
               "event": {
                 "$ref": "#/$defs/types/CoreConversationEvent"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "seq": {
                 "type": "number"
               },
@@ -163,10 +166,29 @@
             },
             "required": [
               "epoch",
+              "loop",
               "threadId",
-              "turnId",
               "seq",
               "event"
+            ],
+            "type": "object"
+          }
+        },
+        "turn/queue": {
+          "description": "A loop's input queue changed.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
+              "state": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "loop",
+              "state"
             ],
             "type": "object"
           }
@@ -3178,6 +3200,9 @@
           "event": {
             "$ref": "#/$defs/types/CoreConversationEvent"
           },
+          "loop": {
+            "$ref": "#/$defs/types/CoreTurnLoop"
+          },
           "seq": {
             "type": "number"
           },
@@ -3190,8 +3215,8 @@
         },
         "required": [
           "epoch",
+          "loop",
           "threadId",
-          "turnId",
           "seq",
           "event"
         ],

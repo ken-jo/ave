@@ -24,7 +24,7 @@ import { makeConversationPermissionDeps } from "./support/conversation-loop-fixt
 import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
 import { deferTurnCompletion, runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
-import { createLegacyChatStreamEventSink } from "../../api/platform-conversation-legacy-adapter.js";
+import { legacyChatSink } from "../../__tests__/support/legacy-chat-sink.js";
 import type { ChatStreamEvent } from "../../lib/chat-stream-state.js";
 import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
 import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
@@ -368,7 +368,7 @@ describe("mid-stream durability", () => {
       new MemoryManager({ aveDir: dir }), toolRegistry, provider, fakeLlmSettings({ provider: "openai-compatible" }),
     );
     const frames: ChatStreamEvent[] = [];
-    const sink = createLegacyChatStreamEventSink((_channel, event) => { frames.push(event as ChatStreamEvent); }, { streamId: 1 });
+    const sink = legacyChatSink((_channel, event) => { frames.push(event as ChatStreamEvent); }, { streamId: 1 });
     const result = await runStreamedTurn(loop, "write", sink, { ...streamedKeyboardTurn(loop, "write"), abortSignal: abort.signal });
 
     const textFrames = frames.filter((frame) => frame.type === "text_delta" || frame.type === "text_replaced");
