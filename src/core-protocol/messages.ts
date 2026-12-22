@@ -300,6 +300,8 @@ export interface BrowserActionParams extends CoreRequestParams {
   readonly input: JsonObject;
   /** Main asks core before each page load and popup of this action. */
   readonly gated?: true;
+  /** Main names the element it is about to reach with `browser/action.target`. */
+  readonly observed?: true;
 }
 
 /** `done`: the action's `value`, and as `page` where an input action left the tab. */

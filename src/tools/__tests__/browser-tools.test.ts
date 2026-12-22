@@ -3451,11 +3451,12 @@ describe("browser tools", () => {
   });
 
   it("aborts and fails browser_fetch authorization if grant is revoked, document changes, or control is paused mid-flight", async () => {
-    for (const scenario of ["revoke", "document-change", "pause"] as const) {
+    for (const scenario of ["revoke", "revoke-then-allow", "document-change", "pause"] as const) {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
       let capturedTarget: BrowserActionTab<FakeGuest> | undefined;
+      let exchanges = 0;
       let capturedAssertAuthorized: (() => void) | undefined;
       let notifyEntered!: () => void;
       let releaseFetch!: () => void;
@@ -3466,7 +3467,9 @@ describe("browser tools", () => {
         capturedAssertAuthorized = options.assertAuthorized;
         notifyEntered();
         await gate;
+        await options.checkBeforeExchange?.();
         options.assertAuthorized?.();
+        exchanges++;
         if (target.signal.aborted) {
           throw new Error("aborted after losing authorization");
         }
@@ -3475,8 +3478,10 @@ describe("browser tools", () => {
 
       const pending = h.run(BROWSER_TOOL.fetch, { tabId: tab.handle, url: "https://app.example/api/me" });
       await entered;
-      if (scenario === "revoke") {
+      if (scenario === "revoke" || scenario === "revoke-then-allow") {
         expect(h.manager.browserSites.revoke(HOST_SESSION, "https://app.example/")).toBe(true);
+        // A fresh grant covers the next call, never the one the revocation ended.
+        if (scenario === "revoke-then-allow") h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
       } else if (scenario === "document-change") {
         h.tabs.documentChanged(tab.guest.id);
       } else {
@@ -3485,6 +3490,7 @@ describe("browser tools", () => {
       releaseFetch();
       const res = await pending;
       expect(res.isError, scenario).toBe(true);
+      expect(exchanges, scenario).toBe(0);
       expect(capturedTarget?.signal.aborted, scenario).toBe(true);
       expect(() => capturedAssertAuthorized?.(), scenario).toThrow();
     }

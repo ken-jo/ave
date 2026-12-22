@@ -18,7 +18,7 @@ type Act = (live: BrowserActionTab, ...args: unknown[]) => Promise<unknown>;
 // The page action and the calling operation own every deadline.
 const deadlineMs = Number.MAX_SAFE_INTEGER;
 const READS: ReadonlySet<Action> = new Set(["prepare", "snapshot", "readText", "screenshot", "capturePreview", "waitFor"]);
-const wire = (value: unknown): JsonValue => value === undefined ? null : wireObject({ value }).value!;
+const wire = (value: unknown): JsonValue => wireObject({ value }).value ?? null;
 
 /** One request covers an input action, the settling after it and the popups it opened, so a Stop reaches all three. */
 export function desktopBrowserActions<G extends BrowserGuest>(
@@ -28,10 +28,10 @@ export function desktopBrowserActions<G extends BrowserGuest>(
   calls = desktopCalls,
 ): BrowserActionPort<G> {
   const observers = new Map<string, NonNullable<BrowserActionTab["onObservationTarget"]>>();
-  const observed = loopbackNotice("main", "browser/action.target", ({ leaseId, element, downloadUrl }) =>
+  const nameTarget = loopbackNotice("main", "browser/action.target", ({ leaseId, element, downloadUrl }) =>
     observers.get(leaseId)?.(element as unknown as BrowserObservationElement, downloadUrl));
 
-  const request = calls.request("core", "browser/action", async ({ target, action, input, gated }, signal, check): Promise<BrowserActionResult> => {
+  const request = calls.request("core", "browser/action", async ({ target, action, input, gated, observed }, signal, check): Promise<BrowserActionResult> => {
     const { windowId, tabId, guestId, actor, leaseId, approval } = target;
     const find = () => actor ? tabs.tabActionAccess(windowId, tabId, actor)?.tab : tabs.liveTabInWindow(tabId, windowId);
     try {
@@ -44,9 +44,9 @@ export function desktopBrowserActions<G extends BrowserGuest>(
         // A document change ends an input action here, where the page action can tell it from a Stop.
         signal: reads ? signal : AbortSignal.any([tab.actions.signal, signal]),
         callerSignal: signal,
-        ...(leaseId !== undefined && {
-          leaseId,
-          onObservationTarget: (element, downloadUrl) => observed({ leaseId, element: wireObject(element), ...(downloadUrl !== undefined && { downloadUrl }) }),
+        ...(leaseId !== undefined && { leaseId }),
+        ...(leaseId !== undefined && observed && {
+          onObservationTarget: (element, downloadUrl) => nameTarget({ leaseId, element: wireObject(element), ...(downloadUrl !== undefined && { downloadUrl }) }),
         }),
         ...(approval && { approval }),
         ...(gated && {
@@ -102,6 +102,7 @@ export function desktopBrowserActions<G extends BrowserGuest>(
         action,
         input: { args: args.map(wire) },
         ...(authorizeSite && { gated: true }),
+        ...(onObservationTarget && { observed: true }),
       }, READS.has(action) ? live.signal : live.callerSignal, async (question, signal) => {
         const answer = !question ? confirmGrant?.() : question.popup ? openSitePopup?.(question.url) : authorizeSite?.(question.url, signal);
         if (!answer) throw new Error("Missing browser authority");

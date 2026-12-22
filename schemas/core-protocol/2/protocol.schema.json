@@ -229,6 +229,10 @@
               "input": {
                 "$ref": "#/$defs/types/JsonObject"
               },
+              "observed": {
+                "const": true,
+                "type": "boolean"
+              },
               "target": {
                 "$ref": "#/$defs/types/BrowserActionTarget"
               }
