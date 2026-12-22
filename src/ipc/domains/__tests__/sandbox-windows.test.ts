@@ -439,7 +439,7 @@ describe("sandboxCapability change hint", () => {
     try {
       expect(send).not.toHaveBeenCalled();
       capability.setSandboxBootOutcome({ action: "activate", reason: "activate-windows-mxc-proxy-only", onSignal: "default-settings", dependencyErrors: [], causes: [] });
-      expect(send).toHaveBeenCalledWith(PERMISSIONS.sandboxCapabilityChanged, {});
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(PERMISSIONS.sandboxCapabilityChanged, {}));
     } finally {
       capability.setSandboxStatusChangeListener(undefined);
       capability.__resetSandboxBootOutcomeForTest();

@@ -1,3 +1,4 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import type { IpcMainInvokeEvent } from "electron";
@@ -21,6 +22,7 @@ const intent = { inputOrigin: "user-keyboard", userActivation: true };
 
 beforeEach(() => {
   handlers.clear(); vi.clearAllMocks();
+  testSurface(event.sender);
   review.mockResolvedValue({ ok: true, verb: "accept" });
   list.mockReturnValue({ ok: true, verb: "list", active: [], disabled: [] });
   registerPermissionsHandlers({ conversationLoop: { getSessionProjectRoot: () => "/workspace/project" }, scriptHookManager: manager, getAppWindows: () => [{ isDestroyed: () => false, webContents: event.sender }] } as never);

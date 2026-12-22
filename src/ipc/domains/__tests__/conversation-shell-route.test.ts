@@ -80,61 +80,61 @@ function fixture() {
 }
 
 describe("desktop conversation shell route IPC", () => {
-  it("requires the registered frame, exact session, preload intent and one native gesture for either direction", () => {
+  it("requires the registered frame, exact session, preload intent and one native gesture for either direction", async () => {
     const f = fixture();
     const set = PERMISSIONS.setConversationShellRoute;
-    expect(f.invoke(set, f.request)).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(await f.invoke(set, f.request)).toEqual({ ok: false, error: "user-keyboard-required" });
     f.nativeClick();
-    expect(f.invoke(set, { ...f.request, intent: undefined })).toEqual({ ok: false, error: "user-keyboard-required" });
-    expect(f.invoke(set, { ...f.request, sessionId: OTHER })).toEqual({ ok: false, error: "session-changed" });
-    expect(f.invoke(set, f.request, { ...f.event, senderFrame: { ...f.event.senderFrame } })).toEqual({ ok: false, error: "unauthorized-frame" });
-    expect(f.invoke(set, f.request, { ...f.event, senderFrame: { url: "https://guest.invalid" } })).toEqual({ ok: false, error: "unauthorized-frame" });
-    expect(f.invoke(set, f.request)).toMatchObject({ ok: true, status: { sessionId: SESSION, route: "host" } });
+    expect(await f.invoke(set, { ...f.request, intent: undefined })).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(await f.invoke(set, { ...f.request, sessionId: OTHER })).toEqual({ ok: false, error: "session-changed" });
+    expect(await f.invoke(set, f.request, { ...f.event, senderFrame: { ...f.event.senderFrame } })).toEqual({ ok: false, error: "unauthorized-frame" });
+    expect(await f.invoke(set, f.request, { ...f.event, senderFrame: { url: "https://guest.invalid" } })).toEqual({ ok: false, error: "unauthorized-frame" });
+    expect(await f.invoke(set, f.request)).toMatchObject({ ok: true, status: { sessionId: SESSION, route: "host" } });
     expect(f.contents.send).toHaveBeenCalledWith(PERMISSIONS.conversationShellRouteChanged, { sessionId: SESSION, route: "host", availability: "available" });
-    expect(f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toMatchObject({ ok: true, status: { route: "host" } });
+    expect(await f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toMatchObject({ ok: true, status: { route: "host" } });
     const contained = { ...f.request, route: "contained" };
-    expect(f.invoke(set, contained)).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(await f.invoke(set, contained)).toEqual({ ok: false, error: "user-keyboard-required" });
     f.nativeClick();
-    expect(f.invoke(set, contained)).toMatchObject({ ok: true, status: { route: "contained" } });
+    expect(await f.invoke(set, contained)).toMatchObject({ ok: true, status: { route: "contained" } });
     expect(f.setRoute.mock.calls).toEqual([[SESSION, "host"], [SESSION, "contained"]]);
   });
 
-  it("reports the exclusive broker and refuses the host route on the desktop", () => {
+  it("reports the exclusive broker and refuses the host route on the desktop", async () => {
     const f = fixture();
     f.manager.setConversationShellRoute(SESSION, "host");
     brokerActive.mockReturnValue(true);
     f.setRoute.mockClear();
     setShellSandboxRequestedAtBoot(false);
     f.nativeClick();
-    expect(f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toEqual({
+    expect(await f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toEqual({
       ok: true, status: { sessionId: SESSION, route: "contained", availability: "workload-broker-active" },
     });
-    expect(f.invoke(PERMISSIONS.setConversationShellRoute, f.request)).toEqual({ ok: false, error: "workload-broker-active" });
+    expect(await f.invoke(PERMISSIONS.setConversationShellRoute, f.request)).toEqual({ ok: false, error: "workload-broker-active" });
     expect(f.setRoute).not.toHaveBeenCalled();
     expect(f.contents.send.mock.calls.some(([channel]) => channel === PERMISSIONS.conversationShellRouteChanged)).toBe(false);
   });
 
-  it("refuses Windows, boot-off, environment-forced, pending home trust and withheld sessions", () => {
+  it("refuses Windows, boot-off, environment-forced, pending home trust and withheld sessions", async () => {
     const f = fixture();
-    const check = (availability: string, error: string) => {
+    const check = async (availability: string, error: string) => {
       f.nativeClick();
-      expect(f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toMatchObject({ status: { availability } });
-      expect(f.invoke(PERMISSIONS.setConversationShellRoute, f.request)).toEqual({ ok: false, error });
+      expect(await f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toMatchObject({ status: { availability } });
+      expect(await f.invoke(PERMISSIONS.setConversationShellRoute, f.request)).toEqual({ ok: false, error });
     };
     setProcessPlatform("win32");
-    check("hidden", "conversation-shell-route-unavailable");
+    await check("hidden", "conversation-shell-route-unavailable");
     setProcessPlatform("linux");
     setShellSandboxRequestedAtBoot(false);
-    check("hidden", "conversation-shell-route-unavailable");
+    await check("hidden", "conversation-shell-route-unavailable");
     setShellSandboxRequestedAtBoot(true);
     vi.stubEnv("AVE_SANDBOX_ENABLED", "1");
-    check("environment-forced", "environment-forced");
+    await check("environment-forced", "environment-forced");
     vi.stubEnv("AVE_SANDBOX_ENABLED", undefined);
     homeTrustPending.mockReturnValue(true);
-    check("home-trust-pending", "home-trust-pending");
+    await check("home-trust-pending", "home-trust-pending");
     homeTrustPending.mockReturnValue(false);
     vi.spyOn(f.manager, "conversationShellRouteBlocker").mockReturnValue("session-authority-withheld");
-    check("session-authority-withheld", "session-authority-withheld");
+    await check("session-authority-withheld", "session-authority-withheld");
     expect(f.setRoute).not.toHaveBeenCalled();
   });
 });
