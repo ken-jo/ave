@@ -568,8 +568,8 @@ export class McpClient {
       `${this.config.id} RC discovery completed`,
         );
       } catch (err) {
-        // Documented dual-era exception (design §0): an EXTERNAL pre-final server does not implement `server/discover`. On stdio that surfaces as `-32601`; on Streamable HTTP the final spec's detection rule applies; 400/404/405 with a body that is NOT a recognized modern
-        // JSON-RPC error means "legacy server" (a session-enforcing pre-final server answers the probe with a bare 400, never -32601). ANY other error is a real failure and propagates. Ave's own plugins always speak the final revision, so this never runs for first-party plugins.
+        // Documented dual-era exception (design §0): only an EXTERNAL pre-final server gets `initialize`; see isLegacyFallbackSignal.
+        // Ave's own plugins always speak the final revision, so this never runs for first-party plugins.
         if (!isLegacyFallbackSignal(err, this.config.transport)) {
           throw err;
         }
@@ -582,7 +582,10 @@ export class McpClient {
             clientInfo: CLIENT_INFO,
           },
           HANDSHAKE_TIMEOUT_MS,
-        );
+        ).catch(refusal => {
+          // A server that was only slow to start refuses `initialize`; the user needs to see the timeout.
+          throw err instanceof McpRequestTimeoutError ? err : refusal;
+        });
         // Legacy negotiation: the server may counter with its own revision. We continue only on a revision whose transport
         // behavior this client actually implements; anything else is a mutual-incompatibility error, not something to limp through.
         if (!MCP_SUPPORTED_LEGACY_VERSIONS.includes(initResult.protocolVersion)) {
