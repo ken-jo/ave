@@ -90,6 +90,12 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
         const parent = node.parentElement;
         if (!parent || parent.closest("button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none")) continue;
         if (node.nodeName === "BR") text += "\n";
+        // Separate rows and cells by element: an empty cell has no text node.
+        if (node.nodeName === "TR" && text && !text.endsWith("\n")) text += "\n";
+        if (node.nodeName === "TD" || node.nodeName === "TH") {
+          if ((node as Element).previousElementSibling) text += "\t";
+          block = node as Element;
+        }
         if (node.nodeType !== Node.TEXT_NODE) continue;
         const next = parent.closest("div,p,li,pre,td,th,h1,h2,h3,h4,h5,h6,blockquote");
         if (block && next !== block && text && !text.endsWith("\n")) text += "\n";

@@ -167,6 +167,11 @@ describe("transcript window", () => {
     }
   });
 
+  it("copies table cells, empty ones included, as tab-separated rows", () => {
+    expect(retainedCopy({ kind: "assistant", messageId: "a", text: "Costs\n\n| a | b | c |\n| - | - | - |\n| 1 | | 3 |\n| | 5 | |\n\nDone" }))
+      .toContain("Costs\n\na\tb\tc\n1\t\t3\n\t5\t\n\nDone");
+  });
+
   it("finds a case-sensitive match across an inline block edge and restores the original excerpt", () => {
     const text = `needle${"a".repeat(BLOCK_UNITS - 8)}Needle😀`;
     const draw = (query: string) => (
