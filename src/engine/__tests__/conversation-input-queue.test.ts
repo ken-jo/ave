@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
 import { CONVERSATION_INPUT_MAX_CHARS } from "../../shared/conversation-input-limits.js";
 import { pastedAttachmentSpans } from "../../shared/file-mention-reference.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../conversation-input-queue.js";
@@ -50,6 +51,21 @@ describe("steering a running turn", () => {
     const refusals = () => queue.snapshot().rows.map(row => row.delivery.state === "pending" ? row.delivery.steerRefusal : row.delivery.state);
     return { queue, accepted, inject, steer, add, refusals };
   }
+
+  it("keeps the app's name on the shown text when several of its drafts go out together", () => {
+    const queue = new ConversationInputQueue();
+    const shown: (string | undefined)[] = [];
+    const active = Promise.resolve();
+    const queueGuidanceWithDisposition: ConversationLoop["queueGuidanceWithDisposition"] = (_text, options) => {
+      shown.push(options.displayText);
+      return "queued";
+    };
+    const loop = { hasActiveTurn: () => true, getSessionId: () => "session", queueGuidanceWithDisposition };
+    queue.add("First draft", "steer", "app:invoices");
+    queue.add("Second draft", "steer", "app:invoices");
+    createConversationInputSteerer(loop as unknown as ConversationLoop, () => active, input => input, () => undefined)(queue);
+    expect(shown).toEqual([formatAppMessageEnvelope("First draft\n\nSecond draft", "app:invoices")]);
+  });
 
   it("lets a short steer pass one that is too long, and tries that one again after an edit", () => {
     const { queue, accepted, inject, steer, add, refusals } = runningTurn();

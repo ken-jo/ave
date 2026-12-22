@@ -440,6 +440,39 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(injected[0]).toBe("첫번째 지시\n\n두번째 지시");
   });
 
+  it("keeps an app's message in a row of its own beside other guidance", async () => {
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          id: "t1",
+          name: "noop_tool",
+          input: {},
+        } as StreamEvent,
+        { type: "message_complete", stopReason: "tool_use" } as StreamEvent,
+      ],
+      [
+        { type: "text_delta", text: "done" } as StreamEvent,
+        { type: "message_complete", stopReason: "end_turn" } as StreamEvent,
+      ],
+    ]);
+    const loop = makeLoop(provider);
+    const appMessage = formatAppMessageEnvelope("Review the item", "app:invoices");
+    const injected: string[] = [];
+    const turnPromise = loop.runTurn(
+      "작업 시작",
+      { onGuidanceInjected: (t) => injected.push(t) },
+      undefined,
+      { ...userKeyboardTurn() },
+    );
+    await Promise.resolve();
+    loop.queueGuidance("첫번째 지시");
+    loop.queueGuidance(appMessage);
+    await turnPromise;
+
+    expect(injected).toEqual(["첫번째 지시", appMessage]);
+  });
+
   it("extends a 1-round turn by one round to deliver queued guide BEFORE end-turn", async () => {
     // Pending guidance must affect the turn before end_turn, subject to the round cap.
     const provider = new FakeProvider([

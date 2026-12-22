@@ -1380,7 +1380,18 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
     case "guidance_injected": {
       if (typeof ev.text !== "string" || ev.text.length === 0) return entries;
       const report = ev.subAgentReport;
-      const row: UserEntry = {
+      // The card a reload rebuilds from the same row: another surface's message never reads as the user's own words.
+      const card = report || ev.steering ? null : stagedEnvelopeCard(ev.text);
+      const row: ChatEntry = card ? {
+        kind: "imported_trigger",
+        sessionId: crypto.randomUUID(),
+        source: card.source,
+        prompt: card.prompt,
+        summary: card.summary,
+        toolCallCount: 0,
+        importedAt: new Date().toISOString(),
+        ...(typeof ev.messageId === "string" ? { messageId: ev.messageId } : {}),
+      } : {
         kind: "user",
         text: ev.text,
         createdAt: Date.now(),
