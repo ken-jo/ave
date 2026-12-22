@@ -35,6 +35,8 @@ export type ChatStreamEvent = {
   sessionId?: string;
   sendRequestId?: string;
   hostSubmitted?: true;
+  replayState?: "pending" | "accepted" | "refused";
+  replacesMessageId?: string;
   queueDelivery?: QueueDelivery;
   guidanceDropReason?: GuidanceDropReason;
   text?: string;
@@ -350,18 +352,6 @@ function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
   return entry?.kind === "user" || entry?.kind === "imported_trigger";
 }
 
-/** A Continue (a branch's auto-resume included) replays the row the transcript ends on, under a new row id. When that row's card
- * is already drawn with nothing after it but the continue's pending status, the frame names that card rather than a new turn. */
-function replaysTrailingCard(entries: readonly ChatEntry[], prompt: string): boolean {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index]!;
-    if (!isTurnStartEntry(entry)) continue;
-    return entry.kind === "imported_trigger" && entry.prompt === prompt
-      && entries.slice(index + 1).every((after) => after.kind === "assistant" && after.streaming === true);
-  }
-  return false;
-}
-
 /** Only the current draft can be interrupted. */
 function currentTurnAssistantIdx(entries: readonly ChatEntry[]): number {
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -424,8 +414,21 @@ export function appendUserEntry(
 /** Append external inputs and reconcile local optimistic echoes in arrival order, binding the host's durable row id. */
 export function applyUserMessageFrame(
   entries: ChatEntry[],
-  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery">,
+  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery" | "replayState" | "replacesMessageId">,
 ): ChatEntry[] {
+  if (frame.replayState === "accepted") {
+    if (!frame.replacesMessageId || !frame.messageId || frame.text === undefined) return entries;
+    const index = entries.findIndex(entry => (entry.kind === "user" || entry.kind === "imported_trigger")
+      && entry.messageId === frame.replacesMessageId);
+    if (index < 0) return entries;
+    // The host names both sides of the replacement. No optimistic echo, guidance row or later send can claim its id.
+    const prefix = entries.slice(0, index);
+    if (stagedOriginForInput(frame.origin)) {
+      const next = applyUserMessageFrame(prefix, { origin: frame.origin, text: frame.text, messageId: frame.messageId });
+      return next === prefix ? entries : next;
+    }
+    return [...prefix, { kind: "user", text: frame.text, messageId: frame.messageId, createdAt: Date.now() }];
+  }
   const delivery = frame.queueDelivery ?? (frame.origin === "queue-auto" ? "queue" : undefined);
   // A staged turn (plugin trigger, MCP App message, MCP or plugin prompt) has no optimistic echo. The host announces it once,
   // only when it accepted the send, so its provenance card appears here and never for a refused send; a reload rebuilds the
@@ -433,7 +436,7 @@ export function applyUserMessageFrame(
   const staged = stagedOriginForInput(frame.origin);
   if (staged) {
     const card = stagedEnvelopeCard(typeof frame.text === "string" ? frame.text : "");
-    if (!card || card.kind !== staged || replaysTrailingCard(entries, card.prompt)) return entries;
+    if (!card || card.kind !== staged) return entries;
     return appendImportedTriggerEntry(entries, { sessionId: crypto.randomUUID(), source: card.source, prompt: card.prompt,
       ...(frame.messageId !== undefined ? { messageId: frame.messageId } : {}),
       summary: card.summary, toolCallCount: 0, importedAt: new Date().toISOString(),

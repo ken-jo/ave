@@ -112,7 +112,7 @@ export async function runStreamedTurn(
     routineScope?: RunTurnOptions["routineScope"];
     displayText?: string;
     resumesInterruptedTurn?: true;
-    onReplayAccepted?: RunTurnOptions["onReplayAccepted"];
+    replay?: NonNullable<RunTurnOptions["replay"]> & { replacesMessageId: string };
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
     queueDelivery?: QueueDelivery;
@@ -152,14 +152,26 @@ export async function runStreamedTurn(
   let turnFailed = false;
   // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
   let endedOnToolError = false;
-  // The replay's input frame tells the owner when to replace its visible tail.
-  const announce = () => {
-    options.onReplayAccepted?.();
-    send({ kind: "turn.started" });
+  const { replay } = options;
+  let pending = replay !== undefined;
+  send({ kind: "turn.started", ...(replay ? { replayState: "pending" as const } : {}) });
+  const refusePendingReplay = () => {
+    if (!pending) return {};
+    pending = false;
+    return { replayState: "refused" as const };
+  };
+  const announce = (transition?: "session-replaced") => {
+    if (replay) {
+      if (!pending) throw new Error("Replay already settled");
+      replay.accept(transition);
+      pending = false;
+    }
     send({
       kind: "user.message",
+      ...(replay ? { replayState: "accepted" as const } : {}),
       origin: inputOrigin,
       ownerDetail: {
+        ...(replay ? { replacesMessageId: replay.replacesMessageId } : {}),
         text: options.displayText ?? input,
         messageId: userMessageId,
         ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
@@ -167,7 +179,7 @@ export async function runStreamedTurn(
       },
     });
   };
-  if (!options.onReplayAccepted) announce();
+  if (!replay) announce();
   const result = await conversationLoop.runTurn(
     input,
     {
@@ -290,6 +302,7 @@ export async function runStreamedTurn(
         hasFinalAnswer = false;
         send({
           kind: "turn.error",
+          ...refusePendingReplay(),
           // Derive share-safe failures from a closed table, never raw errors.
           failure: deriveTurnFailureSummary({
             ...(systemNotice === undefined ? {} : { systemNotice }),
@@ -398,11 +411,15 @@ export async function runStreamedTurn(
         ? { unattendedAuthority: options.unattendedAuthority }
         : {}),
       ...(options.displayText !== undefined ? { displayText: options.displayText } : {}),
-      ...(options.onReplayAccepted ? { onReplayAccepted: announce } : {}),
+      ...(replay ? { replay: { from: replay.from, accept: announce } } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       userMessageId,
     },
-  );
+  ).catch((error: unknown) => {
+    // The invoke reports the exception. Close the replay stream if the loop did not report it.
+    if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });
+    throw error;
+  });
   const authorizationRequired = authorizationRequiredStateForOutput(
     result.authorizationRequired,
   );
@@ -414,6 +431,7 @@ export async function runStreamedTurn(
     : undefined;
   send({
     kind: "turn.completed",
+    ...refusePendingReplay(),
     ...(answerSucceeded === undefined ? {} : { ownerDetail: { answerMessageId: answerSucceeded } }),
     ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),

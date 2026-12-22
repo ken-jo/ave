@@ -726,8 +726,9 @@ export class ConversationLoop {
     systemPrompt: string;
     toolSchemas: ToolSchema[];
     turnContext?: string;
+    history?: GenericMessage[];
   }): RequestInputProjection {
-    const history = this.history.getMessages();
+    const history = params.history ?? this.history.getMessages();
     return this.projectProviderRequestInput({
       systemPrompt: params.systemPrompt,
       messages: this.buildProviderMessages(params.turnContext && history.at(-1)?.role === "user"
@@ -750,7 +751,8 @@ export class ConversationLoop {
     return {
       systemPrompt: buildSystemPrompt(),
       toolSchemas,
-      estimateCurrent: () => this.estimateCurrentRequestProjection({
+      estimateCurrent: (history) => this.estimateCurrentRequestProjection({
+        history,
         systemPrompt: buildSystemPrompt(),
         toolSchemas,
         ...(turnContext ? { turnContext } : {}),
@@ -1263,8 +1265,9 @@ export class ConversationLoop {
     inputOrigin: ChatInputOrigin,
     callbacks?: TurnCallbacks,
     userMessageId?: string,
+    replay?: RunTurnOptions["replay"],
   ): Promise<TurnResult> {
-    return handleCommand(this, command, args, inputOrigin, callbacks, userMessageId);
+    return handleCommand(this, command, args, inputOrigin, callbacks, userMessageId, replay);
   }
 
   async handlePermissionCommand(

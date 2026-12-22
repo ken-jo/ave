@@ -601,7 +601,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       sanitized: PreparedOutgoingTurn & { replayStagedInputOrigin?: StagedChatInputOrigin },
       rolePrompt: ActiveRolePrompt | undefined,
       displayText: string | undefined,
-      replayFrom: number | "resume",
+      replayFrom: { from: number; replacesMessageId: string } | "resume",
       thinkingOverride?: RunTurnOptions["thinkingOverride"],
     ) => {
       // A replay publishes privacy notices after truncation, before its input. A refusal
@@ -612,10 +612,13 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         for (const notice of notices.splice(0)) sink(notice);
       };
       let accepted = replayFrom === "resume";
-      const onReplayAccepted = replayFrom === "resume" ? undefined : () => {
-        loop.getHistory().truncate(replayFrom);
-        accepted = true;
-        publishNotices();
+      const replay = replayFrom === "resume" ? undefined : {
+        ...replayFrom,
+        accept(transition?: "session-replaced") {
+          if (!transition) loop.getHistory().truncate(replayFrom.from);
+          accepted = true;
+          publishNotices();
+        },
       };
       reportRedaction(noticeSink, sanitized);
       const { replayStagedInputOrigin } = sanitized;
@@ -637,7 +640,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           ...(thinkingOverride ? { thinkingOverride } : {}),
           ...(safeDisplayText !== undefined ? { displayText: safeDisplayText } : {}),
           ...(!replayStagedInputOrigin ? { suggestionInput: safeDisplayText ?? sanitized.input, afterCompletion } : {}),
-          ...(onReplayAccepted ? { onReplayAccepted } : { resumesInterruptedTurn: true }),
+          ...(replay ? { replay } : { resumesInterruptedTurn: true }),
         },
       ).finally(publishNotices);
       if (accepted) await markMainActiveAfterTurn(groupDeps, sanitized.input, replayStagedInputOrigin ?? "user-keyboard");
@@ -722,6 +725,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         );
         return { ok: true, result };
       }
+      const replacesMessageId = lastUser.meta?.messageId;
+      if (!replacesMessageId) return { ok: false, error: "message-not-found" };
       // Preserve display text so resource replay does not expose folded fences in the user bubble.
       const storedDisplayText = (lastUser.meta as { displayText?: unknown } | undefined)?.displayText;
       const priorDisplayText = typeof storedDisplayText === "string" ? storedDisplayText : undefined;
@@ -735,7 +740,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         prepared,
         personaPrompt.rolePrompt,
         replayed === undefined ? priorDisplayText : formatQueueDisplay(replayed.map((part) => ({ text: part.display }))),
-        lastUserIdx,
+        { from: lastUserIdx, replacesMessageId },
         opts.thinkingOverride,
       );
       return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
@@ -1742,7 +1747,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         const prepared = group.turns.prepareReplay(transport, userKeyboardIntent, expanded.input);
         if ("error" in prepared) return prepared;
         replayEntered = true;
-        const result = await group.turns.runStreamTurn(transport, prepared, personaPrompt.rolePrompt, expanded.displayText, historyIndex);
+        const result = await group.turns.runStreamTurn(transport, prepared, personaPrompt.rolePrompt, expanded.displayText, {
+          from: historyIndex, replacesMessageId: messageId,
+        });
         return { ok: true, result };
       } catch (err) {
         if (!replayEntered && transport.abortSignal?.aborted) {

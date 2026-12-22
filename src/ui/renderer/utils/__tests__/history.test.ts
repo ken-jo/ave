@@ -719,10 +719,12 @@ describe("staged prompt turn start: a Continue replays the trailing row", () => 
 
   it("names the restored card instead of drawing a second one, before or after the continue's status", () => {
     const restored = historyToEntries([historyMessage("user", 0, "earlier"), historyMessage("assistant", 1, "answer"),
-      historyMessage("user", 2, envelope)]);
-    expect(cards(applyUserMessageFrame(restored, frame))).toHaveLength(1);
+      { ...historyMessage("user", 2, envelope), messageId: "old" }]);
+    const accepted = { ...frame, replayState: "accepted" as const, replacesMessageId: "old" };
+    expect(cards(applyUserMessageFrame(restored, frame))).toHaveLength(2);
+    expect(cards(applyUserMessageFrame(restored, accepted))).toMatchObject([{ messageId: "replayed-row" }]);
     const withStatus = [...restored, { kind: "assistant" as const, text: "Continuing", streaming: true }];
-    expect(cards(applyUserMessageFrame(withStatus, frame))).toHaveLength(1);
+    expect(cards(applyUserMessageFrame(withStatus, accepted))).toMatchObject([{ messageId: "replayed-row" }]);
   });
 
   it("draws a new card when the same prompt runs again after an answered turn", () => {

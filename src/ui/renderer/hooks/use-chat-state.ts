@@ -27,7 +27,7 @@ import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import type { AveApi } from "../types.js";
-import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, isExternalSurfaceInputOrigin, type ContinueAuthority } from "../../../shared/chat-origin.js";
+import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
@@ -94,11 +94,15 @@ export function useChatState(
     createdAt: number;
     lastDeltaAt: number;
   } | undefined>(undefined);
-  // A replay announces its replacement only after the host accepts it. An earlier Stop or
-  // startup error can settle the request without ever replacing the visible tail.
-  const pendingReplay = useRef<((current: ChatEntry[]) => ChatEntry[]) | null>(null);
+  // A replay owns the stream through its terminal frame, even when the invoke has already returned.
+  const activeReplay = useRef<{
+    streamId: number;
+    requestId: number;
+    state: "pending" | "accepted";
+    notices: ChatEntry[];
+  } | null>(null);
   const releaseActiveStream = useCallback(() => {
-    pendingReplay.current = null;
+    activeReplay.current = null;
     clearTimeout(pendingDelta.current?.timer);
     pendingDelta.current = undefined;
     failedStreamIdRef.current = null;
@@ -202,14 +206,11 @@ export function useChatState(
           }
         } else if (activeStreamIdRef.current !== streamId) {
           if (
-            activeStreamIdRef.current === supersededStreamIdRef.current
+            (ev.replayState === "pending" || activeStreamIdRef.current === supersededStreamIdRef.current)
             && isNewerChatStream(ev, activeStreamIdRef.current)
           ) {
-            // A newer stream is speaking: the interrupted one is over whether
-            // or not its own closing frame ever arrives. Close it the way its
-            // own `done` would have. Ids climb, so only a higher one is the
-            // successor — a straggler from an older stream must not take the
-            // active slot while the interrupted turn is still armed.
+            // A replay owns the exclusive turn lease. A delayed close from the previous host
+            // turn cannot take its slot or settle its answer.
             flushStreamingText();
             const text = streamRef.current;
             const thought = thoughtRef.current;
@@ -239,21 +240,35 @@ export function useChatState(
       }
       if (pendingDelta.current && ev.type !== pendingDelta.current.type) flushStreamingText();
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
+      if (ev.replayState === "pending" && streamId !== null) {
+        activeReplay.current = { streamId, requestId: streamingRequestRef.current, state: "pending", notices: [] };
+        setStreaming(true);
+        streamRef.current = "";
+        thoughtRef.current = "";
+        assistantRoundRef.current = null;
+        return;
+      }
+      const replay = activeReplay.current;
+      if (replay && replay.streamId === streamId && (ev.replayState === "refused" || ev.type === "done" || ev.type === "error")) {
+        if (replay.requestId === streamingRequestRef.current) setStreaming(false);
+        activeReplay.current = null;
+      }
       if (ev.type === "user_message") {
         suggestions.reset();
         if (ev.hostSubmitted && streamId !== null && streamId > hostSubmittedStreamIdRef.current) {
           hostSubmittedStreamIdRef.current = streamId;
           setStreaming(true);
         }
-        // Turn-input row from the shared timeline. applyUserMessageFrame is the
-        // single normalization point: it appends a row for turns an external
-        // surface submitted (bridge/Tailnet/loopback), and for the origins this
-        // renderer already echoed optimistically it binds the host's row
-        // identity onto the bubble it echoed.
-        const replay = ev.hostSubmitted || ev.sendRequestId !== undefined || isExternalSurfaceInputOrigin(ev.origin)
-          ? null : pendingReplay.current;
-        pendingReplay.current = null;
-        setEntries((p) => applyUserMessageFrame(replay ? replay(p) : p, ev));
+        if (ev.replayState === "accepted") {
+          if (replay?.state !== "pending" || replay.streamId !== streamId) return;
+          replay.state = "accepted";
+          setEntries((current) => {
+            const replaced = applyUserMessageFrame(current, ev);
+            return replaced === current ? current : [...replaced, ...replay.notices];
+          });
+        } else {
+          setEntries((current) => applyUserMessageFrame(current, ev));
+        }
       } else if (ev.type === "llm_status") {
         const message = formatLlmStatusMessage(ev);
         if (!message) return;
@@ -313,10 +328,9 @@ export function useChatState(
         const kindLabel = Object.entries(byKind)
           .map(([k, v]) => `${k}:${v}`)
           .join(", ");
-        setEntries((p) => [
-          ...p,
-          { kind: "system", text: t("useChatState.piiRedactedText", { count, kindSuffix: kindLabel ? ` (${kindLabel})` : "" }) },
-        ]);
+        const notice: ChatEntry = { kind: "system", text: t("useChatState.piiRedactedText", { count, kindSuffix: kindLabel ? ` (${kindLabel})` : "" }) };
+        if (activeReplay.current?.state === "pending") activeReplay.current.notices.push(notice);
+        setEntries((p) => [...p, notice]);
       } else if (ev.type === "compact_started") {
         // Pre-turn auto-compact started — show a transient "자동 압축 중..." hint. Cleared when `compact_notice` (completion) arrives.
         setIsCompacting(true);
@@ -451,7 +465,7 @@ export function useChatState(
   }, [setStreaming, suggestions]);
 
   const finishStreamingRequest = useCallback((requestId: number) => {
-    const match = streamingRequestRef.current === requestId;
+    const match = streamingRequestRef.current === requestId && activeReplay.current === null;
     if (isDebugStreamEnabled()) {
       debugLog("stream", "FINISH", {
         requestId,
@@ -460,10 +474,7 @@ export function useChatState(
         action: match ? "setStreaming(false)" : "ignored-stale",
       });
     }
-    if (match) {
-      pendingReplay.current = null;
-      setStreaming(false);
-    }
+    if (match) setStreaming(false);
   }, [setStreaming]);
 
   /** Only mark the current tail turn interrupted; the abort initiator supplies the live badge and persisted metadata restores
@@ -495,11 +506,6 @@ export function useChatState(
         thoughtRef.current = "";
         releaseActiveStream();
         assistantRoundRef.current = null;
-        pendingReplay.current = (current) => [
-          ...current.slice(0, entryIdx),
-          { kind: "user", text: newText, createdAt: Date.now(), awaitingHostId: true },
-          ...current.slice(prevEntries.length),
-        ];
         const res = await api.chatEditResend(messageId, newText, userIntent);
         if (!res?.ok) {
           failed = true;
@@ -533,25 +539,15 @@ export function useChatState(
     thoughtRef.current = "";
     releaseActiveStream();
     assistantRoundRef.current = null;
-    pendingReplay.current = (current) => {
-      const next = current.slice(0, prevEntries.length);
-      while (
-        next.length > 0 &&
-        (next[next.length - 1].kind === "assistant" ||
-          next[next.length - 1].kind === "reasoning" ||
-          next[next.length - 1].kind === "tool_group")
-      ) {
-        next.pop();
-      }
-      return [...next, ...current.slice(prevEntries.length)];
-    };
     try {
       const res = await api.chatRetryEffort({
         enableThinking: true,
       }, userIntent);
       if (res?.ok && res.notice === RETRY_STEERING_NOT_RESENT) {
         flushStreamingText();
-        setEntries((p) => [...p, { kind: "system", text: t("useChatState.retrySteeringNotResent") }]);
+        const notice: ChatEntry = { kind: "system", text: t("useChatState.retrySteeringNotResent") };
+        if (activeReplay.current?.state === "pending") activeReplay.current.notices.push(notice);
+        setEntries((p) => [...p, notice]);
       }
       if (!res?.ok) {
         setEntries(

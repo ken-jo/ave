@@ -209,8 +209,8 @@ export interface RunTurnOptions {
   turnScopedPluginIds?: ReadonlySet<string>;
   // Preserve user display text when replay folds server attachment bodies into durable input.
   displayText?: string;
-  /** Replace the old tail only when dispatching a command or accepting its replacement input. */
-  onReplayAccepted?: () => void;
+  /** The original prefix stays live until the replacement commits. Session switches retire their own history. */
+  replay?: { from: number; accept: (transition?: "session-replaced") => void };
   // Host-exit continuation is a host instruction; retain the original user request as the title source.
   resumesInterruptedTurn?: true;
   // Use the caller-announced ID for the same appended user row.
@@ -371,7 +371,7 @@ export interface ConversationLoopDeps {
 export interface RequestProjectionContext {
   systemPrompt: string;
   toolSchemas: ToolSchema[];
-  estimateCurrent: () => RequestInputProjection;
+  estimateCurrent: (history?: GenericMessage[]) => RequestInputProjection;
 }
 
 export type ToolSourceCounts = Record<ToolSource, number>;

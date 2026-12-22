@@ -88,14 +88,16 @@ type ConversationUsageReport = Parameters<
 
 /** Keep the event union closed so every addition explicitly defines owner and shared fields. */
 export type PlatformConversationEvent =
-  | { readonly kind: "turn.started" }
+  | { readonly kind: "turn.started"; readonly replayState?: "pending" }
   // Publish input once for every origin; adapters deduplicate local echoes and keep text owner-only.
   | {
     readonly kind: "user.message";
+    readonly replayState?: "accepted";
     /** Host-resolved input provenance; a surface payload cannot supply it. */
     readonly origin: ChatInputOrigin;
     readonly ownerDetail: {
       readonly text: string;
+      readonly replacesMessageId?: string;
       // Announce the host-minted row ID with input so rendering binds to the persisted row.
       readonly messageId: string;
       /** Owner send correlation carried only on its accepted input. */
@@ -133,6 +135,7 @@ export type PlatformConversationEvent =
   | { readonly kind: "permission.reviewed"; readonly review: ConversationPermissionReview }
   | {
     readonly kind: "turn.error";
+    readonly replayState?: "refused";
     // Shared failures use closed categories and fixed sentences, never raw error text.
     readonly failure?: TurnFailureSummary;
     readonly ownerDetail: {
@@ -177,6 +180,7 @@ export type PlatformConversationEvent =
   | { readonly kind: "suggestions.updated"; readonly reply: string | null }
   | {
     readonly kind: "turn.completed";
+    readonly replayState?: "refused";
     readonly ownerDetail?: { readonly answerMessageId: string };
     readonly route?: "command";
     readonly interrupted?: true;
@@ -351,6 +355,7 @@ export function projectSharedConversationEvent(
 ): SharedConversationProjectionEvent | undefined {
   switch (event.kind) {
     case "turn.started":
+      // Pending replay starts a fresh answer even if a prompt hook supplies the only delta.
       return { kind: "turn.started" };
     case "user.message":
       // Shared input would duplicate local echoes and disclose other surfaces user text.
