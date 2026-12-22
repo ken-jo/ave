@@ -2,9 +2,8 @@ import type { WebContents } from "electron";
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import { attachApprovalSurface } from "../../main/approval-surfaces.js";
-import { sameSurface } from "../../permissions/approval-surface-registry.js";
-import { hasUserKeyboardIntent, USER_GESTURE_LIFETIME_MS } from "../../shared/chat-origin.js";
 import { mintUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 
@@ -25,45 +24,84 @@ it("preserves the keyboard gesture predicate through a JSON handoff for every or
       const admitted = record !== undefined && spendUserKeyboardIntent(
         receiveUserKeyboardIntent(JSON.parse(JSON.stringify(record)), "one", "question", structuredClone(surface)),
       );
-      expect(admitted, JSON.stringify(payload)).toBe(hasUserKeyboardIntent(payload));
+      expect(admitted, JSON.stringify(payload)).toBe(inputOrigin === "user-keyboard" && userActivation === true);
     }
   }
 });
 
-it("preserves direct native receipt verdicts across the workflow handoff", () => {
+it.each(["direct", "forwarded"])("checks %s native receipts against the allowed events and the five-second deadline", path => {
   const clock = vi.spyOn(Date, "now");
   try {
     for (const kind of ["keyDown", "mouseDown", "mouseUp", "keyUp", "repeat"]) {
-      for (const change of ["none", "blur", "did-start-navigation", "destroyed", "replace", "channel", "payload", "limit", "expired", "backward"]) {
-        const verdict = (forward: boolean) => {
-          clock.mockReturnValue(100);
-          const surface = recipient();
-          const ref = testSurface(surface);
-          securitySettingsGestures.observe(surface);
-          const press = () => surface.emit(kind.startsWith("mouse") ? "before-mouse-event" : "before-input-event", {},
-            { type: kind === "repeat" ? "keyDown" : kind, isAutoRepeat: kind === "repeat" });
-          press();
-          const proof = securitySettingsGestures.consume(surface, OPERATION);
-          if (!proof) return false;
-          const decision = { surface, proof };
-          const record = forward && securitySettingsGestures.attest(decision, OPERATION);
-          if (change === "replace") press();
-          if (["blur", "did-start-navigation", "destroyed"].includes(change)) surface.emit(change);
-          if (change === "limit" || change === "expired") clock.mockReturnValue(100 + USER_GESTURE_LIFETIME_MS + Number(change === "expired"));
-          if (change === "backward") clock.mockReturnValue(99);
-          const operation = change === "channel" ? { ...OPERATION, channel: "retry" }
-            : change === "payload" ? { ...OPERATION, payload: ["other"] } : OPERATION;
-          if (!forward) return securitySettingsGestures.redeem(decision, operation) === surface;
+      for (const change of ["none", "blur", "did-start-navigation", "destroyed", "render-process-gone", "offline", "destroyed-state", "replace", "channel", "payload", "limit", "expired", "backward"]) {
+        clock.mockReturnValue(100);
+        const surface = recipient();
+        const ref = testSurface(surface);
+        securitySettingsGestures.observe(surface);
+        const press = () => surface.emit(kind.startsWith("mouse") ? "before-mouse-event" : "before-input-event", {},
+          { type: kind === "repeat" ? "keyDown" : kind, isAutoRepeat: kind === "repeat" });
+        press();
+        const proof = securitySettingsGestures.consume(surface, OPERATION);
+        const accepted = kind === "keyDown" || kind === "mouseDown" || kind === "mouseUp";
+        expect(proof !== null, kind).toBe(accepted);
+        if (!proof) continue;
+        const decision = { surface, proof };
+        const record = path === "forwarded" ? securitySettingsGestures.attest(decision, OPERATION) : undefined;
+        if (change === "replace") press();
+        if (change === "offline" || change === "destroyed-state") {
+          updateApprovalSurface({ kind: "surface/process", surface: ref, state: change === "offline" ? "offline" : "destroyed" });
+        }
+        if (["blur", "did-start-navigation", "destroyed", "render-process-gone"].includes(change)) surface.emit(change);
+        if (change === "limit") clock.mockReturnValue(5100);
+        if (change === "expired") clock.mockReturnValue(5101);
+        if (change === "backward") clock.mockReturnValue(99);
+        const operation = change === "channel" ? { ...OPERATION, channel: "retry" }
+          : change === "payload" ? { ...OPERATION, payload: ["other"] } : OPERATION;
+        const expected = change === "none" || change === "limit";
+        if (path === "direct") {
+          expect(securitySettingsGestures.redeem(decision, operation), `${kind}/${change}`).toBe(expected ? surface : null);
+        } else {
           if (!record) throw new Error("Missing native record");
           const result = securitySettingsGestures.redeemSurface(JSON.parse(JSON.stringify(record)), operation);
-          return !(result instanceof Error) && sameSurface(result, ref);
-        };
-        expect(verdict(true), `${kind}/${change}`).toBe(verdict(false));
+          if (expected) expect(result, `${kind}/${change}`).toBe(ref);
+          else expect(result, `${kind}/${change}`).toBeInstanceOf(Error);
+        }
       }
     }
   } finally {
     clock.mockRestore();
   }
+});
+
+it.each(["render-process-gone", "destroyed"])("refuses keyboard issuance after %s", event => {
+  const contents = recipient();
+  const ref = testSurface(contents);
+  if (event === "destroyed") updateApprovalSurface({ kind: "surface/process", surface: ref, state: "destroyed" });
+  else contents.emit(event);
+  expect(() => mintUserKeyboardIntent(KEYBOARD, "one", "question", ref))
+    .toThrow(expect.objectContaining({ code: "attestation-surface-mismatch" }));
+});
+
+it.each(["render-process-gone", "destroyed"])("burns a pending keyboard handoff after %s", event => {
+  const contents = recipient();
+  const ref = testSurface(contents);
+  const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", ref);
+  if (event === "destroyed") updateApprovalSurface({ kind: "surface/process", surface: ref, state: "destroyed" });
+  else contents.emit(event);
+  const receive = () => receiveUserKeyboardIntent(record, "one", "question", ref);
+  expect(receive).toThrow(expect.objectContaining({ code: "attestation-surface-mismatch" }));
+  expect(receive).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
+});
+
+it("spends a core proof only while the issuing renderer is running", () => {
+  const contents = recipient();
+  const ref = testSurface(contents);
+  const record = mintUserKeyboardIntent(KEYBOARD, "one", "question", ref);
+  const intent = receiveUserKeyboardIntent(record, "one", "question", ref);
+  contents.emit("render-process-gone");
+  expect(spendUserKeyboardIntent(intent)).toBe(false);
+  contents.emit("dom-ready");
+  expect(spendUserKeyboardIntent(intent)).toBe(false);
 });
 
 it("refuses a keyboard record on a different surface or generation and burns the attempted handoff", () => {

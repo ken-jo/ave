@@ -216,6 +216,12 @@ export class InputAttestationError extends Error {
   }
 }
 
+/** Keep internal proof details out of renderer replies. */
+export const INPUT_ATTESTATION_REFUSED = Object.freeze({
+  ok: false as const,
+  error: "input-attestation-refused" as const,
+});
+
 /** How long one user gesture can authorize an action, in preload (its intent token) and in main (its native input receipt). */
 export const USER_GESTURE_LIFETIME_MS = 5_000;
 

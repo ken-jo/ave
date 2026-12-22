@@ -122,6 +122,8 @@ export async function runStreamedTurn(
     maxRounds?: number;
     /** The main composer input before file mentions expand it into model context. */
     suggestionInput?: string;
+    /** Commit replay history only after the final input and keyboard record pass admission. */
+    onAdmitted?: () => void;
     afterCompletion?: (callback: () => void) => void;
   },
 ): Promise<TurnResult> {
@@ -156,6 +158,7 @@ export async function runStreamedTurn(
   let turnFailed = false;
   // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
   let endedOnToolError = false;
+  options.onAdmitted?.();
   send({ kind: "turn.started" });
   // Announce input once after turn.started with host-resolved origin for every surface.
   send({

@@ -25,7 +25,8 @@ import { isRewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
-  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type UserKeyboardIntent,
+  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, InputAttestationError,
+  RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED, type UserKeyboardIntent,
 } from "../../shared/chat-origin.js";
 import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
@@ -43,7 +44,7 @@ import {
   normalizeLocalUserContentParts,
 } from "../../main/subscription-attachment-input.js";
 import { formatAppMessageEnvelope, isAppMessageOrigin } from "../../shared/mcp-app-message-source.js";
-import { parseStagedEnvelope, isMissingStagedEnvelopeErrorMessage } from "../../shared/staged-origins.js";
+import { parseStagedEnvelope } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
@@ -130,11 +131,6 @@ const log = createLogger("chat");
 const MAX_MEMORY_PROJECT_ROOT_CHARS = 2_048;
 const MAX_MEMORY_PROJECT_NAME_CHARS = 120;
 const PROJECT_NOT_ALLOWED = { ok: false, error: "project-not-allowed" } as const;
-
-function isMissingStagedEnvelopeError(error: unknown): boolean {
-  return error instanceof Error
-    && isMissingStagedEnvelopeErrorMessage(error.message);
-}
 
 // Imports accept the export envelope and always create a new session, never overwrite an existing one.
 const MAX_IMPORTED_MESSAGES = 100_000;
@@ -561,6 +557,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     readonly keyboardSurface: SurfaceRef | null;
     readonly sink: ConversationStreamEventSink;
     readonly abortSignal?: AbortSignal;
+    readonly onAdmitted?: () => void;
     readonly afterCompletion?: (callback: () => void) => void;
   };
   // Each tiled group owns its loop, leases, streams, and replay paths.
@@ -585,7 +582,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { sink: buildSink(streamId), keyboardSurface: surfaceForContents(sender) };
     };
     const runStreamTurn = async (
-      { sink, abortSignal, afterCompletion, keyboardSurface }: StreamTurnTransport,
+      { sink, abortSignal, onAdmitted, afterCompletion, keyboardSurface }: StreamTurnTransport,
       input: string,
       attachments: import("../../engine/llm/types.js").UserContentPart[] | undefined,
       rolePrompt: ActiveRolePrompt | undefined,
@@ -606,6 +603,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         sink,
         {
           ...(abortSignal ? { abortSignal } : {}),
+          onAdmitted,
           ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : {
             inputOrigin: "user-keyboard" as const, keyboardSurface,
             userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, loop.getSessionId(), sanitized.input, keyboardSurface),
@@ -626,12 +624,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const tryStreamTurn = <T>(
       sender: WebContents,
       factory: (transport: StreamTurnTransport) => Promise<T>,
-    ): Promise<T> | null => {
+    ): Promise<T | typeof INPUT_ATTESTATION_REFUSED> | null => {
       const transport = createStreamTurnTransport(sender);
       return tryTrackStreamTurn((abortSignal) => {
         const completion = deferTurnCompletion(transport.sink);
         completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
-        return factory({ ...transport, sink: completion.sink, abortSignal, afterCompletion: completion.afterPublish });
+        return factory({ ...transport, sink: completion.sink, abortSignal, afterCompletion: completion.afterPublish }).catch((error: unknown) => {
+          if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
+          throw error;
+        });
       });
     };
 
@@ -707,10 +708,14 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       const priorDisplayText = typeof storedDisplayText === "string" ? storedDisplayText : undefined;
       const replayed = retriedGuidance.length === 0 ? undefined
         : [{ text: lastUserText, display: priorDisplayText ?? lastUserText }, ...retriedGuidance];
-      loop.getHistory().truncate(lastUserIdx);
+      let replayEntered = false;
+      const onAdmitted = () => {
+        loop.getHistory().truncate(lastUserIdx);
+        replayEntered = true;
+      };
       try {
         const result = await runStreamTurn(
-          transport,
+          { ...transport, onAdmitted },
           replayed === undefined ? lastUserText : replayed.map((part) => part.text).join("\n\n"),
           lastUserAttachments,
           personaPrompt.rolePrompt,
@@ -721,8 +726,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         );
         return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
       } catch (err) {
-        // Restore truncated history when staged-header rejection happens before provider work.
-        if (opts.restoreOnFailure || isMissingStagedEnvelopeError(err)) {
+        if (replayEntered && (opts.restoreOnFailure || err instanceof InputAttestationError)) {
           loop.getHistory().restore(messages);
         }
         throw err;
@@ -1717,17 +1721,20 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         // Resolve fresh selectors before history mutation under the same cancellable turn admission.
         const expanded = await expandFileMentionContext(conversationLoop, newText, "user-keyboard", [], transport.abortSignal);
         transport.abortSignal?.throwIfAborted();
-        conversationLoop.getHistory().truncate(historyIndex);
-        replayEntered = true;
-        const result = await group.turns.runStreamTurn(transport, expanded.input, undefined, personaPrompt.rolePrompt, expanded.displayText, undefined, userKeyboardIntent);
+        const onAdmitted = () => {
+          conversationLoop.getHistory().truncate(historyIndex);
+          replayEntered = true;
+        };
+        const result = await group.turns.runStreamTurn(
+          { ...transport, onAdmitted }, expanded.input, undefined, personaPrompt.rolePrompt, expanded.displayText, undefined, userKeyboardIntent,
+        );
         return { ok: true, result };
       } catch (err) {
         if (!replayEntered && transport.abortSignal?.aborted) {
           transport.sink({ kind: "turn.completed" });
           return { ok: true, result: { text: "", toolCalls: [], route: "default", stopReason: "interrupted" } };
         }
-        // Restore history if provider-bound replay is refused before runTurn.
-        if (isMissingStagedEnvelopeError(err)) {
+        if (replayEntered && err instanceof InputAttestationError) {
           conversationLoop.getHistory().restore(messages);
         }
         throw err;

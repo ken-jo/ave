@@ -26,6 +26,7 @@ import {
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { isMissingStagedEnvelopeErrorMessage } from "../../../shared/staged-origins.js";
+import { formatIpcError } from "../format-ipc-error.js";
 import type { AveApi } from "../types.js";
 import { RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
@@ -46,8 +47,7 @@ function isMissingStagedEnvelopeIpcError(error: unknown): boolean {
 }
 
 /**
- * A fail-closed staged-envelope rejection rolls main history back to the
- * snapshot from before its optimistic edit/retry. DLP may already have sent
+ * A staged-envelope rejection leaves main history unchanged. DLP may already have sent
  * its out-of-band `redact_notice` while that IPC call was pending, though.
  * Keep only newly-arrived system entries so rollback cannot erase that notice
  * while still dropping the optimistic user/streaming entries.
@@ -513,7 +513,7 @@ export function useChatState(
           setEntries(
             setAssistantError(
               prevEntries,
-              t("useChatState.editFailedError", { error: res?.error ?? t("useChatState.unknownError") }),
+              t("useChatState.editFailedError", { error: formatIpcError(res?.error, t("useChatState.unknownError")) }),
               thoughtRef.current,
             ),
           );
@@ -571,7 +571,7 @@ export function useChatState(
         setEntries(
           setAssistantError(
             prevEntries,
-            t("useChatState.retryFailedError", { error: res?.error ?? t("useChatState.unknownError") }),
+            t("useChatState.retryFailedError", { error: formatIpcError(res?.error, t("useChatState.unknownError")) }),
             thoughtRef.current,
           ),
         );
@@ -691,7 +691,7 @@ export function useChatState(
       const res = await api.chatContinueLastUser(sessionId, authority);
       if (!res?.ok) {
         if (opts?.userBubble) dropUnannouncedUserBubble(opts.userBubble);
-        setErrorWithThought(t("useChatState.continueGenerationFailedError", { error: res?.error ?? t("useChatState.unknownError") }));
+        setErrorWithThought(t("useChatState.continueGenerationFailedError", { error: formatIpcError(res?.error, t("useChatState.unknownError")) }));
         return false;
       }
       return true;

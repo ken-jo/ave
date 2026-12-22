@@ -43,6 +43,8 @@ describe("formatIpcError (SOT — #830)", () => {
     ["ko", "invalid-telemetry-endpoint", "허용된 호스트의 HTTPS 주소를 입력하세요. 주소에 계정 정보나 프래그먼트를 포함할 수 없습니다. 비워 두면 이 주소로 전송하지 않습니다."],
     ["en", "invalid-telemetry-level", "Choose Off, Crash, Error or All."],
     ["ko", "invalid-telemetry-level", "끔, 충돌, 오류, 전체 중 하나를 선택하세요."],
+    ["en", "input-attestation-refused", "We couldn’t verify your input. Try again in the active window."],
+    ["ko", "input-attestation-refused", "입력을 확인할 수 없습니다. 활성 창에서 다시 시도해 주세요."],
     ["ko", "invalid-send-request-id", "잘못된 입력입니다."],
     ["en", "invalid-send-request-id", "Invalid input."],
     ["ko", "sub-agent-runner-unavailable", "지금은 서브에이전트를 사용할 수 없습니다."],

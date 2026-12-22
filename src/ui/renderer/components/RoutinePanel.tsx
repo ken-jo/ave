@@ -272,7 +272,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
       const fencedInput = naturalInput.trim().slice(0, 1000);
       const result = await api.sendRoutineRequest(fencedInput, userIntent);
       if (result && typeof result === "object" && "error" in result) {
-        setNaturalError(t("routinePanel.errorNaturalParseFailed"));
+        setNaturalError(formatIpcError(typeof result.error === "string" ? result.error : undefined, t("routinePanel.errorNaturalParseFailed")));
         return;
       }
       onAdded();

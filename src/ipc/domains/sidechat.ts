@@ -28,7 +28,7 @@ import {
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
 import { mintUserKeyboardIntent } from "../../shared/keyboard-intent.js";
-import { captureKeyboardGesture, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
+import { captureKeyboardGesture, INPUT_ATTESTATION_REFUSED, InputAttestationError, isChatSendRequestId, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 
 import { redactOutgoingDisplayText, sanitizeOutgoingInput, sanitizeOutgoingTurnContent, validateUserContentParts } from "../handlers/chat.js";
 import type { IpcDeps } from "../types.js";
@@ -569,6 +569,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       const result = await turnPromise;
       return { ok: true as const, result };
     } catch (err) {
+      if (err instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
       return { ok: false as const, error: (err as Error).message };
     } finally {
       owner.removeListener("did-navigate", cancelOrphanedTurn);

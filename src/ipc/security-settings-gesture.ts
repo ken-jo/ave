@@ -1,6 +1,6 @@
 import { contentsForSurface, surfaceForContents } from "../main/approval-surfaces.js";
 import type { CoreNativeInputAttestation } from "../core-protocol/messages.js";
-import { sameSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
+import { registeredSurface, sameSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { WebContents } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { InputAttestationError, USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
@@ -87,6 +87,7 @@ function createSecuritySettingsGestureTracker() {
       });
       contents.on("blur", () => invalidate(contents));
       contents.on("did-start-navigation", () => invalidate(contents));
+      contents.on("render-process-gone", () => invalidate(contents));
       contents.on("destroyed", () => invalidate(contents));
     },
     /** Spend the latest native input on `operation` if it is fresh, unspent and of the required kind. */
@@ -100,7 +101,8 @@ function createSecuritySettingsGestureTracker() {
       return receipt.proof;
     },
     matches(contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation): boolean {
-      return isFresh(proof.receivedAt) && matchesOperation(contents, proof, operation);
+      return registeredSurface(surfaceForContents(contents), true) !== null
+        && isFresh(proof.receivedAt) && matchesOperation(contents, proof, operation);
     },
     redeem(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
       if (!decision) return null;
@@ -131,7 +133,7 @@ function createSecuritySettingsGestureTracker() {
       if (!decision) return new InputAttestationError("native-input-unavailable");
       const { recipient, proof } = decision;
       const contents = contentsForSurface(recipient);
-      if (!contents || !sameSurface(recipient, record.surface)) return new InputAttestationError("attestation-surface-mismatch");
+      if (!contents || !sameSurface(registeredSurface(recipient, true), record.surface)) return new InputAttestationError("attestation-surface-mismatch");
       if (!isFresh(proof.receivedAt)) {
         pending.delete(inputSeq);
         return new InputAttestationError("native-input-expired");

@@ -937,6 +937,15 @@ describe("pane chats are their own conversations", () => {
   const endPane = (tab: { tabId: string }, reason: string) =>
     handlers.get(CHANNELS.sidechat.endPaneChat)!(ev("file:///index.html"), { tabId: tab.tabId, reason });
 
+  it("returns a stable refusal for an offline keyboard sender", async () => {
+    const { rail } = setup();
+    const sender = rendererContents();
+    sender.emit("render-process-gone");
+    expect(await sendFrom({ input: "hello", inputOrigin: "user-keyboard", userActivation: true }, sender))
+      .toEqual({ ok: false, error: "input-attestation-refused" });
+    expect(rail.runTurn).not.toHaveBeenCalled();
+  });
+
   it("binds command controls to the exact side session and its renderer owner", async () => {
     const { rail, pane } = setup();
     await sendFrom({ input: "rail" });

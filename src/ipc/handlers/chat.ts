@@ -6,6 +6,7 @@ import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
+  INPUT_ATTESTATION_REFUSED, InputAttestationError,
   isChatSendInputOrigin,
   isChatSendRequestId,
   isRemoteControllerAuthorityCurrent,
@@ -585,6 +586,7 @@ export async function handleChatSend(
     } catch (error) {
       if (turnEntered || !abortSignal?.aborted) {
         if (ctx.queueAdmission) completion.failHostSubmittedTurn();
+        if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
         throw error;
       }
       completion.sink({ kind: "turn.completed" });

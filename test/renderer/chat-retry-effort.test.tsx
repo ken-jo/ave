@@ -80,9 +80,12 @@ describe("Chat retry (Phase 3.2 regression net)", () => {
     });
   });
 
-  it("retry failure restores the previous entries and shows an error", async () => {
+  it.each([
+    ["rate-limited", "재시도 실패"],
+    ["input-attestation-refused", "입력을 확인할 수 없습니다."],
+  ])("restores previous entries and localizes the retry refusal %s", async (error, message) => {
     const { container, api, emitChatStream } = await renderApp();
-    api.chatRetryEffort.mockResolvedValueOnce({ ok: false, error: "rate-limited" });
+    api.chatRetryEffort.mockResolvedValueOnce({ ok: false, error });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
     await seedAssistantEntry(container, api, emitChatStream);
 
@@ -97,7 +100,8 @@ describe("Chat retry (Phase 3.2 regression net)", () => {
     await waitFor(() => expect(api.chatRetryEffort).toHaveBeenCalled());
     await waitFor(() => {
       expect(container.textContent).toContain("Hello from Ave");
-      expect(container.textContent).toMatch(/재시도 실패|rate-limited/);
+      expect(container.textContent).toContain(message);
+      expect(container.textContent).not.toContain(error);
     });
   });
 
