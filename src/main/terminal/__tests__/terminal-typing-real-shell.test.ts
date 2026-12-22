@@ -132,7 +132,7 @@ async function startShell(shellPath: string, options: { notFoundProgram?: string
 }
 
 it.runIf(TERMINAL_TEST_ZSH !== undefined)("starts zsh with its integration when HISTCHARS leaves out the comment character", async () => {
-  const shell = await startShell(TERMINAL_TEST_ZSH!, { profile: "HISTCHARS='!^'\n" });
+  const shell = await startShell(TERMINAL_TEST_ZSH ?? "", { profile: "HISTCHARS='!^'\n" });
   expect(await ranCommand(shell, await shell.type("echo approved"))).toBe("echo approved");
 }, 30_000);
 
@@ -437,7 +437,7 @@ for (const { path, enableVi, expandPrompt, rewritePaste, removeNotFoundHandler }
 
 describe.runIf(TERMINAL_TEST_ZSH !== undefined)("zsh startup", () => {
   it("starts without a system completion audit asking for input", async () => {
-    const shell = await startShell(TERMINAL_TEST_ZSH!, { profile: [
+    const shell = await startShell(TERMINAL_TEST_ZSH ?? "", { profile: [
       // The global interactive startup file runs this before our .zshrc. A native audit of a writable completion directory must never block it.
       'mkdir -m 777 "$HOME/completions"',
       'printf "#compdef fixture\\n" > "$HOME/completions/_fixture"',

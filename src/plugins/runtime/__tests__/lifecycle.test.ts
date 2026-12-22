@@ -481,7 +481,7 @@ export default async function createPlugin() {
     process.kill(pid, "SIGSTOP");
     await expect(runtime.restartPlugin("lc-slow-exit")).resolves.toBe("started");
     await vi.waitFor(() => expect(stops).toHaveBeenCalledOnce());
-    await expect(stops.mock.results[0]!.value).resolves.toBe(true);
+    await expect(stops.mock.results[0]?.value).resolves.toBe(true);
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
     await expect(runtime.restartPlugin("lc-slow-exit")).resolves.toBe("started");
     await runtime.stopAll();
