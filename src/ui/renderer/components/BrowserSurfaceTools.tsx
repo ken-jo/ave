@@ -9,13 +9,15 @@ import { BrowserCaptureControls } from "./browser-capture-controls.js";
 import { guideAnchor, guideDock } from "../onboarding/surface-guides.js";
 
 /** Persistent tab controls share one toolbar; the library body mounts only while open. */
-export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, paneChatGroupId, visible = true }: {
+export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, paneChatGroupId, visible = true, agentOpened = false }: {
   api: AveApi;
   tabId: string;
   onOpenUrl: (url: string) => void;
   composerGroupId?: string | undefined;
   paneChatGroupId?: string | undefined;
   visible?: boolean;
+  /** An agent opened this tab: it may be the agent's before the host lists its owner. */
+  agentOpened?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -40,7 +42,7 @@ export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, pa
     <BrowserControlHeader api={api} tabId={tabId} />
     </div>
     {/* The Browser guide is laid out here, between the tools and the Library, so the page below gives up its height. */}
-    <div className="px-2 pb-2 empty:hidden" data-tab-id={tabId} {...guideDock("browser")} />
+    <div className="px-2 pb-2 empty:hidden" data-tab-id={tabId} data-agent-opened={agentOpened || undefined} {...guideDock("browser")} />
     {open && api.browserWorkspace && api.browserTabs ? <div id={panelId} className="max-h-80 overflow-auto">
       <BrowserWorkspacePanel api={api.browserWorkspace} browserTabs={api.browserTabs}
         activeTabId={tabId} visible onOpenUrl={onOpenUrl} findFocus={findFocus} />
