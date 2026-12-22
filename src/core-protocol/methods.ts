@@ -98,6 +98,12 @@ export interface CoreToMainRequests {
   "dialog/pickFiles": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a message box; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/message": { params: M.DialogMessageParams; result: M.DialogMessageResult };
+  /** Register the native presenter before any cues. */
+  "notify/initialize": { params: M.CoreRequestParams; result: boolean };
+  /** Resolve the host network proxy for one URL. */
+  "net/resolveProxy": { params: M.ResolveProxyParams; result: string };
+  /** Check whether the native secret store is ready. */
+  "secret/available": { params: M.CoreRequestParams; result: boolean };
   /** Shows an OS notification. */
   "notify/show": { params: M.NotifyShowParams; result: M.NotifyShowResult };
   /** Encrypts a secret with main's OS secret store. */
@@ -206,6 +212,9 @@ const CORE_TO_MAIN_REQUESTS = {
   "dialog/pickFolders": true,
   "dialog/pickFiles": true,
   "dialog/message": true,
+  "notify/initialize": true,
+  "net/resolveProxy": true,
+  "secret/available": true,
   "notify/show": true,
   "secret/encrypt": true,
   "secret/decrypt": true,

@@ -161,12 +161,12 @@ describe("hook matcher safety", () => {
         SessionStart: [{ matcher: "[", hooks: [{ type: "command", command: ["node", COMMAND] }] }],
         UserPromptSubmit: [{ matcher: "[", hooks: [{ type: "command", command: ["node", COMMAND] }] }],
       } }));
-      const notificationService = { fire: vi.fn<NotificationService["fire"]>(() => null) };
+      const notificationService = { deliver: vi.fn<NotificationService["deliver"]>(() => ({ accepted: true })) };
       const options = { hooksDir, disabledDir: join(hooksDir, ".disabled"), lockfilePath: join(hooksDir, ".lockfile.json"), notificationService };
       for (let boot = 0; boot < 2; boot += 1) {
-        notificationService.fire.mockClear();
+        notificationService.deliver.mockClear();
         const result = await wireHookSystem(options);
-        const notices = notificationService.fire.mock.calls.map(([notice]) => notice.body).join("");
+        const notices = notificationService.deliver.mock.calls.map(([notice]) => notice.body).join("");
         expect(notices).toContain("pre-guard.sh");
         expect(notices).toContain("perm-guard.sh");
         expect(notices).toContain("post-guard.sh");

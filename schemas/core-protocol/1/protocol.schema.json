@@ -602,6 +602,46 @@
             "type": "object"
           }
         },
+        "net/resolveProxy": {
+          "description": "Resolve the host network proxy for one URL.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "url"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "notify/initialize": {
+          "description": "Register the native presenter before any cues.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
         "notify/show": {
           "description": "Shows an OS notification.",
           "params": {
@@ -623,6 +663,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "toastGeneration": {
+                "type": "number"
+              },
               "toastSurfaceId": {
                 "type": "string"
               }
@@ -655,6 +701,24 @@
               "seconds"
             ],
             "type": "object"
+          }
+        },
+        "secret/available": {
+          "description": "Check whether the native secret store is ready.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
           }
         },
         "secret/decrypt": {

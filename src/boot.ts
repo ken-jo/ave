@@ -1,3 +1,4 @@
+import { deliverNotice } from "./boot/desktop-loopback.js";
 import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
@@ -209,7 +210,7 @@ export async function bootstrap(
   const ctx = createBootContext({ projectRoot, mainWindow, getMainWindow, host });
   // Native identity registration must not wait for home repair or services.
   if (host.desktop) {
-    const supported = host.desktop.initializeNotificationPresenter();
+    const supported = await host.desktop.initializeNotificationPresenter();
     log.info("boot: OS notification presenter initialised (supported=%s)", supported);
   }
 
@@ -329,11 +330,11 @@ export async function bootstrap(
   const approvalGateSteps = createBootStepMarks(log, "approval-gate", APPROVAL_GATE_WATCHDOG_MS);
   let approvalGate: Awaited<ReturnType<typeof createApprovalGate>>;
   try {
-    notifyHomeBoundaryRepairs(homePrivacy, ctx);
+    await notifyHomeBoundaryRepairs(homePrivacy, ctx);
     approvalGateSteps.mark("notify-repairs");
-    notifyHomeConfigurationPreserved(configurationDiagnostics, ctx);
+    await notifyHomeConfigurationPreserved(configurationDiagnostics, ctx);
     approvalGateSteps.mark("notify-preserved");
-    notifyHomeTrustPending(homeTrust, ctx);
+    await notifyHomeTrustPending(homeTrust, ctx);
     approvalGateSteps.mark("notify-trust");
     // With the layout as settings loaded it, before any window can save another.
     setupTerminalScrollback(ctx);
@@ -569,7 +570,7 @@ export async function bootstrap(
   });
   await routinesStore.pruneChatDeletionMarkers((referenced) => memoryManager.sessions.pruneSessionDeletionMarkers(referenced));
   if (failedDeletions > 0 && host.desktop) {
-    ctx.notificationService.deliver({
+    await deliverNotice(ctx.notificationService, {
       kind: "system",
       title: t("schedulePanel.chatDeletionFailedTitle"),
       body: t("schedulePanel.chatDeletionFailed"),
@@ -720,7 +721,7 @@ export async function bootstrap(
     pluginRuntime,
     settingsService,
     pluginPaths,
-    clearAuthPartitionService: (partition: string) => requireDesktopHost(host).clearAuthPartitionService(partition),
+    clearAuthPartitionService: (partition: string) => requireDesktopHost(host).clearRetiredPartition(partition),
     listPluginAuthPartitionsService: getTrackedPluginAuthPartitions,
     forgetPluginAuthPartitionsService: forgetTrackedPluginAuthPartitions,
     drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,

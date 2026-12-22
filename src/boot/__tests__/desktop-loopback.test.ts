@@ -1,3 +1,4 @@
+import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../../shared/turn-extension-policy.js";
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import { createDesktopPower, desktopDisconnect } from "../desktop-loopback.js";
@@ -63,4 +64,58 @@ it("mirrors a Resume before waking waiters and acknowledges only retained genera
   mirror.clear();
   await Promise.resolve();
   expect(mirror.pending("s")).toEqual([]);
+});
+
+it("returns notification acceptance and the exact surface generation from the delivered copy", async () => {
+  const { deliverNotice } = await import("../desktop-loopback.js");
+  const toast = { surfaceId: "2", generation: 9 };
+  const deliver = vi.fn(() => ({ accepted: true, toast }));
+  const cue = { kind: "turn-end" as const, title: "title", body: "before", contextRef: { sessionId: "s" } };
+  const pending = deliverNotice({ deliver }, cue);
+  cue.body = "after";
+  expect(deliver).not.toHaveBeenCalled();
+  const result = await pending;
+  expect(deliver).toHaveBeenCalledWith({ ...cue, body: "before" });
+  expect(result).toEqual({ accepted: true, toast });
+  expect(result.toast).not.toBe(toast);
+});
+
+it("waits for host partition cleanup and propagates a failure without presenting UI", async () => {
+  const { desktopCleanup } = await import("../desktop-loopback.js");
+  const clear = vi.fn(async (name: string) => { if (name === "busy") throw new Error("busy"); });
+  const cleanup = desktopCleanup(clear);
+  await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, async () => {
+    expect(unattendedApprovalDenial()).toBe("unattended-approval-denied");
+    await cleanup("retired");
+  });
+  expect(clear).toHaveBeenCalledWith("retired");
+  await expect(cleanup("busy")).rejects.toThrow("busy");
+});
+
+it("round trips proxy resolution, availability and encrypted bytes with re-encryption metadata", async () => {
+  const { desktopProxy, desktopEncryption } = await import("../desktop-loopback.js");
+  const native = {
+    getSelectedStorageBackend: () => "unknown" as const,
+    isAsyncEncryptionAvailable: async () => true,
+    encryptStringAsync: async (text: string) => Buffer.from(text),
+    decryptStringAsync: async (bytes: Buffer) => ({ shouldReEncrypt: true, result: bytes.toString() }),
+  };
+  const port = desktopEncryption(native);
+  expect(await port.isAsyncEncryptionAvailable()).toBe(true);
+  expect(port.getSelectedStorageBackend()).toBe("unknown");
+  const bytes = await port.encryptStringAsync("fixture\n한글");
+  const decrypted = port.decryptStringAsync(bytes);
+  bytes.fill(0);
+  expect(await decrypted).toEqual({ result: "fixture\n한글", shouldReEncrypt: true });
+  const resolve = desktopProxy(async url => url.startsWith("https:") ? "DIRECT" : "PROXY example.invalid");
+  expect(await Promise.all([resolve("https://example.invalid"), resolve("http://example.invalid")])).toEqual(["DIRECT", "PROXY example.invalid"]);
+});
+
+it("initializes the presenter before cues and preserves unsupported status", async () => {
+  const { desktopPresenter } = await import("../desktop-loopback.js");
+  const initialize = vi.fn(() => false);
+  const reply = desktopPresenter(initialize)();
+  expect(initialize).not.toHaveBeenCalled();
+  expect(await reply).toBe(false);
+  expect(initialize).toHaveBeenCalledOnce();
 });

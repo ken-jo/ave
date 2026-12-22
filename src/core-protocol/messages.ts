@@ -357,6 +357,8 @@ export interface NotifyShowParams extends CoreRequestParams {
 }
 
 export interface NotifyShowResult {
+  readonly accepted?: boolean;
+  readonly toastGeneration?: number;
   readonly toastSurfaceId?: string;
 }
 
@@ -378,7 +380,11 @@ export interface SettingsChangedParams {
   readonly snapshot: JsonObject;
 }
 
-/** Secret values exist only in these frames; frame logging records method and size, never the value. */
+export interface ResolveProxyParams extends CoreRequestParams {
+  readonly url: string;
+}
+
+/** Frame logging records method and size only. */
 export interface SecretEncryptParams extends CoreRequestParams {
   readonly plaintext: string;
 }

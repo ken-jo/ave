@@ -96,7 +96,7 @@ export function assembleAppServices(
     pluginTelemetry: ctx.pluginTelemetry,
     autoUpdaterStop: ctx.autoUpdaterStop,
     pluginPaths: ctx.pluginPaths,
-    clearAuthPartitionService: (partition) => requireDesktopHost(ctx.host).clearAuthPartitionService(partition),
+    clearAuthPartitionService: (partition) => requireDesktopHost(ctx.host).clearRetiredPartition(partition),
     forgetPluginAuthPartitionsService,
     listPluginAuthPartitionsService,
     startRoutinesScheduler: () => ctx.routinesScheduler.start(),

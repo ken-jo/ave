@@ -8,7 +8,7 @@ import { browserCapturePixelRatio } from "../main/browser/browser-capture-deskto
 import { browserGuestOwnerWindow } from "../main/browser/browser-guest-owner.js";
 import { createDesktopNetworkFetch } from "./steps/desktop-network-fetch.js";
 import { prepareDesktopRelease } from "./steps/desktop-release.js";
-import { createDesktopPower, desktopDisconnect } from "./desktop-loopback.js";
+import { createDesktopPower, desktopCleanup, desktopDisconnect, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
 import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindows, getPrimaryMainWindow } from "../main/app-state.js";
@@ -43,9 +43,9 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     resourcePath: desktopResourcePath(projectRoot),
     systemLocale: app.getPreferredSystemLanguages()[0] ?? "en",
     isPackaged: app.isPackaged,
-    encryption: desktopSecretEncryption,
+    encryption: desktopEncryption(desktopSecretEncryption),
     ...createDesktopNetworkFetch(),
-    resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    resolveProxy: desktopProxy(url => session.defaultSession.resolveProxy(url)),
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),
     close: async () => {},
@@ -61,6 +61,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
       openLinkWindowService: openLinkWindow,
       openAuthPartitionViewerService: (_parent, options) => openAuthPartitionViewer(options),
       clearAuthPartitionService: clearAuthPartition,
+      clearRetiredPartition: desktopCleanup(clearAuthPartition),
       shellOpenExternal: (url) => shell.openExternal(url),
       onBootShutdown: (run, needed) => {
         app.once("before-quit", (event) => {
@@ -70,7 +71,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
         });
       },
       // Notification support detection creates the OS presenter; see initializeNotificationPresenter.
-      initializeNotificationPresenter: () => Notification.isSupported(),
+      initializeNotificationPresenter: desktopPresenter(() => Notification.isSupported()),
       notificationOptions: {
         isReady: () => app.isReady(),
         isAnyWindowFocused: () => BaseWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
