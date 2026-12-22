@@ -3,49 +3,66 @@ import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { USER_GESTURE_LIFETIME_MS } from "../../shared/chat-origin.js";
-import { mintUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
+import { issuedKeyboardProof } from "../../__tests__/support/user-keyboard-turn.js";
+import type { CoreKeyboardIntent } from "../../core-protocol/messages.js";
+import {
+  bindUserKeyboardIntent, receiveUserKeyboardIntent, sendWithKeyboardProof, spendUserKeyboardIntent,
+} from "../../shared/keyboard-intent.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 
 const KEYBOARD = { inputOrigin: "user-keyboard", userActivation: true };
 
 function keyboardSend() {
   const surface = testSurface({ isDestroyed: () => false });
-  const mint = () => mintUserKeyboardIntent(KEYBOARD, "one", "question", surface);
-  const receive = (value: unknown, session = "one", input = "question") => receiveUserKeyboardIntent(value, session, input, surface);
-  return { mint, receive };
+  const issue = () => {
+    const proof = issuedKeyboardProof("question", surface, KEYBOARD);
+    if (!proof) throw new Error("Main issued no proof");
+    return proof;
+  };
+  const changed = (intent: Partial<Record<keyof CoreKeyboardIntent, string>>) => {
+    const proof = issue();
+    return { ...proof, intent: { ...proof.intent, ...intent } as CoreKeyboardIntent };
+  };
+  return { issue, changed, surface };
 }
 
 it("admits one cloned keyboard record and spends the core proof once", () => {
-  const { mint, receive } = keyboardSend();
-  const record = mint();
-  const intent = receive(structuredClone(record));
+  const { issue } = keyboardSend();
+  const proof = issue();
+  const intent = bindUserKeyboardIntent(receiveUserKeyboardIntent(structuredClone(proof), "question"));
   expect(spendUserKeyboardIntent(intent)).toBe(true);
   expect(spendUserKeyboardIntent(intent)).toBe(false);
-  expect(() => receive(record)).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
-  expect(() => receive(record, "two")).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
+  expect(() => receiveUserKeyboardIntent(proof, "question")).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
 });
 
-it("rejects missing, renderer-shaped, unissued and misbound keyboard records", () => {
-  const { mint, receive } = keyboardSend();
-  for (const record of [undefined, KEYBOARD, { ...mint(), intentId: "unissued" }, { ...mint(), origin: "queue-auto" },
-    { ...mint(), textDigest: "changed" }]) {
-    expect(() => receive(record)).toThrow(expect.objectContaining({ name: "InputAttestationError" }));
+it("rejects unissued and changed keyboard records, and text main did not send", () => {
+  const { issue, changed } = keyboardSend();
+  for (const proof of [changed({ intentId: "unissued" }), changed({ origin: "queue-auto" }), changed({ textDigest: "changed" })]) {
+    expect(() => receiveUserKeyboardIntent(proof, "question")).toThrow(expect.objectContaining({ name: "InputAttestationError" }));
   }
-  expect(() => receive(mint(), "two")).toThrow(expect.objectContaining({ code: "keyboard-intent-mismatch" }));
-  expect(() => receive(mint(), "one", "other")).toThrow(expect.objectContaining({ code: "keyboard-intent-mismatch" }));
+  expect(() => receiveUserKeyboardIntent(issue(), "other")).toThrow(expect.objectContaining({ code: "keyboard-intent-mismatch" }));
 });
 
-it("refuses non-records even with the fields of a pending send", () => {
-  const { mint, receive } = keyboardSend();
-  const lookalike = Object.assign(() => {}, mint());
-  expect(() => receive(lookalike)).toThrow(expect.objectContaining({ name: "InputAttestationError" }));
+it("starts a turn only with a proof that was bound after redaction, and binds it once", () => {
+  const { issue } = keyboardSend();
+  const received = receiveUserKeyboardIntent(issue(), "question");
+  expect(spendUserKeyboardIntent(received)).toBe(false);
+  expect(spendUserKeyboardIntent(bindUserKeyboardIntent(received))).toBe(true);
+  for (const again of [received, undefined]) {
+    expect(() => bindUserKeyboardIntent(again)).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
+  }
 });
 
-it("expires an undelivered keyboard record after synchronous forwarding", async () => {
-  const { mint, receive } = keyboardSend();
-  const record = mint();
-  await Promise.resolve();
-  expect(() => receive(record)).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
+it.each(["answers", "fails"])("drops a keyboard record the core never took when its request %s", async (end) => {
+  const { surface } = keyboardSend();
+  let proof: Parameters<typeof receiveUserKeyboardIntent>[0];
+  const request = sendWithKeyboardProof({ gesture: KEYBOARD, surface }, "question", async (sent) => {
+    proof = sent;
+    if (end === "fails") throw new Error("offline");
+  });
+  await (end === "fails" ? expect(request).rejects.toThrow("offline") : request);
+  expect(proof).toBeDefined();
+  expect(() => receiveUserKeyboardIntent(proof, "question")).toThrow(expect.objectContaining({ code: "keyboard-intent-unavailable" }));
 });
 
 const OPERATION = { channel: "decide", payload: ["run", 1] };

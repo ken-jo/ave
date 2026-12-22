@@ -18,6 +18,7 @@ describe("createRoutineEngine", () => {
 
   it("runRoutine calls loop.runTurn with the prePrompt", async () => {
     const mockLoop = {
+      deps: { settingsService: { get: () => undefined } },
       getSessionId: vi.fn(() => "test-session-id"),
       startRoutineConversation: vi.fn(async () => "test-session-id"),
       runTurn: vi.fn(async (prompt: string) => prompt + " 처리됨"),

@@ -32,10 +32,17 @@ vi.mock("../../safe-send.js", () => ({
 
 vi.mock("../../../main/app-state.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../main/app-state.js")>();
+  const windows = new Map<number, unknown>();
   return {
     ...original,
-    mainWindowForContents: vi.fn((contents: { id?: number }) => (contents?.id === 1 || contents?.id === 2
-      ? { id: contents.id === 1 ? 7 : 8, webContents: contents, isDestroyed: () => false } : null)),
+    mainWindowForContents: vi.fn((contents: { id?: number }) => {
+      if (contents?.id !== 1 && contents?.id !== 2) return null;
+      const id = contents.id === 1 ? 7 : 8;
+      const window = { id, webContents: contents, isDestroyed: () => false };
+      windows.set(id, window);
+      return window;
+    }),
+    getMainWindows: () => [...windows.values()],
     setSideChatOwnerContents: vi.fn(original.setSideChatOwnerContents),
   };
 });
@@ -281,9 +288,8 @@ describe("side-chat IPC domain", () => {
     const pending = deferred<{ route: string }>();
     const side = makeSideLoop();
     const main = makeMainLoop();
-    let preludeAtTurnStart: unknown;
-    side.runTurn.mockImplementation(async () => {
-      preludeAtTurnStart = sent.find(({ payload }) => (payload as { type?: string }).type === "user_message")?.payload;
+    side.runTurn.mockImplementation(async (_input, callbacks) => {
+      callbacks.onToolStart?.("read_file", {}, { groupId: "tools", toolUseId: "tool-1", displayOrder: 0 });
       return pending.promise;
     });
     register(side, main);
@@ -292,12 +298,11 @@ describe("side-chat IPC domain", () => {
       sendRequestId: "side-request",
     });
     try {
-      expect(side.runTurn).toHaveBeenCalledOnce();
-      expect(preludeAtTurnStart).toMatchObject({
-        type: "user_message", sessionId: side.getSessionId(), streamId: 1,
-        sendRequestId: "side-request",
-      });
-      expect((preludeAtTurnStart as { sessionId: string }).sessionId).not.toBe(main.getSessionId());
+      await vi.waitFor(() => expect(sent.map(({ payload }) => payload)).toMatchObject([
+        { type: "user_message", sessionId: side.getSessionId(), streamId: 1, sendRequestId: "side-request" },
+        { type: "tool_start", streamId: 1 },
+      ]));
+      expect(side.getSessionId()).not.toBe(main.getSessionId());
     } finally {
       pending.resolve({ route: "chat" });
       await turn;
@@ -470,7 +475,7 @@ describe("side-chat IPC domain", () => {
     const pending = handlers.get(CHANNELS.sidechat.send)!(ev("file:///index.html"), { input: "Own request", sendRequestId: "own-request" });
     const cancellation = handlers.get(CHANNELS.sidechat.abort)!(ev("file:///index.html"), { sendRequestId: "own-request" });
     try {
-      expect(side.abortCurrentTurn).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(side.abortCurrentTurn).toHaveBeenCalledOnce());
       expect(main.abortCurrentTurn).not.toHaveBeenCalled();
     } finally {
       turn.resolve({ route: "chat" });
@@ -496,6 +501,7 @@ describe("side-chat IPC domain", () => {
       input: "Own request", sendRequestId: "own-request",
     });
     try {
+      await vi.waitFor(() => expect(side.runTurn).toHaveBeenCalledOnce());
       // Cancelled main-frame, in-page, and subframe navigation retain the turn's owning document.
       peer.emit(eventName, ...args);
       owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
@@ -540,7 +546,7 @@ describe("side-chat IPC domain", () => {
     side.runTurn.mockReturnValueOnce(turn.promise);
     const pending = send(ev("file:///index.html", 2, peer), { input: "peer", sendRequestId: "peer-request" });
     try {
-      expect(departureWatches(peer)).toBe(peerWatches + 4);
+      await vi.waitFor(() => expect(departureWatches(peer)).toBe(peerWatches + 4));
       owner.emit("did-navigate");
       owner.emit("destroyed");
       expect(side.abortCurrentTurn).not.toHaveBeenCalled();
@@ -595,7 +601,7 @@ describe("side-chat IPC domain", () => {
 
     const newHandler = handlers.get(CHANNELS.sidechat.new)!;
     const newRequest = newHandler(ev("file:///index.html"));
-    expect(side.isSessionTransitioning()).toBe(true);
+    while (!side.isSessionTransitioning()) await Promise.resolve();
     const result = await newRequest;
 
     expect(result).toEqual({ ok: true, sessionId: "34fd6270-309d-4e47-878b-75c0742a6ac2" });
@@ -633,7 +639,7 @@ describe("side-chat IPC domain", () => {
 
     const loadHandler = handlers.get(CHANNELS.sidechat.load)!;
     const loadRequest = loadHandler(ev("file:///index.html"), "a17050c7-bb84-4fde-8554-b9ef7a678a92");
-    expect(side.isSessionTransitioning()).toBe(true);
+    while (!side.isSessionTransitioning()) await Promise.resolve();
     const result = await loadRequest;
 
     expect(result).toMatchObject({ ok: true });
@@ -735,9 +741,9 @@ describe("side-chat IPC domain", () => {
         input: "next", originSessionId: main.getSessionId(), sendRequestId: "next-request",
       });
       expect(firstSettled).toBe(false);
-      expect(side.runTurn).toHaveBeenCalledTimes(2);
-      expect(sent.filter(({ payload }) => (payload as { type?: string }).type === "user_message")
-        .map(({ payload }) => (payload as { sendRequestId?: string }).sendRequestId)).toEqual(["first-request", "next-request"]);
+      await vi.waitFor(() => expect(side.runTurn).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(sent.filter(({ payload }) => (payload as { type?: string }).type === "user_message")
+        .map(({ payload }) => (payload as { sendRequestId?: string }).sendRequestId)).toEqual(["first-request", "next-request"]));
     } finally {
       originReady.resolve(undefined);
       nextTurnReady.resolve({ route: "chat" });
@@ -952,7 +958,7 @@ describe("pane chats are their own conversations", () => {
       return load(...args);
     });
     const pending = sendFrom(keyboardSend, sender);
-    expect(rail.loadSession).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(rail.loadSession).toHaveBeenCalledOnce());
     sender.emit("render-process-gone");
     loading.resolve();
     await expect(pending).resolves.toMatchObject({ ok: true });
@@ -970,10 +976,10 @@ describe("pane chats are their own conversations", () => {
     if (!queueInput) throw new Error("Missing side chat queue handler");
     const queue = (command: ConversationInputCommand) => queueInput(
       ev("file:///index.html", 1, owner), command, RAIL_SESSION,
-    ) as ConversationInputReply;
-    const initial = queue({ kind: "snapshot" });
+    ) as Promise<ConversationInputReply>;
+    const initial = await queue({ kind: "snapshot" });
     if (!initial.ok) throw new Error(initial.error);
-    const before = queue({ kind: "add", generation: initial.snapshot.generation, mode: "queue", text: "pending" });
+    const before = await queue({ kind: "add", generation: initial.snapshot.generation, mode: "queue", text: "pending" });
     expect(before).toMatchObject({ ok: true, snapshot: { rows: [{ text: "pending" }] } });
     const sender = state === "offline" ? rendererContents(2) : Object.assign(rendererContents(9), { id: 2 });
     if (state === "offline") sender.emit("render-process-gone");
@@ -984,7 +990,7 @@ describe("pane chats are their own conversations", () => {
       expect(rail.runTurn).toHaveBeenCalledOnce();
       expect(setSideChatOwnerContents).toHaveBeenLastCalledWith(owner);
       expect(approvalSurfaceRegistry.resolve(RAIL_SESSION)).toBe(testSurface(owner));
-      expect(queue({ kind: "snapshot" })).toEqual(before);
+      expect(await queue({ kind: "snapshot" })).toEqual(before);
     } finally {
       owner.emit("did-navigate");
     }
@@ -1000,18 +1006,18 @@ describe("pane chats are their own conversations", () => {
     const list = vi.spyOn(shellTasks, "listShellTasks").mockReturnValue([]);
     const control = vi.spyOn(shellTasks, "controlShellTask").mockReturnValue({ ok: true, shellId: "owned-shell" });
     try {
-      expect(listHandler(ev("file:///index.html"), RAIL_SESSION)).toEqual([]);
+      expect(await listHandler(ev("file:///index.html"), RAIL_SESSION)).toEqual([]);
       expect(list).toHaveBeenLastCalledWith(RAIL_SESSION, null);
-      expect(listHandler(ev("file:///index.html"), RAIL_SESSION, "owned-shell")).toEqual([]);
+      expect(await listHandler(ev("file:///index.html"), RAIL_SESSION, "owned-shell")).toEqual([]);
       expect(list).toHaveBeenLastCalledWith(RAIL_SESSION, "owned-shell");
-      expect(listHandler(ev("file:///index.html", 2), paneSessionId, "owned-shell")).toEqual([]);
+      expect(await listHandler(ev("file:///index.html", 2), paneSessionId, "owned-shell")).toEqual([]);
       expect(list).toHaveBeenCalledTimes(2);
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), paneSessionId, "background")).toEqual({ ok: true, shellId: "owned-shell" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), paneSessionId, "background")).toEqual({ ok: true, shellId: "owned-shell" });
       expect(control).toHaveBeenCalledWith(paneSessionId, "background", undefined);
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), paneSessionId, "background")).toEqual({ ok: false, error: "session-changed" });
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), paneSessionId, "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
       rail.getSessionId.mockReturnValue(OTHER_RAIL_SESSION);
-      expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), RAIL_SESSION, "background")).toEqual({ ok: false, error: "session-changed" });
       expect(control).toHaveBeenCalledTimes(1);
     } finally { list.mockRestore(); control.mockRestore(); }
   });
@@ -1135,7 +1141,7 @@ describe("pane chats are their own conversations", () => {
   it("reopens a restored pane on its stored conversation, read before and continued on its first turn", async () => {
     const stored = [{ role: "user", content: "what is on this page?" }];
     const { pane } = setup({ [STORED_PANE_SESSION]: stored }, { [STORED_PANE_SESSION]: PANE_A.tabId });
-    expect(handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId }))
+    expect(await handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId }))
       .toMatchObject({ ok: true, sessionId: STORED_PANE_SESSION, messages: [{ role: "user", content: "what is on this page?" }] });
     await sendFrom({ input: "and now?", surface: PANE_A });
     expect(pane(PANE_A)!.sessionOfTurn).toEqual([STORED_PANE_SESSION]);
@@ -1145,7 +1151,7 @@ describe("pane chats are their own conversations", () => {
     const stored = [{ role: "user", content: "continue this pane" }];
     const { pane } = setup({ [STORED_PANE_SESSION]: stored });
     browserTabRegistry.bindConversationSurface(STORED_PANE_SESSION, { windowId: 7, surface: PANE_A });
-    expect(handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId }))
+    expect(await handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId }))
       .toMatchObject({ ok: true, sessionId: STORED_PANE_SESSION, messages: stored });
     await sendFrom({ input: "continue", surface: PANE_A });
     expect(pane(PANE_A)!.sessionOfTurn).toEqual([STORED_PANE_SESSION]);
@@ -1163,7 +1169,7 @@ describe("pane chats are their own conversations", () => {
       savedWindowId: () => 1, load, save,
       sessionExists: store.sessions.hasSessionTranscript,
     });
-    expect(handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId }))
+    expect(await handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId }))
       .toMatchObject({ ok: true, sessionId: STORED_PANE_SESSION, messages: stored });
     await expect(sendFrom({ input: "continue", surface: PANE_A })).resolves.toMatchObject({ ok: true });
     expect(load).toHaveBeenCalledWith(7);
@@ -1180,7 +1186,7 @@ describe("pane chats are their own conversations", () => {
     const { store, pane } = setup(files);
     await sendFrom({ input: "page", surface: PANE_A });
     files[pane(PANE_A)!.getSessionId()] = [{ role: "user", content: "page" }];
-    const read = handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId });
+    const read = await handlers.get(CHANNELS.sidechat.paneHistory)!(ev("file:///index.html"), { tabId: PANE_A.tabId });
     expect(read).toMatchObject({ ok: true, sessionId: pane(PANE_A)!.getSessionId(), messages: [{ content: "page" }] });
     expect(store.sessions.loadSession).not.toHaveBeenCalled();
   });
@@ -1189,9 +1195,9 @@ describe("pane chats are their own conversations", () => {
     setup();
     await sendFrom({ input: "page", surface: PANE_A });
     const read = handlers.get(CHANNELS.sidechat.paneHistory)!;
-    expect(read(ev("file:///index.html"), { tabId: PANE_B.tabId })).toEqual({ ok: true, sessionId: null, messages: [] });
-    expect(read(ev("file:///index.html", 9), { tabId: PANE_A.tabId })).toEqual({ ok: false, error: "invalid-surface" });
-    expect(read(ev("file:///index.html"), { tabId: "" })).toEqual({ ok: false, error: "invalid-surface" });
+    expect(await read(ev("file:///index.html"), { tabId: PANE_B.tabId })).toEqual({ ok: true, sessionId: null, messages: [] });
+    expect(await read(ev("file:///index.html", 9), { tabId: PANE_A.tabId })).toEqual({ ok: false, error: "invalid-surface" });
+    expect(await read(ev("file:///index.html"), { tabId: "" })).toEqual({ ok: false, error: "invalid-surface" });
   });
 
   it("refuses a pane request for a tab another window holds, or a tab id that is not one", async () => {
@@ -1200,18 +1206,18 @@ describe("pane chats are their own conversations", () => {
     const end = handlers.get(CHANNELS.sidechat.endPaneChat)!;
     terminalOwners.set(PANE_B.tabId, 8);
     try {
-      expect(read(ev("file:///index.html"), { tabId: PANE_B.tabId })).toEqual({ ok: false, error: "invalid-surface" });
+      expect(await read(ev("file:///index.html"), { tabId: PANE_B.tabId })).toEqual({ ok: false, error: "invalid-surface" });
       await expect(end(ev("file:///index.html"), { tabId: PANE_B.tabId, reason: "closed" })).resolves.toEqual({ ok: false, error: "invalid-surface" });
       expect(store.sessions.loadSession).not.toHaveBeenCalled();
     } finally {
       terminalOwners.delete(PANE_B.tabId);
     }
     browserTabRegistry.bindConversationSurface("55555555-5555-4555-8555-555555555555", { windowId: 8, surface: PANE_A });
-    expect(read(ev("file:///index.html"), { tabId: PANE_A.tabId })).toEqual({ ok: false, error: "invalid-surface" });
+    expect(await read(ev("file:///index.html"), { tabId: PANE_A.tabId })).toEqual({ ok: false, error: "invalid-surface" });
     for (const tabId of ["terminal:1", "browser:pane", "../x"]) {
-      expect(read(ev("file:///index.html"), { tabId })).toEqual({ ok: false, error: "invalid-surface" });
+      expect(await read(ev("file:///index.html"), { tabId })).toEqual({ ok: false, error: "invalid-surface" });
     }
-    expect(read(ev("file:///index.html"), { tabId: PANE_B.tabId })).toMatchObject({ ok: true, sessionId: STORED_PANE_SESSION });
+    expect(await read(ev("file:///index.html"), { tabId: PANE_B.tabId })).toMatchObject({ ok: true, sessionId: STORED_PANE_SESSION });
   });
 
   it("refuses a malformed session id and runs no turn", async () => {
@@ -1321,6 +1327,7 @@ describe("pane chats are their own conversations", () => {
       const { pane } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
       const loading = deferred<void>();
       const send = sendFrom({ input: "page", surface: PANE_A });
+      while (!pane(PANE_A)) await Promise.resolve();
       const loop = pane(PANE_A)!;
       loop.loadSession.mockImplementationOnce(async () => { await loading.promise; return true; });
       await expect(endPane(PANE_A, "closed")).resolves.toMatchObject({ ok: true });
@@ -1350,7 +1357,7 @@ describe("pane chats are their own conversations", () => {
   it("reads a pane chat's sub-agent transcript by the pane's own session", async () => {
     const { pane } = setup();
     await sendFrom({ input: "page", surface: PANE_A });
-    const result = handlers.get(CHANNELS.sidechat.getSubAgentTranscript)!(ev("file:///index.html"), {
+    const result = await handlers.get(CHANNELS.sidechat.getSubAgentTranscript)!(ev("file:///index.html"), {
       originSessionId: pane(PANE_A)!.getSessionId(), childSessionId: "55555555-5555-4555-8555-555555555555",
     });
     expect(result).toEqual({ ok: false, error: "sub-agent-runner-unavailable" });
@@ -1449,14 +1456,14 @@ describe("host input queue through the side-chat adapter", () => {
     const send = handlers.get(CHANNELS.sidechat.send);
     const queue = handlers.get(CHANNELS.sidechat.queueInput);
     if (!send || !queue) throw new Error("Missing side chat handlers");
-    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as ConversationInputReply;
+    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as Promise<ConversationInputReply>;
     const first = send(event, { input: prompts[0], surface });
     try {
       await vi.waitFor(() => expect(requests).toEqual([["Start"]]));
-      const snapshot = command({ kind: "snapshot" });
+      const snapshot = await command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
       for (const text of prompts.slice(1)) {
-        expect(command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text }))
+        expect(await command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text }))
           .toMatchObject({ ok: true, running: true });
       }
       expect(requests).toEqual([["Start"]]);
@@ -1464,7 +1471,7 @@ describe("host input queue through the side-chat adapter", () => {
         await vi.waitFor(() => expect(requests).toEqual(prompts.slice(0, index + 1).map(prompt => [prompt])));
         response.resolve();
       }
-      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({
+      await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({
         running: false, snapshot: { paused: false, rows: [] },
       }));
       expect(requests.slice(1)).toEqual([["A"], ["B"], ["C"]]);
@@ -1495,20 +1502,20 @@ describe("host input queue through the side-chat adapter", () => {
     const send = handlers.get(CHANNELS.sidechat.send);
     const queueInput = handlers.get(CHANNELS.sidechat.queueInput);
     if (!send || !queueInput) throw new Error("Missing side chat handlers");
-    const command = (input: ConversationInputCommand) => queueInput(event, input, loop.getSessionId()) as ConversationInputReply;
+    const command = (input: ConversationInputCommand) => queueInput(event, input, loop.getSessionId()) as Promise<ConversationInputReply>;
     try {
       const pending = send(event, { input: "Start", surface });
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
-      const snapshot = command({ kind: "snapshot" });
+      const snapshot = await command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
-      expect(command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text: "Next" }))
+      expect(await command({ kind: "add", generation: snapshot.snapshot.generation, mode: "queue", text: "Next" }))
         .toMatchObject({ ok: true, running: true });
       first.resolve({ route: "chat", stopReason: "end_turn" });
       await pending;
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledTimes(2));
-      expect(command({ kind: "snapshot" })).toMatchObject({ running: true, snapshot: { rows: [] } });
+      expect(await command({ kind: "snapshot" })).toMatchObject({ running: true, snapshot: { rows: [] } });
       queued.resolve();
-      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: true, rows: [] } }));
+      await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: true, rows: [] } }));
       const frames = sent.flatMap(({ channel, payload }) => channel === CHANNELS.sidechat.stream
         ? [payload as { type: string; streamId: number; sendRequestId?: string; hostSubmitted?: boolean }] : []);
       const prelude = frames.find(frame => frame.type === "user_message" && frame.hostSubmitted);
@@ -1549,21 +1556,21 @@ describe("host input queue through the side-chat adapter", () => {
     const abort = handlers.get(CHANNELS.sidechat.abort);
     const queue = handlers.get(CHANNELS.sidechat.queueInput);
     if (!send || !abort || !queue) throw new Error("Missing side chat handlers");
-    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as ConversationInputReply;
+    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as Promise<ConversationInputReply>;
     const requestId = "c6053b0b-36df-4912-adf4-d042cbb601e3";
 
     try {
       const first = send(event, { input: "original", sendRequestId: requestId, surface, originSessionId: "11111111-2222-3333-4444-555555555555" });
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
-      const snapshot = command({ kind: "snapshot" });
+      const snapshot = await command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
       expect(snapshot.running).toBe(true);
       const { generation } = snapshot.snapshot;
-      expect(command({ kind: "add", generation, mode: "queue", text: "after the turn" })).toMatchObject({ ok: true });
-      expect(command({ kind: "add", generation, mode: "steer", text: "second steer" })).toMatchObject({ ok: true });
+      expect(await command({ kind: "add", generation, mode: "queue", text: "after the turn" })).toMatchObject({ ok: true });
+      expect(await command({ kind: "add", generation, mode: "steer", text: "second steer" })).toMatchObject({ ok: true });
       running.resolve({ route: "chat", stopReason: "end_turn" });
       await vi.waitFor(() => expect(store.sessions.saveSessionMetadata).toHaveBeenCalledOnce());
-      expect(command({ kind: "snapshot" })).toMatchObject({ running: true });
+      expect(await command({ kind: "snapshot" })).toMatchObject({ running: true });
       let next: unknown;
       if (overlap) {
         loop.runTurn.mockReturnValueOnce(concurrent.promise);
@@ -1571,18 +1578,18 @@ describe("host input queue through the side-chat adapter", () => {
         await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledTimes(2));
       }
       await expect(abort(event, { sendRequestId: requestId })).resolves.toEqual({ ok: true });
-      expect(command({ kind: "snapshot" })).toMatchObject({ running: true, snapshot: { paused: true } });
+      expect(await command({ kind: "snapshot" })).toMatchObject({ running: true, snapshot: { paused: true } });
       expect(loop.abortCurrentTurn).not.toHaveBeenCalled();
       if (overlap) {
         // Resume remains deferred, and the newer turn's interruption still pauses the queue.
-        expect(command({ kind: "resume", generation })).toMatchObject({ ok: true, snapshot: { paused: false } });
+        expect(await command({ kind: "resume", generation })).toMatchObject({ ok: true, snapshot: { paused: false } });
         concurrent.resolve({ route: "chat", stopReason: "interrupted" });
-        await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ snapshot: { paused: true } }));
+        await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({ snapshot: { paused: true } }));
       }
       metadata.resolve();
       await Promise.all([first, next]);
       const directInputs = overlap ? ["original", "concurrent"] : ["original"];
-      expect({ calls: loop.runTurn.mock.calls.map(call => call[0]), queue: command({ kind: "snapshot" }) }).toMatchObject({
+      expect({ calls: loop.runTurn.mock.calls.map(call => call[0]), queue: await command({ kind: "snapshot" }) }).toMatchObject({
         calls: directInputs,
         queue: { running: false, snapshot: { paused: true, rows: [
           { text: "after the turn", delivery: { state: "pending" } },
@@ -1590,8 +1597,8 @@ describe("host input queue through the side-chat adapter", () => {
         ] } },
       });
 
-      expect(command({ kind: "resume", generation })).toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({
+      expect(await command({ kind: "resume", generation })).toMatchObject({ ok: true });
+      await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({
         running: false, snapshot: { paused: false, rows: [] },
       }));
       expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual([...directInputs, "second steer", "after the turn"]);
@@ -1635,21 +1642,21 @@ describe("host input queue through the side-chat adapter", () => {
     const abort = handlers.get(CHANNELS.sidechat.abort);
     const queue = handlers.get(CHANNELS.sidechat.queueInput);
     if (!send || !abort || !queue) throw new Error("Missing side chat handlers");
-    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as ConversationInputReply;
+    const command = (input: ConversationInputCommand) => queue(event, input, loop.getSessionId()) as Promise<ConversationInputReply>;
     const requestId = "c6053b0b-36df-4912-adf4-d042cbb601e3";
 
     try {
       const first = send(event, { input: "original", sendRequestId: requestId, surface });
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
-      const snapshot = command({ kind: "snapshot" });
+      const snapshot = await command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
       expect(snapshot.running).toBe(true);
       const { generation } = snapshot.snapshot;
-      expect(command({ kind: "add", generation, mode: "steer", text: "app input", appSource: "app:example" })).toEqual({
+      expect(await command({ kind: "add", generation, mode: "steer", text: "app input", appSource: "app:example" })).toEqual({
         ok: false, error: "invalid-input",
       });
-      expect(command({ kind: "add", generation, mode: "queue", text: "after the turn" })).toMatchObject({ ok: true });
-      expect(command({ kind: "add", generation, mode: "steer", text: "adjust the answer for alice@example.com" })).toMatchObject({ ok: true });
+      expect(await command({ kind: "add", generation, mode: "queue", text: "after the turn" })).toMatchObject({ ok: true });
+      expect(await command({ kind: "add", generation, mode: "steer", text: "adjust the answer for alice@example.com" })).toMatchObject({ ok: true });
       expect(loop.queueGuidanceWithDisposition).not.toHaveBeenCalled();
       loop.hasActiveTurn.mockReturnValue(true);
       for (const listener of activation) listener();
@@ -1658,10 +1665,10 @@ describe("host input queue through the side-chat adapter", () => {
         expect.stringMatching(/^adjust the answer for /), expect.any(Object),
       );
       expect(loop.queueGuidanceWithDisposition.mock.calls[0]?.[0]).not.toContain("alice@example.com");
-      expect(sent).toContainEqual(expect.objectContaining({
+      await vi.waitFor(() => expect(sent).toContainEqual(expect.objectContaining({
         channel: CHANNELS.sidechat.stream, payload: expect.objectContaining({ type: "redact_notice", count: 1 }),
-      }));
-      expect(command({ kind: "snapshot" })).toMatchObject({
+      })));
+      expect(await command({ kind: "snapshot" })).toMatchObject({
         snapshot: { rows: [
           { text: "after the turn", delivery: { state: "pending" } },
           { text: "adjust the answer for alice@example.com", delivery: { state: "handed-off" } },
@@ -1670,10 +1677,10 @@ describe("host input queue through the side-chat adapter", () => {
       const receipt = loop.queueGuidanceWithDisposition.mock.calls[0]?.[1];
       if (!receipt) throw new Error("Missing steering receipt");
       if (outcome === "unacknowledged") {
-        expect(command({ kind: "add", generation, mode: "steer", text: "second steer" })).toMatchObject({ ok: true });
+        expect(await command({ kind: "add", generation, mode: "steer", text: "second steer" })).toMatchObject({ ok: true });
         await abort(event, { sendRequestId: requestId });
         await first;
-        expect(command({ kind: "snapshot" })).toMatchObject({
+        expect(await command({ kind: "snapshot" })).toMatchObject({
           running: false, snapshot: { paused: true, rows: [
             { text: "after the turn" },
             { text: "adjust the answer for alice@example.com", delivery: { state: "pending" } },
@@ -1683,7 +1690,7 @@ describe("host input queue through the side-chat adapter", () => {
         expect(loop.runTurn).toHaveBeenCalledOnce();
         // The receipt owns only its original handoff, even if delivered late.
         receipt.onInjected();
-        command({ kind: "resume", generation });
+        await command({ kind: "resume", generation });
         await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledTimes(3));
         const inputs = loop.runTurn.mock.calls.map(([text]) => text);
         expect(inputs[1]?.match(/adjust the answer for|second steer/g)).toEqual(["adjust the answer for", "second steer"]);
@@ -1693,25 +1700,25 @@ describe("host input queue through the side-chat adapter", () => {
           .filter(frame => frame.type === "user_message" && frame.hostSubmitted);
         expect(displayFrames[0]?.text).toMatch(/^adjust the answer for [^\n]+\n\nsecond steer$/);
         expect(displayFrames[0]?.text).not.toContain("alice@example.com");
-        await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
+        await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
         return;
       }
       receipt.onInjected();
       if (outcome === "interrupted") {
         await abort(event, { sendRequestId: requestId });
         await first;
-        expect(command({ kind: "snapshot" })).toMatchObject({
+        expect(await command({ kind: "snapshot" })).toMatchObject({
           snapshot: { paused: true, rows: [{ text: "after the turn" }] },
         });
         expect(loop.runTurn).toHaveBeenCalledOnce();
-        command({ kind: "resume", generation });
+        await command({ kind: "resume", generation });
       } else {
         loop.hasActiveTurn.mockReturnValue(false);
         running.resolve({ route: "chat", stopReason: "end_turn" });
         await first;
       }
       await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "after the turn"]));
-      await vi.waitFor(() => expect(command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
+      await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({ running: false, snapshot: { paused: false, rows: [] } }));
     } finally {
       running.resolve({ route: "chat", stopReason: "interrupted" });
       owner.emit("did-navigate");
@@ -1745,18 +1752,18 @@ describe("host input queue through the side-chat adapter", () => {
     const queue = handlers.get(CHANNELS.sidechat.queueInput);
     if (!send || !queue) throw new Error("Missing side chat handlers");
     const command = (input: ConversationInputCommand, verifiedGesture = false) =>
-      queue(event, input, loop.getSessionId(), verifiedGesture) as ConversationInputReply;
+      queue(event, input, loop.getSessionId(), verifiedGesture) as Promise<ConversationInputReply>;
     try {
       const first = send(event, { input: "original", surface });
       await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
-      const snapshot = command({ kind: "snapshot" });
+      const snapshot = await command({ kind: "snapshot" });
       if (!snapshot.ok) throw new Error(snapshot.error);
       const { generation } = snapshot.snapshot;
-      command({ kind: "add", mode: "queue", text: "older", generation });
-      const added = command({ kind: "add", mode: "queue", text: "selected", generation });
+      await command({ kind: "add", mode: "queue", text: "older", generation });
+      const added = await command({ kind: "add", mode: "queue", text: "selected", generation });
       const selected = added.ok && added.snapshot.rows.find(row => row.text === "selected");
       if (!selected) throw new Error("Missing selected row");
-      expect(command({ kind: "interrupt", ids: [selected.id], generation }, true)).toMatchObject({ ok: true });
+      expect(await command({ kind: "interrupt", ids: [selected.id], generation }, true)).toMatchObject({ ok: true });
       await first;
       expect(loop.runTurn).toHaveBeenCalledOnce();
       loop.hasProvider.mockReturnValue(true);
@@ -1793,23 +1800,23 @@ describe("host input queue through the side-chat adapter", () => {
       await expect(send(event, { input: "previous turn" })).resolves.toMatchObject({ ok: true });
       const started = load(event, next);
       await vi.waitFor(() => expect(loop.loadSession).toHaveBeenCalledOnce());
-      const snapshot = queue(event, { kind: "snapshot" }, previous) as ConversationInputReply;
+      const snapshot = await queue(event, { kind: "snapshot" }, previous) as ConversationInputReply;
       if (!snapshot.ok) throw new Error(snapshot.error);
       const generation = snapshot.snapshot.generation;
-      expect(queue(event, { kind: "add", generation, mode: "queue", text: "old session row" }, previous))
+      expect(await queue(event, { kind: "add", generation, mode: "queue", text: "old session row" }, previous))
         .toMatchObject({ ok: true, snapshot: { rows: [{ text: "old session row", delivery: { state: "pending" } }] } });
       await expect(send(event, { input: "cannot enter while loading" })).resolves.toMatchObject({ error: "streaming-active" });
       expect(loop.runTurn).toHaveBeenCalledOnce();
       loaded.resolve();
       await expect(started).resolves.toMatchObject({ ok: true, sessionId: next });
-      expect(queue(event, { kind: "snapshot" }, previous)).toMatchObject({ error: "session-changed" });
-      const current = queue(event, { kind: "snapshot" }, next) as ConversationInputReply;
+      expect(await queue(event, { kind: "snapshot" }, previous)).toMatchObject({ error: "session-changed" });
+      const current = await queue(event, { kind: "snapshot" }, next) as ConversationInputReply;
       if (!current.ok) throw new Error(current.error);
       expect(current.snapshot.rows).toEqual([]);
       expect(current.snapshot.generation).not.toBe(generation);
-      queue(event, { kind: "add", generation: current.snapshot.generation, mode: "queue", text: "new session row" }, next);
+      await queue(event, { kind: "add", generation: current.snapshot.generation, mode: "queue", text: "new session row" }, next);
       await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["previous turn", "new session row"]));
-      expect(queue(event, { kind: "snapshot" }, next)).toMatchObject({ ok: true, snapshot: { rows: [] } });
+      expect(await queue(event, { kind: "snapshot" }, next)).toMatchObject({ ok: true, snapshot: { rows: [] } });
     } finally {
       loaded.resolve();
       owner.emit("did-navigate");
@@ -1839,7 +1846,7 @@ describe("host input queue through the side-chat adapter", () => {
     let wait: ReturnType<ApprovalGate["requestAndWait"]> | undefined;
     try {
       await expect(send(event, { input: "establish holder", surface })).resolves.toMatchObject({ ok: true });
-      const attached = command({ kind: "snapshot" });
+      const attached = await command({ kind: "snapshot" });
       if (!attached.ok) throw new Error(attached.error);
       const generation = attached.snapshot.generation;
       wait = gate.requestAndWait({
@@ -1848,11 +1855,11 @@ describe("host input queue through the side-chat adapter", () => {
         reason: "write needs approval", source: "builtin", createdAt: Date.now(),
       });
       await vi.waitFor(() => expect(owner.send).toHaveBeenCalledWith(CHANNELS.approval.request, expect.any(Object)));
-      expect(command({ kind: "add", generation, mode: "queue", text: "after the card" })).toMatchObject({
+      expect(await command({ kind: "add", generation, mode: "queue", text: "after the card" })).toMatchObject({
         ok: true, held: true, snapshot: { rows: [{ text: "after the card", delivery: { state: "pending" } }] },
       });
       expect(loop.runTurn).toHaveBeenCalledTimes(1);
-      const reattached = command({ kind: "snapshot" });
+      const reattached = await command({ kind: "snapshot" });
       expect(reattached).toMatchObject({ ok: true, held: true, snapshot: { generation } });
       const [card] = gate.listPendingRendererRequests(testSurface(owner));
       expect(card?.id).toBe(requestId);
@@ -1861,7 +1868,7 @@ describe("host input queue through the side-chat adapter", () => {
       }, testSurface(owner))).toMatchObject({ choice: "allow-once" });
       await wait;
       await vi.waitFor(() => expect(loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["establish holder", "after the card"]));
-      expect(command({ kind: "snapshot" })).toMatchObject({ ok: true, held: false, snapshot: { generation, rows: [] } });
+      expect(await command({ kind: "snapshot" })).toMatchObject({ ok: true, held: false, snapshot: { generation, rows: [] } });
       expect(sent.filter(e => e.channel === CHANNELS.sidechat.stream
         && (e.payload as { hostSubmitted?: boolean }).hostSubmitted === true)).toHaveLength(1);
     } finally {

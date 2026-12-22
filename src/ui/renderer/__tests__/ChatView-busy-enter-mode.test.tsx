@@ -338,7 +338,7 @@ describe("main chat busy Enter mode", () => {
         if (frame.type === "assistant_round" && frame.roundIndex === 1) {
           app.emitChatStream({ type: "text_delta", streamId: 1, roundIndex: 1, text: "Late completed text" });
         }
-      }, { streamId: 1, sessionId: MOCK_DEFAULT_SESSION_ID }, abort.signal),
+      }, { streamId: 1, conversationId: MOCK_DEFAULT_SESSION_ID, includeSessionId: true }, abort.signal),
     }));
     try {
       fireEvent.change(textarea, { target: { value: "Question" } });

@@ -113,25 +113,33 @@ export interface CoreShutdownResult {
 
 // ── Threads and turns ───────────────────────────────────────────────────────
 
-export interface ThreadListResult {
-  readonly threads: JsonObject[];
+/** What a thread request answers, as its channel gives it to the window. A refusal is a reply, not an error. */
+export interface ThreadReplyResult {
+  readonly reply: JsonObject;
+}
+
+export interface ThreadListParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+/** Reads the live conversation of a loop, or a saved one by its id. */
+export interface ThreadReadParams extends CoreRequestParams {
+  readonly loop?: CoreTurnLoop;
+  readonly threadId?: string;
 }
 
 export interface ThreadIdParams extends CoreRequestParams {
   readonly threadId: string;
 }
 
-export interface ThreadRecordResult {
-  readonly thread: JsonObject;
+export interface ThreadOpenParams extends ThreadIdParams {
+  readonly loop: CoreTurnLoop;
 }
 
 export interface ThreadStartParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
   /** The session options today's session channel takes. */
   readonly options: JsonObject;
-}
-
-export interface ThreadStartResult {
-  readonly threadId: string;
 }
 
 /**
@@ -140,40 +148,79 @@ export interface ThreadStartResult {
  */
 export type CoreTurnLoop = "main" | "side" | `pane:${string}` | `group:${string}`;
 
-/** A keyboard intent main verified; the core re-brands it on the authenticated channel and spends it once. */
+/** Main's single-use record that the user typed or clicked this. The core spends it on arrival, against the text it received. */
 export interface CoreKeyboardIntent {
   readonly intentId: string;
   readonly origin: "user-keyboard";
   readonly textDigest: string;
 }
 
-export interface TurnStartParams extends CoreRequestParams {
-  readonly threadId: string;
-  readonly loop: CoreTurnLoop;
-  readonly input: string;
-  readonly attachments?: CoreArtifactRef[];
-  readonly origin: string;
-  readonly intent?: CoreKeyboardIntent;
-  readonly rolePrompt?: string;
-  readonly thinkingOverride?: string;
-  readonly queueDelivery?: string;
-  readonly clientRequestId: string;
+export interface CoreKeyboardProof {
+  readonly intent: CoreKeyboardIntent;
+  /** The window surface the gesture came from. */
+  readonly surface: CoreSurfaceRef;
 }
 
+/** A turn the window asks for. Main has checked the sender; `keyboard` in the params proves the gesture. */
+export type CoreTurnRequest =
+  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean }
+  | { readonly kind: "routine"; readonly input: string }
+  | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
+  | { readonly kind: "continue"; readonly threadId: string }
+  /** A side chat send. The core picks the rail or the pane from the surface in the payload. */
+  | { readonly kind: "side"; readonly windowId: number; readonly payload: JsonObject }
+  | { readonly kind: "retry"; readonly enableThinking?: boolean; readonly thinkingBudgetTokens?: number };
+
+/** The attachments of a send, in order. The core resolves each reference once, for this sender and loop only. */
+export interface CoreTurnAttachments {
+  readonly senderId: number;
+  readonly refs: readonly CoreArtifactRef[];
+}
+
+export interface TurnStartParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
+  readonly request: CoreTurnRequest;
+  readonly attachments?: CoreTurnAttachments;
+  readonly keyboard?: CoreKeyboardProof;
+}
+
+/** Sent when the turn settles; its events arrive on the way as `turn/event`. A refusal is an outcome, not an error. */
 export interface TurnStartResult {
-  readonly turnId: string;
-  readonly userMessageId: string;
+  readonly outcome: JsonObject;
 }
 
 export interface TurnSteerParams extends CoreRequestParams {
-  readonly turnId: string;
+  readonly loop: CoreTurnLoop;
   readonly guidance: string;
-  readonly intent?: CoreKeyboardIntent;
+  /** Present when the text is the user's own words. */
+  readonly keyboard?: CoreKeyboardProof;
+}
+
+export interface TurnSteerResult {
+  readonly outcome: string;
+}
+
+/** The side chat is shared by windows, so its callers say which window asks and what they mean. */
+export interface CoreSideTurnOwner {
+  readonly windowId: number;
+  readonly threadId?: string;
+  readonly sendRequestId?: string;
 }
 
 export interface TurnCancelParams extends CoreRequestParams {
-  readonly turnId: string;
-  readonly reason: string;
+  readonly loop: CoreTurnLoop;
+  readonly side?: CoreSideTurnOwner;
+}
+
+export interface TurnInputParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
+  readonly side?: CoreSideTurnOwner;
+  readonly command: JsonValue;
+  readonly keyboard?: CoreKeyboardProof;
+}
+
+export interface TurnInputResult {
+  readonly reply: JsonObject;
 }
 
 /**
@@ -219,17 +266,24 @@ export interface CoreConversationEvent {
 
 export interface TurnEventParams {
   readonly epoch: number;
+  readonly loop: CoreTurnLoop;
   readonly threadId: string;
-  readonly turnId: string;
+  /** Absent for an event outside a turn, such as a manual compaction. */
+  readonly turnId?: string;
   /** Dense per thread; a reloaded consumer re-requests from its last applied seq. */
   readonly seq: number;
   readonly event: CoreConversationEvent;
 }
 
+/** The host-owned input queue of one loop, as its composer shows it. */
+export interface TurnQueueParams {
+  readonly loop: CoreTurnLoop;
+  readonly state: JsonObject;
+}
+
+/** The engine turn ended, before its last frames reach the window. Main stops typing for it. */
 export interface TurnCompletedParams {
   readonly turnId: string;
-  readonly result: "completed" | "failed" | "cancelled" | "interrupted";
-  readonly summary: JsonObject;
 }
 
 export interface ThreadReplayParams extends CoreRequestParams {
