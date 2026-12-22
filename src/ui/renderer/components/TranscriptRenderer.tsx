@@ -1,3 +1,4 @@
+import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
@@ -194,6 +195,7 @@ interface TurnInputs {
 
 interface RenderedTurn extends TurnInputs {
   nodes: React.ReactElement[];
+  controls: TranscriptControl[];
   nextRecord: number;
 }
 
@@ -243,6 +245,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const turns = useTranscriptTurns(entries, streaming);
+  const limitReached = useControlValue({ view, key: "edit-limit" }, owner => owner.editLimitReached);
   const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
   const editor = useMemo(() => target ? resolveMessage(entries, target) : -1, [entries, target]);
   useLayoutEffect(() => {
@@ -343,8 +346,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const lastAssistantIdx = start + activeEntries.findLastIndex(entry => entry.kind === "assistant");
   const latestPrompt = activeEntries[0];
   const identity = turn.identity;
-  const control = (index: number, role: string, entry?: ChatEntry) =>
-    childControl(view, identity, role, index - start, entry);
+  const controls: TranscriptControl[] = [];
+  const prompt = latestPrompt?.kind === "user" ? latestPrompt.text
+    : latestPrompt?.kind === "imported_trigger" ? latestPrompt.prompt : undefined;
+  const control = (index: number, role: string, entry?: ChatEntry) => {
+    const row = childControl(view, identity, role, index - start, entry, prompt);
+    if (role === "work" || role === "reasoning" || role === "tools" || role === "active-start") controls.push(row);
+    return row;
+  };
   const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
   // A permission review belongs to one tool call, so it renders ON that tool's
@@ -375,6 +384,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     ringCls: string,
   ): boolean => {
     if (entry.kind === "reasoning") {
+      const reasoning = control(idx, "reasoning", entry);
       if (processingDisplayLevel !== "tools") {
         rendered.push(
           <div
@@ -382,7 +392,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
-            <ReasoningCard control={control(idx, "reasoning", entry)} entry={entry} enterId={`entry:${idx}`} />
+            <ReasoningCard control={reasoning} entry={entry} enterId={`entry:${idx}`} />
           </div>,
         );
       }
@@ -422,8 +432,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
         ? (id: string) => onRunRoutine(id, currentSessionId)
         : undefined;
-      rendered.push(<ScheduleRunRecordLine key={record.id}
-        control={{ view, key: JSON.stringify(["schedule", record.id, record.run.routineId, record.run.firedAt, record.recordedAt]) }}
+      const schedule = { view, key: JSON.stringify(["schedule", record.id, record.run.routineId, record.run.firedAt, record.recordedAt]) };
+      controls.push(schedule);
+      rendered.push(<ScheduleRunRecordLine key={record.id} target={currentSessionId} control={schedule}
         record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
@@ -470,6 +481,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           <div
             key={idx}
             data-chat-entry-index={idx}
+            ref={transcriptRow({ view, key: identity, prompt: entry.text })}
             data-transcript-row={identity}
             data-testid="subagent-report-entry"
             className={`mr-auto w-fit min-w-0 max-w-[85%] ${userGapCls}`}
@@ -524,6 +536,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           <div
             key={idx}
             data-chat-entry-index={idx}
+            ref={transcriptRow({ view, key: identity, prompt: entry.text })}
             data-transcript-row={identity}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
             onContextMenu={(event) => {
@@ -738,8 +751,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred: false }));
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
+            const reasoning = control(i, "reasoning", e);
             if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={control(i, "reasoning", e)} entry={e} enterId={`entry:${i}`} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={reasoning} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -829,6 +843,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
 
       // A filtered completed turn can have no visible intermediate rows. Do not leave a collapsed, empty work group behind; an
       // active turn still needs its single progress header even before a visible row arrives.
+      const work = control(groupStart, "work");
       if (groupEntries.length > 0 || groupIsActiveTurn) {
         // Prefer the turn_summary's authoritative `toolCount` over
         // groupEntries.length — the latter includes reasoning /
@@ -876,7 +891,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         rendered.push(
           <WorkGroup
             key={`wg-${currentSessionId}:${groupStart}`}
-            control={control(groupStart, "work")}
+            control={work}
             stepCount={groupSummary?.toolCount ?? fallbackStepCount}
             streaming={groupIsActiveTurn}
             turnDurationMs={groupSummary?.turnDurationMs}
@@ -982,7 +997,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
   }
   if (last) pushScheduleRecordsThrough(Infinity);
-  return { ...inputs, nodes: rendered, nextRecord };
+  return { ...inputs, nodes: rendered, controls, nextRecord };
   }, [
     hasSteering,
     view,
@@ -1027,6 +1042,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
   const selected = searchOpen ? searchMatches?.[searchIdx] : undefined;
   let firstRecord = 0;
+  const retained: TranscriptControl[][] | undefined = view.retainedCount ? [] : undefined;
   const rendered: React.ReactElement[] = [];
   for (let index = 0; index < turns.length; index++) {
     const turn = turns[index];
@@ -1043,7 +1059,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       cache.set(turn, result);
     }
     firstRecord = result.nextRecord;
+    if (result.controls.length) retained?.push(result.controls);
     for (const node of result.nodes) rendered.push(node);
+  }
+
+  useLayoutEffect(() => { if (retained) view.retain(retained); });
+
+  if (limitReached && editor < 0) {
+    rendered.push(<div key="edit-limit" role="alert">{t("userMessageEditor.tooLarge")}</div>);
   }
 
   const enterIds = useMemo(() => transcriptEnterIds(toolEntries, entries.length), [toolEntries, entries.length]);
@@ -1233,7 +1256,7 @@ export function ReasoningCard({
   const bodyVisible = open && hasBody;
 
   return (
-    <div data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         type="button"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-dense text-muted-foreground hover:bg-muted/(--opacity-muted)"

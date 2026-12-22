@@ -1,3 +1,4 @@
+import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { type TranscriptControl, useExpansion } from "../state/transcript-view.js";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -343,7 +344,7 @@ function SingleToolInline({
     htmlPayload != null && /<script\b|on[a-z]+\s*=|javascript:/i.test(htmlPayload.html);
   const fileDiff: FileEditDiffData | null = extractFileEditDiff(tool);
   return (
-    <div data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
       {/* The header is a wrapping flex surface rather than one <button>: the
           review chip is a focusable tooltip trigger, and interactive content
           cannot nest inside a button. The name group stays the real button
@@ -506,7 +507,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   }
 
   return (
-    <div data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
+    <div ref={transcriptRow(control)} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
         onClick={toggle}
@@ -549,7 +550,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
             const isExpanded = Boolean(mask & (1n << BigInt(index + 1)));
             const review = permissionReviews?.get(tool.toolUseId);
             return (
-              <div key={tool.toolUseId} data-transcript-row={control.calls?.[index]} className="min-w-0 rounded border border-dashed/50">
+              <div key={tool.toolUseId} ref={transcriptRow(control.calls?.[index])} data-transcript-row={control.calls?.[index]?.key} className="min-w-0 rounded border border-dashed/50">
                 {/* Same row contract as the single-tool header above. */}
                 <div
                   className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 hover:bg-muted/(--opacity-light)"

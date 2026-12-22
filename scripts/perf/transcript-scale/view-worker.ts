@@ -163,23 +163,25 @@ function measureStorage(size: number) {
     const id = lib.rowIdentity(entries[0], 0);
     const tool = entries.findIndex(entry => entry.kind === "tool_group");
     assert(tool > 0);
-    const work = lib.childControl(view, id, "work", 1);
-    const call = lib.childControl(view, id, "tools", tool, entries[tool]);
-    for (const { key } of [work, call]) {
-      view.toggle(key);
-      assert.equal(view.mask(key), 1n);
+    const prompt = entries[0]?.kind === "user" ? entries[0].text : undefined;
+    const work = lib.childControl(view, id, "work", 1, undefined, prompt);
+    const call = lib.childControl(view, id, "tools", tool, entries[tool], prompt);
+    for (const control of [work, call]) {
+      view.toggle(control);
+      assert.equal(view.mask(control), 1n);
     }
   }
   const beforeGC = memory();
   const retained = collect();
+  const flags = view.retainedCount;
   view.release();
   const released = collect();
   // Subtract the warmed, released owner to exclude projection caches and JIT.
   // Typed array buffers are external to heapUsed and included exactly once.
   const buffers = retained.arrayBuffers - released.arrayBuffers;
   const bytes = retained.heapUsed - released.heapUsed + buffers;
-  storage.push({ size, count, flags: count * 2, bytes, buffers, empty, beforeGC, retained, released });
-  markdown.push(`| view state | ${process.platform} | ${size} MiB | n/a | n/a | n/a | ${bytes} B retained | ${count * 2} flags | measured |`);
+  storage.push({ size, count, flags, attempted: count * 2, bytes, buffers, empty, beforeGC, retained, released });
+  markdown.push(`| view state | ${process.platform} | ${size} MiB | n/a | n/a | n/a | ${bytes} B retained | ${flags} / ${count * 2} flags | measured |`);
 }
 
 const unavailable: { size: number; projectedHeap: number; heapLimit: number }[] = [];

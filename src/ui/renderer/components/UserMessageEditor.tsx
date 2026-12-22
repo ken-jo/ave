@@ -27,6 +27,7 @@ export function UserMessageEditor({
     const caret = view.editing?.key === key ? view.editing.caret : undefined;
     if (caret) input.current?.setSelectionRange(caret.start, caret.end, caret.direction);
   }, [view, key]);
+  const overLimit = useControlValue({ view, key: "edit-limit" }, owner => owner.editLimitReached);
   const draft = saved?.text ?? initialText;
   const setDraft = (text: string) => {
     if (saved) view.edit({ ...saved, text, focus: false });
@@ -46,6 +47,7 @@ export function UserMessageEditor({
         data-depth-role={undefined}
         className="min-h-[60px] resize-none border-0 bg-transparent p-0 text-body-sm text-message-user-foreground shadow-none placeholder:text-message-user-muted focus-visible:outline-none"
       />
+      {overLimit && <div role="alert">{t("userMessageEditor.tooLarge")}</div>}
       <div className="mt-1 flex justify-end gap-1">
         <Button size="sm" variant="ghost" className="h-6 text-caption text-message-user-action hover:bg-message-user-action/(--opacity-subtle) hover:text-message-user-action" onClick={onCancel} disabled={busy}>{t("userMessageEditor.cancelButton")}</Button>
         <Button size="sm" data-testid="user-message-editor-save" className="h-6 text-caption" onClick={() => onSave(draft)} disabled={busy || !draft.trim()}>{t("userMessageEditor.saveAndResendButton")}</Button>

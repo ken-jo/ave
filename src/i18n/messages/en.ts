@@ -7462,6 +7462,7 @@ export const en = {
   "useStatusBarVendor.notConfigured": "(not configured)",
 
   // userMessageEditor
+  "userMessageEditor.tooLarge": "This edit is too long. Your last draft is unchanged.",
   "userMessageEditor.cancelButton": "Cancel",
   "userMessageEditor.saveAndResendButton": "Save and Resend",
 

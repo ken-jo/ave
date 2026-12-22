@@ -12,11 +12,13 @@ interface ViewIdentity {
 export interface TranscriptControl {
   view: TranscriptView;
   key: string;
-  calls?: string[];
+  calls?: TranscriptControl[];
+  prompt?: string;
+  input?: Record<string, unknown>;
+  reasoning?: string;
+  growing?: boolean;
 }
 
-type Pin = "composition" | "drag" | "modal";
-type ScheduleState = { pending: boolean; error?: string };
 type UserRow = Extract<ChatEntry, { kind: "user" }>;
 
 export function messageTarget(entries: ChatEntry[], row: UserRow) {
@@ -60,64 +62,58 @@ type Draft = {
   caret?: { start: number; end: number; direction: "forward" | "backward" | "none" };
 };
 
-// Only display flags use compact fingerprints. Drafts, actions, focus and
-// selection always compare the entire address. Grow buckets on demand so
-// opening every historical group does not retain its row or tool strings.
-class ExpansionFlags {
-  private readonly buckets = new Map<number, { ids: BigUint64Array; used: number }>();
+// Account UTF-16 payloads plus a fixed allowance per exception. Reserve
+// 512 KiB for the two selection endpoints, focus, caret and scroll metadata.
+// Subscription lifetimes follow mounted controls, not retained row state.
+const STATE_BYTES = 4 * 1024 * 1024 - 512 * 1024;
+const RECORD_BYTES = 512;
 
-  private id(key: string) {
-    let hash = 0xcbf29ce484222325n;
-    for (let i = 0; i < key.length; i++) {
-      hash = BigInt.asUintN(64, (hash ^ BigInt(key.charCodeAt(i))) * 0x100000001b3n);
-    }
-    return hash;
-  }
-
-  has(key: string) {
-    if (!this.buckets.size) return false;
-    const id = this.id(key);
-    const bucket = this.buckets.get(Number(id & 1023n));
-    if (!bucket) return false;
-    const index = bucket.ids.indexOf(id);
-    return index >= 0 && index < bucket.used;
-  }
-
-  toggle(key: string) {
-    const id = this.id(key);
-    const slot = Number(id & 1023n);
-    const bucket = this.buckets.get(slot) ?? { ids: new BigUint64Array(1), used: 0 };
-    const index = bucket.ids.indexOf(id);
-    if (index >= 0 && index < bucket.used) {
-      bucket.ids[index] = bucket.ids[--bucket.used];
-      if (!bucket.used) this.buckets.delete(slot);
-      else if (bucket.ids.length - bucket.used > 64) bucket.ids = bucket.ids.slice(0, bucket.used);
-      return;
-    }
-    if (bucket.used === bucket.ids.length) {
-      const grown = new BigUint64Array(bucket.used + 32);
-      grown.set(bucket.ids);
-      bucket.ids = grown;
-    }
-    bucket.ids[bucket.used++] = id;
-    this.buckets.set(slot, bucket);
-  }
-
-  clear() {
-    this.buckets.clear();
-  }
+interface SavedControl {
+  bytes: number;
+  owner: string;
+  prompt?: string;
+  input?: string;
+  control?: WeakRef<TranscriptControl>;
+  reasoning?: string;
+  growing?: boolean;
+  live?: boolean;
+  schedule?: { error?: string };
 }
 
-// One instance per mounted tab binding. A repeated tile id never resurrects a closed view.
-// Only exceptions are retained. No entry, rendered subtree or action callback is cached.
+// Inputs are JSON from the transcript. Serialize only on interaction or
+// replay of a stateful address with a different immutable input object.
+function snapshot(control: TranscriptControl, owner: string): SavedControl {
+  const { prompt, reasoning, growing } = control;
+  const input = JSON.stringify(control.input);
+  const bytes = RECORD_BYTES + 2 * (control.key.length + owner.length
+    + (prompt?.length ?? 0) + (input?.length ?? 0) + (reasoning?.length ?? 0));
+  return { owner, bytes, prompt, input, reasoning, growing, control: new WeakRef(control) };
+}
+
+function matches(saved: SavedControl, control: TranscriptControl) {
+  const original = saved.control?.deref();
+  if (original === control) return true;
+  if (saved.prompt !== control.prompt) return false;
+  if (saved.reasoning !== control.reasoning
+    && !(saved.growing && control.reasoning?.startsWith(saved.reasoning ?? ""))) return false;
+  if (original && original.input === control.input) return true;
+  return control.input ? saved.input === JSON.stringify(control.input) : saved.input === undefined;
+}
+
+function draftBytes(draft?: Draft) {
+  return draft ? RECORD_BYTES + 2 * (draft.key.length + draft.text.length
+    + draft.target.original.length + (draft.target.messageId?.length ?? 0)) : 0;
+}
+
+// A single eviction order covers live overrides, settled flags and row errors.
+// An editor always has priority. No rendered subtree or callback is retained.
 export class TranscriptView {
-  private readonly expanded = new ExpansionFlags();
-  private readonly live = new Set<string>();
+  private readonly saved = new Map<string, SavedControl>();
+  private bytes = 0;
   private activeTurn?: string;
-  private readonly schedules = new Map<string, ScheduleState>();
-  private readonly pins = new Map<Pin, string>();
   private readonly listeners = new Map<string, Set<() => void>>();
   private draft?: Draft;
+  private limitReached = false;
   private closed = false;
   scroll?: SavedChatScrollPosition;
 
@@ -137,13 +133,12 @@ export class TranscriptView {
 
   release() {
     this.closed = true;
-    this.expanded.clear();
-    this.schedules.clear();
-    this.live.clear();
+    this.saved.clear();
+    this.bytes = 0;
     this.activeTurn = undefined;
-    this.pins.clear();
     this.listeners.clear();
     this.draft = undefined;
+    this.limitReached = false;
     this.scroll = undefined;
   }
 
@@ -161,14 +156,70 @@ export class TranscriptView {
     for (const notify of this.listeners.get(key) ?? []) notify();
   }
 
-  mask(key: string, streaming = false, calls?: string[]) {
-    if (streaming) return this.live.has(key) ? 1n : 0n;
-    let mask = this.expanded.has(key) ? 1n : 0n;
-    // Positions are a render snapshot only. A later call may sort before
-    // an expanded one without changing which tool the user opened.
-    if (calls) {
-      for (const [index, call] of calls.entries()) {
-        if (this.expanded.has(call)) mask |= 1n << BigInt(index + 1);
+  private remove(key: string) {
+    const prior = this.saved.get(key);
+    if (!prior) return;
+    this.saved.delete(key);
+    this.bytes -= prior.bytes;
+    this.notify(prior.owner);
+  }
+
+  private makeRoom(needed: number) {
+    for (const key of this.saved.keys()) {
+      if (this.bytes + needed <= STATE_BYTES) break;
+      this.remove(key);
+    }
+  }
+
+  get retainedCount() {
+    return this.saved.size;
+  }
+
+  private store(key: string, item: SavedControl) {
+    if (this.closed) return;
+    this.remove(key);
+    const needed = item.bytes + draftBytes(this.draft);
+    if (needed > STATE_BYTES) return;
+    this.makeRoom(needed);
+    this.saved.set(key, item);
+    this.bytes += item.bytes;
+    this.notify(item.owner);
+  }
+
+  // Prune only on committed timeline changes. A filtered or unmounted
+  // component has no authority to retire its row.
+  retain(groups: Iterable<readonly TranscriptControl[]>) {
+    if (!this.saved.size) return;
+    const retired = new Set(this.saved.keys());
+    const keep = (control: TranscriptControl, owner: string) => {
+      const saved = this.saved.get(control.key);
+      if (!saved || !matches(saved, control)) return;
+      retired.delete(control.key);
+      if (saved.owner !== owner || (saved.growing && (saved.reasoning !== control.reasoning || !control.growing))) {
+        this.store(control.key, snapshot(control, owner));
+      } else if (saved.control && saved.control.deref() !== control) {
+        saved.control = new WeakRef(control);
+      }
+    };
+    for (const controls of groups) {
+      if (!retired.size) break;
+      for (const control of controls) {
+        keep(control, control.key);
+        if (control.calls) for (const call of control.calls) keep(call, control.key);
+      }
+    }
+    for (const key of retired) this.remove(key);
+  }
+
+  mask(control: TranscriptControl, streaming = false) {
+    const open = (row: TranscriptControl) => {
+      const saved = this.saved.get(row.key);
+      return saved && !!saved.live === streaming && matches(saved, row);
+    };
+    let mask = open(control) ? 1n : 0n;
+    if (control.calls) {
+      for (const [index, call] of control.calls.entries()) {
+        if (open(call)) mask |= 1n << BigInt(index + 1);
       }
     }
     return mask;
@@ -176,40 +227,44 @@ export class TranscriptView {
 
   toggleCall(control: TranscriptControl, index: number) {
     const call = control.calls?.[index];
-    if (this.closed || !call || control.view !== this) return;
-    this.expanded.toggle(call);
-    this.notify(control.key);
+    if (call) this.toggle(call, false, control.key);
   }
 
-  toggle(key: string, streaming = false) {
-    if (this.closed) return;
-    if (streaming) {
-      if (!this.live.delete(key)) this.live.add(key);
-    } else {
-      this.expanded.toggle(key);
-    }
-    this.notify(key);
+  toggle(control: TranscriptControl, streaming = false, owner = control.key) {
+    if (this.closed || control.view !== this) return;
+    const saved = this.saved.get(control.key);
+    if (saved && !!saved.live === streaming && matches(saved, control)) this.remove(control.key);
+    else this.store(control.key, { ...snapshot(control, owner), live: streaming });
   }
 
   beginLive(key: string) {
-    if (this.expanded.has(key)) this.toggle(key);
+    if (!this.saved.get(key)?.live) this.remove(key);
   }
 
-  // Live groups are open by default. Discard the user's live override once,
-  // even when the group itself is no longer mounted at completion.
   settle(nextTurn?: string) {
-    if (nextTurn !== undefined && this.activeTurn === nextTurn) return;
+    if (this.activeTurn === nextTurn) return;
     this.activeTurn = nextTurn;
-    this.live.clear();
+    for (const [key, value] of this.saved) if (value.live) this.remove(key);
   }
 
   get editing() {
     return this.draft;
   }
 
+  get editLimitReached() {
+    return this.limitReached;
+  }
+
   edit(next?: Draft) {
     if (this.closed) return false;
+    const overLimit = draftBytes(next) > STATE_BYTES;
+    if (overLimit !== this.limitReached) {
+      this.limitReached = overLimit;
+      this.notify("edit-limit");
+    }
+    if (overLimit) return false;
     const previous = this.draft;
+    this.makeRoom(draftBytes(next));
     this.draft = next;
     if (previous?.target !== next?.target) this.notify("editor");
     if (next) this.notify(next.key);
@@ -217,20 +272,16 @@ export class TranscriptView {
   }
 
   schedule(key: string) {
-    return this.schedules.get(key);
+    return this.saved.get(key)?.schedule?.error;
   }
 
   start(key: string) {
-    const previous = this.schedule(key);
-    if (previous?.pending || this.closed) return;
-    const request = { pending: true };
-    this.schedules.set(key, request);
-    this.notify(key);
+    const request = { bytes: RECORD_BYTES + 4 * key.length, owner: key, schedule: {} };
+    this.store(key, request);
     return (error?: string) => {
-      if (this.schedule(key) !== request) return;
-      if (error) this.schedules.set(key, { pending: false, error });
-      else this.schedules.delete(key);
-      this.notify(key);
+      if (this.saved.get(key) !== request) return;
+      if (error) this.store(key, { ...request, bytes: request.bytes + error.length * 2, schedule: { error } });
+      else this.remove(key);
     };
   }
 
@@ -239,16 +290,6 @@ export class TranscriptView {
     if (preserve && snapshot.bottomGap <= CHAT_BOTTOM_THRESHOLD_PX && this.scroll
       && this.scroll.bottomGap > CHAT_BOTTOM_THRESHOLD_PX && this.scroll.entryCount === snapshot.entryCount) return;
     this.scroll = snapshot;
-  }
-
-  pin(reason: Pin, key?: string) {
-    if (this.closed) return;
-    if (key) this.pins.set(reason, key);
-    else this.pins.delete(reason);
-  }
-
-  isPinned(key: string) {
-    return this.draft?.key === key || [...this.pins.values()].includes(key);
   }
 }
 
@@ -269,7 +310,7 @@ export function rowIdentity(entry: ChatEntry | undefined, occurrence: number) {
   return JSON.stringify([entry?.kind, occurrence]);
 }
 
-export function childControl(view: TranscriptView, turn: string, role: string, index: number, entry?: ChatEntry): TranscriptControl {
+export function childControl(view: TranscriptView, turn: string, role: string, index: number, entry?: ChatEntry, prompt?: string): TranscriptControl {
   let revision: unknown;
   if (entry?.kind === "tool_group") {
     revision = entry.groupId;
@@ -279,16 +320,19 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
       const calls = entry.tools.toSorted((a, b) => a.displayOrder - b.displayOrder).map(tool => {
         const occurrence = seen.get(tool.toolUseId) ?? 0;
         seen.set(tool.toolUseId, occurrence + 1);
-        return JSON.stringify([key, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]);
+        return { view, prompt, input: tool.input,
+          key: JSON.stringify([key, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]) };
       });
-      return calls.length === 1 ? { view, key: calls[0] } : { view, key, calls };
+      return calls.length === 1 ? calls[0] : { view, prompt, key, calls };
     }
-  } else if (entry?.kind === "reasoning") revision = textRevision(entry.text);
+  } else if (entry?.kind === "reasoning") {
+    return { view, prompt, key: JSON.stringify([turn, role, index]), reasoning: entry.text, growing: entry.streaming };
+  }
   else if (entry?.kind === "assistant") revision = entry.messageId;
   else if (entry?.kind === "permission_review") revision = entry.toolUseId;
   else if (entry?.kind === "ask_user_answer") revision = entry.sourceToolUseId;
   else if (entry?.kind === "checkpoint") revision = entry.compactNum;
-  return { view, key: JSON.stringify([turn, role, index, revision]) };
+  return { view, prompt, key: JSON.stringify([turn, role, index, revision]) };
 }
 
 export function useControlValue<T>({ view, key }: TranscriptControl, read: (view: TranscriptView, key: string) => T) {
@@ -298,12 +342,12 @@ export function useControlValue<T>({ view, key }: TranscriptControl, read: (view
 }
 
 export function useExpansion(control: TranscriptControl, streaming = false) {
-  const { view, key, calls } = control;
-  const mask = useControlValue(control, (owner, address) => owner.mask(address, streaming, calls));
+  const { view, key } = control;
+  const mask = useControlValue(control, owner => owner.mask(control, streaming));
   useLayoutEffect(() => {
     if (streaming) view.beginLive(key);
   }, [streaming, key, view]);
   const open = streaming !== Boolean(mask & 1n);
-  const toggle = () => view.toggle(key, streaming);
+  const toggle = () => view.toggle(control, streaming);
   return { open, toggle, mask };
 }

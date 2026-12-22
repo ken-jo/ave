@@ -59,11 +59,14 @@ document, tile or tab, storage scope and session. Hiding the tile or replacing
 a row keeps that state. Closing or rebinding the view releases it. A new view
 opens at the latest message, even when another tile shows the same session.
 
-The view keeps this state in memory for its lifetime. Expansion flags grow
-on demand without a capacity limit, waiting or disk storage. Live work
-collapses once when it settles. A forced display leaves the user's expansion
-choice intact. A returning row can show a pending action without sending it
-again. Live approvals and questions take focus priority.
+The view keeps up to 4 MiB of display state in memory. Retiring rows frees
+their expansion flags and errors. Under pressure the oldest flags and errors
+expire first. An edit that exceeds the limit leaves the last draft intact
+and shows a warning. Live work collapses once when it settles. A forced
+display leaves the user's expansion choice intact. Run requests remain
+pending by routine and target conversation until they settle, even across
+closing and reopening a view. Only the initiating row shows its error.
+Live approvals and questions take focus priority.
 
 On top is its **location** — a `ViewLocation`, the same union the window's
 location has always used, held per pane in `contentById`. `{view:"home"}` means

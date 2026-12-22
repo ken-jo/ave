@@ -1,6 +1,20 @@
 import { type RefObject, useLayoutEffect } from "react";
-import type { TranscriptView } from "../state/transcript-view.js";
-import { textRevision } from "../utils/chat-entry-revision.js";
+import type { TranscriptControl, TranscriptView } from "../state/transcript-view.js";
+// Keep exact replay evidence only for the focused control and selected runs.
+// Three 80 Ki-code-unit records fit in the view's interaction reserve.
+const MAX_ANCHOR = 80 * 1024;
+const controls = new WeakMap<HTMLElement, TranscriptControl>();
+
+export function transcriptRow(control: TranscriptControl | undefined) {
+  return (node: HTMLElement | null) => {
+    if (node && control) controls.set(node, control);
+  };
+}
+
+function content(row: HTMLElement) {
+  const control = controls.get(row);
+  return control && JSON.stringify([control.prompt, control.input]);
+}
 
 const ROW = "[data-transcript-row]";
 const CONTROLS = "button,textarea,input,a[href],[tabindex],summary";
@@ -8,14 +22,15 @@ interface Endpoint {
   row: string;
   run: number;
   offset: number;
-  length: number;
-  revision: string;
+  text: string;
+  content?: string;
 }
 interface Intent {
   focus?: {
     row: string;
     index: number;
     control: string;
+    content?: string;
     node: WeakRef<HTMLElement>;
     caret?: { start: number; end: number; direction: "forward" | "backward" | "none" };
   };
@@ -62,7 +77,13 @@ function bind(view: TranscriptView, root: HTMLElement) {
       return;
     }
     const index = [...row.querySelectorAll(CONTROLS)].indexOf(node);
-    intent.focus = { row: key, index, control: controlId(node), node: new WeakRef(node),
+    const control = controlId(node);
+    const proof = content(row);
+    if (key.length + control.length + (proof?.length ?? 0) > MAX_ANCHOR) {
+      intent.focus = undefined;
+      return;
+    }
+    intent.focus = { row: key, index, control, content: proof, node: new WeakRef(node),
       caret: node instanceof HTMLTextAreaElement ? {
         start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection,
       } : undefined };
@@ -74,7 +95,9 @@ function bind(view: TranscriptView, root: HTMLElement) {
     const key = row?.dataset.transcriptRow;
     if (!row || !key || node?.nodeType !== Node.TEXT_NODE) return;
     const text = node.nodeValue ?? "";
-    return { row: key, run: runs(row).indexOf(node), offset, length: text.length, revision: textRevision(text) };
+    const proof = content(row);
+    if (key.length + text.length + (proof?.length ?? 0) > MAX_ANCHOR) return;
+    return { row: key, run: runs(row).indexOf(node), offset, text, content: proof };
   };
   // Removing one end of a range moves that boundary to its parent. The
   // surviving end must still be exactly where this view left it.
@@ -105,7 +128,7 @@ function bind(view: TranscriptView, root: HTMLElement) {
     if (!row) return;
     const node = runs(row)[point.run];
     const text = node?.nodeValue;
-    return text && text.length >= point.length && textRevision(text.slice(0, point.length)) === point.revision ? node : null;
+    return text?.startsWith(point.text) && content(row) === point.content ? node : null;
   };
 
   const cancel = () => {
@@ -129,8 +152,9 @@ function bind(view: TranscriptView, root: HTMLElement) {
         input.focus({ preventScroll: true });
       }
     } else if (focus && !focus.node.deref()?.isConnected && doc.activeElement === doc.body) {
-      const node = find(focus.row)?.querySelectorAll<HTMLElement>(CONTROLS)[focus.index];
-      if (node && controlId(node) === focus.control) {
+      const row = find(focus.row);
+      const node = row?.querySelectorAll<HTMLElement>(CONTROLS)[focus.index];
+      if (node && row && content(row) === focus.content && controlId(node) === focus.control) {
         node.focus({ preventScroll: true });
         const caret = focus.caret;
         if (caret && node instanceof HTMLTextAreaElement) node.setSelectionRange(caret.start, caret.end, caret.direction);
@@ -180,22 +204,6 @@ function bind(view: TranscriptView, root: HTMLElement) {
     else captureSelection();
   });
   listen("pointerdown", cancel);
-  listen("compositionstart", event => view.pin("composition", keyOf(event.target)));
-  listen("compositionend", () => view.pin("composition"));
-  listen("dragstart", event => view.pin("drag", keyOf(event.target)));
-  listen("dragend", () => view.pin("drag"));
-  const modal = new MutationObserver(() => {
-    if (!doc.querySelector('[role="dialog"],dialog[open]')) {
-      view.pin("modal");
-      modal.disconnect();
-    }
-  });
-  listen("click", event => {
-    if (keyOf(event.target) && event.target instanceof Element && event.target.closest('[aria-haspopup="dialog"]')) {
-      view.pin("modal", keyOf(event.target));
-      modal.observe(doc.body, { childList: true, subtree: true });
-    }
-  });
   const changes = new MutationObserver(() => {
     if ((intent.focus && !intent.focus.node.deref()?.isConnected)
       || (intent.selection && selectionDetached(intent.selection)) || view.editing?.focus) restore();
@@ -204,9 +212,7 @@ function bind(view: TranscriptView, root: HTMLElement) {
   restore();
   return () => {
     changes.disconnect();
-    modal.disconnect();
     listeners.abort();
-    for (const reason of ["modal", "composition", "drag"] as const) view.pin(reason);
   };
 }
 

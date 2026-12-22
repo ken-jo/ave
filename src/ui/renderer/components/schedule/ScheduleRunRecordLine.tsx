@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { type TranscriptControl, useControlValue } from "../../state/transcript-view.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { t } from "../../../../i18n/runtime.js";
@@ -8,20 +9,37 @@ import { formatIpcError } from "../../format-ipc-error.js";
 import { RunMetrics } from "./RunMetrics.js";
 import { ScheduleRunIcon, scheduleRunLabel } from "./ScheduleRecentRuns.js";
 
-export function ScheduleRunRecordLine({ control, record, onRun, onOpen }: {
+// A dispatch can outlive its originating tile. Publish only the pending bit
+// across records and views. Results are private to the originating record.
+const pendingRuns = new Set<string>();
+const subscribers = new Set<() => void>();
+
+function subscribe(notify: () => void) {
+  subscribers.add(notify);
+  return () => { subscribers.delete(notify); };
+}
+
+function publish() {
+  for (const notify of subscribers) notify();
+}
+
+export function ScheduleRunRecordLine({ control, target, record, onRun, onOpen }: {
+  target: string;
   control: TranscriptControl;
   record: ScheduleRunRecord;
   onRun?: AveApi["triggerRoutineNow"];
   onOpen: (id: string) => void;
 }) {
   const { locale } = useTranslation();
-  const saved = useControlValue(control, (view, key) => view.schedule(key));
-  const { error, pending } = saved ?? { pending: false };
+  const error = useControlValue(control, (view, key) => view.schedule(key));
   const { run } = record;
+  const address = JSON.stringify([run.routineId, target]);
+  const pending = useSyncExternalStore(subscribe, () => pendingRuns.has(address), () => false);
   const handleRun = async () => {
-    if (!onRun || pending) return;
+    if (!onRun || !control.view.active || pendingRuns.has(address)) return;
+    pendingRuns.add(address);
     const finish = control.view.start(control.key);
-    if (!finish) return;
+    publish();
     let failure: string | undefined;
     try {
       const result = await onRun(run.routineId);
@@ -29,6 +47,8 @@ export function ScheduleRunRecordLine({ control, record, onRun, onOpen }: {
     } catch {
       failure = t("schedulePanel.errorActionFailed");
     } finally {
+      pendingRuns.delete(address);
+      publish();
       finish(failure);
     }
   };

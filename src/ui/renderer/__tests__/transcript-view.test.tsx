@@ -33,12 +33,6 @@ function Timeline({ view, entries, blocked = false, save }: {
   </TooltipProvider></div>;
 }
 
-function InteractionSurface({ view }: { view: TranscriptView }) {
-  const port = useRef<HTMLDivElement>(null);
-  useTranscriptInteractions(view, port, false);
-  return <div ref={port}><div data-transcript-row="item"><textarea /><button type="button" aria-haspopup="dialog">Open</button></div></div>;
-}
-
 function SelectableRows({ view, show }: { view: TranscriptView; show: boolean }) {
   const port = useRef<HTMLDivElement>(null);
   useTranscriptInteractions(view, port, false);
@@ -63,7 +57,7 @@ describe("transcript view ownership", () => {
     fireEvent.click(element(container, '[data-chat-entry-index="1"] button'));
     if (count > 1) fireEvent.click(element(container, '[data-chat-entry-index="2"] button'));
     fireEvent.click(element(container, tools));
-    rerender(tree([]));
+    rerender(<div />);
     rerender(tree([{ kind: "user", messageId: "earlier", text: "First" }, answer, ...structuredClone(entries)]));
     expect(element(container, group)).toHaveAttribute("aria-expanded", "true");
     expect(container).toHaveTextContent("Details");
@@ -107,7 +101,7 @@ describe("transcript view ownership", () => {
     rerender(tree(entries, false));
     expect(element(container, group)).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(element(container, group));
-    rerender(tree([], false));
+    rerender(<div />);
     rerender(tree(entries, false));
     expect(element(container, group)).toHaveAttribute("aria-expanded", "true");
   });
@@ -120,7 +114,7 @@ describe("transcript view ownership", () => {
     </TooltipProvider>;
     const { container, rerender } = render(tree(entries));
     fireEvent.click(element(container, group));
-    rerender(tree([]));
+    rerender(<div />);
     rerender(tree(entries));
     expect(element(container, group)).toHaveAttribute("aria-expanded", "false");
     rerender(tree([...entries, ...structuredClone(entries)]));
@@ -145,7 +139,6 @@ describe("transcript view ownership", () => {
     fireEvent.change(input, { target: { value: "new text" } });
     (input as HTMLTextAreaElement).setSelectionRange(1, 5, "backward");
     fireEvent.select(input);
-    expect(view.isPinned(view.editing?.key ?? "")).toBe(true);
     rerender(tree([]));
     const moved: ChatEntry[] = [{ kind: "user", text: "Before", messageId: "before" }, answer, prompt];
     await act(async () => rerender(tree(moved)));
@@ -270,43 +263,110 @@ describe("transcript view ownership", () => {
     expect(run).toHaveBeenCalledExactlyOnceWith("r", "s");
   });
 
-  it("pins composing, dragged and modal controls until their interactions end", async () => {
-    const view = new TranscriptView(document, identity);
-    const { container } = render(<InteractionSurface view={view} />);
-    const editor = element(container, "textarea");
-    fireEvent.compositionStart(editor);
-    expect(view.isPinned("item")).toBe(true);
-    fireEvent.compositionEnd(editor);
-    expect(view.isPinned("item")).toBe(false);
-    fireEvent.dragStart(editor);
-    expect(view.isPinned("item")).toBe(true);
-    fireEvent.dragEnd(editor);
-    expect(view.isPinned("item")).toBe(false);
-    fireEvent.click(element(container, "button"));
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    container.append(dialog);
-    expect(view.isPinned("item")).toBe(true);
-    await act(async () => dialog.remove());
-    expect(view.isPinned("item")).toBe(false);
+  it("guards a run across records and reopened views until settlement, without leaking its error", async () => {
+    const first = new TranscriptView(document, identity);
+    const next = new TranscriptView(document, identity);
+    const pending = deferred<{ ok: boolean }>();
+    const run = vi.fn(() => pending.promise);
+    const records = ["older", "recent"].map((id, i) => ({
+      kind: "schedule-run" as const, id, recordedAt: 20 + i, title: "Daily",
+      run: { routineId: "r", firedAt: "2026-12-04T00:00:00.000Z", status: "done" as const },
+    }));
+    const tree = (view: TranscriptView) => <TooltipProvider><TranscriptRenderer view={view}
+      entries={[prompt, answer]} streaming={false} currentSessionId="s" onOpenRoutine={vi.fn()}
+      onRunRoutine={run} runnableRoutineIds={new Set(["r"])} scheduleRunRecords={records} /></TooltipProvider>;
+    const { container, rerender } = render(tree(first));
+    fireEvent.click(element(container, "#older button"));
+    expect(element(container, "#recent button")).toBeDisabled();
+    fireEvent.click(element(container, "#recent button"));
+    rerender(<div />);
+    first.release();
+    rerender(tree(next));
+    expect(element(container, "#older button")).toBeDisabled();
+    fireEvent.click(element(container, "#recent button"));
+    expect(run).toHaveBeenCalledExactlyOnceWith("r", "s");
+    await act(async () => pending.resolve({ ok: false }));
+    expect(container.querySelector("[role=alert]")).toBeNull();
+    expect(element(container, "#recent button")).toBeEnabled();
+    await act(async () => { fireEvent.click(element(container, "#recent button")); });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(element(container, "#recent [role=alert]")).toBeVisible();
   });
 
-  it("keeps a large draft and independent flags until its tile closes", () => {
+  it("keeps reasoning open for streamed suffixes and retires it on replacement", () => {
     const view = new TranscriptView(document, identity);
-    const sibling = new TranscriptView(document, { ...identity, tile: "b" });
-    const draft = { target: messageTarget([prompt], prompt), key: "k", text: "a".repeat(2 * 1024 * 1024), focus: false };
-    view.edit(draft);
-    const finish = view.start("run");
-    for (let i = 0; i < 50000; i++) view.toggle(String(i));
-    for (let i = 0; i < 50000; i += 2) view.toggle(String(i));
-    expect(Array.from({ length: 50000 }, (_, i) => view.mask(String(i)) === BigInt(i % 2)).every(Boolean)).toBe(true);
-    expect(view.editing).toBe(draft);
-    sibling.toggle("2");
-    view.release();
-    finish?.("late");
+    const tree = (text: string, streaming = true) => <Timeline view={view} entries={[{ kind: "reasoning", text, streaming }]} />;
+    const { container, rerender } = render(tree("One"));
+    fireEvent.click(element(container, "button"));
+    rerender(tree("One two"));
+    expect(container).toHaveTextContent("One two");
+    rerender(tree("One two three", false));
+    expect(container).toHaveTextContent("One two three");
+    rerender(tree("Other", false));
+    expect(element(container, "button")).toHaveAttribute("aria-expanded", "false");
+    rerender(tree("One two three", false));
+    expect(element(container, "button")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([[1, "1"], ["02z777m", "0muarvc"]])("checks exact tool input when replacing %s", (before, after) => {
+    const view = new TranscriptView(document, identity);
+    const tree = (limit: string | number) => <Timeline view={view} entries={[
+      ...applyToolStart([prompt], { groupId: "g", toolUseId: "t", name: "read_file", input: { limit } }), answer,
+    ]} />;
+    const { container, rerender } = render(tree(before));
+    fireEvent.click(element(container, group));
+    fireEvent.click(element(container, tools));
+    expect(element(container, tools)).toHaveAttribute("aria-expanded", "true");
+    rerender(tree(after));
+    expect(element(container, tools)).toHaveAttribute("aria-expanded", "false");
+    rerender(tree(before));
+    expect(element(container, tools)).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("rejects a replacement selection prefix with the same fingerprint", async () => {
+    const view = new TranscriptView(document, identity);
+    const tree = (text: string) => <Timeline view={view} entries={[prompt, { ...answer, text }]} />;
+    const { container, rerender } = render(tree("02z777m"));
+    const node = element(container, '[data-chat-entry-index="1"] p').firstChild;
+    if (!node) throw new Error("Missing text");
+    const selection = document.getSelection();
+    selection?.setBaseAndExtent(node, 0, node, 3);
+    fireEvent(document, new Event("selectionchange"));
+    rerender(<div />);
+    await act(async () => rerender(tree("0muarvc")));
+    expect(selection?.isCollapsed).toBe(true);
+  });
+
+  it("evicts old exceptions under pressure and prunes retired rows while protecting the current draft", () => {
+    const view = new TranscriptView(document, identity);
+    const draft = { target: messageTarget([prompt], prompt), key: "k", text: "a".repeat(1024 * 1024), focus: false };
+    expect(view.edit(draft)).toBe(true);
+    const rows = Array.from({ length: 100 }, (_, i) => ({ view, key: String(i), prompt: "x".repeat(32768) }));
+    for (const row of rows) view.toggle(row);
+    expect(view.mask(rows[0])).toBe(0n);
+    expect(view.mask(rows[99])).toBe(1n);
+    expect(rows.filter(row => view.mask(row)).length).toBeLessThanOrEqual(32);
+    view.start("run")("failed");
+    expect(view.schedule("run")).toBe("failed");
+    view.retain([[rows[98]]]);
+    expect(view.mask(rows[98])).toBe(1n);
+    expect(view.mask(rows[99])).toBe(0n);
     expect(view.schedule("run")).toBeUndefined();
+    expect(view.edit({ ...draft, text: "b".repeat(2 * 1024 * 1024) })).toBe(false);
+    expect(view.editing).toBe(draft);
+    view.release();
     expect(view.editing).toBeUndefined();
-    expect(view.mask("3")).toBe(0n);
-    expect(sibling.mask("2")).toBe(1n);
+    expect(view.mask(rows[98])).toBe(0n);
+  });
+
+  it("warns on an oversized change while keeping the last accepted edit", () => {
+    const view = new TranscriptView(document, identity);
+    const { container } = render(<Timeline view={view} entries={[prompt]} save={vi.fn()} />);
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    const editor = element(container, "textarea");
+    fireEvent.change(editor, { target: { value: "Keep" } });
+    fireEvent.change(editor, { target: { value: "b".repeat(2 * 1024 * 1024) } });
+    expect(element(container, '[role="alert"]')).toBeVisible();
+    expect(editor).toHaveValue("Keep");
   });
 });
