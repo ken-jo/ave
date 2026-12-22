@@ -50,6 +50,7 @@ const hostSetupFiles = [
   rootPath("src/__tests__/vitest-model-catalog.ts"),
   rootPath("src/__tests__/vitest-approval-presentation.ts"),
   rootPath("src/__tests__/vitest-native-addons.ts"),
+  ...(process.platform === "win32" ? [rootPath("src/__tests__/vitest-windows-path-facts.ts")] : []),
 ];
 
 function vitestMaxWorkers(value: string | undefined): number {
