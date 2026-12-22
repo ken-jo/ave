@@ -821,18 +821,22 @@ export class McpManager {
       existing = undefined;
     }
 
+    const keepReason = (error: unknown): void => {
+      if (epoch === this.oauthEpoch(config.id) && !this.clients.has(config.id)) this.startFailures.set(config.id, scrubSecrets(errorMessage(error)));
+    };
+    const refuse = (error: unknown): never => { keepReason(error); throw error; };
     // A marketplace-installed server's package files must still be the ones its install record vouches for.
     const launchFingerprint = windowsSelection ? mcpLaunchFingerprint(config) : undefined;
     const marketplacePackage = config.transport === "stdio" || windowsSelection
-      ? await verifyInstalledMcpFiles(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected)
+      ? await verifyInstalledMcpFiles(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected).catch(refuse)
       : undefined;
     const marketplacePayloadRoot = marketplacePackage?.root;
     this.blockedSites.delete(config.id);
     const receipt = config.sandboxEnabled === true ? readMcpAccess(storedTrust) : undefined;
     if (receipt && receipt.installation !== (marketplacePackage?.digest ?? "")) {
-      throw new Error("mcp-trust-stale: Server installation changed");
+      refuse(new Error("mcp-trust-stale: Server installation changed"));
     }
-    const access = receipt ? await openMcpAccess(receipt, host => this.noteBlockedSite(config.id, host)) : undefined;
+    const access = receipt ? await openMcpAccess(receipt, host => this.noteBlockedSite(config.id, host)).catch(refuse) : undefined;
     const ownerApprovedMcp = config.transport === "stdio" && storedTrust !== null
       && mcpTrustValue(storedTrust) === userServerFingerprint(config);
     if (needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
@@ -949,6 +953,7 @@ export class McpManager {
         });
       }
       this.processes.publish(client);
+      this.startFailures.delete(config.id);
       logPermissionEvent("mcp_server_connected", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id, "token"),
         ...(config.transport === "stdio" ? { isolation: isMcpServerWrapped(config.id) ? "contained" : "unconfined",
           origin: explicit ? "settings" : "inherited" } : {}) });
@@ -962,10 +967,7 @@ export class McpManager {
         this.toolRegistry.unregisterByMcp(config.id);
       }
       // A start waiting for a person, and a missing sign-in, already have their own row text.
-      if (epoch === this.oauthEpoch(config.id) && !this.clients.has(config.id) && !isExtensionStartConsentRequired(err)
-        && (!oauthSession || oauthSession.getStatus() === "authenticated")) {
-        this.startFailures.set(config.id, scrubSecrets(errorMessage(err)));
-      }
+      if (!isExtensionStartConsentRequired(err) && (!oauthSession || oauthSession.getStatus() === "authenticated")) keepReason(err);
       // Nothing confines this server: it waits for a person, who is asked at the next attended turn.
       // A connect that another one overtook leaves the newer waiting start alone.
       if (!explicit && epoch === this.oauthEpoch(config.id) && isExtensionStartConsentRequired(err) && this.unconfinedStarts.get(config.id) === waitedAtEntry) {

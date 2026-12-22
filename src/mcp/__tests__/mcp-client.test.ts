@@ -55,7 +55,7 @@ vi.mock("../../main/uv-runtime.js", () => ({
 // Import after mocks so transport bindings use the test doubles.
 import { McpClient } from "../mcp-client.js";
 import { t } from "../../i18n/index.js";
-import { MCP_RESOURCE_MAX_PAGES } from "../../shared/mcp-resource-bounds.js";
+import { userServerApproval } from "../user-server-trust.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
@@ -2293,11 +2293,33 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
         await client.disconnect();
       });
 
-      it("stops after the page limit when every cursor is new", async () => {
-        const { client, asked } = pagedServer((index) => ({ tools: [], nextCursor: String(index + 1) }));
-        await client.connect();
-        expect(asked).toHaveLength(MCP_RESOURCE_MAX_PAGES);
-        await client.disconnect();
+      it("reads 100 pages and refuses a list that goes on", async () => {
+        const pages = (last: number) => pagedServer((index) => ({ tools: [], ...(index + 1 < last ? { nextCursor: String(index + 1) } : {}) }));
+        const whole = pages(100);
+        await whole.client.connect();
+        expect(whole.asked).toHaveLength(100);
+        await whole.client.disconnect();
+        const over = pages(101);
+        await expect(over.client.connect()).rejects.toThrow(t("be_mcpClient.toolPageLimit", { max: "100" }));
+        expect(over.asked).toHaveLength(100);
+        expect(over.client.getState().status).toBe("error");
+      });
+
+      it("lets a user's server have 2,048 tools and names the count and limit beyond that", async () => {
+        const config = { id: "many", transport: "http" as const, url: "https://api.example.com/many/mcp" };
+        const start = (count: number) => {
+          rcHttpClient("many", (method, id) => jsonRpcResponse(id, method === "server/discover" ? RC_DISCOVER_RESULT
+            : { tools: Array.from({ length: count }, (_, i) => named(`t${i}`)) }));
+          return new McpClient(config, governanceWithPolicy(buildPolicy([])).scopedRuntimeApproval(userServerApproval(config)),
+            new ToolRegistry(), stubbedGlobalNetworkFetch);
+        };
+        for (const count of [65, 2_048]) {
+          const client = start(count);
+          await client.connect();
+          expect(client.getState().registeredTools).toHaveLength(count);
+          await client.disconnect();
+        }
+        await expect(start(2_049).connect()).rejects.toThrow("2049/2048");
       });
 
       it("refuses a paged list over the server's tool limit without reading on", async () => {

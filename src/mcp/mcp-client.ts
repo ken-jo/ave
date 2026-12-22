@@ -50,6 +50,7 @@ import {
   MCP_RESOURCE_MAX_PER_SERVER,
   MCP_RESOURCE_NAME_MAX_CHARS,
   MCP_RESOURCE_URI_MAX_CHARS,
+  MCP_TOOL_LIST_MAX_PAGES,
   usableResourceText,
 } from "../shared/mcp-resource-bounds.js";
 import {
@@ -1700,8 +1701,8 @@ export class McpClient {
       cursor = typeof result.nextCursor === "string" && !cursors.has(result.nextCursor) ? result.nextCursor : undefined;
       if (cursor) cursors.add(cursor);
       // Over the tool limit, the registration check refuses the list; more pages would not change that.
-    } while (cursor && tools.size <= maxTools && cursors.size < MCP_RESOURCE_MAX_PAGES);
-    if (cursor && tools.size <= maxTools) log.warn(`${this.config.id} tools/list stopped after ${MCP_RESOURCE_MAX_PAGES} pages`);
+    } while (cursor && tools.size <= maxTools && cursors.size < MCP_TOOL_LIST_MAX_PAGES);
+    if (cursor && tools.size <= maxTools) throw new Error(t("be_mcpClient.toolPageLimit", { max: String(MCP_TOOL_LIST_MAX_PAGES) }));
     return this.applyParamHeaderConformance([...tools.values()]);
   }
 

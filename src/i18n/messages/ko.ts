@@ -1125,6 +1125,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_mcpClient.noAnswer": "서버가 제때 응답하지 않아 연결하지 못했습니다. ({detail})",
   "be_mcpClient.signInRequired": "서버가 로그인이나 API 키를 요구합니다. 이 서버의 인증 설정을 확인하세요. ({detail})",
   "be_mcpClient.invalidAnswer": "서버의 응답이 MCP 형식에 맞지 않습니다. ({method})",
+  "be_mcpClient.toolPageLimit": "서버의 도구 목록이 한도인 {max}쪽을 넘습니다.",
   "be_mcpClient.requestAbsoluteTimeout": "요청 절대 타임아웃 ({timeout}ms): {method}",
   "be_mcpClient.healthCheckTransportInactive": "health check: transport 비활성",
   "be_mcpClient.stdioCommandRequired": "stdio transport에 command가 필요합니다.",

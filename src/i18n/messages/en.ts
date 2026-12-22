@@ -1123,6 +1123,7 @@ export const en = {
   "be_mcpClient.noAnswer": "The server did not answer in time, so Ave could not connect. ({detail})",
   "be_mcpClient.signInRequired": "The server requires a sign-in or an API key. Check this server's authentication settings. ({detail})",
   "be_mcpClient.invalidAnswer": "The server's answer is not valid MCP. ({method})",
+  "be_mcpClient.toolPageLimit": "The server's tool list is longer than the limit of {max} pages.",
   "be_mcpClient.requestAbsoluteTimeout": "Request absolute timeout ({timeout}ms): {method}",
   "be_mcpClient.healthCheckTransportInactive": "health check: transport inactive",
   "be_mcpClient.stdioCommandRequired": "stdio transport requires a command.",
