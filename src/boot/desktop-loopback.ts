@@ -1,14 +1,10 @@
+import { capTitle, notificationBodyPreview } from "../shared/notification-preview.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { FireOptions, NotificationService } from "../main/notification-service.js";
 import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
-import { loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
+import { loopbackRequest } from "../core-protocol/loopback-method.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
-
-export function desktopDisconnect(retire: (serverId: string) => void) {
-  const send = loopbackNotice("core", "mcp/serverDisconnected", ({ serverId }) => retire(serverId));
-  return (serverId: string) => send({ serverId });
-}
 
 // Native desktop calls have no additional timeout beyond the calling operation.
 const DESKTOP_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
@@ -22,7 +18,6 @@ type NativePower = Pick<PowerMonitorLike, "on" | "onBatteryPower"> & {
 export function createDesktopPower(native: NativePower) {
   const idle = loopbackRequest("power/idleTime", () => ({ seconds: native.getSystemIdleTime() }));
   const subscriptions = new Map<string, { listeners: Set<Listener>; forward: Listener }>();
-  let battery: boolean | undefined;
   const remove = (event: string, listener?: Listener) => {
     const active = subscriptions.get(event);
     if (!active) return;
@@ -33,7 +28,7 @@ export function createDesktopPower(native: NativePower) {
     }
   };
   return {
-    get onBatteryPower() { return battery; },
+    get onBatteryPower() { return native.onBatteryPower; },
     async getSystemIdleTime() {
       return (await idle({ deadlineMs: DESKTOP_DEADLINE_MS })).seconds;
     },
@@ -41,17 +36,12 @@ export function createDesktopPower(native: NativePower) {
       let active = subscriptions.get(event);
       if (!active) {
         const listeners = new Set<Listener>();
-        const push = loopbackNotice("main", "power/changed", ({ event: name, thermalState, onBatteryPower }) => {
-          if (subscriptions.get(name)?.listeners !== listeners) return;
-          battery = onBatteryPower;
+        // Stop disables wake recording and cancels timers. Submit observed events before it can run.
+        const forward = (state: unknown) => {
+          const thermalState = event === "thermal-state-change" && typeof state === "string" ? state : undefined;
           for (const handle of [...listeners]) handle(thermalState);
-        });
-        const forward = (state: unknown) => push({
-          event, onBatteryPower: native.onBatteryPower === true,
-          ...(event === "thermal-state-change" && typeof state === "string" ? { thermalState: state } : {}),
-        });
+        };
         native.on(event, forward);
-        battery = native.onBatteryPower;
         active = { listeners, forward };
         subscriptions.set(event, active);
       }
@@ -94,23 +84,18 @@ export function desktopEncryption(native: SecretEncryption): SecretEncryption {
   };
 }
 
-export function desktopCleanup(clear: (partition: string) => Promise<void>) {
-  const request = loopbackRequest("ui/partition.clear", async ({ partition }) => {
-    await clear(partition);
-    return null;
-  });
-  return async (partition: string) => {
-    await request({ deadlineMs: DESKTOP_DEADLINE_MS, partition });
-  };
-}
-
 /** All focus, history, cooldown and native delivery decisions stay together in the presenter. */
 export async function deliverNotice(service: Pick<NotificationService, "deliver">, cue: FireOptions) {
   const request = loopbackRequest("notify/show", ({ notification }) => {
-    const { accepted, toast } = service.deliver(notification as unknown as FireOptions);
+    const options = notification as unknown as FireOptions;
+    const { accepted, toast } = options.kind === "turn-end" ? service.deliver(options, "preview") : service.deliver(options);
     return { accepted, ...(toast && { toastSurfaceId: toast.surfaceId, toastGeneration: toast.generation }) };
   });
-  const result = await request({ deadlineMs: DESKTOP_DEADLINE_MS, notification: cue as unknown as JsonObject });
+  // Only the visible completion crosses the channel. Hooks keep the full answer.
+  const notification = cue.kind === "turn-end"
+    ? { ...cue, title: capTitle(cue.title), body: notificationBodyPreview(cue.body) }
+    : cue;
+  const result = await request({ deadlineMs: DESKTOP_DEADLINE_MS, notification: notification as unknown as JsonObject });
   if (result.accepted === undefined) throw new Error("Missing notification receipt");
   if (result.toastSurfaceId === undefined) return { accepted: result.accepted };
   if (result.toastGeneration === undefined) throw new Error("Missing notification generation");
@@ -122,6 +107,6 @@ export function desktopPresenter(initialize: () => boolean) {
   return () => request({ deadlineMs: DESKTOP_DEADLINE_MS });
 }
 
-export function postNotice(service: Pick<NotificationService, "deliver">, cue: FireOptions): void {
-  void deliverNotice(service, cue).catch(error => createLogger("notifications").warn("Notification failed: %s", String(error)));
+export async function postNotice(service: Pick<NotificationService, "deliver">, cue: FireOptions): Promise<void> {
+  await deliverNotice(service, cue).catch(error => createLogger("notifications").warn("Notification failed: %s", String(error)));
 }

@@ -23,11 +23,16 @@ import type { OpenOAuthLogin } from "../main/oauth-login.js";
  * - site grant, tab or pane binding → browser actions, uploads, capture and terminal writes
  * - presentation admission and cancellation → login and device windows
  * - live policy → secret backend selection, alert delivery and configuration ownership
+ * - server and partition ownership → broadcast retirement and reserve cleanup
+ * - native power observations → current listeners before shutdown can detach them
  * - shutdown and gesture authority → quit, document close and relaunch
  */
 interface LiveDesktopEffects extends Pick<InitPluginRuntimeInput,
   "openAuthWindowService" | "openLinkWindowService" | "openAuthPartitionViewerService"
   | "clearAuthPartitionService" | "shellOpenExternal"> {
+  powerMonitor: PowerMonitorLike;
+  serverDisconnected(serverId: string): void;
+  clearRetiredPartition(partition: string): Promise<void>;
   hasSingleInstanceLock(): boolean;
   getAppWindows(): MainWindow[];
   openOAuthLogin: OpenOAuthLogin;
@@ -53,9 +58,6 @@ interface LiveDesktopEffects extends Pick<InitPluginRuntimeInput,
 export interface DesktopHostCapabilities extends LiveDesktopEffects {
   initializeNotificationPresenter(): Promise<boolean>;
   notificationOptions: Partial<NotificationServiceOptions>;
-  powerMonitor: PowerMonitorLike;
-  serverDisconnected(serverId: string): void;
-  clearRetiredPartition(partition: string): Promise<void>;
   prepareRelease(input: ReleasePrepInput): ReleasePrepOutput;
 }
 

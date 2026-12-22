@@ -1,7 +1,11 @@
-import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../../shared/turn-extension-policy.js";
+import { RoutinesScheduler } from "../../main/routines-scheduler.js";
+import type { RoutinesStore } from "../../main/routines-store.js";
+import { deferred, afterQueuedCallbacks } from "../../__tests__/support/deferred.js";
+import { LoopbackTransport } from "../../core-protocol/loopback-transport.js";
+import { CORE_FRAME_BYTES_MAX } from "../../core-protocol/framing.js";
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
-import { createDesktopPower, desktopDisconnect } from "../desktop-loopback.js";
+import { createDesktopPower } from "../desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 import { mcpAppPartitionName } from "../../shared/mcp-app-partition.js";
 import { BrowserHandbacks } from "../../engine/browser-handbacks.js";
@@ -20,7 +24,6 @@ it("samples idle seconds and forwards battery and thermal events to independent 
   native.onBatteryPower = true;
   native.emit("on-battery");
   native.emit("thermal-state-change", "critical");
-  expect(events).toEqual([]);
   expect(await power.getSystemIdleTime()).toBe(31);
   expect(events).toEqual(["resume", true, "critical"]);
   expect(first).not.toHaveBeenCalled();
@@ -30,20 +33,20 @@ it("samples idle seconds and forwards battery and thermal events to independent 
 
 it("sends retirement before clearing and never clears on failed delivery", async () => {
   const order: string[] = [];
-  const disconnect = desktopDisconnect(createMcpServerDisconnectedSink({
+  const disconnect = createMcpServerDisconnectedSink({
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (_channel, payload) => {
       const { serverId } = payload as { serverId: string };
       order.push(serverId);
       if (serverId === "bad") throw new Error("delivery failed");
     } } }],
     fromPartition: name => ({ clearStorageData: async () => { order.push(name); } }),
-  }));
+  });
+  queueMicrotask(() => order.push("replacement"));
   disconnect("external");
   disconnect("bad");
   disconnect("plugin");
-  expect(order).toEqual([]);
   await Promise.resolve();
-  expect(order).toEqual(["external", mcpAppPartitionName("external"), "bad", "plugin", mcpAppPartitionName("plugin")]);
+  expect(order).toEqual(["external", mcpAppPartitionName("external"), "bad", "plugin", mcpAppPartitionName("plugin"), "replacement"]);
 });
 
 it("mirrors a Resume before waking waiters and acknowledges only retained generations", async () => {
@@ -75,21 +78,9 @@ it("returns notification acceptance and the exact surface generation from the de
   cue.body = "after";
   expect(deliver).not.toHaveBeenCalled();
   const result = await pending;
-  expect(deliver).toHaveBeenCalledWith({ ...cue, body: "before" });
+  expect(deliver).toHaveBeenCalledWith({ ...cue, body: "before" }, "preview");
   expect(result).toEqual({ accepted: true, toast });
   expect(result.toast).not.toBe(toast);
-});
-
-it("waits for host partition cleanup and propagates a failure without presenting UI", async () => {
-  const { desktopCleanup } = await import("../desktop-loopback.js");
-  const clear = vi.fn(async (name: string) => { if (name === "busy") throw new Error("busy"); });
-  const cleanup = desktopCleanup(clear);
-  await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, async () => {
-    expect(unattendedApprovalDenial()).toBe("unattended-approval-denied");
-    await cleanup("retired");
-  });
-  expect(clear).toHaveBeenCalledWith("retired");
-  await expect(cleanup("busy")).rejects.toThrow("busy");
 });
 
 it("round trips proxy resolution, availability and encrypted bytes with re-encryption metadata", async () => {
@@ -118,4 +109,119 @@ it("initializes the presenter before cues and preserves unsupported status", asy
   expect(initialize).not.toHaveBeenCalled();
   expect(await reply).toBe(false);
   expect(initialize).toHaveBeenCalledOnce();
+});
+
+it("waits for the wake observed just before scheduler stop", async () => {
+  const native = Object.assign(new EventEmitter(), { onBatteryPower: false, getSystemIdleTime: () => 0 });
+  const write = deferred<void>();
+  const recordPausedOneShotMisses = vi.fn(async (_now: Date, done: () => void) => {
+    if (recordPausedOneShotMisses.mock.calls.length > 1) await write.promise;
+    done();
+  });
+  const store = { listActive: () => [], recordPausedOneShotMisses } as unknown as RoutinesStore;
+  const scheduler = new RoutinesScheduler(store, async () => [], createDesktopPower(native));
+  scheduler.start();
+  await afterQueuedCallbacks();
+  native.emit("resume");
+  const stopped = vi.fn();
+  const stopping = scheduler.stop().then(stopped);
+  await afterQueuedCallbacks();
+  write.resolve();
+  expect(stopped).not.toHaveBeenCalled();
+  await stopping;
+  expect(recordPausedOneShotMisses).toHaveBeenCalledTimes(2);
+  expect(native.listenerCount("resume")).toBe(0);
+});
+
+it("preserves observed power events across immediate disposal without notifying a replacement", async () => {
+  const native = Object.assign(new EventEmitter(), { onBatteryPower: false, getSystemIdleTime: () => 0 });
+  const power = createDesktopPower(native);
+  const events: string[] = [];
+  const replacement = vi.fn();
+  const names = ["suspend", "resume", "on-ac", "on-battery", "thermal-state-change"];
+  for (const name of names) {
+    power.on(name, () => events.push(name));
+    native.emit(name, "critical");
+    power.removeAllListeners(name);
+    power.on(name, replacement);
+  }
+  await afterQueuedCallbacks();
+  expect(events).toEqual(names);
+  expect(replacement).not.toHaveBeenCalled();
+  power.removeAllListeners();
+});
+
+it("caps a completion preview before framing, preserving visible characters", async () => {
+  const { deliverNotice } = await import("../desktop-loopback.js");
+  const deliver = vi.fn((_cue: import("../../main/notification-service.js").FireOptions) => ({ accepted: true }));
+  const body = `**answer**\n${"😀".repeat(CORE_FRAME_BYTES_MAX / 4)}`;
+  await deliverNotice({ deliver }, { kind: "turn-end", title: "done", body });
+  expect(deliver.mock.calls[0]?.[0]?.body === `answer ${"😀".repeat(73)}…`).toBe(true);
+});
+
+it("rejects an oversized desktop error with bounded detail", async () => {
+  const { desktopProxy } = await import("../desktop-loopback.js");
+  const proxy = desktopProxy(async () => { throw new Error(`proxy: ${"\u2028".repeat(3_000_000)}`); });
+  const failure = await Promise.race([
+    proxy("https://example.invalid").catch((error: Error) => error),
+    afterQueuedCallbacks().then(() => new Error("caller pending")),
+  ]);
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as Error).message.startsWith("proxy: ")).toBe(true);
+  expect((failure as Error).message.length).toBeLessThanOrEqual(4096);
+});
+
+it("settles a caller when even the error reply cannot be sent", async () => {
+  const { desktopProxy } = await import("../desktop-loopback.js");
+  const send = LoopbackTransport.prototype.send;
+  const spy = vi.spyOn(LoopbackTransport.prototype, "send").mockImplementation(function (this: LoopbackTransport, frame) {
+    if (!("method" in JSON.parse(frame))) throw new Error("reply lost");
+    send.call(this, frame);
+  });
+  try {
+    const proxy = desktopProxy(async () => { throw new Error("lookup failed"); });
+    await expect(Promise.race([proxy("https://example.invalid"), afterQueuedCallbacks()])).rejects.toThrow("reply lost");
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("keeps large escaped requests and replies intact in bounded frames", async () => {
+  const { desktopProxy } = await import("../desktop-loopback.js");
+  const bytes: number[] = [];
+  const send = LoopbackTransport.prototype.send;
+  const spy = vi.spyOn(LoopbackTransport.prototype, "send").mockImplementation(function (this: LoopbackTransport, frame) {
+    bytes.push(Buffer.byteLength(frame));
+    send.call(this, frame);
+  });
+  try {
+    const text = "😀\u2028\u0000".repeat(1_100_000);
+    const proxy = desktopProxy(async value => `${value}!`);
+    expect(await proxy(text) === `${text}!`).toBe(true);
+    expect(bytes.length).toBeGreaterThan(2);
+    expect(Math.max(...bytes)).toBeLessThanOrEqual(CORE_FRAME_BYTES_MAX);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.each(["corrupt offset", "failed send"])("rejects a fragmented reply on a later %s", async fault => {
+  const { desktopProxy } = await import("../desktop-loopback.js");
+  const send = LoopbackTransport.prototype.send;
+  const spy = vi.spyOn(LoopbackTransport.prototype, "send").mockImplementation(function (this: LoopbackTransport, frame) {
+    const part = JSON.parse(frame);
+    if (part.method === "$/chunk" && part.params.offset > 0) {
+      if (fault === "failed send") throw new Error("reply interrupted");
+      part.params.offset = 0;
+      return send.call(this, JSON.stringify(part));
+    }
+    send.call(this, frame);
+  });
+  try {
+    const proxy = desktopProxy(async () => "x".repeat(CORE_FRAME_BYTES_MAX));
+    await expect(Promise.race([proxy("https://example.invalid"), afterQueuedCallbacks()]))
+      .rejects.toThrow(fault === "failed send" ? "reply interrupted" : "Unexpected message fragment");
+  } finally {
+    spy.mockRestore();
+  }
 });

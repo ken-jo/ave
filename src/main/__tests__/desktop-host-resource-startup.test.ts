@@ -51,6 +51,7 @@ vi.mock("electron", () => ({
     getPreferredSystemLanguages: () => ["en"],
   },
   powerMonitor: {},
+  session: { fromPartition: vi.fn() },
 }));
 vi.mock("../host-instance-lock.js", () => ({ acquireHostInstanceLock: io.acquireHostInstanceLock }));
 vi.mock("../../boot.js", () => ({ bootstrap: io.sharedBootstrap }));
@@ -117,6 +118,37 @@ afterEach(() => {
 });
 
 describe("desktop host resource startup", () => {
+  it("submits retirement effects before a queued replacement can take ownership", async () => {
+    const { app, session } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { turnExtensionPolicyContext, unattendedApprovalDenial } = await import("../../shared/turn-extension-policy.js");
+    const { getAppWindows } = await import("../main-window.js");
+    const { clearAuthPartition } = await import("../auth-window-service.js");
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const order: string[] = [];
+    vi.mocked(getAppWindows).mockReturnValue([{
+      isDestroyed: () => false, webContents: { send: () => order.push("broadcast") },
+    } as unknown as ReturnType<typeof getAppWindows>[number]]);
+    vi.mocked(session.fromPartition).mockReturnValue({
+      clearStorageData: async () => { order.push("clear"); },
+    } as unknown as Electron.Session);
+    vi.mocked(clearAuthPartition).mockImplementation(async () => { order.push("reserve"); });
+    const host = createDesktopBootHost(PROJECT_ROOT);
+    try {
+      const { desktop } = host;
+      if (!desktop) throw new Error("Missing desktop host");
+      queueMicrotask(() => order.push("replacement"));
+      desktop.serverDisconnected("server");
+      await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, async () => {
+        expect(unattendedApprovalDenial()).toBe("unattended-approval-denied");
+        await desktop.clearRetiredPartition("partition");
+      });
+      expect(order).toEqual(["broadcast", "clear", "reserve", "replacement"]);
+      vi.mocked(clearAuthPartition).mockRejectedValueOnce(new Error("busy"));
+      await expect(desktop.clearRetiredPartition("busy")).rejects.toThrow("busy");
+    } finally { await host.close(); }
+  });
+
   it("refuses an independently supplied checkout helper image before starting the unpackaged host", async () => {
     const { app } = await import("electron");
     Object.defineProperty(app, "isPackaged", { value: false });

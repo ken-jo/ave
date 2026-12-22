@@ -488,9 +488,11 @@ describe("browser tools", () => {
   const endTurn: StreamEvent[] = [{ type: "text_delta", text: "Done." }, { type: "message_complete", stopReason: "end_turn" }];
 
   function bindConversationRegistry(tabs: BrowserTabRegistry<FakeGuest>) {
+    const delivery = vi.spyOn(browserHandbacks, "deliveryPending", "get").mockImplementation(() => tabs.handbacks.deliveryPending);
     const pending = vi.spyOn(browserHandbacks, "pending").mockImplementation(tabs.handbacks.pending.bind(tabs.handbacks));
     const acknowledge = vi.spyOn(browserHandbacks, "acknowledge").mockImplementation(tabs.handbacks.acknowledge.bind(tabs.handbacks));
     onTestFinished(() => {
+      delivery.mockRestore();
       pending.mockRestore();
       acknowledge.mockRestore();
     });
@@ -549,6 +551,23 @@ describe("browser tools", () => {
     }
     expect(JSON.stringify(requests[1]?.messages).split(handbackNote)).toHaveLength(2);
     expect(JSON.stringify(requests[2]?.messages).split(handbackNote)).toHaveLength(2);
+  });
+
+  it("drains a Resume posted on the assembly stack before the first provider read", async () => {
+    const h = harness();
+    bindConversationRegistry(h.tabs);
+    const { guest } = await h.agentTab("about:blank");
+    const { loop, requests } = scriptedLoop(h, () => endTurn);
+    const repair = loop.history.repairToolPairInvariant.bind(loop.history);
+    vi.spyOn(loop.history, "repairToolPairInvariant").mockImplementationOnce(() => {
+      h.tabs.userInput(guest.id);
+      expect(h.tabs.resume(1, `renderer-${guest.id}`)).toBe(true);
+      expect(h.tabs.handbacks.deliveryPending).toBeDefined();
+      return repair();
+    });
+    await loop.runTurn("Continue.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });
+    expect(JSON.stringify(requests[0]?.messages).split(handbackNote)).toHaveLength(2);
+    expect(h.tabs.handbacks.pending(HOST_SESSION)).toEqual([]);
   });
 
   it("delivers a pending hand-back as host context at the owning conversation's next round", async () => {

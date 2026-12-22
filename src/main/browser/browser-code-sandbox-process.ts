@@ -1,3 +1,4 @@
+import { hostExecutable } from "../host-resources.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -380,10 +381,11 @@ async function spawnCodeSandboxChild(
   }
   const nodeArgs = buildCodeSandboxNodeArgs(entryPath);
   const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" });
-  if (unavailable !== undefined) return spawnUnconfinedCodeChild(entryPath, nodeArgs, baseEnv, unavailable);
+  const command = hostExecutable();
+  if (unavailable !== undefined) return spawnUnconfinedCodeChild(command, entryPath, nodeArgs, baseEnv, unavailable);
 
   if (process.platform === "win32") {
-    const request = buildWindowsCodeSandboxHolderRequest(process.execPath, entryPath, projectRoot);
+    const request = buildWindowsCodeSandboxHolderRequest(command, entryPath, projectRoot);
     assertMxcHolderReplacementScopeAvailable(HOLDER_LABEL);
     windowsStartup.launchPending();
     let readStderr: (() => string) | undefined;
@@ -404,10 +406,10 @@ async function spawnCodeSandboxChild(
   if (process.platform === "darwin") {
     const holder = await spawnSeatbeltOfflineHolder({
       label: HOLDER_LABEL,
-      command: process.execPath,
+      command,
       args: nodeArgs,
       baseEnv,
-      readRoots: resolveCodeSandboxPosixReadRoots(process.execPath, entryPath),
+      readRoots: resolveCodeSandboxPosixReadRoots(command, entryPath),
       signal,
     });
     return adaptOfflineHolder("macos-seatbelt", holder);
@@ -416,10 +418,10 @@ async function spawnCodeSandboxChild(
   if (process.platform === "linux") {
     const holder = await spawnLinuxOfflineHolder({
       label: HOLDER_LABEL,
-      command: process.execPath,
+      command,
       args: nodeArgs,
       baseEnv,
-      readRoots: resolveCodeSandboxPosixReadRoots(process.execPath, entryPath),
+      readRoots: resolveCodeSandboxPosixReadRoots(command, entryPath),
       signal,
     });
     return adaptOfflineHolder("linux-container", holder);
@@ -435,13 +437,14 @@ async function spawnCodeSandboxChild(
  * through the standalone permission pipeline.
  */
 function spawnUnconfinedCodeChild(
+  command: string,
   entryPath: string,
   nodeArgs: readonly string[],
   baseEnv: NodeJS.ProcessEnv,
   reason: BrowserCodeHolderUnavailableReason,
 ): SpawnedCodeSandboxChild {
   log.warn({ stage: "holder-admission", code: "sandbox-unconfined", reason });
-  const child = spawnManaged(process.execPath, nodeArgs, {
+  const child = spawnManaged(command, nodeArgs, {
     cwd: dirname(entryPath),
     env: baseEnv,
     stdio: ["pipe", "pipe", "pipe"],

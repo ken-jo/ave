@@ -72,6 +72,8 @@ export interface MainToCoreNotifications {
   "$/ack": M.AckParams;
   /** Cancels a request main sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
+  /** One fragment on a dedicated loopback call. */
+  "$/chunk": M.LoopbackChunkParams;
 }
 
 /** Requests the core sends and main answers. */
@@ -154,6 +156,8 @@ export interface CoreToMainNotifications {
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
   /** Cancels a request the core sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
+  /** One fragment on a dedicated loopback call. */
+  "$/chunk": M.LoopbackChunkParams;
 }
 
 /** Which end wrote a frame. */
@@ -198,6 +202,7 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
   "app/state": true,
   "$/ack": true,
   "$/cancelRequest": true,
+  "$/chunk": true,
 } as const satisfies NameTable<MainToCoreNotifications>;
 
 const CORE_TO_MAIN_REQUESTS = {
@@ -241,6 +246,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "ui/overlay.send": true,
   "mcp/serverDisconnected": true,
   "$/cancelRequest": true,
+  "$/chunk": true,
 } as const satisfies NameTable<CoreToMainNotifications>;
 
 /** Method names per sender and kind, as the decoder and the schema generator read them. */

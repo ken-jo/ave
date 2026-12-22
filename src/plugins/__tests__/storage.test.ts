@@ -27,6 +27,7 @@ const mockedElectron = vi.hoisted(() => {
 });
 vi.mock("electron", () => ({ safeStorage: mockedElectron.safeStorage }));
 
+import { desktopEncryption } from "../../boot/desktop-loopback.js";
 import { createPluginStorage } from "../storage.js";
 import { ensurePluginDataDir } from "../runtime/sandbox.js";
 import { PluginStorageEncryptionUnavailableError } from "../types.js";
@@ -44,6 +45,19 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Promise.all([cleanupTmpDir(dataDir), cleanupTmpDir(outsideDir)]);
+});
+
+it.each(["read", "write"])("can %s an encrypted file larger than a base64 frame", async operation => {
+  const storage = createPluginStorage("p", dataDir, desktopEncryption(mockedElectron.safeStorage));
+  const text = "x".repeat(13 * 1024 * 1024);
+  const file = join(dataDir, "large");
+  if (operation === "read") {
+    writeFileSync(file, await mockedElectron.safeStorage.encryptStringAsync(text));
+    expect(await storage.readEncrypted("large") === text).toBe(true);
+  } else {
+    await storage.writeEncrypted("large", text);
+    expect((await mockedElectron.safeStorage.decryptStringAsync(readFileSync(file))).result === text).toBe(true);
+  }
 });
 
 describe("createPluginStorage path guards", () => {

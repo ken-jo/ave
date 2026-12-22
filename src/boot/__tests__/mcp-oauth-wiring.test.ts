@@ -12,7 +12,6 @@ vi.mock("../../mcp/mcp-manager.js", () => ({
 }));
 vi.mock("../../mcp/mcp-governance.js", () => ({ McpGovernance: class { startPolicyRefresh() {} } }));
 vi.mock("../../mcp/mcp-elicitation-resolver.js", () => ({ createElicitationResolverFactory: () => undefined }));
-import { desktopDisconnect } from "../desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../../mcp/mcp-server-disconnect-sink.js";
 
 import { setupMcp } from "../steps/mcp-setup.js";
@@ -29,10 +28,10 @@ async function wiring(encrypted = true) {
     deleteSecret: vi.fn(async () => {}),
   };
   const windows: { isDestroyed(): boolean; webContents: { send(channel: string, payload: unknown): void } }[] = [];
-  const serverDisconnected = desktopDisconnect(createMcpServerDisconnectedSink({
+  const serverDisconnected = createMcpServerDisconnectedSink({
     getAllWindows: () => windows,
     fromPartition: () => ({ clearStorageData: async () => {} }),
-  }));
+  });
   const hostFetch = vi.fn();
   const shellOpenExternal = vi.fn(async () => {});
   const openOAuthLogin = vi.fn(async (_url: string, _login: import("../../main/oauth-login.js").OAuthLoginOptions) => {});

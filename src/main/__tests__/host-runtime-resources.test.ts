@@ -81,3 +81,20 @@ it("uses the boot image for host script policy and holder launches", async () =>
     configureHostExecutable(process.execPath);
   }
 });
+
+it("uses the current image until boot pins it, even when boot supplies that same image", async () => {
+  vi.resetModules();
+  const { configureHostExecutable, hostExecutable } = await import("../host-resources.js");
+  const original = process.execPath;
+  const image = join(tmpdir(), "local-host");
+  try {
+    process.execPath = image;
+    expect(hostExecutable()).toBe(image);
+    configureHostExecutable(image);
+    process.execPath = original;
+    expect(hostExecutable()).toBe(image);
+  } finally {
+    process.execPath = original;
+    configureHostExecutable(original);
+  }
+});

@@ -20,6 +20,25 @@
             "type": "object"
           }
         },
+        "$/chunk": {
+          "description": "One fragment on a dedicated loopback call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "offset": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "offset",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
         "approval/retire": {
           "description": "A presented card is no longer pending on its surface.",
           "params": {
@@ -1150,6 +1169,25 @@
             },
             "required": [
               "id"
+            ],
+            "type": "object"
+          }
+        },
+        "$/chunk": {
+          "description": "One fragment on a dedicated loopback call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "offset": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "offset",
+              "text"
             ],
             "type": "object"
           }

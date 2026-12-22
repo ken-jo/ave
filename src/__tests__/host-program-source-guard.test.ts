@@ -37,7 +37,7 @@ const LAUNCH_FILES = [
   "main/acp-subscription-session-client.ts",
   "main/auto-updater.ts",
   "main/browser/browser-capture-stitch-process.ts", // capture stitch child: fixed entry, Node runtime, safe env, managed kill tree
-  // browser_execute child without an admissible offline holder only: process.execPath on the fixed code-sandbox entry, fixed Node permission flags, safe env
+  // browser_execute child without an admissible offline holder only: injected host image on the fixed code-sandbox entry, fixed Node permission flags, safe env
   "main/browser/browser-code-sandbox-process.ts",
   "main/browser/browser-download-files.ts",
   "main/claude-code-authenticity.ts",
@@ -74,7 +74,7 @@ const LAUNCH_FILES = [
   "permissions/mxc-linux-holder-launch.ts", // Linux holder: the hash-pinned launcher's translation, then the system bwrap through the launch gate
   "permissions/mxc-policy-pipe.ts",
   "permissions/mxc-runtime-root.ts",
-  "permissions/mxc-shell-supervisor-client.ts", // macOS shell supervisor: process.execPath as Node, safe env without loader overrides
+  "permissions/mxc-shell-supervisor-client.ts", // shell supervisor: injected host image, safe env without loader overrides
   "permissions/mxc-windows.ts",
   "permissions/seatbelt-holder-boot.ts", // macOS holder boot check and watcher: the pinned helper and /bin/sleep by absolute path
   "permissions/seatbelt-holder-launch.ts", // macOS holder chain: /bin/sh launch gate, /usr/bin/sandbox-exec, the admitted command
@@ -132,6 +132,15 @@ describe("host program launch source guard", () => {
     const file = files.find(({ path }) => path === "permissions/child-termination.ts");
     expect(file?.text).toContain("terminateChildProcess(child,");
     expect(file?.text).not.toMatch(LAUNCH_IMPORT);
+  });
+
+  it.each([
+    "ipc/domains/git-marketplace.ts", "marketplace/app/mcp-installer.ts",
+    "main/browser/browser-code-sandbox-process.ts", "permissions/mxc-holder-host.ts",
+  ])("%s uses the boot image for both launch and matching policy", site => {
+    const file = files.find(({ path }) => path === site);
+    expect(file?.text.includes("process.execPath"), site).toBe(false);
+    expect(file?.text.includes("hostExecutable()"), site).toBe(true);
   });
 
   it("finds no literal bare program name in a launch call", () => {

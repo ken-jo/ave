@@ -6,6 +6,12 @@ import type { JsonObject, JsonValue } from "./json.js";
 
 // ── Shared ──────────────────────────────────────────────────────────────────
 
+/** A piece of one serialized message on a dedicated, ordered loopback call. */
+export interface LoopbackChunkParams {
+  readonly offset: number;
+  readonly text: string;
+}
+
 /** Every request carries a relative deadline; past it the request settles `timeout`. */
 export interface CoreRequestParams {
   /** Milliseconds the requester waits for the answer. */
