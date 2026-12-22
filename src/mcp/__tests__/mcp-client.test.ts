@@ -2155,6 +2155,108 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
       await client.disconnect();
     });
 
+    describe("requests from the server", () => {
+      const answered = { content: [{ type: "text", text: "ok" }] };
+
+      it("answers an older stdio server and keeps the open request with the same id", async () => {
+        const child = new FakeChildProcess();
+        const written: Array<Record<string, unknown>> = [];
+        const write = child.stdin.write;
+        child.stdin.write = (chunk) => {
+          written.push(JSON.parse(chunk) as Record<string, unknown>);
+          return write(chunk);
+        };
+        const ask = (message: object) => child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+        child.responses = {
+          initialize: () => ({ protocolVersion: "2025-06-18", capabilities: { tools: {} } }),
+          "tools/list": () => ({ tools: [TOOL] }),
+          "tools/call": (id) => {
+            ask({ id, method: "ping" });
+            ask({ id: "s-1", method: "roots/list" });
+            return answered;
+          },
+        };
+        // A server that does not know the probe refuses it.
+        const respond = child.stdin.write;
+        child.stdin.write = (chunk) => {
+          const { id, method } = JSON.parse(chunk) as { id?: number; method?: string };
+          if (method === "server/discover") ask({ id, error: { code: -32601, message: "Method not found" } });
+          return respond(chunk);
+        };
+        spawnMock.mockReturnValueOnce(child);
+        const client = new McpClient({ id: "fs", transport: "stdio", command: "ave-mcp-fs" },
+          governanceWithPolicy(buildPolicy([stdioApproval("fs", "ave-mcp-fs")])), new ToolRegistry(), stubbedGlobalNetworkFetch);
+        await client.connect();
+        expect((await client.callTool("alpha", {})).text).toBe("ok");
+        const callId = written.find(({ method }) => method === "tools/call")?.id;
+        expect(written.filter(({ method }) => method === undefined)).toEqual([
+          { jsonrpc: "2.0", id: callId, result: {} },
+          { jsonrpc: "2.0", id: "s-1", error: { code: -32601, message: "Method not found: roots/list" } },
+        ]);
+        await client.disconnect();
+      });
+
+      /** The tool call's stream carries `requests` of the server before the answer; `onReply` answers each reply's POST. */
+      const askingServer = (era: typeof eras[number], onReply: (id: unknown) => Response) => {
+        const { client, fetchMock } = serverOf(era, { tools: {} }, (id) => jsonRpcResponse(id, { tools: [TOOL] }));
+        const answer = fetchMock.getMockImplementation();
+        const replies: Array<{ body: unknown; headers: Headers }> = [];
+        fetchMock.mockImplementation(async (url, init) => {
+          const id = readRpcId(init);
+          if (readRpcMethod(init) === "tools/call") {
+            return sseResponse([
+              `data: {"jsonrpc":"2.0","id":${id},"method":"ping"}\n\n`,
+              `data: {"jsonrpc":"2.0","id":"s-1","method":"sampling/createMessage","params":{}}\n\n`,
+              `data: ${JSON.stringify({ jsonrpc: "2.0", id, result: answered })}\n\n`,
+            ]);
+          }
+          if (readRpcMethod(init) === undefined) {
+            replies.push({ body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers) });
+            return onReply(id);
+          }
+          const response = await (answer?.(url, init) ?? new Response("unexpected", { status: 500 }));
+          if (readRpcMethod(init) === "initialize") response.headers.set("mcp-session-id", "sess-1");
+          return response;
+        });
+        return { client, replies };
+      };
+
+      it("answers an older HTTP server with its session and version", async () => {
+        const { client, replies } = askingServer("legacy", () => new Response(null, { status: 202 }));
+        await client.connect();
+        expect((await client.callTool("alpha", {})).text).toBe("ok");
+        await vi.waitFor(() => expect(replies).toHaveLength(2));
+        expect(replies.map(({ body }) => body)).toEqual([
+          { jsonrpc: "2.0", id: expect.any(Number), result: {} },
+          { jsonrpc: "2.0", id: "s-1", error: { code: -32601, message: "Method not found: sampling/createMessage" } },
+        ]);
+        for (const { headers } of replies) {
+          expect(headers.get("mcp-session-id")).toBe("sess-1");
+          expect(headers.get("mcp-protocol-version")).toBe("2025-03-26");
+        }
+        await client.disconnect();
+      });
+
+      it("survives a refused reply, even one that names the open request", async () => {
+        const { client, replies } = askingServer("legacy", (id) => new Response(
+          JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32600, message: "no" } }), { status: 400 }));
+        await client.connect();
+        expect((await client.callTool("alpha", {})).text).toBe("ok");
+        await vi.waitFor(() => expect(replies).toHaveLength(2));
+        expect(client.getState().status).toBe("connected");
+        expect((await client.callTool("alpha", {})).text).toBe("ok");
+        await client.disconnect();
+      });
+
+      it("ignores requests from a current server, which must not send any", async () => {
+        const { client, replies } = askingServer("final", () => new Response(null, { status: 202 }));
+        await client.connect();
+        expect((await client.callTool("alpha", {})).text).toBe("ok");
+        expect(replies).toEqual([]);
+        await client.disconnect();
+      });
+    });
+
     describe("paged tool lists", () => {
       const named = (name: string) => ({ ...TOOL, name });
       /** Serves `pages` by cursor; the cursor of page n is `String(n)`. */

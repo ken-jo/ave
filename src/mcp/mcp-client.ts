@@ -1593,6 +1593,10 @@ export class McpClient {
       }
       return;
     }
+    if (typeof response.method === "string") {
+      this.answerServerRequest(response.id, response.method);
+      return;
+    }
 
     const pending = this.pendingRequests.get(response.id);
     if (!pending) {
@@ -1615,6 +1619,17 @@ export class McpClient {
     } else {
       pending.resolve(response.result);
     }
+  }
+
+  /** A server's own request; its id is unrelated to this client's ids. Only older servers may send one, and Ave offers them nothing but `ping`. */
+  private answerServerRequest(id: JsonRpcResponse["id"], method: string): void {
+    if (this.mode !== "legacy") {
+      log.debug(`${this.config.id} ignored server request '${method}'`);
+      return;
+    }
+    const reply: JsonRpcResponse = method === "ping" ? { jsonrpc: "2.0", id, result: {} }
+      : { jsonrpc: "2.0", id, error: { code: RPC_METHOD_NOT_FOUND, message: `Method not found: ${method}` } };
+    this.transport?.send(reply).catch((err: unknown) => log.debug(`${this.config.id} reply to '${method}' failed: %s`, err));
   }
 
   /** Server-notification dispatch. Only notifications with a live meaning here are acted on; the rest are
@@ -2598,8 +2613,8 @@ class HttpTransport implements McpTransport {
       this.sessionId = mintedSession;
     }
 
-    // Notifications (no id) expect no body; release and return.
-    if (!("id" in message)) {
+    // Notifications (no id) and replies (no method) expect no answer; release and return.
+    if (!("id" in message) || message.method === undefined) {
       this.inflight.delete(controller);
       // Drain the body to free the socket; ignore errors.
       try {
