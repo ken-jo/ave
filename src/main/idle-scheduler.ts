@@ -295,7 +295,7 @@ export class IdleSchedulerService {
     try {
       if (pm) idleSec = await pm.getSystemIdleTime();
     } catch (error) {
-      this.logger("Idle sampling failed: " + String(error));
+      this.logger(`Idle sampling failed: ${String(error)}`);
       return;
     }
     if (generation !== this.sampleGeneration) return;
