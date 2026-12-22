@@ -980,6 +980,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         </div>
       )}
       <ChatTranscript
+        windowed={windowed}
         scrollViewportRef={scrollViewportRef}
         readingColumnClass={readingColumnClass}
         loadedSkills={loadedSkills}
