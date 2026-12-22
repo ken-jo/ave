@@ -469,7 +469,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         : undefined;
       const schedule = { view, key: JSON.stringify(["schedule", record.id, record.run.routineId, record.run.firedAt, record.recordedAt]) };
       controls.push(schedule);
-      rendered.push(<ScheduleRunRecordLine key={record.id} target={currentSessionId} control={schedule}
+      rendered.push(<ScheduleRunRecordLine key={record.id} control={schedule}
         record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };

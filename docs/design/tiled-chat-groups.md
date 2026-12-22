@@ -68,9 +68,9 @@ detached. A pending edit adopts a saved ID only if its text and creation
 time identify one prompt in both timelines. After a gap or ambiguity,
 only the original row object can resume the edit.
 Live work collapses once when it settles. A forced display leaves the user's
-expansion choice intact. Run requests remain
-pending by routine and target conversation until they settle, even across
-closing and reopening a view. Only the initiating row shows its error.
+expansion choice intact. Run now stays pending by routine ID across all
+views until dispatch settles, even after relinking or reopening a view.
+Only the initiating row shows its error.
 Live approvals and questions take focus priority.
 
 On top is its **location** — a `ViewLocation`, the same union the window's

@@ -216,10 +216,9 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
         <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-80 overflow-y-auto" data-testid="schedule-chat-chip-menu">
           {shown.map((routine, index) => {
             const runningAt = running.get(routine.id);
-            const target = sessionId ?? undefined;
             const runDisabled = Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)
-              || runNow.pending(routine.id, target);
-            const handleRun = () => void runAction(() => runNow.run(routine.id, target, () => api.triggerRoutineNow(routine.id, target)));
+              || runNow.pending.has(routine.id);
+            const handleRun = () => void runAction(() => runNow.run(routine.id, () => api.triggerRoutineNow(routine.id, sessionId ?? undefined)));
             const runs = [...(routine.runs ?? [])].reverse();
             return (
               <Fragment key={routine.id}>

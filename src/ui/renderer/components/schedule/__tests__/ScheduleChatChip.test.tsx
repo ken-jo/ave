@@ -112,7 +112,7 @@ describe("ScheduleChatChip", () => {
     const record = { id: "record", kind: "schedule-run", title: "Daily", recordedAt: 10,
       run: { routineId: "build", firedAt: localIso("2026-11-04T09:00:00"), status: "done" } } as const;
     const tree = render(<>
-      <ScheduleRunRecordLine record={record} target={CHAT} control={{ view, key: record.id }}
+      <ScheduleRunRecordLine record={record} control={{ view, key: record.id }}
         onOpen={vi.fn()} onRun={id => api.triggerRoutineNow(id, CHAT)} />
       <ScheduleChatChip api={api} sessionId={CHAT} onOpenRoutine={vi.fn()} />
     </>);

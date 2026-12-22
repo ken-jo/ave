@@ -9,8 +9,7 @@ import { formatIpcError } from "../../format-ipc-error.js";
 import { RunMetrics } from "./RunMetrics.js";
 import { ScheduleRunIcon, scheduleRunLabel } from "./ScheduleRecentRuns.js";
 
-export function ScheduleRunRecordLine({ control, target, record, onRun, onOpen }: {
-  target: string;
+export function ScheduleRunRecordLine({ control, record, onRun, onOpen }: {
   control: TranscriptControl;
   record: ScheduleRunRecord;
   onRun?: AveApi["triggerRoutineNow"];
@@ -20,11 +19,10 @@ export function ScheduleRunRecordLine({ control, target, record, onRun, onOpen }
   const error = useControlValue(control, (view, key) => view.schedule(key));
   const { run } = record;
   const runNow = useRunNow();
-  const pending = runNow.pending(run.routineId, target);
   const handleRun = async () => {
     if (!onRun || !control.view.active) return;
     let finish: ((error?: string) => void) | undefined;
-    const result = await runNow.run(run.routineId, target, () => {
+    const result = await runNow.run(run.routineId, () => {
       finish = control.view.start(control.key);
       return onRun(run.routineId);
     });
@@ -37,7 +35,7 @@ export function ScheduleRunRecordLine({ control, target, record, onRun, onOpen }
         {record.title} · {scheduleRunLabel(run)} · {formatMediumDateTime(run.firedAt, locale)}
         <RunMetrics metrics={run.metrics} />
       </span>
-      {onRun && <button type="button" disabled={pending} className="shrink-0 font-medium underline" onClick={() => void handleRun()}>{t("schedulePanel.chipRunNow")}</button>}
+      {onRun && <button type="button" disabled={runNow.pending.has(run.routineId)} className="shrink-0 font-medium underline" onClick={() => void handleRun()}>{t("schedulePanel.chipRunNow")}</button>}
       <button type="button" className="shrink-0 font-medium underline" onClick={() => onOpen(run.routineId)}>{t("schedulePanel.chipOpenInSchedule")}</button>
       {error && <span className="w-full text-destructive" role="alert">{error}</span>}
     </div>
