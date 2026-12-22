@@ -165,7 +165,7 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
   const escapeRegex = (value: string): string =>
     value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   /** The registrars of `createCoreChannels`. Each checks the sender itself; core-command.test.ts holds every one of them to it. */
-  const CORE_REGISTRARS = "handleRead|handleChange|handleCommandLine";
+  const CORE_REGISTRARS = "handleRead|handleChange|handleCommandLine|handleCall";
   const REGISTRATION = new RegExp(`\\b(?:ipcMain\\.handle|${CORE_REGISTRARS})\\(`, "g");
   const handlePatternFor = (channel: string): RegExp => {
     const literal = `"${escapeRegex(channel)}"`;

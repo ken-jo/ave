@@ -12,6 +12,7 @@ import { unavailableSecretEncryption } from "../../../__tests__/support/host-run
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { LoopbackTransport } from "../../../core-protocol/loopback-transport.js";
+import { isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { makeAppIpcInvoker } from "./test-helpers.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -72,4 +73,15 @@ describe("saving settings through the core", () => {
     await invoke(CHANNELS.settings.get);
     expect(carrying()).toBe(1);
   });
+});
+
+it("every settings channel refuses a foreign frame before anything reaches the core", async () => {
+  const frames = vi.spyOn(LoopbackTransport.prototype, "send");
+  try {
+    expect(handlers.size).toBeGreaterThan(25);
+    for (const [channel, handler] of handlers) {
+      expect(await handler(isolatedAppFrameEvent(), "claude", "value"), channel).toMatchObject({ error: "unauthorized-frame" });
+    }
+    expect(frames).not.toHaveBeenCalled();
+  } finally { frames.mockRestore(); }
 });
