@@ -114,11 +114,11 @@ try {
     }
   }
   const metrics = Object.fromEntries(Object.entries(samples).map(([key, values]) => {
-    values.sort((a, b) => a - b);
-    const quantile = (q: number) => Number(values[Math.ceil(q * values.length) - 1].toFixed(3));
+    const sorted = [...values].sort((a, b) => a - b);
+    const quantile = (q: number) => Number(sorted[Math.ceil(q * sorted.length) - 1].toFixed(3));
     return [key, { median: quantile(0.5), p90: quantile(0.9) }];
   }));
-  console.log(JSON.stringify({ seed: SEED, warmup: WARMUP, iterations: ITERATIONS, metrics }, null, process.argv.includes("--json") ? 0 : 2));
+  console.log(JSON.stringify({ seed: SEED, warmup: WARMUP, iterations: ITERATIONS, metrics, ...(process.argv.includes("--samples") && { samples }) }, null, process.argv.includes("--json") ? 0 : 2));
 } finally {
   dropMxcShellStandbys();
   rmSync(home, { recursive: true, force: true });

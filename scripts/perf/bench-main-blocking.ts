@@ -304,6 +304,9 @@ try {
       bashRoutes: [...bashRoutes],
       bootMs: Math.round(bootMs),
     },
+    ...(args.includes("--samples") && { samples: measured.map(({ wallMs, delay, frames }) => ({
+      wallMs, p50Ms: delay.p50Ms, p99Ms: delay.p99Ms, maxMs: delay.maxMs, frames,
+    })) }),
     turnWallMs: spread(measured.map((run) => run.wallMs)),
     eventLoopDelay: {
       p50Ms: spread(measured.map((run) => run.delay.p50Ms)),
