@@ -73,6 +73,23 @@ const draftSchema = z.strictObject({
   setupCommands: z.array(nonBlank(8192)).max(256).optional(),
 });
 
+/**
+ * The schema as the model sees it. draftSchema above stays the only judge of a draft; here its text gets shorter, because every request
+ * carries it. Fields, choices and small limits stay. The "not blank" pattern on each string, sizes no first draft reaches, and the
+ * item shape of lists that must be empty go: a draft that breaks one of those is refused with the field's name.
+ */
+function modelSchema(): object {
+  return z.toJSONSchema(draftSchema, {
+    override: ({ jsonSchema }) => {
+      delete jsonSchema.pattern;
+      if (jsonSchema.maxItems === 0) delete jsonSchema.items;
+      else if ((jsonSchema.maxItems ?? 0) > 12) delete jsonSchema.maxItems;
+      if ((jsonSchema.maxLength ?? 0) > 400) delete jsonSchema.maxLength;
+      if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+    },
+  });
+}
+
 export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore): Tool {
   return createDynamicTool({
     name: WORKFLOW_TEMPLATE_PROPOSE_TOOL,
@@ -81,7 +98,7 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
     category: "read",
     requiresAttendedStage: true,
     isReadOnly: () => true,
-    jsonSchema: z.toJSONSchema(draftSchema),
+    jsonSchema: modelSchema(),
     execute: async (raw, ctx) => {
       const sessionId = toolSessionId(ctx);
       if (!sessionId || ctx.headless !== false || currentEffectGateContext()?.permissionContext?.ownerUnattended) {
