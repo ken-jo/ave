@@ -1,3 +1,4 @@
+import { postNotice } from "../desktop-loopback.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { configureWindowsExtensionDesktop } from "../../permissions/windows-extension-launch.js";
@@ -86,7 +87,7 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
     },
     notify: (start, why) => {
       const body = EXTENSION_START_NOTICE_KEYS[start.cause][why];
-      ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
+      postNotice(ctx.notificationService, { kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
     },
     record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
   });

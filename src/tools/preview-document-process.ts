@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { join } from "node:path";
 import { statSync } from "node:fs";
 import { mainDir } from "../main/main-paths.js";
@@ -105,7 +106,7 @@ function runChild(bytes: Buffer, format: PreviewAnyFormat, sheetIndex: number, s
   // Resolve from the runtime asset root: this module may live in a split chunk.
   const entryPath = join(mainDir, "preview-document-child-main.js");
   if (!statSync(entryPath).isFile()) throw new TableDocumentError("read-failed", DOCUMENT_PARSE_MESSAGES["read-failed"]);
-  const child = spawnManaged(process.execPath, [
+  const child = spawnManaged(hostExecutable(), [
     `--max-old-space-size=${PREVIEW_DOCUMENT_LIMITS.maxOldSpaceMb}`,
     "--disallow-code-generation-from-strings",
     entryPath,

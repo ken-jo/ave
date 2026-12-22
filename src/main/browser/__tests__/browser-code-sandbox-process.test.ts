@@ -1,3 +1,4 @@
+import { configureHostExecutable, hostExecutable } from "../../host-resources.js";
 import { createConnection, createServer } from "node:net";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { browserCodeHolderFixture } from "../../../__tests__/support/browser-code-holder.js";
@@ -853,7 +854,7 @@ describe("browser-code-sandbox child process confinement", () => {
       originalFs.writeFileSync(join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE), "");
     }
     const entry = join(runtime.mainDir, CODE_SANDBOX_CHILD_FILE);
-    const originalExecPath = process.execPath;
+    const originalExecPath = hostExecutable();
     const command = layout === "packaged" ? join(layoutDir, "Ave.exe") : originalExecPath;
     if (command !== originalExecPath) originalFs.writeFileSync(command, "");
     const installDir = dirname(originalFs.realpathSync.native(command));
@@ -883,7 +884,7 @@ describe("browser-code-sandbox child process confinement", () => {
 
     const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
     const originalSystemRoot = process.env.SystemRoot;
-    process.execPath = command;
+    configureHostExecutable(command);
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     process.env.SystemRoot = "C:\\Windows";
     try {
@@ -922,6 +923,7 @@ describe("browser-code-sandbox child process confinement", () => {
       expect(args).toContain(`--allow-fs-read=${runtime.mainDir}`);
       if (layout === "packaged" || layout === "archive outside install") expect(args).toContain(`--allow-fs-read=${archive}`);
       expect(mxcInput?.cwd).toBeUndefined(); // The adapter uses its private staging HOME.
+      expect(mxcInput?.command).toBe(command);
       expect(mxcInput?.allowRead).toEqual(expectedMxcRoots);
       expect(mxcInput?.ownedReadRoots).toEqual(expectedMxcRoots);
       expect(args.filter((arg) => arg.startsWith("--allow-fs-write"))).toEqual([]);
@@ -929,7 +931,7 @@ describe("browser-code-sandbox child process confinement", () => {
       expect(args.filter((arg) => arg.startsWith("--allow-worker"))).toEqual([]);
     } finally {
       if (originalPlatform) Object.defineProperty(process, "platform", originalPlatform);
-      process.execPath = originalExecPath;
+      configureHostExecutable(originalExecPath);
       if (originalSystemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = originalSystemRoot;
     }

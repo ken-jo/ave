@@ -218,3 +218,21 @@ describe("MCP-app guidance downgrades the rest of the turn", () => {
   });
 
 });
+
+it("presents a completed answer before entering its notification hook", async () => {
+  const { postNotice } = await import("../../boot/desktop-loopback.js");
+  const order: string[] = [];
+  const hooks = new ScriptHookManager();
+  const lifecycle = hooks.runLifecycleEvent.bind(hooks);
+  vi.spyOn(hooks, "runLifecycleEvent").mockImplementation((event, ...args) => {
+    if (event === "Notification") order.push("hook");
+    return lifecycle(event, ...args);
+  });
+  const service = { deliver: () => { order.push("present"); return { accepted: true }; } };
+  const { loop } = makeLoop(new FakeProvider(endTurnScript("done")), {
+    notificationService: { fire: (cue: import("../../main/notification-service.js").FireOptions) => postNotice(service, cue) },
+    scriptHookManager: hooks,
+  });
+  await loop.runTurn("Finish.", {}, undefined, userKeyboardTurn());
+  expect(order).toEqual(["present", "hook"]);
+});

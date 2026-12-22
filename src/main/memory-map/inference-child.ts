@@ -1,3 +1,4 @@
+import { hostExecutable } from "../host-resources.js";
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
@@ -79,7 +80,7 @@ async function spawnInferenceChild(signal: AbortSignal, extraArgs: readonly stri
   const linux = process.platform === 'linux';
   if (linux || isOfflineHolderConfinementActive()) {
     const launch = {
-      label: 'memory-map-inference', command: process.execPath, args: [join(mainDir, 'memory-map-child.js'), ...extraArgs],
+      label: 'memory-map-inference', command: hostExecutable(), args: [join(mainDir, 'memory-map-child.js'), ...extraArgs],
       baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT }), holderEnv: { ...TELEMETRY_OPT_OUT },
     };
     const holder = await (linux ? spawnLinuxOfflineHolder({ ...launch, signal }) : spawnSeatbeltOfflineHolder(launch));

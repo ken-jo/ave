@@ -197,17 +197,21 @@ function classifyFrame(value: unknown, from: CoreSender): DecodedCoreFrame {
   return { kind: "result", frame: value as unknown as CoreResultFrame };
 }
 
+function serializeMessage(frame: CoreOutboundFrame, from: CoreSender): string {
+  const reason = nonJsonValueReason(frame, "frame");
+  if (reason) throw new CoreProtocolError("value-not-json", reason);
+  classifyFrame(frame, from);
+  // Inside JSON text these two can only occur within strings, where the escape is equivalent.
+  return JSON.stringify(frame).replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
+}
+
 /**
  * Serialize a frame `from` writes. Throws `value-not-json` for a value JSON
  * text would change, `frame-malformed` for an envelope the reader would
  * refuse, and `payload-too-large` past {@link CORE_FRAME_BYTES_MAX}.
  */
 export function encodeFrame(frame: CoreOutboundFrame, from: CoreSender): string {
-  const reason = nonJsonValueReason(frame, "frame");
-  if (reason) throw new CoreProtocolError("value-not-json", reason);
-  classifyFrame(frame, from);
-  // Inside JSON text these two can only occur within strings, where the escape is equivalent.
-  const text = JSON.stringify(frame).replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
+  const text = serializeMessage(frame, from);
   const bytes = utf8ByteLength(text);
   if (bytes > CORE_FRAME_BYTES_MAX) {
     throw new CoreProtocolError(
@@ -228,6 +232,10 @@ export function decodeFrame(text: unknown, from: CoreSender): DecodedCoreFrame {
   if (bytes > CORE_FRAME_BYTES_MAX) {
     throw new CoreProtocolError("payload-too-large", `received a ${bytes}-byte frame; the cap is ${CORE_FRAME_BYTES_MAX}`);
   }
+  return parseMessage(text, from);
+}
+
+function parseMessage(text: string, from: CoreSender): DecodedCoreFrame {
   if (/[\n\r\u2028\u2029]/u.test(text)) malformed("a frame contains a raw line break (LF, CR, U+2028 or U+2029)");
   let parsed: unknown;
   try {
@@ -237,4 +245,44 @@ export function decodeFrame(text: unknown, from: CoreSender): DecodedCoreFrame {
     malformed(`not JSON: ${(error as SyntaxError).message}`);
   }
   return classifyFrame(parsed, from);
+}
+
+// Reserve ample room for the envelope even if every UTF-16 unit expands to a six-byte JSON escape.
+const CHUNK_UNITS = Math.floor(CORE_FRAME_BYTES_MAX / 8);
+
+/**
+ * A private loopback pair knows the exact size before delivery. Never allocate from a peer-supplied length.
+ * In-process delivery assumes no lost or corrupted fragments, so a process transport must revisit deadlines and integrity checks.
+ */
+export function prepareLoopbackMessage(frame: CoreOutboundFrame, from: CoreSender) {
+  const text = serializeMessage(frame, from);
+  if (utf8ByteLength(text) <= CORE_FRAME_BYTES_MAX) {
+    return { first: text, next: () => undefined, accept: (part: DecodedCoreFrame) => part };
+  }
+
+  let offset = 0;
+  const parts: string[] = [];
+  const chunkAt = (start: number) => encodeFrame(coreNotification(from, "$/chunk", {
+    offset: start, text: text.slice(start, start + CHUNK_UNITS),
+  }), from);
+  let sent = CHUNK_UNITS;
+  return {
+    first: chunkAt(0),
+    next() {
+      if (sent >= text.length) return undefined;
+      const part = chunkAt(sent);
+      sent += CHUNK_UNITS;
+      return part;
+    },
+    accept(part: DecodedCoreFrame): DecodedCoreFrame | undefined {
+      if (part.kind !== "notification" || part.frame.method !== "$/chunk") malformed("Expected a message fragment");
+      const chunk = part.frame.params;
+      if (chunk.offset !== offset || typeof chunk.text !== "string" ||
+          chunk.text.length !== Math.min(text.length - offset, CHUNK_UNITS)) malformed("Unexpected message fragment");
+      parts.push(chunk.text);
+      offset += chunk.text.length;
+      if (offset < text.length) return undefined;
+      return parseMessage(parts.join(""), from);
+    },
+  };
 }

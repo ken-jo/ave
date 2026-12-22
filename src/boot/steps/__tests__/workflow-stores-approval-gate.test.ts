@@ -309,7 +309,7 @@ describe("idle scheduler shutdown admission", () => {
     const { wireIdleScheduler } = await import("../../tools.js");
     const { runShutdownHooks } = await import("../../../main/app-shutdown.js");
     const powerMonitor = {
-      getSystemIdleTime: vi.fn(() => 0),
+      getSystemIdleTime: vi.fn(async () => 0),
       onBatteryPower: false,
       on: vi.fn(), removeListener: vi.fn(), removeAllListeners: vi.fn(),
     };

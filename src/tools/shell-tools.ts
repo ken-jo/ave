@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/rules/windows-shell-executable.js";
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
@@ -5379,7 +5380,7 @@ export function awaitedHostScriptCommand(source: string, invocation: PowerShellA
 function isPowerShellWindowsWorkbook(command: PowerShellAstSummary["commands"][number]): boolean {
   const runtime = command.arguments[0];
   const script = command.arguments[1];
-  return runtime?.kind === "literal" && runtime.value === process.execPath
+  return runtime?.kind === "literal" && runtime.value === hostExecutable()
     && script?.kind === "literal" && isWindowsWorkbookScript(script.value);
 }
 

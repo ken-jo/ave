@@ -1,3 +1,4 @@
+import { deferred } from "../../__tests__/support/deferred.js";
 import { describe, it, expect, vi } from "vitest";
 import { strict as assert } from "node:assert";
 
@@ -16,7 +17,7 @@ class FakePowerMonitor implements PowerMonitorLike {
     this.idleTimeSec = seconds;
   }
 
-  getSystemIdleTime(): number {
+  async getSystemIdleTime(): Promise<number> {
     return this.idleTimeSec;
   }
 
@@ -86,12 +87,12 @@ describe("SECURITY_GATE: IdleSchedulerService 5-state", () => {
     expect(sched.getState()).toBe("RUNNING");
   });
 
-  it("case 5: _tick이 idle 조건 충족 시 IDLE_SCAN 진입", () => {
+  it("case 5: _tick이 idle 조건 충족 시 IDLE_SCAN 진입", async () => {
     const { sched, pm } = makeService();
     pm.setIdleTime(120);
     pm.onBatteryPower = false;
     sched._testSetCpuEma(0.1);
-    sched._testTick();
+    await sched._testTick();
     expect(sched.getState()).toBe("IDLE_SCAN");
   });
 
@@ -110,13 +111,13 @@ describe("SECURITY_GATE: IdleSchedulerService 5-state", () => {
     expect(logs.length).toBe(before);
   });
 
-  it("case 9: PAUSED 상태는 _reevaluate 무시", () => {
+  it("case 9: PAUSED 상태는 _reevaluate 무시", async () => {
     const { sched, pm } = makeService();
     sched._testForceTransition("PAUSED", "suspend");
     pm.setIdleTime(120);
     pm.onBatteryPower = false;
     sched._testSetCpuEma(0.1);
-    sched._testReevaluate("force");
+    await sched._testReevaluate("force");
     expect(sched.getState()).toBe("PAUSED");
   });
 
@@ -153,23 +154,23 @@ describe("SECURITY_GATE: IdleSchedulerService 5-state", () => {
     }
   });
 
-  it("case 12: onBattery + IDLE_SCAN → RUNNING 강등", () => {
+  it("case 12: onBattery + IDLE_SCAN → RUNNING 강등", async () => {
     const { sched, pm } = makeService();
     pm.setIdleTime(120);
     pm.onBatteryPower = false;
     sched._testSetCpuEma(0.1);
-    sched._testTick();
+    await sched._testTick();
     expect(sched.getState()).toBe("IDLE_SCAN");
     pm.onBatteryPower = true;
-    sched._testReevaluate("battery-switch");
+    await sched._testReevaluate("battery-switch");
     expect(sched.getState()).toBe("RUNNING");
   });
 
-  it("case 13: CPU spike (cpuEma > 0.7) + IDLE_SCAN → THROTTLED", () => {
+  it("case 13: CPU spike (cpuEma > 0.7) + IDLE_SCAN → THROTTLED", async () => {
     const { sched } = makeService();
     sched._testForceTransition("IDLE_SCAN", "test-case");
     sched._testSetCpuEma(0.85);
-    sched._testReevaluate("cpu-spike-force");
+    await sched._testReevaluate("cpu-spike-force");
     expect(sched.getState()).toBe("THROTTLED");
   });
 
@@ -197,28 +198,28 @@ describe("SECURITY_GATE: IdleSchedulerService 5-state", () => {
     expect(pm.listenerCount("resume")).toBe(0);
   });
 
-  it("case 16: conversationCooldown 미만이면 IDLE_SCAN 진입 차단", () => {
+  it("case 16: conversationCooldown 미만이면 IDLE_SCAN 진입 차단", async () => {
     const { sched, pm } = makeService();
     pm.setIdleTime(120);
     pm.onBatteryPower = false;
     sched._testSetCpuEma(0.1);
     sched._testSetLastConversation(Date.now() - 10_000);
-    sched._testTick();
+    await sched._testTick();
     expect(sched.getState()).toBe("RUNNING");
   });
 
-  it("case 19: 전체 전이 시퀀스 RUNNING → IDLE_SCAN → THROTTLED → IDLE_SCAN", () => {
+  it("case 19: 전체 전이 시퀀스 RUNNING → IDLE_SCAN → THROTTLED → IDLE_SCAN", async () => {
     const { sched, pm } = makeService();
     pm.setIdleTime(120);
     pm.onBatteryPower = false;
     sched._testSetCpuEma(0.1);
-    sched._testTick();
+    await sched._testTick();
     const seq: IdleState[] = [sched.getState()];
     sched.signalKeystroke();
     seq.push(sched.getState());
     sched._testSetLastConversation(0);
     (sched as unknown as { lastKeystrokeAt: number }).lastKeystrokeAt = Date.now() - 60_000;
-    sched._testReevaluate("cooled");
+    await sched._testReevaluate("cooled");
     seq.push(sched.getState());
     assert.deepEqual(seq, ["IDLE_SCAN", "THROTTLED", "IDLE_SCAN"]);
   });
@@ -244,12 +245,45 @@ describe("SECURITY_GATE: IdleSchedulerService 5-state", () => {
     pm.setIdleTime(120);
     pm.onBatteryPower = false;
     sched._testSetCpuEma(0.1);
-    sched._testTick();
+    await sched._testTick();
     expect(sched.getState()).toBe("IDLE_SCAN");
     expect(seen).toContain("IDLE_SCAN");
 
     // signalConversation still drives the state machine.
     sched.signalConversation();
     expect(sched.getState()).toBe("RUNNING");
+  });
+});
+
+describe("pending idle samples", () => {
+  it.each(["stop", "suspend", "resume", "conversation", "keystroke", "newer tick"])("retires an older sample on %s", async (event) => {
+    const { sched, pm } = makeService();
+    const first = deferred<number>();
+    vi.spyOn(pm, "getSystemIdleTime").mockReturnValueOnce(first.promise);
+    sched.start();
+    try {
+      const stale = sched._testReevaluate();
+      if (event === "stop") sched.stop();
+      else if (event === "conversation") sched.signalConversation();
+      else if (event === "keystroke") sched.signalKeystroke();
+      else if (event === "newer tick") await sched._testReevaluate();
+      else pm.emit(event);
+      first.resolve(120);
+      await stale;
+      expect(sched.getState()).toBe(event === "suspend" ? "PAUSED" : event === "resume" ? "RESUME_DELAY" : "RUNNING");
+    } finally {
+      sched.stop();
+    }
+  });
+
+  it("uses a returned sample only after it arrives", async () => {
+    const { sched, pm } = makeService();
+    const sample = deferred<number>();
+    vi.spyOn(pm, "getSystemIdleTime").mockReturnValueOnce(sample.promise);
+    const pending = sched._testReevaluate();
+    expect(sched.getState()).toBe("RUNNING");
+    sample.resolve(120);
+    await pending;
+    expect(sched.getState()).toBe("IDLE_SCAN");
   });
 });

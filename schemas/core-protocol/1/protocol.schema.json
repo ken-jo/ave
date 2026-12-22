@@ -20,6 +20,25 @@
             "type": "object"
           }
         },
+        "$/chunk": {
+          "description": "One fragment on a dedicated loopback call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "offset": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "offset",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
         "approval/retire": {
           "description": "A presented card is no longer pending on its surface.",
           "params": {
@@ -602,6 +621,46 @@
             "type": "object"
           }
         },
+        "net/resolveProxy": {
+          "description": "Resolve the host network proxy for one URL.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "url"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "notify/initialize": {
+          "description": "Register the native presenter before any cues.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
+          }
+        },
         "notify/show": {
           "description": "Shows an OS notification.",
           "params": {
@@ -623,6 +682,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "toastGeneration": {
+                "type": "number"
+              },
               "toastSurfaceId": {
                 "type": "string"
               }
@@ -655,6 +720,24 @@
               "seconds"
             ],
             "type": "object"
+          }
+        },
+        "secret/available": {
+          "description": "Check whether the native secret store is ready.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "boolean"
           }
         },
         "secret/decrypt": {
@@ -1090,6 +1173,25 @@
             "type": "object"
           }
         },
+        "$/chunk": {
+          "description": "One fragment on a dedicated loopback call.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "offset": {
+                "type": "number"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "offset",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
         "app/state": {
           "description": "Main's app state: shutdown, update install and relaunch intent.",
           "params": {
@@ -1167,6 +1269,12 @@
             "additionalProperties": false,
             "properties": {
               "event": {
+                "type": "string"
+              },
+              "onBatteryPower": {
+                "type": "boolean"
+              },
+              "thermalState": {
                 "type": "string"
               }
             },

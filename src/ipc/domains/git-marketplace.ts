@@ -1,3 +1,4 @@
+import { hostExecutable } from "../../main/host-resources.js";
 import { isSourcePin } from "../../marketplace/sources/source-tree.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { mainWindowForContents } from "../../main/app-state.js";
@@ -340,7 +341,7 @@ async function createGitMarketplaceService(
       dataRoot: join(home, "mcp-data"),
       files: artifacts,
       manager: deps.mcpManager,
-      nodePath: process.execPath,
+      nodePath: hostExecutable(),
     }),
   };
   const syncer = new SourceSyncer({
