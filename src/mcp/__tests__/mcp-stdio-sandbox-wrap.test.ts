@@ -11,7 +11,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 /** Check external stdio-worker confinement wiring, sensitive-path denial, sanitized spawn environment, and capability attribution.
  * Mocks verify wrapping and fail-closed write scope, not native backend enforcement. */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as hostPrograms from "../../shared/host-program-path.js";
@@ -39,6 +39,9 @@ vi.mock("../../permissions/os-sandbox.js", async original => ({
 }));
 
 // Module imports must come AFTER the mocks above.
+import { makeMcpTrustManager, mockMcpProcessGroup } from "../../__tests__/support/mcp-trust.js";
+import { t } from "../../i18n/index.js";
+import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { McpClient } from "../mcp-client.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
@@ -132,6 +135,134 @@ afterEach(() => {
 });
 
 describe("StdioTransport ordinary route", () => {
+  it("reports an early server exit during startup to the caller", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-start-")));
+    vi.stubEnv("AVE_HOME", root);
+    const path = join(root, "servers.json");
+    const config = { id: "notes", transport: "stdio" as const, command: "notes" };
+    writeFileSync(path, JSON.stringify({ servers: [config] }));
+    const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+      getSecret: async () => userServerFingerprint(config), setSecret: vi.fn(), deleteSecret: vi.fn(),
+    });
+    spawnMock.mockImplementationOnce(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => {
+        child.exitCode = 1;
+        child.emit("exit", 1, null);
+        child.emit("close", 1, null);
+      });
+      return child;
+    });
+    try {
+      await expect(manager.connectServer(config)).rejects.toThrow(t("be_mcpClient.processExitedUnexpectedly"));
+    } finally {
+      await manager.disconnectAll();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["linux", "darwin"] as const)("prevents an inherited spawn after On is selected during %s command resolution", async platform => {
+    setProcessPlatform(platform);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-create-")));
+    vi.stubEnv("AVE_HOME", root);
+    const path = join(root, "servers.json");
+    const config = { id: "notes", transport: "stdio" as const, command: "notes" };
+    writeFileSync(path, JSON.stringify({ servers: [config] }));
+    const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+      getSecret: async key => key === userServerTrustSecretId(config.id) ? userServerFingerprint(config) : null,
+      setSecret: vi.fn(), deleteSecret: vi.fn(),
+    });
+    const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
+      writeFileSync(path, JSON.stringify({ servers: [{ ...config, sandboxEnabled: true }] }));
+      return "/resolved/notes";
+    });
+    try {
+      await expect(manager.connectServer(config)).rejects.toThrow("mcp-trust-stale");
+      expect(lookup).toHaveBeenCalled();
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["Stop", "Quit", "timeout", "gesture", "definition", "policy", "cancel"])("tracks host exit independently of inherited pipes during %s", async scenario => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-stop-")));
+    vi.stubEnv("AVE_HOME", root);
+    const path = join(root, "servers.json");
+    const config = { id: "notes", transport: "stdio" as const, command: "notes" };
+    writeFileSync(path, JSON.stringify({ servers: [config] }));
+    const stored = new Map<string, string>();
+    const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+      getSecret: async key => stored.get(key) ?? null,
+      setSecret: async (key, value) => { stored.set(key, value); }, deleteSecret: vi.fn(),
+    });
+    // Keep the host's path syntax out of the simulated command. Image review still stats a real file.
+    const executable = join(root, "notes");
+    writeFileSync(executable, "fixture");
+    const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(executable);
+    const child = Object.assign(new FakeChildProcess(), { pid: 12345 });
+    const group = mockMcpProcessGroup(child);
+    child.responses = handshakeResponses("notes");
+    let present = true;
+    child.responses["tools/list"] = () => {
+      if (scenario === "gesture") present = false;
+      if (scenario === "definition") writeFileSync(path, JSON.stringify({ servers: [config] }));
+      if (scenario === "policy") {
+        const policy = buildPolicy([]);
+        writeFileSync(join(root, "policy.json"), JSON.stringify({ ...policy, globalRules: { ...policy.globalRules, allowUserApprovedServers: false } }));
+        (manager as unknown as { governance: { reloadPolicy(): void } }).governance.reloadPolicy();
+      }
+      if (scenario === "cancel") void manager.killSwitch(config.id);
+      return { tools: [] };
+    };
+    spawnMock.mockReturnValueOnce(child);
+    try {
+      const { image, fingerprint } = (await manager.getManagementState()).servers.notes;
+      if (!image) throw new Error("Expected a reviewed image");
+      const start = manager.startServer(config.id, fingerprint, { mode: "off", image: image.identity }, () => present);
+      if (["definition", "policy", "cancel"].includes(scenario)) {
+        await expect(start).rejects.toThrow();
+        expect(spawnMock).toHaveBeenCalledOnce();
+        expect(child.exitCode).toBe(0);
+        expect(manager.listServers()).toHaveLength(0);
+        return;
+      }
+      await expect(start).resolves.toMatchObject({ connected: true });
+      const signal = vi.spyOn(child, "kill").mockReturnValue(true);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const stop = scenario === "Quit" ? manager.disconnectAll() : manager.killSwitch(config.id);
+      const result = stop.then(() => "done", (error: Error) => error.message);
+      await vi.waitFor(() => expect(signal).toHaveBeenCalled());
+      expect(manager.listServers()).toHaveLength(1);
+      if (scenario === "timeout") {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await Promise.race([result, "pending"])).toContain("mcp-stop-timeout");
+        expect(manager.listServers()).toMatchObject([{ status: "error", registeredTools: [] }]);
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+        await manager.killSwitch(config.id);
+        expect(signal.mock.calls.filter(([name]) => name === "SIGTERM")).toHaveLength(1);
+      } else {
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await Promise.race([result, "pending"])).toBe("done");
+      }
+      vi.useRealTimers();
+      if (scenario === "Stop") await expect(manager.startServer(config.id,
+        userServerFingerprint({ ...config, sandboxEnabled: false }), { mode: "on" }, () => true)).resolves.toMatchObject({ pending: "restart" });
+      expect(manager.listServers()).toHaveLength(0);
+      expect(spawnMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      group.mockRestore();
+      lookup.mockRestore();
+      child.emit("close", 0, null);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("starts the ordinary server and reports no confinement", async () => {
     const fake = new FakeChildProcess();
     fake.responses = handshakeResponses("fs");
@@ -178,10 +309,11 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
     __resetSandboxRequestedAtBootForTest();
   });
 
-  function bootClient(): McpClient {
+  function bootClient(sandboxEnabled?: boolean): McpClient {
     const gov = governanceWithPolicy(buildPolicy([stdioApproval("fs", "ave-mcp-fs")]));
     return new McpClient(
-      { id: "fs", transport: "stdio", command: "ave-mcp-fs", sandboxRoot: join(aveHome(), "mcp", "fs", "sandbox") },
+      { id: "fs", transport: "stdio", command: "ave-mcp-fs", sandboxRoot: join(aveHome(), "mcp", "fs", "sandbox"),
+        ...(sandboxEnabled === undefined ? {} : { sandboxEnabled }) },
       gov,
       new ToolRegistry(),
       unusedNetworkFetch,
@@ -201,6 +333,18 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
 
     },
   );
+
+  it("never takes a host exception for a required holder or a withdrawn local choice", async () => {
+    setPluginWorkerConfinementRequestedAtBoot(false);
+    await expect(bootClient(true).connect()).rejects.toThrow("mcp-policy-refused");
+    await expect(bootClient(false).connect()).rejects.toThrow("mcp-owner-required");
+    const present = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(bootClient(false).connect(undefined, { hostChoice: { owner: present, image: "stale" } })).rejects.toThrow("mcp-owner-required");
+    expect(present).toHaveBeenCalledTimes(2);
+    setPluginWorkerConfinementRequestedAtBoot(true, true);
+    await expect(bootClient(false).connect(undefined, { hostChoice: { owner: () => true, image: "stale" } })).rejects.toThrow("mcp-isolation-forced");
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
 
   it("connects plain once the gate recorded gate-off", async () => {
     markSandboxGatePendingAtBoot();

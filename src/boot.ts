@@ -850,10 +850,7 @@ export async function bootstrap(
   }
 
   // §9.5: MCP servers + signed marketplace artifact stores.
-  await setupMcp(ctx);
-  // An interrupted bootstrap disconnects MCP before it stops the plugin
-  // runtime, as the normal shutdown does (see runIncompleteBootShutdown).
-  registerBootMcpDisconnect(() => ctx.mcpManager.disconnectAll());
+  await setupMcp(ctx, registerBootMcpDisconnect);
   recordBootPhase("mcp");
 
   // Skills, Hook runtime, and external MCP manager now all exist. Bind the

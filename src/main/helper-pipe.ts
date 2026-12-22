@@ -25,7 +25,7 @@ function bindHelperPipes() {
     try { return ffi.decode.string16(text[0]); } finally { free(text[0]); }
   };
   return {
-    ffi, kernel, security, userSid, free,
+    ffi, kernel, security, token, userSid, free,
     attributes: ffi.struct({ length: "uint32_t", descriptor: "void *", inherit: "int" }),
     convert: security.func("int __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(str16, uint32_t, _Out_ void **, void *)"),
     create: kernel.func("intptr_t __stdcall CreateNamedPipeW(str16, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void *)"),

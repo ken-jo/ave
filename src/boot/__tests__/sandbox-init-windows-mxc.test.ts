@@ -30,6 +30,7 @@ const POWERSHELL = vi.hoisted(() => ({
   roots: ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0"],
 }));
 const h = vi.hoisted(() => ({
+  token: vi.fn(),
   initialize: vi.fn(),
   checkDeps: vi.fn(),
   offlineConfinement: vi.fn(),
@@ -139,6 +140,10 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
   };
 });
 
+vi.mock("../../main/helper-pipe.js", () => ({
+  helperPipeApi: () => ({ token: h.token }),
+}));
+import { stdioRoute } from "../../mcp/stdio-route.js";
 import { initSandboxGate, warmContainedPowerShellParser } from "../steps/sandbox-init.js";
 import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
@@ -207,6 +212,10 @@ beforeEach(() => {
   __resetWindowsSandboxSubstrateForTest();
   __resetSandboxHomesUnavailableForTest();
   h.initialize.mockReset();
+  h.token.mockReset().mockImplementation((_handle, _kind, _value, _size, length: Buffer) => {
+    length.writeUInt32LE(4);
+    return 1;
+  });
   h.initialize.mockImplementation(async () => {
     h.runtimeActive.mockReturnValue(true);
     return { isCurrent: h.runtimeActive };
@@ -796,6 +805,19 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
       runtime._forgetMxcRuntimeRootForTest(cacheHome);
       await cleanupTmpDir(scratch);
     }
+  });
+
+  it.each([0, 1, null])("checks the boot process token (%s) for Off with both scopes disabled", async container => {
+    h.token.mockImplementationOnce((handle, kind, value: Buffer, size, length: Buffer) => {
+      if (handle !== -4 || kind !== 29 || size !== 4 || container === null) return 0;
+      value.writeUInt32LE(container);
+      length.writeUInt32LE(4);
+      return 1;
+    });
+    await initSandboxGate(harness.context(false, false));
+    expect(getWindowsSandboxSubstrate()?.extensionPlan?.readiness).toBe("off");
+    expect(stdioRoute(false, true)).toBe(container === 0 ? "unconfined" : "denied");
+    expect(h.token).toHaveBeenCalled();
   });
 
   it("keeps the extension plan off when the launcher was never installed", async () => {
