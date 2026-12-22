@@ -1,3 +1,7 @@
+import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
+import { ProgressiveBlocksContext, ProgressiveContent } from "./LargeContentDialog.js";
+import { RenderBudget, offscreenControls } from "../state/transcript-range.js";
+import { useTranscriptWindow, type WindowOptions } from "../hooks/use-transcript-window.js";
 import { transcriptRow } from "../hooks/use-transcript-interactions.js";
 import { useTranscriptTurns, type TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
@@ -5,7 +9,7 @@ import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
-import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { chatSurface } from "./chat-surface.js";
@@ -115,6 +119,7 @@ interface TranscriptActionProps {
 
 export interface SharedTranscriptProps {
   view: TranscriptView;
+  windowing?: WindowOptions;
   entries: ChatEntry[];
   scheduleRunRecords?: readonly ScheduleRunRecord[];
   onOpenRoutine?: (id: string) => void;
@@ -233,6 +238,7 @@ function useToolTimeline(entries: ChatEntry[]) {
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
 export const TranscriptRenderer = memo(function TranscriptRenderer({
   view,
+  windowing,
   entries,
   scheduleRunRecords,
   onOpenRoutine,
@@ -261,6 +267,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const turns = useTranscriptTurns(entries, streaming);
+  const records = onOpenRoutine ? scheduleRunRecords : undefined;
+  const range = useTranscriptWindow(windowing, turns, currentSessionId,
+    [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records);
+  const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
   const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
@@ -379,6 +389,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
   const { reviews, attached, callCounts, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
+  const reveal = windowed ? currentMatch : undefined;
   const { start, entries: activeEntries, classes: entryClassMap } = turn;
   const end = start + activeEntries.length;
   const lastTurnStartIdx = last && isTurnStartEntry(activeEntries[0]) ? start : -1;
@@ -420,14 +431,14 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   ): boolean => {
     if (entry.kind === "reasoning") {
       const reasoning = control(idx, "reasoning", entry);
-      if (processingDisplayLevel !== "tools") {
+      if (processingDisplayLevel !== "tools" || reveal === idx) {
         rendered.push(
           <div
             key={idx}
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
-            <ReasoningCard control={reasoning} entry={entry} enterId={`entry:${idx}`} />
+            <ReasoningCard control={reasoning} reveal={reveal === idx} entry={entry} enterId={`entry:${idx}`} />
           </div>,
         );
       }
@@ -444,6 +455,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         <ToolGroupCard
           key={entry.groupId}
           control={control(idx, "tools", entry)}
+          reveal={reveal === idx}
+          entryIndex={windowed ? idx : undefined}
           group={entry}
           sessionId={currentSessionId}
           permissionReviews={reviews.get(entry)}
@@ -537,7 +550,9 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               </div>
               {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {searchHighlight ? highlightText(entry.text, searchHighlight) : entry.text}
+                {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
+                  ? <ProgressiveContent source={entry} text={entry.text} />
+                  : searchHighlight ? highlightText(entry.text, searchHighlight) : entry.text}
               </div>
             </div>
           </div>,
@@ -606,7 +621,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               ) : null}
               {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                {renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
+                {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
+                  ? <ProgressiveContent source={entry} text={entry.text} /> : renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
               </div>
             </div>
             {/* Keep a fixed footer slot outside the bubble. The send time holds
@@ -699,7 +715,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           data-testid="system-entry"
           className="mx-auto text-center text-micro text-muted-foreground py-1 px-3 rounded-full bg-muted/(--opacity-medium) border border-border/(--opacity-medium)"
         >
-          {entry.text}
+          {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
         </div>,
       );
       i++;
@@ -788,8 +804,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
             const reasoning = control(i, "reasoning", e);
-            if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={reasoning} entry={e} enterId={`entry:${i}`} /> });
+            if (!groupIsActiveTurn && (processingDisplayLevel !== "tools" || reveal === i)) {
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} control={reasoning} reveal={reveal === i} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -829,6 +845,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
                 <ToolGroupCard
                   key={e.groupId}
                   control={control(i, "tools", e)}
+                  reveal={reveal === i}
                   group={e}
                   sessionId={currentSessionId}
                   permissionReviews={reviews.get(e)}
@@ -845,7 +862,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             groupRevisions.push(entryRenderRevision({ entry: e, idx: i, searchHighlight, starred }));
             if (e.phase === "status" && groupIsActiveTurn) {
               progressLabel = e.text;
-            } else if (shouldShowAssistantEntry(e, cls, processingDisplayLevel)) {
+            } else if (reveal === i || shouldShowAssistantEntry(e, cls, processingDisplayLevel)) {
               groupEntries.push({
                 idx: i,
                 node: (
@@ -965,7 +982,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // work/final signal. Filtered modes withhold that ambiguous text and
         // reveal it as soon as the round is stamped `final`; guessing here
         // would leak intermediate narration in the modes meant to hide it.
-        if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
+        if (reveal === idx || shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
             <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
@@ -1037,6 +1054,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return { ...inputs, nodes: rendered, controls, nextRecord };
   }, [
     hasSteering,
+    windowed,
     view,
     editor,
     t,
@@ -1077,11 +1095,15 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // preceding answer. The render callback covers shared props. Compare the remaining per-turn
   // inputs below, including the incoming schedule cursor, and replay the original flat siblings.
   const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
-  const selected = searchOpen ? searchMatches?.[searchIdx] : undefined;
-  let firstRecord = 0;
+  const budget = useMemo(() => windowed ? new RenderBudget(cache) : undefined, [cache, windowed]);
+  useLayoutEffect(() => budget?.attach(view.document), [budget, view]);
+  const selected = range?.reveal ?? (searchOpen ? searchMatches?.[searchIdx] : undefined);
+  let firstRecord = range?.firstRecord ?? 0;
   const retained: TranscriptControl[][] | undefined = view.retainedCount ? [] : undefined;
   const rendered: React.ReactElement[] = [];
-  for (let index = 0; index < turns.length; index++) {
+  const first = range?.first ?? 0;
+  const end = range?.end ?? turns.length;
+  for (let index = first; index < end; index++) {
     const turn = turns[index];
     const last = index === turns.length - 1;
     const summary = turnSummaryByTurnStart?.get(turn.start);
@@ -1097,10 +1119,34 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
     firstRecord = result.nextRecord;
     if (result.controls.length) retained?.push(result.controls);
+    if (range) {
+      rendered.push(<span hidden aria-hidden="true" key={`position:${turn.start}`} data-window-turn={index} />);
+      budget?.retain(turn, result.nodes.length);
+    }
     for (const node of result.nodes) rendered.push(node);
   }
 
-  useLayoutEffect(() => { if (retained) view.retain(retained); });
+  useLayoutEffect(() => {
+    if (retained && !windowed) view.retain(retained);
+  });
+  // Only a timeline change can retire offscreen rows. Scrolling between
+  // unchanged turns must not rebuild their controls or clear their state.
+  const retainTimeline = useEffectEvent((owner: TranscriptView, timeline: TranscriptTurn[], schedules: typeof records) => {
+    if (retained) owner.retain(offscreenControls(retained, owner, timeline, first, end, schedules));
+  });
+  useLayoutEffect(() => {
+    if (windowed) retainTimeline(view, turns, records);
+  }, [view, windowed, turns, records]);
+  if (range) {
+    rendered.unshift(<div key="window-start" data-window-start="" aria-hidden="true" style={{ height: range.before, margin: 0 }} />);
+    rendered.push(<div key="window-end" aria-hidden="true" data-window-end="" style={{ height: range.after, margin: 0 }} />);
+    if (range.indicator) rendered.push(<output key="window-position" className="fixed right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</output>);
+    if (range.notice) rendered.push(<div key="window-notice" role="status" className="fixed bottom-4 right-4 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
+      {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>
+        : t("transcriptContent.failed")}
+      <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
+    </div>);
+  }
 
   const draft = view.editing;
   if (draft && edit && !viewMode && editor < 0 && !editBusy) {
@@ -1112,15 +1158,16 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     );
   }
 
-  const enterIds = useMemo(() => transcriptEnterIds(toolEntries, entries.length), [toolEntries, entries.length]);
+  const fullCount = windowed ? 0 : entries.length;
+  const enterIds = useMemo(() => transcriptEnterIds(toolEntries, fullCount), [toolEntries, fullCount]);
   const replyShown = useContext(GuideReplyShownContext);
 
   // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new. The
   // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
   return (
-    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
+    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {rendered}
+        {range ? <ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider> : rendered}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );
@@ -1273,10 +1320,12 @@ function AskUserAnswerBubble({
 /** Keep reasoning collapsed during and after streaming; only user interaction reveals it. */
 export function ReasoningCard({
   control,
+  reveal,
   entry,
   enterId,
 }: {
   control: TranscriptControl;
+  reveal?: boolean;
   entry: Extract<ChatEntry, { kind: "reasoning" }>;
   /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
   enterId?: string;
@@ -1296,7 +1345,7 @@ export function ReasoningCard({
         })
       : t("reasoningCard.thoughtCompleteTitle");
   const hasBody = entry.text.trim().length > 0;
-  const bodyVisible = open && hasBody;
+  const bodyVisible = (open || !!reveal) && hasBody;
 
   return (
     <div ref={transcriptRow(control)} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
@@ -1320,7 +1369,7 @@ export function ReasoningCard({
       </button>
       {bodyVisible && (
         <div className="ml-3 min-w-0 whitespace-pre-wrap break-words border-l-2 border-muted py-1 pl-3 text-dense italic leading-5 text-muted-foreground/(--opacity-intense) [overflow-wrap:anywhere] ave-anim-fade-in">
-          {entry.text}
+          {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow ? <ProgressiveContent source={entry} text={entry.text} /> : entry.text}
         </div>
       )}
     </div>
@@ -1480,9 +1529,8 @@ export function CheckpointDivider({
  */
 function transcriptEnterIds(entries: readonly ChatEntry[], length: number): string[] {
   const ids: string[] = [];
-  for (let index = 0; index < length; index++) {
-    const entry = entries[index];
-    ids.push(`entry:${index}`);
+  for (let index = 0; index < length; index++) ids.push(`entry:${index}`);
+  for (const entry of entries) {
     if (entry?.kind === "tool_group") ids.push(`tool:${entry.groupId}`);
     if (entry?.kind === "permission_review") ids.push(`review:${entry.toolUseId}`);
   }

@@ -336,6 +336,7 @@ export function App() {
 
   const {
     open: searchOpen, query: searchQuery, caseSensitive: searchCase,
+    extended: searchExtended, toggleExtended: toggleSearchExtended, progress: searchProgress,
     matches: searchMatches, matchSet: searchMatchSet, matchIdx: searchIdx, highlight: searchHighlight,
     changeQuery: searchChangeQuery, toggleCase: searchToggleCase,
     openOverlay: searchOpenOverlay, toggleOverlay: searchToggleOverlay, closeOverlay: searchCloseOverlay,
@@ -3166,6 +3167,9 @@ export function App() {
                       starred={starred}
                       onChangeQuery={searchChangeQuery}
                       onToggleCase={searchToggleCase}
+                      extended={searchExtended}
+                      onToggleExtended={toggleSearchExtended}
+                      progress={searchProgress}
                       onNextConversationMatch={searchNext}
                       onPrevConversationMatch={searchPrev}
                       onJumpToConversationMatch={(matchIndex) => {
@@ -3174,9 +3178,12 @@ export function App() {
                       }}
                       onOpen={searchOpenOverlay}
                       onClose={searchCloseOverlay}
-                      onLoadSession={async (sessionId) => {
+                      onLoadSession={async (sessionId, starRank) => {
                         const loaded = await handleLoadSessionAndRefresh(sessionId);
-                        if (loaded !== false) setActiveView("home");
+                        if (loaded !== false) {
+                          setActiveView("home");
+                          if (starRank !== undefined) setMemoryMessageReveal({ sessionId, starRank, nonce: ++memoryMessageRevealNonce.current });
+                        }
                         return loaded;
                       }}
                       onOpenMemoryView={() => {

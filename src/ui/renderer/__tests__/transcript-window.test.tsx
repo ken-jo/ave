@@ -1,0 +1,399 @@
+import "../../../../test/renderer/setup.js";
+import { act, render } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "../../../components/ui/tooltip.js";
+import { type ChatEntry, upsertPermissionReview } from "../../../lib/chat-stream-state.js";
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { BLOCK_UNITS, blockEnd, lineOffset } from "../../../shared/transcript-blocks.js";
+import { ContentTransferContext, ProgressiveContent } from "../components/LargeContentDialog.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
+import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
+import { locateStar } from "../hooks/use-starred.js";
+import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
+import { TranscriptHeights } from "../state/transcript-heights.js";
+import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
+import { bindTranscriptSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
+import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
+
+function makeTurn(start: number, entries: ChatEntry[], active = false): TranscriptTurn {
+  const turn = { start, identity: String(start), messageKey: String(start), occurrence: 0, entries,
+    classes: classifyTurnEntries(entries, active).entryClassMap, active, followsAnswer: false };
+  return turn;
+}
+
+describe("transcript window", () => {
+  it("keeps fractional corrections across canvas boundaries and ignores hidden observations", () => {
+    const tree = new TranscriptHeights();
+    tree.resize(300000);
+    tree.measure(0, 400.5);
+    tree.measure(31, 70.25);
+    tree.measure(32, 30000);
+    expect(tree.measure(32, 0)).toBe(false);
+    expect(tree.top(33)).toBe(33 * 300 + 100.5 - 229.75 + 29700);
+    for (const index of [0, 1, 31, 32, 33, 125000, 299999]) {
+      expect(tree.address(tree.top(index))).toBe(index);
+      expect(tree.address(tree.top(index + 1) - 0.01)).toBe(index);
+    }
+    const y = tree.top(125000);
+    const around = tree.range(y, 800, 0, 2);
+    expect(around.base + around.before).toBe(tree.top(around.first));
+    expect(around.base + around.before + (y - tree.top(around.first))).toBe(y);
+    expect(around.end).toBeGreaterThan(125003);
+    tree.resize(31);
+    tree.resize(300000);
+    expect(tree.top(33)).toBe(33 * 300 + 100.5);
+  });
+
+  it("keeps strict schedule ties and skips timestamps inside consumed work", () => {
+    const turns = [
+      makeTurn(0, [{ kind: "user", text: "start", createdAt: 100 }, { kind: "reasoning", text: "work" },
+        { kind: "assistant", phase: "work", text: "hidden", createdAt: 500 }, { kind: "assistant", text: "done", createdAt: 200 }]),
+      makeTurn(4, [{ kind: "user", text: "next", createdAt: 300 }]),
+      makeTurn(5, [{ kind: "user", text: "later" }]),
+    ];
+    const records: ScheduleRunRecord[] = [90, 200, 300].map(recordedAt => ({
+      recordedAt, kind: "schedule-run", id: String(recordedAt), title: "Digest",
+      run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+    }));
+    const range = new LocalTranscriptRange();
+    range.update(turns, records, () => {});
+    expect(range.firstRecord(1)).toBe(1);
+    expect(range.firstRecord(2)).toBe(2);
+    expect(locateStar(turns.flatMap(turn => turn.entries), 3)).toBe(4);
+    expect(locateTurn(turns, 3)).toBe(0);
+    expect(locateTurn(turns, 4)).toBe(1);
+  });
+
+  it("withholds ambiguous trigger cohorts until their original key context is unique again", () => {
+    const trigger: ChatEntry = { kind: "imported_trigger", sessionId: "same", source: "overlay:notes",
+      prompt: "note", summary: "from notes", toolCallCount: 0, importedAt: "2026-05-20T00:00:00.000Z" };
+    const turns = [makeTurn(0, [trigger]), makeTurn(1, [{ ...trigger, messageId: "second" }])];
+    const snapshot = new LocalTranscriptRange();
+    snapshot.update(turns, undefined, () => {});
+    expect(snapshot.supported).toBe(false);
+    snapshot.update(turns.slice(1), undefined, () => {});
+    expect(snapshot.supported).toBe(true);
+  });
+
+  it("searches masked results once per entry and keeps the active header out of navigation", () => {
+    const turn = makeTurn(90, [{ kind: "user", text: "Q" },
+      { kind: "reasoning", text: "Needle" }, { kind: "assistant", text: "needle", phase: "status" },
+      { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+        tools: [0, 1].map(displayOrder => ({ name: "read", status: "done", toolUseId: String(displayOrder), displayOrder, result: "Needle [masked]" })) },
+    ], true);
+    expect(transcriptFinder("needle", false, "tools", true)(turn)).toEqual([93]);
+    expect(transcriptFinder("needle", true, "full", true)(turn)).toEqual([]);
+    expect(transcriptFinder("needle", false, "full", false)(turn)).toEqual([]);
+    expect(transcriptFinder("needle", false, "tools", true)(makeTurn(90, turn.entries))).toEqual([91, 92, 93]);
+  });
+
+  it("copies a reverse selection across evictions without bisecting emoji or crossing revisions", () => {
+    const turns = ["하나😀", "둘\n[masked]", "셋👍"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
+    const rows = new Map(turns.map((revision, index) => [index, { revision, text: ["하나😀", "둘\n[masked]", "셋👍"][index] }]));
+    const from = { turn: 2, offset: 3 };
+    const to = { turn: 0, offset: 2 };
+    expect(selectedText(turns, rows, from, to)).toBe("😀\n둘\n[masked]\n셋👍");
+    expect(selectedText([...turns].reverse(), rows, from, to)).toBeUndefined();
+    rows.delete(1);
+    expect(selectedText(turns, rows, from, to)).toBeUndefined();
+  });
+
+  it("finds a case-sensitive match across an inline block edge and restores the original excerpt", () => {
+    const text = `needle${"a".repeat(BLOCK_UNITS - 8)}Needle😀`;
+    const draw = (query: string) => (
+      <ContentTransferContext.Provider value={{ sessionId: "s", query, sensitive: true }}>
+        <ProgressiveContent text={text} />
+      </ContentTransferContext.Provider>
+    );
+    const result = render(draw("Needle"));
+    expect(result.container.querySelector("[data-transcript-hit]")?.textContent).toBe("Needle");
+    result.rerender(draw(""));
+    expect(result.container.firstChild?.textContent).toBe(text.slice(0, BLOCK_UNITS));
+    result.unmount();
+  });
+
+  it("restores progressive blocks after eviction and starts a new revision at the first block", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const entries: ChatEntry[] = Array.from({ length: 180 }, (_, i) => ({
+      kind: "user", messageId: String(i), text: i === 179 ? `${"x".repeat(BLOCK_UNITS)}끝` : String(i),
+    }));
+    const windowing = { viewport: { current: host }, hidden: false };
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer entries={items}
+      currentSessionId="s" streaming={false} windowing={windowing} /></TooltipProvider>;
+    const mounted = render(draw(entries), { container: host });
+    try {
+      const last = () => host.querySelector('[data-chat-entry-index="179"]');
+      act(() => last()?.querySelector("button")?.click());
+      expect(last()?.textContent).toContain("끝");
+      act(() => windowNavigation(host)?.around(5));
+      expect(host.querySelector('[data-chat-entry-index="5"]')).toBeTruthy();
+      act(() => windowNavigation(host)?.latest());
+      expect(last()?.textContent).toContain("끝");
+      const next = entries.slice();
+      next[179] = { kind: "user", messageId: "179", text: `${"y".repeat(BLOCK_UNITS)}끝` };
+      mounted.rerender(draw(next));
+      expect(last()?.querySelector(".select-text > span")?.textContent).toBe("y".repeat(BLOCK_UNITS));
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a reverse selection at inline boundaries without retaining unrelated scrollback", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = Array.from({ length: 50 }, (_, i) => makeTurn(i, [{ kind: "user", text: "한😀끝" }]));
+    const display = (i: number) => {
+      const marker = document.createElement("span");
+      marker.dataset.windowTurn = String(i);
+      const body = document.createElement("div");
+      const first = document.createElement("b");
+      const last = document.createElement("em");
+      first.textContent = "한";
+      last.textContent = "끝";
+      body.append(first, "😀", last);
+      host.replaceChildren(marker, body);
+      return body;
+    };
+    const row = display(0);
+    const state = new TranscriptSelection();
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, display);
+    try {
+      document.getSelection()?.setBaseAndExtent(row, 3, row, 1);
+      document.dispatchEvent(new Event("selectionchange"));
+      document.dispatchEvent(new Event("pointerup"));
+      for (let i = 1; i < turns.length; i++) {
+        display(i);
+        state.onLayout?.();
+      }
+      expect([...state.rows.keys()]).toEqual([0]);
+      expect(state.anchor && state.focus && selectedText(turns, state.rows, state.anchor, state.focus)).toBe("😀끝");
+    } finally {
+      release?.();
+      document.getSelection()?.removeAllRanges();
+      host.remove();
+    }
+  });
+
+  it("tracks original scalar boundaries and yields between turns with large results", () => {
+    const source = "İNeedle😀";
+    const hit = contentMatch(source, "needle");
+    expect(hit && source.slice(hit.start, hit.end)).toBe("Needle");
+    expect(contentMatch(source, "needle", true)).toBeUndefined();
+    const group: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ name: "read", displayOrder: 0, status: "done", toolUseId: "id", result: "x".repeat(1024 * 1024) }] };
+    const turns = [makeTurn(0, [group]), makeTurn(1, [{ kind: "user", text: "next" }])];
+    expect(searchBlockEnd(turns, 0, true)).toBe(1);
+    expect(searchBlockEnd(turns, 1, true)).toBe(2);
+    expect(searchBlockEnd(turns, 0, false)).toBe(2);
+  });
+
+  it("continues keyboard selection through an unmounted edge and respects composition", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    Object.defineProperty(root, "clientHeight", { value: 200 });
+    const rows = ["처음", "😀끝"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
+    const display = (i: number) => {
+      const marker = document.createElement("span");
+      marker.dataset.windowTurn = String(i);
+      const body = document.createElement("div");
+      body.textContent = i ? "😀끝" : "처음";
+      root.replaceChildren(marker, body);
+    };
+    display(0);
+    const selection = new TranscriptSelection();
+    selection.anchor = { turn: 0, offset: 0 };
+    selection.focus = { turn: 0, offset: 2 };
+    selection.dragging = true;
+    expect(selection.limit(100, 2000, 200)).toBe(200);
+    selection.dragging = false;
+    const release = bindTranscriptSelection(root, () => rows, "s", undefined, vi.fn(), selection, display);
+    const right = (isComposing: boolean) => document.dispatchEvent(new KeyboardEvent("keydown",
+      { key: "ArrowRight", shiftKey: true, isComposing, cancelable: true }));
+    try {
+      right(true);
+      expect(selection.focus).toEqual({ turn: 0, offset: 2 });
+      right(false);
+      await Promise.resolve();
+      right(false);
+      expect(selection.focus).toEqual({ turn: 1, offset: 2 });
+      expect(selectedText(rows, selection.rows, selection.anchor, selection.focus)).toBe("처음\n😀");
+    } finally {
+      release?.();
+      root.remove();
+    }
+  });
+
+  it("uses complete scalar and line boundaries in both views", () => {
+    const value = `${"x".repeat(BLOCK_UNITS - 1)}😀\r\n한글`;
+    const end = blockEnd(value, 0);
+    expect(value.slice(end)).toBe("😀\r\n한글");
+    expect(value.slice(lineOffset(value, 2))).toBe("한글");
+    expect(blockEnd(value, end)).toBe(value.length);
+  });
+
+  it("captures each committed drag range before the next correction and rejects changed display text", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = ["첫째", "둘째😀", "셋째"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
+    const selection = new TranscriptSelection();
+    selection.anchor = { turn: 0, offset: 0 };
+    selection.focus = { turn: 0, offset: 2 };
+    selection.dragging = true;
+    const show = (i: number) => {
+      const marker = document.createElement("span");
+      marker.dataset.windowTurn = String(i);
+      const body = document.createElement("div");
+      const entry = turns[i].entries[0];
+      if (entry.kind === "user") body.textContent = entry.text;
+      host.replaceChildren(marker, body);
+      selection.onLayout?.();
+      return body;
+    };
+    show(0);
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, show);
+    try {
+      let top = 0;
+      for (let i = 0; i < 8; i++) top = selection.limit(top, 1200, 200);
+      expect(top).toBe(100);
+      show(1);
+      expect(selection.limit(top, 1200, 200)).toBe(200);
+      const last = show(2);
+      selection.focus = { turn: 2, offset: 2 };
+      expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBe("첫째\n둘째😀\n셋째");
+      if (last.firstChild) last.firstChild.nodeValue = "changed";
+      await Promise.resolve();
+      expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBeUndefined();
+    } finally {
+      release?.();
+      host.remove();
+    }
+  });
+
+  it("pairs earlier, late and repeated verdicts with an offscreen tool and restores a no-start card", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const windowing = { viewport: { current: host }, hidden: false };
+    const review: ChatEntry = { kind: "permission_review", toolUseId: "same", groupId: "g",
+      status: "reviewing", toolName: "read", displayOrder: 0 };
+    const tool: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ toolUseId: "same", displayOrder: 0, status: "done", name: "read", result: "ok" }] };
+    const middle: ChatEntry[] = Array.from({ length: 100 }, (_, i) => ({ kind: "user", text: String(i) }));
+    const draw = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={entries} streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const first = [middle[0], review, ...middle];
+    const mounted = render(draw([...first, tool]), { container: host });
+    const verdicts = () => [...host.querySelectorAll<HTMLElement>('[data-testid="permission-review-status-card"]')]
+      .map(node => [node.dataset.variant, node.dataset.status]);
+    expect(verdicts()).toEqual([["attached", "reviewing"]]);
+    mounted.rerender(draw(upsertPermissionReview([...first, tool], { ...review, status: "auto_approved" })));
+    expect(verdicts()).toEqual([["attached", "auto_approved"]]);
+    act(() => windowNavigation(host)?.around(1));
+    expect(verdicts()).toEqual([]);
+    mounted.rerender(draw(first));
+    expect(verdicts()).toEqual([["standalone", "reviewing"]]);
+    mounted.unmount();
+    host.remove();
+  });
+
+  it("retains an expanded step through eviction and retires it on an offscreen replacement", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i) }));
+    entries.push({ kind: "reasoning", text: "original thought" }, { kind: "assistant", text: "done" });
+    const windowing = { viewport: { current: host }, hidden: false };
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={items} streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const mounted = render(draw(entries), { container: host });
+    const step = () => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="160"] button');
+    try {
+      act(() => step()?.click());
+      act(() => windowNavigation(host)?.around(3));
+      expect(host.querySelector('[data-chat-entry-index="3"]')).toBeTruthy();
+      act(() => windowNavigation(host)?.latest());
+      expect(step()?.getAttribute("aria-expanded")).toBe("true");
+      act(() => windowNavigation(host)?.around(3));
+      const edited = entries.slice();
+      edited[160] = { kind: "reasoning", text: "replaced thought" };
+      mounted.rerender(draw(edited));
+      mounted.rerender(draw(entries));
+      act(() => windowNavigation(host)?.latest());
+      expect(step()?.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  });
+
+  it("keeps the first visible row at its pixel after measured scrollback changes width", () => {
+    let entries: ChatEntry[] = Array.from({ length: 600 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    const host = document.createElement("div");
+    document.body.append(host);
+    let scale = 1;
+    let top = 0;
+    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : 90 * scale;
+    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
+    Object.defineProperties(host, {
+      clientHeight: { value: 640 }, clientWidth: { get: () => 700 / scale },
+      scrollHeight: { get: total },
+      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+    });
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      if (this === host) return new DOMRect(0, 0, 700, 640);
+      let y = -top;
+      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
+      return new DOMRect(0, y, 700, height(this));
+    });
+    const viewport = { current: host };
+    const draw = () => <TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
+      windowing={{ viewport, hidden: false }} /></TooltipProvider>;
+    const mounted = render(draw(), { container: host });
+    try {
+      for (const i of [100, 125, 150, 175, 200]) act(() => windowNavigation(host)?.around(i));
+      const firstVisible = () => Array.from(host.querySelectorAll("[data-chat-entry-index]"))
+        .find(node => node.getBoundingClientRect().top >= 0);
+      const first = firstVisible();
+      expect(first).toBeDefined();
+      const y = first?.getBoundingClientRect().top ?? 0;
+      scale = 1.25;
+      mounted.rerender(draw());
+      expect(firstVisible()).toBe(first);
+      expect(Math.abs((first?.getBoundingClientRect().top ?? 0) - y)).toBeLessThanOrEqual(2);
+      const index = Number(first?.getAttribute("data-chat-entry-index"));
+      entries = [{ kind: "user", text: "before" }, ...entries.map(entry => ({ ...entry }))];
+      mounted.rerender(draw());
+      expect(firstVisible()?.getAttribute("data-chat-entry-index")).toBe(String(index + 1));
+      expect(Math.abs((firstVisible()?.getBoundingClientRect().top ?? 0) - y)).toBeLessThanOrEqual(2);
+    } finally {
+      mounted.unmount();
+      measure.mockRestore();
+      host.remove();
+    }
+  });
+
+  it("opens at the tail, jumps by absolute index and keeps surviving siblings mounted", () => {
+    const entries: ChatEntry[] = Array.from({ length: 400 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    const host = document.createElement("div");
+    document.body.append(host);
+    const viewport = { current: host };
+    const mounted = render(<TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
+      windowing={{ viewport, hidden: false }} /></TooltipProvider>, { container: host });
+    const entry = (i: number) => host.querySelector(`[data-chat-entry-index="${i}"]`);
+    expect(entry(399)).toBeTruthy();
+    expect(host.querySelectorAll("[data-chat-entry-index]").length).toBeLessThan(25);
+    act(() => windowNavigation(host)?.around(88));
+    const surviving = entry(88);
+    expect(surviving).toBeTruthy();
+    act(() => windowNavigation(host)?.around(89));
+    expect(entry(88)).toBe(surviving);
+    act(() => windowNavigation(host)?.latest());
+    expect(entry(399)).toBeTruthy();
+    mounted.unmount();
+    host.remove();
+  });
+});

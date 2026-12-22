@@ -1,10 +1,26 @@
-import { useMemo } from "react";
+import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
+import { ProgressiveContent, useContentMatch } from "./LargeContentDialog.js";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { formatToolPayloadValue } from "../utils/tool-payload-format.js";
 
 /** Pretty, bounded code block for tool input/output. */
-export function ToolPayloadBlock({ value, isError = false }: { value: unknown; isError?: boolean }) {
+export function ToolPayloadBlock({ value, isError = false, result = false, source }: {
+  value: unknown; isError?: boolean; result?: boolean; source?: object;
+}) {
   const formatted = useMemo(() => formatToolPayloadValue(value), [value]);
+  const progressive = formatted.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow;
+  const match = useContentMatch(formatted, result && !progressive);
+  const mark = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!match) return;
+    const node = mark.current;
+    const viewport = node?.closest<HTMLElement>("[data-radix-scroll-area-viewport]");
+    if (node && viewport?.closest('[role="log"]')) {
+      viewport.scrollTop += node.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    }
+  }, [match]);
+  if (progressive) return <ProgressiveContent source={source} text={formatted} searchable={result} />;
   const scrollable = shouldConstrainPayload(formatted);
   const pre = (
     <pre
@@ -13,7 +29,7 @@ export function ToolPayloadBlock({ value, isError = false }: { value: unknown; i
       }`}
       data-testid="tool-payload"
     >
-      {formatted}
+      {match ? <>{formatted.slice(0, match.start)}<mark ref={mark} data-transcript-hit="">{formatted.slice(match.start, match.end)}</mark>{formatted.slice(match.end)}</> : formatted}
     </pre>
   );
   return (

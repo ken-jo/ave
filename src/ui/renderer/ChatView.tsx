@@ -73,6 +73,7 @@ import type { ComposerSendOptions } from "./hooks/use-send-message.js";
 import { useConversationInput } from "./hooks/use-conversation-input.js";
 import { isApprovalSentenceInput } from "./hooks/use-approval-sentence.js";
 import { useAttachmentPicker } from "./hooks/use-attachment-picker.js";
+import { ContentTransferContext } from "./components/LargeContentDialog.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
@@ -211,7 +212,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     entries, streaming, editBusy,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
     hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
-    searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight,
+    searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight, searchCase,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget, autoCompactEnabled,
     tpmLimit, tpmPct,
     rolePresets, activePresetId, setActivePresetId,
@@ -673,6 +674,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(previewEntries), [previewEntries]);
 
+  const windowed = !!window.ave?.env?.transcriptWindow && !viewMode && !!currentSessionId;
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
     view: transcriptView,
     entries,
@@ -680,6 +682,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     chatEndRef,
     viewMode,
     searchOpen,
+    searchHighlight: windowed ? searchHighlight : undefined,
+    searchCase: windowed ? searchCase : undefined,
     searchMatches,
     searchIdx,
     hidden,
@@ -907,6 +911,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const transcriptEntries = (
     <TranscriptRenderer
       view={transcriptView}
+      windowing={windowed
+        ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer } : undefined}
       observeTerminal={!hidden}
       entries={visibleEntries}
       scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
@@ -982,7 +988,10 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         hasAskQuestions={hasAskQuestions}
         suggestedRepliesActive={suggestedRepliesActive}
         transcriptEntries={<>
-          {transcriptEntries}
+          {windowed ? <ContentTransferContext.Provider value={{ sessionId: currentSessionId, transfer: api.transcriptTransfer,
+            query: searchHighlight, sensitive: searchCase }}>
+            {transcriptEntries}
+          </ContentTransferContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
         </>}
         chatEndRef={chatEndRef}

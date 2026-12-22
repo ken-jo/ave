@@ -1,3 +1,5 @@
+import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
+import { ProgressiveContent } from "./LargeContentDialog.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -184,13 +186,14 @@ function AssistantCardImpl({
         data-testid="assistant-message-body"
       >
         {entry.answerSucceeded && hasRenderableText ? <GuideShownMark key={entry.messageId} milestone="reply" shown /> : null}
-        <ReactMarkdown
+        {markdownText.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
+          ? <ProgressiveContent source={entry} text={markdownText} /> : <ReactMarkdown
           remarkPlugins={MARKDOWN_REMARK_PLUGINS}
           urlTransform={markdownUrlTransform}
           components={ASSISTANT_MARKDOWN_COMPONENTS}
         >
           {entry.streaming ? clampDanglingMarkdownLink(markdownText) : markdownText}
-        </ReactMarkdown>
+        </ReactMarkdown>}
       </div>
 
       {noticePane ? (

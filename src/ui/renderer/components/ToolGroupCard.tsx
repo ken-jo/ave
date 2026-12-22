@@ -291,6 +291,7 @@ function isToolResultStub(value: unknown): value is string {
 /** Single-tool inline indicator — no collapsible wrapper */
 function SingleToolInline({
   control,
+  reveal, entryIndex,
   tool,
   sessionId,
   review,
@@ -301,12 +302,15 @@ function SingleToolInline({
   sessionId?: string;
   review?: PermissionReviewEntry;
   sandbox?: ToolSandboxDisplay;
+  reveal?: boolean;
+  entryIndex?: number;
 }) {
   const { t } = useTranslation();
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;
   const isRunning = tool.status === "running";
   const isError = tool.status === "error";
-  const { open, toggle } = useExpansion(control);
+  const { open: expanded, toggle } = useExpansion(control);
+  const open = expanded || !!reveal;
   const previousToolRef = useRef({ toolUseId: tool.toolUseId, status: tool.status });
   const shouldAutoOpenHtml =
     previousToolRef.current.toolUseId === tool.toolUseId &&
@@ -344,7 +348,7 @@ function SingleToolInline({
     htmlPayload != null && /<script\b|on[a-z]+\s*=|javascript:/i.test(htmlPayload.html);
   const fileDiff: FileEditDiffData | null = extractFileEditDiff(tool);
   return (
-    <div ref={transcriptRow(control)} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
+    <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
       {/* The header is a wrapping flex surface rather than one <button>: the
           review chip is a focusable tooltip trigger, and interactive content
           cannot nest inside a button. The name group stays the real button
@@ -389,13 +393,13 @@ function SingleToolInline({
           {tool.input && (
             <div>
               <div className="mb-0.5 text-tiny uppercase opacity-60">{t("toolGroupCard.input")}</div>
-              <ToolPayloadBlock value={tool.input} />
+              <ToolPayloadBlock source={tool.input} value={tool.input} />
             </div>
           )}
           {tool.result !== undefined && (
             <div>
               <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "text-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
-              <ToolPayloadBlock value={tool.result} isError={isError} />
+              <ToolPayloadBlock result={reveal} source={tool} value={tool.result} isError={isError} />
             </div>
           )}
         </div>
@@ -424,6 +428,7 @@ function SingleToolInline({
 
 export const ToolGroupCard = memo(function ToolGroupCard({
   control,
+  reveal, entryIndex,
   group,
   sessionId,
   permissionReviews,
@@ -431,6 +436,8 @@ export const ToolGroupCard = memo(function ToolGroupCard({
 }: {
   control: TranscriptControl;
   group: Extract<ChatEntry, { kind: "tool_group" }>;
+  reveal?: boolean;
+  entryIndex?: number;
   /** Active session id for verbatim IPC fetch. When provided, stub results render as CompactedToolResult. */
   sessionId?: string;
   /** Permission review verdicts to render on their own tool rows. */
@@ -443,7 +450,8 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   const enter = useEntersLive(`tool:${group.groupId}`);
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;
   const tools = [...group.tools].sort((a, b) => a.displayOrder - b.displayOrder);
-  const { open, toggle, mask } = useExpansion(control);
+  const { open: expanded, toggle, mask } = useExpansion(control);
+  const open = expanded || !!reveal;
   const previousStatusesRef = useRef<Map<string, string>>(
     new Map(tools.map((tool) => [tool.toolUseId, tool.status])),
   );
@@ -468,6 +476,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
     return (
       <SingleToolInline
         control={control}
+        reveal={reveal} entryIndex={entryIndex}
         tool={group.tools[0]}
         sessionId={sessionId}
         review={permissionReviews?.get(group.tools[0].toolUseId)}
@@ -507,7 +516,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   }
 
   return (
-    <div ref={transcriptRow(control)} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
+    <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
         onClick={toggle}
@@ -547,7 +556,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
       {open && (
         <div className="min-w-0 space-y-1 border-t px-3 py-1.5 ave-anim-fade-in">
           {tools.map((tool, index) => {
-            const isExpanded = Boolean(mask & (1n << BigInt(index + 1)));
+            const isExpanded = reveal || Boolean(mask & (1n << BigInt(index + 1)));
             const review = permissionReviews?.get(tool.toolUseId);
             return (
               <div key={tool.toolUseId} ref={transcriptRow(control.calls?.[index])} data-transcript-row={control.calls?.[index]?.key} className="min-w-0 rounded border border-dashed/50">
@@ -588,7 +597,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                     {tool.input && (
                       <div>
                         <div className="mb-0.5 text-tiny uppercase opacity-60">{t("toolGroupCard.input")}</div>
-                        <ToolPayloadBlock value={tool.input} />
+                        <ToolPayloadBlock source={tool.input} value={tool.input} />
                       </div>
                     )}
                     {tool.result !== undefined && (
@@ -607,7 +616,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                           />
                         ) :
 (
-                          <ToolPayloadBlock value={tool.result} isError={tool.status === "error"} />
+                          <ToolPayloadBlock result={reveal} source={tool} value={tool.result} isError={tool.status === "error"} />
                         )}
                       </div>
                     )}

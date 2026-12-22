@@ -11,6 +11,7 @@ import { isMotionReady } from "./motion-ready.js";
 interface ScopeState {
   key: string;
   generation: number;
+  entries: number;
   /** Every id the data has held since the population, ids of this commit included once it has committed. */
   known: Set<string> | null;
 }
@@ -22,28 +23,34 @@ interface EnterScopeApi {
 
 const EnterScopeContext = createContext<EnterScopeApi | null>(null);
 
-export function EnterScope({ scopeKey, ids, children }: {
+export function EnterScope({ scopeKey, ids, entryCount = 0, children }: {
   /** Changing it starts a new population: a different session, project or list. */
   scopeKey: string;
   /** The ids of every item the data holds now, rendered or not. */
   ids: readonly string[];
+  entryCount?: number;
   children: ReactNode;
 }) {
-  const state = useRef<ScopeState>({ key: scopeKey, generation: 0, known: null });
+  const state = useRef<ScopeState>({ key: scopeKey, generation: 0, entries: 0, known: null });
   if (state.current.key !== scopeKey) {
-    state.current = { key: scopeKey, generation: state.current.generation + 1, known: null };
+    state.current = { key: scopeKey, generation: state.current.generation + 1, entries: 0, known: null };
   }
   // The population is decided during render, before any item of it renders.
-  if (state.current.known === null && ids.length > 0) state.current.known = new Set(ids);
+  if (state.current.known === null && (ids.length || entryCount)) {
+    state.current.known = new Set(ids);
+    state.current.entries = entryCount;
+  }
   const api = useMemo<EnterScopeApi>(() => ({
-    entersLive: (id) => state.current.known !== null && !state.current.known.has(id) && isMotionReady(),
+    entersLive: (id) => state.current.known !== null && !state.current.known.has(id)
+      && !(id.startsWith("entry:") && Number(id.slice(6)) < state.current.entries) && isMotionReady(),
     generation: () => state.current.generation,
   }), []);
   // After the commit, this commit's arrivals are known: a later remount of them is not an arrival.
   useLayoutEffect(() => {
     const known = state.current.known;
     if (known) for (const id of ids) known.add(id);
-  }, [ids]);
+    state.current.entries = Math.max(entryCount, state.current.entries);
+  }, [ids, entryCount]);
   return <EnterScopeContext.Provider value={api}>{children}</EnterScopeContext.Provider>;
 }
 
