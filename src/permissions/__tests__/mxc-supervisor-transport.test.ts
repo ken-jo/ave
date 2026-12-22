@@ -648,6 +648,25 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
   });
 
+  it.each(["mcp", "profile"] as const)("applies the image hold selected by the %s bootstrap mode", async mode => {
+    const request = createMxcHolderRequest();
+    request.command = request.command.replace(" --mxc-holder ", ` --mxc-${mode}-holder `);
+    const f = transportFixture(request);
+    const release = vi.fn();
+    f.runtime.holdExecutable = vi.fn(command => ({ command, chain: IMAGE_CHAIN, release }));
+    const starting = f.launch(undefined, event => {
+      if (event.type === "creating") expect(event.originalImageChain).toEqual(mode === "mcp" ? undefined : IMAGE_CHAIN);
+    });
+    const receipt = Buffer.alloc(12);
+    receipt.write("AVEMXC01");
+    f.fixture.stderr.end(receipt);
+    f.fixture.stdout.end();
+    const child = await starting;
+    expect(f.runtime.holdExecutable).toHaveBeenCalledTimes(mode === "mcp" ? 1 : 2);
+    f.fixture.resolve({ exitCode: 0, timedOut: false });
+    await expect(child.completion).resolves.toEqual({ exitCode: 0, timedOut: false });
+  });
+
   it.each(["valid", "mismatch", "unreadable", "wrong identity", "weak initial ACL", "weak final ACL"])("checks dependency launch with %s evidence", async scenario => {
     const root = `C:\\home\\runtime\\plugin-deps\\sample\\tool\\${"a".repeat(64)}`;
     const image = win32.join(root, "tool.exe");

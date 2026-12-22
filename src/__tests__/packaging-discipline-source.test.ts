@@ -2672,7 +2672,7 @@ describe("installer smoke and packaging discipline", () => {
     expect(buildInstallers).toContain("expected exactly one packaged app.asar");
     expect(buildInstallers).toContain("assertUvRuntimePayload(target, arch)");
     expect(buildInstallers).toContain("staged uv runtime must contain only");
-    expect(buildInstallers).toContain("compressed uv archive missing from staged runtime");
+    expect(buildInstallers).toContain("staged uv binary layout is invalid");
     expect(buildInstallers).toContain("staged uv binary SHA mismatch");
     expect(afterPack).toContain("assertPackagedUv(electronResourcesDir(context), packagedUvTarget(context))");
     expect(afterPack).toContain("packaged uv: unsupported arch enum");

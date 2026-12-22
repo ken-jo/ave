@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import * as launcher from "../stdio-command.js";
+
 
 vi.mock("../../main/uv-runtime.js", () => ({
   resolveBundledUvBinaryPath: vi.fn(() => "/resources/uv/darwin-arm64/uv"),
@@ -34,4 +39,17 @@ describe("resolveStdioSpawnCommand", () => {
       args: ["--mcp"],
     });
   });
+});
+
+it("opens the npx filesystem launcher through its adjacent executable and entry script on Windows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ave-npx-"));
+  try {
+    const shim = join(dir, "npx.cmd");
+    const script = join(dir, "node_modules", "npm", "bin", "npx-cli.js");
+    const node = join(dir, "node.exe");
+    mkdirSync(join(script, ".."), { recursive: true });
+    for (const file of [shim, node, script]) writeFileSync(file, "");
+    expect(launcher.resolveWindowsNpx({ command: shim, args: ["-y", "filesystem", "target"] }, {}))
+      .toEqual({ command: node, args: [script, "-y", "filesystem", "target"], script });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

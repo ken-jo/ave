@@ -1,3 +1,4 @@
+import { pluginMcpContributionTrustFile } from "./plugin-contribution-trust.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, readdir } from "node:fs/promises";
@@ -212,7 +213,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       resolve(deps.receiptCacheRoot, "plugin-contribution-trust", "hooks.json"),
     );
     this.mcpTrust = deps.mcpTrust ?? new PluginMcpTrustStore(
-      resolve(deps.receiptCacheRoot, "plugin-contribution-trust", "mcp-servers.json"),
+      pluginMcpContributionTrustFile(deps.receiptCacheRoot),
     );
     this.retirementJournal = new PluginRetirementJournal(pluginRetirementJournalPath(deps.receiptCacheRoot));
     this.healthJournal = new PluginGenerationHealthJournal(
@@ -494,6 +495,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         if (wasApproved) this.mcpTrust.approve(projection);
         else this.mcpTrust.revoke(projection);
       });
+      // An update leaves the reviewed scope on the older version's record, which revoke() does not touch.
+      if (!approve) this.mcpTrust.clearAccess(pluginId, localId);
     });
   }
 
@@ -693,6 +696,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     const receiptRaw = receiptRawOverride
       ?? await readInstallReceiptText(this.deps.receiptCacheRoot, runtime.installId ?? pluginId);
     const artifactGenerationId = pluginArtifactGenerationId(manifestRaw, receiptRaw);
+    const receipt = JSON.parse(receiptRaw) as { installSource?: string; git?: { sourceId?: string }; folder?: { sourceId?: string } };
     const localCapture = runtime.localCapture?.capture;
     const generationId = localCapture?.generationId ?? createHash("sha256")
       .update(artifactGenerationId)
@@ -767,6 +771,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
               preparationView,
               payloadRoot,
               digestsOf("mcpServer"),
+              receipt.git?.sourceId ?? receipt.folder?.sourceId ?? receipt.installSource,
             ),
           }),
         };

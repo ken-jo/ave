@@ -441,9 +441,12 @@ pub fn main() -> ! {
     let argv = cmdline::arguments();
     let argc = argv.len();
     let flag = |index: usize, name: &str| argc > index && equals(&argv[index], name);
-    if flag(1, "--mxc-holder") {
+    if let Some(mode) = ["--mxc-holder", "--mxc-mcp-holder", "--mxc-profile-holder"]
+        .into_iter()
+        .find(|mode| flag(1, mode))
+    {
         panic_state::MODE.store(panic_state::HOLDER, Ordering::SeqCst);
-        win32::exit_process(mxc_holder::run());
+        win32::exit_process(mxc_holder::run(mode));
     }
     // Only the holder bootstrap and the capabilities query may run with a container token.
     // Route before interpreting arguments, accepting inherited handles, or opening paths.

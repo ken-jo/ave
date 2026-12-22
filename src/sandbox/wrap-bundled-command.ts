@@ -408,9 +408,10 @@ function shebangOf(file: string): string | undefined {
 }
 
 /** Contract rule: never an executable from a workspace or any holder-writable root, this holder's own included. */
-function assertExecutableAdmissible(executable: string, ownWriteRoots: readonly string[], workspaceRoots: readonly string[]): void {
+function assertExecutableAdmissible(executable: string, ownWriteRoots: readonly string[], workspaceRoots: readonly string[],
+  ownerApprovedMcp = false): void {
   const forbidden = [
-    ...pathForms([...listAuthorizedWorkspaceRoots(), ...workspaceRoots, ...ownWriteRoots]),
+    ...pathForms([...(ownerApprovedMcp ? [] : listAuthorizedWorkspaceRoots()), ...workspaceRoots, ...ownWriteRoots]),
     ...liveMxcHolderWritableRoots(),
   ];
   const hit = forbidden.find((root) => atOrUnderOnHost(executable, root));
@@ -685,6 +686,10 @@ export interface MxcBundledHolderInput {
   readonly assertStillValid?: (phase?: "create") => void;
   readonly allowProtectedNameLimitation?: MxcConfinedChildSpec["allowProtectedNameLimitation"];
   readonly allowExternalImageLimitation?: boolean;
+  readonly ownerApprovedMcp?: true;
+  readonly profileHome?: string;
+  readonly approvedWrites?: readonly string[];
+  readonly interpretedFiles?: readonly string[];
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
   readonly windowsAttempt?: WindowsExtensionAttempt;
@@ -762,7 +767,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
   withWindowsRuntimePathFacts(() => {
-    for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
+    for (const file of [...(posixLaunch?.files ?? [executable]), ...(input.interpretedFiles ?? [])]) {
+      assertExecutableAdmissible(file, input.allowWrite, workspaceRoots, input.ownerApprovedMcp);
+    }
     assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
   });
   withWindowsRuntimePathFacts(() => assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths()));
@@ -779,13 +786,14 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     throw new MxcProcessContractError("Container working directory admission changed or could not be held");
   }
   const staging = createHolderStaging();
-  const allowWrite = [...new Set([...input.allowWrite, staging.root])];
+  const home = input.profileHome ?? staging.home;
+  const allowWrite = [...new Set([...input.allowWrite, staging.root, ...(input.profileHome ? [home] : [])])];
   const pin = input.dependency?.pin ?? sealed?.pin;
   const runtimeReads = pin ? [pin.root] : input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   // The verified generation already covers the image and its libraries. Only that exact root can reopen the home boundary.
   const executableReads = pin ? [] : posixReads ?? [hostPath().dirname(executable)];
   const allowRead = [...new Set([...requestedReads, ...runtimeReads, ...executableReads])];
-  const cwd = requestedCwd ?? staging.home;
+  const cwd = requestedCwd ?? home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
   const lifetimeOwnsStaging = scoped || input.parent?.confinement === "windows-mxc";
@@ -805,9 +813,12 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       baseEnv: input.baseEnv,
       holderEnv: input.holderEnv,
       cwd,
-      home: staging.home,
+      home,
       temp: staging.temp,
       stagingRoot: staging.root,
+      ownerApprovedMcp: input.ownerApprovedMcp,
+      profileHome: input.profileHome,
+      approvedWrites: input.approvedWrites,
       filesystemOwnership: { readRoots: [...input.ownedReadRoots, ...runtimeReads], writeRoots: allowWrite, hostStorageRoots: [] },
       ...(input.approvedDirectoryReads === undefined ? {} : { approvedDirectoryReads: input.approvedDirectoryReads }),
       ...(input.assertDirectoryReadAuthorityCurrent === undefined ? {} : {
@@ -834,7 +845,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.onLifetimeRegistered ? { onLifetimeRegistered: input.onLifetimeRegistered } : {}),
       ...(input.onWindowsProcessOwned ? { onWindowsProcessOwned: input.onWindowsProcessOwned } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
-      ...(posixLaunch && posixLaunch.files.length > 1 ? { interpretedFiles: posixLaunch.files.filter(file => file !== executable) } : {}),
+      interpretedFiles: posixLaunch?.files.filter(file => file !== executable) ?? input.interpretedFiles,
     });
   } catch (error) {
     // An unverified startup cleanup keeps the staging tree with the rest of the holder's resources.
