@@ -1,12 +1,9 @@
 // One host-framed dock and capped geometry prevent plugin approval impersonation and screen coverage.
 // Cards use their declared surfaces and existing bridge; the public plugin contract owns these shapes.
-import type {
-  AttachFloatingPanelRequest,
-  DetachReason,
-  FloatingPanelHandle,
-} from "../plugins/public-contract.js";
+import type { DockSlotUpdate, DockSurfaceDeclaration } from "../core-protocol/messages.js";
+import type { DetachReason } from "../plugins/public-contract.js";
 
-export type { AttachFloatingPanelRequest, DetachReason, FloatingPanelHandle };
+export type { DetachReason };
 
 // Dock width, in device-independent pixels. The host's, not a parameter.
 export const DOCK_WIDTH = 360;
@@ -51,14 +48,7 @@ export class FloatingDockError extends Error {
 }
 
 // What the host resolved about a surface, before any slot exists.
-export interface ResolvedFloatingSurface {
-  readonly pluginId: string;
-  readonly extensionId: string;
-  readonly payload: import("../mcp/types.js").McpUiPayload;
-  readonly authStatusTool?: string;
-  // Shown in the host-drawn slot header. The host's text, from the manifest.
-  readonly title: string;
-}
+export type ResolvedFloatingSurface = DockSurfaceDeclaration;
 
 // A rectangle of usable screen — Electron's `Display.workArea`, narrowed.
 export interface WorkArea {
@@ -117,11 +107,6 @@ export interface FloatingDockSurface {
 
 // Resolve a plugin's declared floating surface. Supplied by the caller because the manifest lives in the plugin runtime, which this module deliberately
 // does not import — the runtime is a large graph and this policy is small.
-export type FloatingSurfaceResolver = (
-  pluginId: string,
-  extensionId: string,
-) => ResolvedFloatingSurface | FloatingDockErrorCode;
-
 // The most a dock may occupy on a given display.
 export function maxDockHeight(workArea: WorkArea): number {
   return Math.floor(workArea.height * MAX_DOCK_WORK_AREA_RATIO);
@@ -165,22 +150,19 @@ interface Slot {
   // The header text last sent to the dock.
   title: string;
   height: number;
-  detached: boolean;
-  readonly listeners: Set<(reason: DetachReason) => void>;
+  readonly generationId: string;
 }
 
 // Create the single dock lazily and destroy it when empty so an unused always-on-top window cannot remain.
 export class FloatingDock {
   readonly #surface: FloatingDockSurface;
-  readonly #resolve: FloatingSurfaceResolver;
   // Insertion-ordered; the dock renders slots in this order.
   readonly #slots = new Map<string, Slot>();
   #activity: DockActivity | null = null;
   #visible = false;
 
-  constructor(surface: FloatingDockSurface, resolve: FloatingSurfaceResolver) {
+  constructor(surface: FloatingDockSurface, private readonly publish: (update: DockSlotUpdate) => void) {
     this.#surface = surface;
-    this.#resolve = resolve;
     this.#surface.onSurfaceEvent((event) => this.#onSurfaceEvent(event));
   }
 
@@ -210,38 +192,29 @@ export class FloatingDock {
     this.#surface.setActivity(activity);
   }
 
-  attach(pluginId: string, request: AttachFloatingPanelRequest): FloatingPanelHandle {
-    const existing = this.#findSlot(pluginId, request.extensionId);
-    if (existing) return this.#handleFor(existing);
-
-    const resolved = this.#resolve(pluginId, request.extensionId);
-    if (typeof resolved === "string") {
-      throw new FloatingDockError(
-        resolved,
-        `plugin '${pluginId}' cannot attach '${request.extensionId}': ${resolved}`,
-      );
-    }
+  attach(resolved: ResolvedFloatingSurface, requestedHeight?: number): { panelId: string; height: number } {
+    const existing = this.#findSlot(resolved);
+    if (existing) return { panelId: existing.panelId, height: existing.height };
 
     const workArea = this.#surface.workArea();
     // Clamped BEFORE anything is mounted. A slot mounted at the requested size and corrected afterwards would have painted at that size for at least one
     // frame, which on an always-on-top surface is exactly long enough.
-    const height = clampSlotHeight(request.height, maxDockHeight(workArea) - this.height);
+    const height = clampSlotHeight(requestedHeight, maxDockHeight(workArea) - this.height);
 
     const panelId = `dock-panel-${++nextPanelSeq}`;
     const slot: Slot = {
       panelId,
-      pluginId,
+      pluginId: resolved.pluginId,
       extensionId: resolved.extensionId,
+      generationId: resolved.payload.generationId,
       title: resolved.title,
       height,
-      detached: false,
-      listeners: new Set(),
     };
     this.#slots.set(panelId, slot);
     this.#ensureVisible();
     this.#surface.mountSlot(panelId, resolved, height);
     this.#relayout();
-    return this.#handleFor(slot);
+    return { panelId, height };
   }
 
   // Take pluginId from the trusted caller binding; foreign and stale slots both report slot-detached to avoid disclosing other plugins’ slots.
@@ -253,30 +226,16 @@ export class FloatingDock {
     return this.#applyResize(slot, height);
   }
 
-  // Refresh changed titles after language switches; unresolved surfaces keep their title because only runtime retirement may detach them.
-  refreshTitles(): void {
-    for (const slot of this.#slots.values()) {
-      const resolved = this.#resolve(slot.pluginId, slot.extensionId);
-      if (typeof resolved === "string" || resolved.title === slot.title) continue;
-      slot.title = resolved.title;
-      this.#surface.retitleSlot(slot.panelId, resolved.title);
-    }
-  }
-
-  // Detach a slot named by id, on behalf of the plugin that owns it.
-  detachByPanelId(pluginId: string, panelId: string): void {
+  retitle(panelId: string, title: string): void {
     const slot = this.#slots.get(panelId);
-    // Silent on a slot that is gone: detach is idempotent, and a child whose handle outlived the slot is the ordinary race rather than an error.
-    if (!slot || slot.pluginId !== pluginId) return;
-    this.#settle(slot, "requested");
+    if (!slot || slot.title === title) return;
+    slot.title = title;
+    this.#surface.retitleSlot(panelId, title);
   }
 
-  // Detach every slot a plugin owns — deactivation, reload, uninstall.
-  detachForPlugin(pluginId: string): void {
-    for (const slot of [...this.#slots.values()]) {
-      if (slot.pluginId !== pluginId) continue;
-      this.#settle(slot, "plugin-stopped");
-    }
+  detach(panelId: string, reason: DetachReason): void {
+    const slot = this.#slots.get(panelId);
+    if (slot) this.#settle(slot, reason);
   }
 
   // Detach everything and take the window down. App shutdown.
@@ -287,65 +246,32 @@ export class FloatingDock {
   }
 
   #applyResize(slot: Slot, next: number): number {
-    if (slot.detached) {
-      throw new FloatingDockError("slot-detached", `panel ${slot.panelId} is detached`);
-    }
     // Measured against the room left EXCLUDING this slot's own current height, so a resize is not refused because of the space it is already using.
     const available = maxDockHeight(this.#surface.workArea()) - (this.height - slot.height);
     slot.height = clampSlotHeight(next, available);
     this.#surface.resizeSlot(slot.panelId, slot.height);
     this.#relayout();
+    this.publish({ panelId: slot.panelId, height: slot.height });
     return slot.height;
   }
 
-  #findSlot(pluginId: string, extensionId: string): Slot | undefined {
+  #findSlot(surface: ResolvedFloatingSurface): Slot | undefined {
     for (const slot of this.#slots.values()) {
-      if (slot.pluginId === pluginId && slot.extensionId === extensionId) return slot;
+      if (slot.pluginId === surface.pluginId && slot.extensionId === surface.extensionId
+        && slot.generationId === surface.payload.generationId) return slot;
     }
     return undefined;
   }
 
-  #handleFor(slot: Slot): FloatingPanelHandle {
-    return {
-      panelId: slot.panelId,
-      get height() {
-        return slot.height;
-      },
-      detach: async (): Promise<void> => {
-        this.#settle(slot, "requested");
-      },
-      onDetached: (listener) => {
-        if (slot.detached) {
-          // Late subscriber on a dead slot. Silence would leave it waiting for an event that already happened.
-          this.#notify(listener, "requested");
-          return;
-        }
-        slot.listeners.add(listener);
-      },
-    };
-  }
-
   #settle(slot: Slot, reason: DetachReason): void {
-    if (slot.detached) return;
-    slot.detached = true;
     this.#slots.delete(slot.panelId);
     this.#surface.unmountSlot(slot.panelId);
-    for (const listener of slot.listeners) this.#notify(listener, reason);
-    slot.listeners.clear();
+    this.publish({ panelId: slot.panelId, reason });
     if (this.#slots.size === 0 && this.#activity === null) {
       this.#teardown();
       return;
     }
     this.#relayout();
-  }
-
-  #notify(listener: (reason: DetachReason) => void, reason: DetachReason): void {
-    // One listener throwing must not cost the others their notification, nor leave the dock mid-teardown. Same isolation the capture service applies to its frame listeners.
-    try {
-      listener(reason);
-    } catch {
-      // a listener's failure is the listener's
-    }
   }
 
   #onSurfaceEvent(event: DockSurfaceEvent): void {

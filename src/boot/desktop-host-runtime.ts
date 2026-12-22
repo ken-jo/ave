@@ -8,10 +8,10 @@ import { browserCapturePixelRatio } from "../main/browser/browser-capture-deskto
 import { browserGuestOwnerWindow } from "../main/browser/browser-guest-owner.js";
 import { createDesktopNetworkFetch } from "./steps/desktop-network-fetch.js";
 import { prepareDesktopRelease } from "./steps/desktop-release.js";
-import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
+import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopFloatingDock, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
-import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindows, getPrimaryMainWindow } from "../main/app-state.js";
+import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
 import { isAppUpdateInstallRequested } from "../main/app-update-install-intent.js";
 import { unregisterAllGlobalShortcuts } from "../main/global-shortcuts.js";
 import { openAuthWindow, clearAuthPartition, openOAuthInAuthWindow } from "../main/auth-window-service.js";
@@ -22,7 +22,6 @@ import { AudioCaptureService } from "../main/audio-capture.js";
 import { desktopAudioCapture } from "./desktop-audio-capture.js";
 import { ElectronAudioCaptureSurface } from "../main/audio-capture-surface.js";
 import { ElectronFloatingDockSurface, hostDockThemeSource } from "../main/floating-dock-surface.js";
-import { peekFloatingDock } from "./steps/plugin-runtime/host-api-factory.js";
 import { pickFoldersForPlugin } from "../main/host-api/pick-folders.js";
 import { getBrowserWorkspaceService } from "../main/browser/browser-workspace-desktop.js";
 import { desktopDeviceCode, desktopOAuthLogin } from "./desktop-device-code.js";
@@ -52,6 +51,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     pick: (pluginId, parentWindow, check) => pickFoldersForPlugin(pluginId, { parentWindow, check }),
   });
   let capture: AudioCaptureService | undefined;
+  const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
   const host: BootHost = {
     execPath: process.execPath,
     userDataPath: app.getPath("userData"),
@@ -72,7 +72,6 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
       deviceCodePresentation: desktopDeviceCode(createDeviceCodePresentation(getPrimaryMainWindow)),
       findSessionSurface: findSessionMainWindowContents,
       pluginWindows,
-      clearRetiredPartition: clearAuthPartition,
       shellOpenExternal: pluginWindows.external,
       onBootShutdown: (run, needed) => {
         app.once("before-quit", (event) => {
@@ -98,7 +97,8 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
         getAllWindows: getAppWindows, fromPartition: name => session.fromPartition(name),
       }),
       audioCapture: desktopAudioCapture(() => capture ??= new AudioCaptureService(new ElectronAudioCaptureSurface())),
-      createFloatingDockSurface: (settings) => new ElectronFloatingDockSurface(hostDockThemeSource, settings),
+      resolveQuestionSurface,
+      dock: dock.port,
       pickBrowserUploadFiles: async (request) => {
         const unattended = approvalPresentationDenial();
         if (unattended) throw new Error(unattended);
@@ -121,7 +121,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
       prepareRelease: prepareDesktopRelease,
       beforeShutdown: () => {
         unregisterAllGlobalShortcuts();
-        peekFloatingDock()?.shutdown();
+        dock.shutdown();
       },
       closeDocuments: (signal) => closeMainWindowDocuments(getAppWindows(), signal),
     },

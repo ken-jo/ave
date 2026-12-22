@@ -1,6 +1,6 @@
 import { isBackgroundWindowRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
 // The host fixes dock window geometry and privileges; app panels run in per-server sandboxes.
-import type { SettingsService } from "../data/settings-store.js";
+import type { DockAppearance } from "../core-protocol/messages.js";
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { runtimeAssetPath } from "./main-paths.js";
 import { CHANNELS } from "../contract/app-contract.js";
@@ -44,24 +44,13 @@ export class ElectronFloatingDockSurface implements FloatingDockSurface {
   #ready = false;
   readonly #currentTheme: () => unknown;
 
-  constructor(deps: ElectronFloatingDockSurfaceDeps, private readonly settings: Pick<SettingsService, "get" | "onChanged">) {
+  #appearance: DockAppearance | undefined;
+
+  constructor(deps: ElectronFloatingDockSurfaceDeps) {
     this.#currentTheme = deps.currentTheme;
     // The surface lives as long as the app, so this subscription is never undone. No window: nothing to repaint, and the next one is sent the current theme on opening.
     deps.onThemeChanged((theme) => this.#sendAppearance(theme));
-    // Fonts are the dock snapshot's settings-owned part; colours arrive with the host theme above.
-    const fontKey = () => {
-      const appearance = settings.get("appearance");
-      return JSON.stringify([appearance.terminalFont.family, appearance.font?.family ?? null, appearance.font?.sizeScale ?? null]);
-    };
-    let fonts = fontKey();
-    // The language is main's own resolved locale (the one that already retitles dock slots), so the dock repaints when it changes.
     onLocaleChange(() => this.#sendAppearance(this.#currentTheme()));
-    settings.onChanged("appearance", () => {
-      const next = fontKey();
-      if (next === fonts) return;
-      fonts = next;
-      this.#sendAppearance(this.#currentTheme());
-    });
     // Register IPC once per surface instance and validate this dock’s sender so reopen cannot stack handlers or permit cross-window control.
     ipcMain.on(CHANNELS.dock.requestClose, (event) => {
       if (!this.ownsSender(event.sender.id)) return;
@@ -151,6 +140,7 @@ export class ElectronFloatingDockSurface implements FloatingDockSurface {
     });
 
     win.on("closed", () => {
+      if (this.#window !== win) return;
       this.#window = null;
       this.#ready = false;
       this.#pending = [];
@@ -175,8 +165,9 @@ export class ElectronFloatingDockSurface implements FloatingDockSurface {
     const win = this.#window;
     if (!win || win.isDestroyed()) return;
     // Cleared first, so the `closed` handler's `dock-closed` does not travel back into a service that is already tearing this down.
-    this.#emit = null;
     this.#window = null;
+    this.#ready = false;
+    this.#pending = [];
     win.destroy();
   }
 
@@ -214,10 +205,14 @@ export class ElectronFloatingDockSurface implements FloatingDockSurface {
     return !!win && !win.isDestroyed() && win.webContents.id === webContentsId;
   }
 
+  setAppearance(appearance: DockAppearance): void {
+    this.#appearance = appearance;
+    this.#sendAppearance(this.#currentTheme());
+  }
+
   #sendAppearance(theme: unknown): void {
-    if (theme === null) return;
-    const appearance = this.settings.get("appearance");
-    this.#post(CHANNELS.dock.theme, { theme, terminalFontFamily: appearance.terminalFont.family, font: appearance.font, locale: getLocale() });
+    if (theme === null || !this.#appearance) return;
+    this.#post(CHANNELS.dock.theme, { theme, ...this.#appearance, locale: getLocale() });
   }
 
   #post(channel: string, payload: unknown): void {

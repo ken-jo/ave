@@ -67,13 +67,7 @@ vi.mock("electron", () => {
 vi.mock("../main-paths.js", () => ({ runtimeAssetPath: (name: string) => `/assets/${name}` }));
 
 const settingsHome = useTempDirs("dock-settings-");
-const settings = {
-  get: (key: string) => {
-    if (key !== "appearance") throw new Error(`Unexpected settings key: ${key}`);
-    return { terminalFont: { family: "Dock Mono" } };
-  },
-  onChanged: () => () => {},
-} as unknown as Pick<SettingsService, "get" | "onChanged">;
+const appearance = { terminalFontFamily: "Dock Mono" };
 
 const THEME = { bundleId: "harbor", shell: "dark", tokens: { "--ave-fg": "hsl(0, 0%, 100%)", "--ave-bg": "hsl(210, 40%, 12%)", "--ave-border": "hsl(210, 20%, 30%)", "--ave-accent": "hsl(200, 80%, 50%)" } };
 
@@ -95,7 +89,8 @@ describe("ElectronFloatingDockSurface sends host themes to its window", () => {
     const dock = new ElectronFloatingDockSurface({
       onThemeChanged: (next) => { listener = next; return () => {}; },
       currentTheme: () => current,
-    }, settings);
+    });
+    dock.setAppearance(appearance);
     // As the host does: the cache holds a theme before the broadcast carries it.
     return { dock, emit: (theme: unknown) => { current = theme; listener!(theme); } };
   }
@@ -133,26 +128,25 @@ describe("ElectronFloatingDockSurface sends host themes to its window", () => {
     expect(themesSent(second)).toEqual([NEXT]);
   });
 
-  it("sends a real durable terminal font change to the dock and replays it on attach", async () => {
+  it("replays an updated font snapshot on attach", async () => {
     const { ElectronFloatingDockSurface, hostDockThemeSource } = await import("../floating-dock-surface.js");
     const service = new SettingsService({ userDataPath: settingsHome(), encryption: {
       isAsyncEncryptionAvailable: async () => false, getSelectedStorageBackend: () => "gnome_libsecret",
       encryptStringAsync: vi.fn(), decryptStringAsync: vi.fn(),
     } });
     recordValidatedTheme({ bundleId: "nord", shell: "dark", tokens: THEME.tokens });
-    const dock = new ElectronFloatingDockSurface(hostDockThemeSource, service);
+    const dock = new ElectronFloatingDockSurface(hostDockThemeSource);
     dock.show(BOUNDS);
     const win = windows[0]!;
     win.fire("ready-to-show");
     await service.patch({ appearance: { terminalFont: { family: "Changed Mono" } } });
+    dock.setAppearance({ terminalFontFamily: service.get("appearance").terminalFont.family });
     expect(win.send).toHaveBeenLastCalledWith(CHANNELS.dock.theme, {
       theme: getLastThemePayload(), terminalFontFamily: "Changed Mono", locale: getLocale(),
     });
-    const sent = win.send.mock.calls.length;
-    await service.patch({ appearance: { terminalFont: { size: 18 } } });
-    expect(win.send).toHaveBeenCalledTimes(sent);
     // The UI font is the snapshot's other settings-owned part: a family or size-scale change repaints the dock too.
     await service.patch({ appearance: { font: { family: "Dock Sans", sizeScale: 1.125 } } });
+    dock.setAppearance({ terminalFontFamily: service.get("appearance").terminalFont.family, font: service.get("appearance").font });
     expect(win.send).toHaveBeenLastCalledWith(CHANNELS.dock.theme, {
       theme: getLastThemePayload(), terminalFontFamily: "Changed Mono", font: { family: "Dock Sans", sizeScale: 1.125 }, locale: getLocale(),
     });
@@ -178,8 +172,9 @@ describe("ElectronFloatingDockSurface sends host themes to its window", () => {
       encryptStringAsync: vi.fn(), decryptStringAsync: vi.fn(),
     } });
     recordValidatedTheme({ bundleId: "nord", shell: "dark", tokens: THEME.tokens });
-    const dock = new ElectronFloatingDockSurface(hostDockThemeSource, service);
+    const dock = new ElectronFloatingDockSurface(hostDockThemeSource);
     await service.patch({ appearance: { terminalFont: { family: "Before Opening Mono" } } });
+    dock.setAppearance({ terminalFontFamily: service.get("appearance").terminalFont.family });
     expect(windows).toHaveLength(0);
 
     dock.show(BOUNDS);
@@ -209,7 +204,7 @@ describe("the dock window's preload, sandbox and guests", () => {
     const { ElectronFloatingDockSurface } = await import("../floating-dock-surface.js");
     const { PRELOAD_BUNDLES } = await import("../../shared/preload-bundles.js");
     const { mcpAppPartitionName, MCP_APP_PARTITION_PREFIX } = await import("../../shared/mcp-app-partition.js");
-    new ElectronFloatingDockSurface({ onThemeChanged: () => () => {}, currentTheme: () => null }, settings).show(BOUNDS);
+    new ElectronFloatingDockSurface({ onThemeChanged: () => () => {}, currentTheme: () => null }).show(BOUNDS);
     const win = windows[0]!;
     expect(win.prefs).toMatchObject({ preload: `/assets/${PRELOAD_BUNDLES.floatingDockPreload.file}`, sandbox: PRELOAD_BUNDLES.floatingDockPreload.sandbox });
     expect(win.prefs.sandbox).toBe(true);
@@ -253,7 +248,8 @@ describe("the dock window paints the host theme main sends (real preload, host t
 
   it("opens in the theme published before it, repaints for each later one, and asks main for nothing", async () => {
     const { ElectronFloatingDockSurface, hostDockThemeSource } = await import("../floating-dock-surface.js");
-    const dock = new ElectronFloatingDockSurface(hostDockThemeSource, settings);
+    const dock = new ElectronFloatingDockSurface(hostDockThemeSource);
+    dock.setAppearance(appearance);
     publish({ bundleId: "github-dark", shell: "dark", tokens: THEME.tokens });
 
     dock.show(BOUNDS);
@@ -309,7 +305,8 @@ describe("the dock window paints the host theme main sends (real preload, host t
       i18n.setLocale(locale);
       expect(i18n.getLocale()).toBe(locale);
       replay.recordValidatedTheme({ bundleId: "nord", shell: "dark", tokens: THEME.tokens });
-      const dock = new ElectronFloatingDockSurface(hostDockThemeSource, settings);
+      const dock = new ElectronFloatingDockSurface(hostDockThemeSource);
+      dock.setAppearance(appearance);
       dock.show(BOUNDS);
       const win = windows.at(-1)!;
       win.fire("ready-to-show");
@@ -348,7 +345,8 @@ describe("the dock window paints the host theme main sends (real preload, host t
 
   it("stays in the stylesheet's colours when no theme has been published", async () => {
     const { ElectronFloatingDockSurface, hostDockThemeSource } = await import("../floating-dock-surface.js");
-    const dock = new ElectronFloatingDockSurface(hostDockThemeSource, settings);
+    const dock = new ElectronFloatingDockSurface(hostDockThemeSource);
+    dock.setAppearance(appearance);
     dock.show(BOUNDS);
     await openWindow(windows[0]!.args);
     windows[0]!.fire("ready-to-show");

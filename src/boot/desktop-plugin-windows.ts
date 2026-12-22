@@ -92,7 +92,9 @@ export function desktopPluginWindows(native: NativePluginWindows) {
       await openAuth({ deadlineMs: options.timeoutMs ?? deadlineMs, options: wireObject(options) }, signal) as unknown as AuthResult,
     link: (options: OpenLinkWindowOptions, signal: AbortSignal) => openLink({ deadlineMs, options: wireObject(options) }, signal),
     viewer: (options: ViewerOptions, signal: AbortSignal) => viewer({ deadlineMs, options: wireObject(options) }, signal),
-    clear: (partition: string, signal: AbortSignal, admit: () => Promise<void>) => clear({ deadlineMs, partition }, signal, admit),
+    async clear(partition: string, signal: AbortSignal | undefined, admit: () => void | Promise<void>) {
+      await clear({ deadlineMs, partition }, signal, admit);
+    },
     cookieHeader: (partition: string, url: URL, signal: AbortSignal) =>
       cookies({ deadlineMs, partition, url: url.href, format: "header" }, signal) as Promise<string>,
     cookies: (partition: string, url: URL, signal: AbortSignal) =>

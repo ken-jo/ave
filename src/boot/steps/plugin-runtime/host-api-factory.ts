@@ -18,7 +18,7 @@ import type {
   AudioCaptureRequest,
   PluginWorkerExitInfo,
 } from "../../../plugins/public-contract.js";
-import { FloatingDock } from "../../../main/floating-dock.js";
+import { FloatingDockError } from "../../../main/floating-dock.js";
 import { onLocaleChange } from "../../../i18n/index.js";
 import { CREDENTIAL_HEADERS, evaluateHostFetch, runHostFetchHops, type HostFetchDenyReason, type HostFetchTransport } from "../../../main/host-fetch-guard.js";
 import type { PluginRuntime } from "../../../plugins/runtime.js";
@@ -185,26 +185,6 @@ function enforceActiveHostApi(
     return proxy;
   };
   return wrap(hostApi, "hostApi") as PluginHostApi;
-}
-
-/** Create one dock lazily and resolve its surface through the runtime getter after binding. */
-let sharedFloatingDock: FloatingDock | null = null;
-function floatingDock(host: BootHost, getPluginRuntime: () => PluginRuntime, settings: SettingsService): FloatingDock {
-  if (!sharedFloatingDock) {
-    const dock = new FloatingDock(
-      requireDesktopHost(host).createFloatingDockSurface(settings),
-      (pluginId, extensionId) => getPluginRuntime().resolveFloatingSurface(pluginId, extensionId),
-    );
-    // Locale changes rerun full surface lookup, including entry containment checks and refusal audits.
-    onLocaleChange(() => dock.refreshTitles());
-    sharedFloatingDock = dock;
-  }
-  return sharedFloatingDock;
-}
-
-/** The dock, if one was ever built. Shutdown and the dock's IPC use it. */
-export function peekFloatingDock(): FloatingDock | null {
-  return sharedFloatingDock;
 }
 
 export interface CreateHostApiFactoryDeps {
@@ -1016,8 +996,33 @@ export function createHostApiFactory(
       startAudioCapture: (request: AudioCaptureRequest) =>
         sendWindow(signal => requireDesktopHost(deps.host).audioCapture.start(request, signal)),
       /** The host owns dock placement and flags; plugins may attach only their own declared surface at a clamped height. */
-      attachFloatingPanel: async (request: AttachFloatingPanelRequest) =>
-        floatingDock(deps.host, deps.getPluginRuntime, settingsService).attach(pluginId, request),
+      attachFloatingPanel: (request: AttachFloatingPanelRequest) => sendWindow(async (signal, admit) => {
+        const resolved = pluginRuntime.resolveFloatingSurface(pluginId, request.extensionId);
+        if (typeof resolved === "string") {
+          throw new FloatingDockError(resolved, `Plugin ${pluginId} cannot attach ${request.extensionId}: ${resolved}`);
+        }
+        const dock = requireDesktopHost(deps.host).dock;
+        const readAppearance = () => {
+          const { terminalFont, font } = settingsService.get("appearance");
+          return { terminalFontFamily: terminalFont.family, ...(font && { font }) };
+        };
+        let appearance = readAppearance();
+        const panel = await dock.attach(resolved, request.height, appearance, presentationLifetime.signal, signal, admit);
+        const stopTitles = onLocaleChange(() => {
+          const current = pluginRuntime.resolveFloatingSurface(pluginId, resolved.extensionId);
+          if (typeof current !== "string" && current.payload.generationId === resolved.payload.generationId) {
+            void dock.retitle(panel.panelId, current.title).catch(error => log.debug("%s", errorMessage(error)));
+          }
+        });
+        const stopAppearance = settingsService.onChanged("appearance", () => {
+          const next = readAppearance();
+          if (isDeepStrictEqual(next, appearance)) return;
+          appearance = next;
+          void dock.appearance(next).catch(error => log.debug("%s", errorMessage(error)));
+        });
+        panel.onDetached(() => { stopTitles(); stopAppearance(); });
+        return panel;
+      }),
       openAuthWindow: (async (opts: OpenAuthWindowBaseOptions & { returnFinalUrl?: boolean }) => {
         const safeUrlForLog = (() => {
           try {

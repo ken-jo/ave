@@ -422,6 +422,32 @@ export interface UiPartitionClearParams extends CoreRequestParams {
   readonly partition: string;
 }
 
+export interface DockAppearance {
+  readonly terminalFontFamily: string;
+  readonly font?: { readonly family?: string; readonly sizeScale?: number };
+}
+
+export interface DockSurfaceDeclaration {
+  readonly pluginId: string;
+  readonly extensionId: string;
+  readonly title: string;
+  readonly authStatusTool?: string;
+  readonly payload: { serverId: string; generationId: string; resourceUri: string };
+}
+
+export type DockCommandParams = CoreRequestParams & (
+  | { kind: "attach"; surface: DockSurfaceDeclaration; height?: number; appearance: DockAppearance }
+  | { kind: "detach"; panelId: string; reason: "requested" | "plugin-stopped" }
+  | { kind: "retitle"; panelId: string; title: string }
+  | { kind: "appearance"; appearance: DockAppearance }
+);
+
+export type DockCommandResult = { panelId: string; height: number } | { error: string; message: string } | null;
+
+export type DockSlotUpdate =
+  | { panelId: string; height: number }
+  | { panelId: string; reason: "requested" | "user-closed" | "renderer-gone" | "plugin-stopped" | "host-shutdown" };
+
 export interface UiOverlaySendParams {
   readonly message: JsonObject;
 }

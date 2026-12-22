@@ -10,6 +10,17 @@ describe("private loopback calls", () => {
     await expect(wrong({ deadlineMs: 1000 })).rejects.toThrow();
   });
 
+  it("keeps the final check within the caller's safe-integer deadline", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(2.25);
+    try {
+      const clear = loopbackRequest("core", "ui/partition.clear", async (_params, _signal, check) => {
+        await check();
+        return null;
+      });
+      await expect(clear({ deadlineMs: Number.MAX_SAFE_INTEGER, partition: "fixture" }, undefined, () => {})).resolves.toBeNull();
+    } finally { clock.mockRestore(); }
+  });
+
   it("does not start cancelled or expired calls", async () => {
     const receive = vi.fn(() => null);
     const controller = new AbortController();

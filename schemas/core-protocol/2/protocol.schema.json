@@ -1190,6 +1190,155 @@
             "type": "null"
           }
         },
+        "ui/dock": {
+          "description": "Updates a main-owned floating dock slot or its appearance.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "appearance": {
+                    "$ref": "#/$defs/types/DockAppearance"
+                  },
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "const": "attach",
+                    "type": "string"
+                  },
+                  "surface": {
+                    "$ref": "#/$defs/types/DockSurfaceDeclaration"
+                  }
+                },
+                "required": [
+                  "appearance",
+                  "deadlineMs",
+                  "kind",
+                  "surface"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "const": "detach",
+                    "type": "string"
+                  },
+                  "panelId": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "requested",
+                      "plugin-stopped"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "kind",
+                  "panelId",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "const": "retitle",
+                    "type": "string"
+                  },
+                  "panelId": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "deadlineMs",
+                  "kind",
+                  "panelId",
+                  "title"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "appearance": {
+                    "$ref": "#/$defs/types/DockAppearance"
+                  },
+                  "deadlineMs": {
+                    "type": "number"
+                  },
+                  "kind": {
+                    "const": "appearance",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "appearance",
+                  "deadlineMs",
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "height": {
+                    "type": "number"
+                  },
+                  "panelId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "panelId",
+                  "height"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
         "ui/linkWindow.open": {
           "description": "Opens a plugin link window.",
           "params": {
@@ -1837,6 +1986,52 @@
               "id"
             ],
             "type": "object"
+          }
+        },
+        "ui/dock.changed": {
+          "description": "Reports a slot height or retirement from the desktop owner.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "height": {
+                    "type": "number"
+                  },
+                  "panelId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "panelId",
+                  "height"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "panelId": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "requested",
+                      "user-closed",
+                      "renderer-gone",
+                      "plugin-stopped",
+                      "host-shutdown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "panelId",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            ]
           }
         }
       },
@@ -2747,6 +2942,74 @@
       "CoreTurnLoop": {
         "pattern": "^(?:main|side|pane:.+|group:.+)$",
         "type": "string"
+      },
+      "DockAppearance": {
+        "additionalProperties": false,
+        "properties": {
+          "font": {
+            "additionalProperties": false,
+            "properties": {
+              "family": {
+                "type": "string"
+              },
+              "sizeScale": {
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "terminalFontFamily": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminalFontFamily"
+        ],
+        "type": "object"
+      },
+      "DockSurfaceDeclaration": {
+        "additionalProperties": false,
+        "properties": {
+          "authStatusTool": {
+            "type": "string"
+          },
+          "extensionId": {
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": false,
+            "properties": {
+              "generationId": {
+                "type": "string"
+              },
+              "resourceUri": {
+                "type": "string"
+              },
+              "serverId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "serverId",
+              "generationId",
+              "resourceUri"
+            ],
+            "type": "object"
+          },
+          "pluginId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pluginId",
+          "extensionId",
+          "title",
+          "payload"
+        ],
+        "type": "object"
       },
       "JsonObject": {
         "additionalProperties": {

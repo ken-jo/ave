@@ -1,3 +1,4 @@
+import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { spawn } from "node:child_process";
@@ -34,6 +35,7 @@ vi.mock("../../main/managed-child-processes.js", async (importOriginal) => ({
 function shutdownContext(approvalGate: ApprovalGate, abortCurrentTurn = () => {}): ReadyBootContext {
   const stop = () => {};
   return {
+    host: createBootHostFixture(),
     disposeRefreshActiveLlmWildcard: stop,
     memoryMaintenanceCoordinator: { stop },
     memoryCaptureService: { stop },

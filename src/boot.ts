@@ -3,7 +3,7 @@ import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
 import { readPluginRegistry, vouchedInstalledPluginIds } from "./plugins/registry.js";
-import { requireDesktopHost, type BootHost } from "./boot/host-runtime.js";
+import type { BootHost } from "./boot/host-runtime.js";
 import { approvalSurfaceResolver } from "./boot/approval-surface.js";
 import { configureHostExecutable, configureHostResources, getConfiguredHostResources } from "./main/host-resources.js";
 /**
@@ -716,7 +716,7 @@ export async function bootstrap(
     pluginRuntime,
     settingsService,
     pluginPaths,
-    clearAuthPartitionService: (partition: string) => requireDesktopHost(host).clearRetiredPartition(partition),
+    pluginWindows: host.desktop?.pluginWindows,
     listPluginAuthPartitionsService: getTrackedPluginAuthPartitions,
     forgetPluginAuthPartitionsService: forgetTrackedPluginAuthPartitions,
     drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,

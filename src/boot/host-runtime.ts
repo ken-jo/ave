@@ -1,10 +1,9 @@
-import { surfaceForContents } from "../main/approval-surfaces.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { MainWindow } from "../main/main-window-host.js";
 import type { WebContents } from "electron";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { desktopAudioCapture } from "./desktop-audio-capture.js";
-import type { FloatingDockSurface } from "../main/floating-dock.js";
+import type { desktopFloatingDock } from "./desktop-loopback.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 import type { NotificationServiceOptions } from "../main/notification-service.js";
 import type { DesktopPluginWindows } from "./desktop-plugin-windows.js";
@@ -32,7 +31,6 @@ interface LiveDesktopEffects {
   shellOpenExternal(url: string): Promise<void>;
   powerMonitor: PowerMonitorLike;
   serverDisconnected(serverId: string): void;
-  clearRetiredPartition(partition: string): Promise<void>;
   hasSingleInstanceLock(): boolean;
   getAppWindows(): MainWindow[];
   openOAuthLogin: OpenOAuthLogin;
@@ -41,7 +39,8 @@ interface LiveDesktopEffects {
   findSessionSurface(sessionId: string | undefined): WebContents | null;
   onBootShutdown(run: () => Promise<void>, needed: () => boolean): void;
   audioCapture: ReturnType<typeof desktopAudioCapture>;
-  createFloatingDockSurface(settings: import("../data/settings-store.js").SettingsService): FloatingDockSurface;
+  resolveQuestionSurface(sessionId: string): SurfaceRef | null;
+  dock: ReturnType<typeof desktopFloatingDock>["port"];
   pickBrowserUploadFiles(request: BrowserUploadPickerRequest): Promise<readonly string[] | null>;
   browserGuestContentOrigin(guest: WebContents): { x: number; y: number; windowId: number } | null;
   browserCapturePixelRatio(guest: WebContents): number;
@@ -80,15 +79,4 @@ export interface BootHost {
 export function requireDesktopHost(host: Pick<BootHost, "desktop">): DesktopHostCapabilities {
   if (!host.desktop) throw new Error("desktop-surface-unavailable");
   return host.desktop;
-}
-
-/** Resolve each prompt against live windows: session owner, then active main window, or null when headless. */
-export function promptSurfaceResolver(
-  host: Pick<BootHost, "desktop">,
-  getMainWindow: () => Pick<MainWindow, "webContents"> | null,
-): (sessionId: string | undefined) => SurfaceRef | null {
-  return (sessionId) => {
-    const holder = host.desktop?.findSessionSurface(sessionId) ?? null;
-    return surfaceForContents(holder ?? getMainWindow()?.webContents);
-  };
 }

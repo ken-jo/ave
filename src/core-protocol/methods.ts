@@ -78,6 +78,8 @@ export interface MainToCoreNotifications {
   "$/cancelRequest": M.CancelRequestParams;
   /** Delivers an event from a main-owned capture. */
   "ui/audioCapture.event": M.AudioCaptureEventParams;
+  /** Reports a slot height or retirement from the desktop owner. */
+  "ui/dock.changed": M.DockSlotUpdate;
   /** The local device-code prompt is visible. */
   "ui/deviceCode.ready": { readonly id: string };
   /** One fragment on a dedicated loopback call. */
@@ -146,6 +148,8 @@ export interface CoreToMainRequests {
   "ui/linkWindow.open": { params: M.PluginWindowParams; result: null };
   /** Opens a partition viewer window. */
   "ui/partitionViewer.open": { params: M.PluginWindowParams; result: null };
+  /** Updates a main-owned floating dock slot or its appearance. */
+  "ui/dock": { params: M.DockCommandParams; result: M.DockCommandResult };
   /** Clears a session partition's storage. */
   "ui/partition.clear": { params: M.UiPartitionClearParams; result: null };
   /** Opens an OAuth window. */
@@ -235,6 +239,7 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
   "$/chunk": true,
   "ui/deviceCode.ready": true,
   "ui/audioCapture.event": true,
+  "ui/dock.changed": true,
 } as const satisfies NameTable<MainToCoreNotifications>;
 
 const CORE_TO_MAIN_REQUESTS = {
@@ -268,6 +273,7 @@ const CORE_TO_MAIN_REQUESTS = {
   "ui/authWindow.open": true,
   "ui/linkWindow.open": true,
   "ui/partitionViewer.open": true,
+  "ui/dock": true,
   "ui/partition.clear": true,
   "ui/oauth.open": true,
   "ui/deviceCode.show": true,

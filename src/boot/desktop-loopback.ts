@@ -1,3 +1,6 @@
+import type { DockAppearance, DockCommandParams, DockSlotUpdate } from "../core-protocol/messages.js";
+import { FloatingDock, FloatingDockError, type FloatingDockErrorCode, type FloatingDockSurface, type ResolvedFloatingSurface } from "../main/floating-dock.js";
+import type { DetachReason, FloatingPanelHandle } from "../plugins/public-contract.js";
 import type { ApprovalRequest } from "../permissions/approval-gate.js";
 import type { ApprovalCardPresenters } from "../permissions/approval-presentation.js";
 import type { AskUserQuestionRequest } from "../main/ask-user-question-gate.js";
@@ -5,7 +8,7 @@ import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { FireOptions, NotificationService } from "../main/notification-service.js";
 import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
-import { createLoopbackCalls, loopbackRequest } from "../core-protocol/loopback-method.js";
+import { createLoopbackCalls, loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 
 // Native desktop calls have no additional timeout beyond the calling operation.
@@ -170,4 +173,102 @@ export function wireObject<T extends object>(value: T): JsonObject {
     return Object.fromEntries(Object.entries(member).flatMap(([key, next]) => next === undefined ? [] : [[key, omitAbsent(next)]]));
   };
   return omitAbsent(value) as JsonObject;
+}
+
+export function desktopFloatingDock(
+  createSurface: () => FloatingDockSurface & { setAppearance(appearance: DockAppearance): void },
+  calls = desktopCalls,
+) {
+  const panels = new Map<string, { handle: FloatingPanelHandle; update(update: DockSlotUpdate): void }>();
+  const publish = loopbackNotice("main", "ui/dock.changed", update => panels.get(update.panelId)?.update(update));
+  let surface: ReturnType<typeof createSurface> | undefined;
+  let dock: FloatingDock | undefined;
+  const shutdown = () => dock?.shutdown();
+  calls.signal.addEventListener("abort", shutdown, { once: true });
+  const command = calls.request("core", "ui/dock", async (params, _signal, check) => {
+    switch (params.kind) {
+      case "attach":
+        await check();
+        surface ??= createSurface();
+        surface.setAppearance(params.appearance);
+        dock ??= new FloatingDock(surface, publish);
+        try { return dock.attach(params.surface, params.height); }
+        catch (error) {
+          if (!(error instanceof FloatingDockError)) throw error;
+          return { error: error.code, message: error.message.replace(/^\[floating-dock\] /, "") };
+        }
+      case "detach":
+        dock?.detach(params.panelId, params.reason);
+        return null;
+      case "retitle":
+        dock?.retitle(params.panelId, params.title);
+        return null;
+      case "appearance":
+        surface?.setAppearance(params.appearance);
+        return null;
+    }
+  });
+  type Command<T = DockCommandParams> = T extends DockCommandParams ? Omit<T, "deadlineMs"> : never;
+  const send = (params: Command, signal?: AbortSignal, admit?: () => void | Promise<void>) =>
+    command({ ...params, deadlineMs: DESKTOP_DEADLINE_MS }, signal, admit);
+  return {
+    shutdown,
+    resize: (pluginId: string, panelId: string, height: number) => dock?.resizeByPanelId(pluginId, panelId, height),
+    port: {
+      async attach(resolved: ResolvedFloatingSurface, height: number | undefined, appearance: DockAppearance,
+        owner: AbortSignal, signal: AbortSignal, admit: () => void | Promise<void>): Promise<FloatingPanelHandle> {
+        if (height !== undefined && (!Number.isFinite(height) || height <= 0)) {
+          throw new FloatingDockError("invalid-height", "slot height must be finite and positive");
+        }
+        const receipt = await send({ kind: "attach", surface: resolved, appearance, ...(height !== undefined && { height }) }, signal, admit);
+        if (!receipt) throw new Error("Missing dock slot");
+        if ("error" in receipt) throw new FloatingDockError(receipt.error as FloatingDockErrorCode, receipt.message);
+        const { panelId } = receipt;
+        const existing = panels.get(panelId);
+        if (existing) return existing.handle;
+        let appliedHeight = receipt.height;
+        let detached: DetachReason | undefined;
+        const listeners = new Set<(reason: DetachReason) => void>();
+        const retire = () => {
+          void send({ kind: "detach", panelId, reason: "plugin-stopped" }).catch(logDockFailure);
+        };
+        const handle: FloatingPanelHandle = {
+          panelId,
+          get height() { return appliedHeight; },
+          async detach() {
+            if (detached || calls.signal.aborted) return;
+            await send({ kind: "detach", panelId, reason: "requested" }).catch(error => {
+              if (!calls.signal.aborted) throw error;
+            });
+          },
+          onDetached(listener) {
+            if (detached) listener(detached);
+            else listeners.add(listener);
+          },
+        };
+        panels.set(panelId, { handle, update(update) {
+          if ("height" in update) {
+            appliedHeight = update.height;
+            return;
+          }
+          detached = update.reason;
+          panels.delete(panelId);
+          owner.removeEventListener("abort", retire);
+          for (const listener of listeners) {
+            try { listener(detached); } catch { /* Other listeners still receive retirement. */ }
+          }
+          listeners.clear();
+        } });
+        if (owner.aborted) retire();
+        else owner.addEventListener("abort", retire, { once: true });
+        return handle;
+      },
+      retitle: (panelId: string, title: string) => send({ kind: "retitle", panelId, title }),
+      appearance: (appearance: DockAppearance) => send({ kind: "appearance", appearance }),
+    },
+  };
+}
+
+function logDockFailure(): void {
+  createLogger("core-protocol").debug("Dock retirement could not be delivered");
 }

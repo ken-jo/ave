@@ -44,7 +44,8 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
       }
       lifetime.signal.throwIfAborted();
       const id = ++requestId;
-      const deadline = performance.now() + deadlineMs;
+      const startedAt = performance.now();
+      const remaining = () => deadlineMs - (performance.now() - startedAt);
       const to = from === "core" ? "main" : "core";
       const [out, incoming] = LoopbackTransport.pair();
       const caller = new CoreFrameChannel(out, from);
@@ -105,7 +106,7 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
       const check = async () => {
         active.throwIfAborted();
         if (from !== "core" || !admit) throw unexpected();
-        await recheck({ requestId: id, deadlineMs: Math.max(0, Math.floor(deadline - performance.now())) }, active);
+        await recheck({ requestId: id, deadlineMs: Math.max(0, Math.floor(remaining())) }, active);
         active.throwIfAborted();
       };
       async function answer(params: Params) {
@@ -135,7 +136,7 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
           readRequest = undefined;
           if (message.kind !== "request" || message.frame.method !== method || message.frame.id !== id) throw unexpected();
           if (local.aborted) return cancel();
-          if (performance.now() >= deadline) return stop(new CoreProtocolError("timeout", method));
+          if (remaining() <= 0) return stop(new CoreProtocolError("timeout", method));
           void answer(message.frame.params as unknown as Params).catch(finish);
         } catch (error) { finish(error); }
       });
@@ -145,7 +146,7 @@ export function createLoopbackCalls(bounded = true, logFrame?: (method: string, 
           const message = readReply?.(part);
           if (!readReply) throw unexpected();
           if (!message) return;
-          if (performance.now() >= deadline) return stop(new CoreProtocolError("timeout", method));
+          if (remaining() <= 0) return stop(new CoreProtocolError("timeout", method));
           if (local.aborted) return cancel();
           if ((message.kind !== "result" && message.kind !== "error") || message.frame.id !== id) throw unexpected();
           if (message.kind === "result") finish(undefined, message.frame.result as Result);

@@ -24,7 +24,7 @@ afterAll(() => cleanupTmpDir(fixture.root));
 
 const runtimeTestState = vi.hoisted(() => ({
   capturedRuntimeOptions: null as Record<string, unknown> | null,
-  clearAuthPartitionService: vi.fn(async () => {}),
+  clearNativePartition: vi.fn(async () => {}),
   runtime: {
     // Install partition policy for every loaded plugin before starting any plugin.
     load: vi.fn(async () => {}),
@@ -127,7 +127,7 @@ async function initAndGetFactory(): Promise<CreateHostApi> {
   runtimeTestState.capturedRuntimeOptions = null;
   await initPluginRuntime({
     host: createBootHostFixture({ desktop: createDesktopHostFixture({
-      pluginWindows: createPluginWindowsFixture({ clear: runtimeTestState.clearAuthPartitionService }),
+      pluginWindows: createPluginWindowsFixture({ clear: runtimeTestState.clearNativePartition }),
     }) }),
     projectRoot: fixture.path("project"),
     settingsService: {
@@ -168,7 +168,7 @@ async function initAndGetFactory(): Promise<CreateHostApi> {
 }
 
 beforeEach(() => {
-  runtimeTestState.clearAuthPartitionService.mockClear();
+  runtimeTestState.clearNativePartition.mockClear();
 });
 
 afterEach(() => tmpDirs.cleanup());
@@ -230,7 +230,7 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
     await expect(
       api.clearAuthPartition("persist:plugin-auth:plugin-a"),
     ).rejects.toThrow(/capability not declared: external-auth-consumer/);
-    expect(runtimeTestState.clearAuthPartitionService).not.toHaveBeenCalled();
+    expect(runtimeTestState.clearNativePartition).not.toHaveBeenCalled();
   });
 
   it("rejects a partition outside the plugin's own auth namespace", async () => {
@@ -245,10 +245,10 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
     await expect(
       api.clearAuthPartition("persist:plugin-auth:other-plugin"),
     ).rejects.toThrow(/partition must be 'persist:plugin-auth:plugin-a'/);
-    expect(runtimeTestState.clearAuthPartitionService).not.toHaveBeenCalled();
+    expect(runtimeTestState.clearNativePartition).not.toHaveBeenCalled();
   });
 
-  it("delegates a valid own-namespace partition to the injected clearAuthPartitionService", async () => {
+  it("delegates a valid own-namespace partition to the injected clearNativePartition", async () => {
     const createHostApi = await initAndGetFactory();
     const api = createHostApi(
       "plugin-a",
@@ -258,7 +258,7 @@ describe("HostApi clearAuthPartition capability + partition gates", () => {
       "plugin-a",
     );
     await api.clearAuthPartition("persist:plugin-auth:plugin-a:tenant-1");
-    expect(runtimeTestState.clearAuthPartitionService).toHaveBeenCalledWith(
+    expect(runtimeTestState.clearNativePartition).toHaveBeenCalledWith(
       "persist:plugin-auth:plugin-a:tenant-1",
       expect.any(AbortSignal), expect.any(Function),
     );

@@ -12,7 +12,6 @@ import {
   clampSlotHeight,
   dockBounds,
   maxDockHeight,
-  type DetachReason,
   type DockActivity,
   type DockBounds,
   type DockSurfaceEvent,
@@ -76,7 +75,8 @@ function stubSurface(workArea: WorkArea = WORK_AREA) {
 
 function createDock(workArea: WorkArea = WORK_AREA) {
   const stub = stubSurface(workArea);
-  return { stub, dock: new FloatingDock(stub.surface, () => SURFACE) };
+  const publish = vi.fn();
+  return { stub, dock: new FloatingDock(stub.surface, publish), publish };
 }
 
 beforeEach(() => {
@@ -190,7 +190,7 @@ describe("FloatingDock activity", () => {
   it("keeps the dock up when activity clears but a panel is still attached", async () => {
     const { dock } = createDock();
     dock.setActivity({ conversation: "Quarterly report", summary: "working" });
-    dock.attach("meeting", { extensionId: "recorder" });
+    dock.attach(SURFACE);
 
     dock.setActivity(null);
 
@@ -200,7 +200,7 @@ describe("FloatingDock activity", () => {
   it("shows the window for an attachment even with no activity at all", async () => {
     const { dock } = createDock();
 
-    dock.attach("meeting", { extensionId: "recorder" });
+    dock.attach(SURFACE);
 
     expect(dock.visible).toBe(true);
   });
@@ -210,7 +210,7 @@ describe("FloatingDock attachment", () => {
   it("mounts a declared surface at a clamped height and lays the dock out", async () => {
     const { stub, dock } = createDock();
 
-    const handle = dock.attach("meeting", { extensionId: "recorder", height: 9999 });
+    const handle = dock.attach(SURFACE, 9999);
 
     expect(handle.height).toBe(MAX_SLOT_HEIGHT);
     // Clamped BEFORE the mount — the surface never saw the raw number, so nothing painted at 9999px even for a frame.
@@ -218,26 +218,11 @@ describe("FloatingDock attachment", () => {
     expect(dock.height).toBe(DOCK_CHROME_HEIGHT + MAX_SLOT_HEIGHT);
   });
 
-  it("refuses with the resolver's code rather than a generic failure", async () => {
-    const stub = stubSurface();
-    const dock = new FloatingDock(stub.surface, () => "surface-not-floating");
-
-    try {
-      dock.attach("meeting", { extensionId: "sidebar-card" });
-      expect.unreachable("attach should have thrown");
-    } catch (error) {
-      expect((error as FloatingDockError).code).toBe("surface-not-floating");
-    }
-    // A refusal that still mounted would have refused too late.
-    expect(stub.mounted).toHaveLength(0);
-    expect(dock.visible).toBe(false);
-  });
-
   it("returns the same slot for a repeat attach of the same surface", async () => {
     const { stub, dock } = createDock();
 
-    const first = dock.attach("meeting", { extensionId: "recorder" });
-    const second = dock.attach("meeting", { extensionId: "recorder" });
+    const first = dock.attach(SURFACE);
+    const second = dock.attach(SURFACE);
 
     expect(second.panelId).toBe(first.panelId);
     expect(stub.mounted).toHaveLength(1);
@@ -246,10 +231,10 @@ describe("FloatingDock attachment", () => {
 
   it("keeps different surfaces of the same plugin apart", async () => {
     const stub = stubSurface();
-    const dock = new FloatingDock(stub.surface, (_p, extensionId) => ({ ...SURFACE, extensionId }));
+    const dock = new FloatingDock(stub.surface, vi.fn());
 
-    dock.attach("meeting", { extensionId: "recorder" });
-    dock.attach("meeting", { extensionId: "levels" });
+    dock.attach(SURFACE);
+    dock.attach({ ...SURFACE, pluginId: "meeting", extensionId: "levels" });
 
     expect(dock.attachedCount).toBe(2);
   });
@@ -257,30 +242,22 @@ describe("FloatingDock attachment", () => {
   it("admits later attachments against the room the earlier ones left", async () => {
     // The bound that matters. Per-slot caps alone would let several attachments add up to a full-screen overlay.
     const stub = stubSurface();
-    const dock = new FloatingDock(stub.surface, (pluginId, extensionId) => ({
-      ...SURFACE,
-      pluginId,
-      extensionId,
-    }));
+    const dock = new FloatingDock(stub.surface, vi.fn());
 
-    dock.attach("a", { extensionId: "one", height: MAX_SLOT_HEIGHT });
-    dock.attach("b", { extensionId: "two", height: MAX_SLOT_HEIGHT });
+    dock.attach({ ...SURFACE, pluginId: "a", extensionId: "one" }, MAX_SLOT_HEIGHT);
+    dock.attach({ ...SURFACE, pluginId: "b", extensionId: "two" }, MAX_SLOT_HEIGHT);
 
     expect(dock.height).toBeLessThanOrEqual(maxDockHeight(WORK_AREA));
   });
 
   it("refuses an attachment once the dock is full", async () => {
     const stub = stubSurface({ x: 0, y: 0, width: 1200, height: 600 });
-    const dock = new FloatingDock(stub.surface, (pluginId, extensionId) => ({
-      ...SURFACE,
-      pluginId,
-      extensionId,
-    }));
+    const dock = new FloatingDock(stub.surface, vi.fn());
     // 0.6 * 600 = 360, minus 76 of chrome, leaves 284 — the first attachment takes all of it and nothing else fits.
-    dock.attach("a", { extensionId: "one", height: MAX_SLOT_HEIGHT });
+    dock.attach({ ...SURFACE, pluginId: "a", extensionId: "one" }, MAX_SLOT_HEIGHT);
 
     try {
-      dock.attach("b", { extensionId: "two" });
+      dock.attach({ ...SURFACE, pluginId: "b", extensionId: "two" });
       expect.unreachable("dock should be full");
     } catch (error) {
       expect((error as FloatingDockError).code).toBe("dock-full");
@@ -289,50 +266,30 @@ describe("FloatingDock attachment", () => {
 });
 
 describe("FloatingDock slot titles", () => {
-  it("re-resolves each open slot's title and pushes only the ones that changed", () => {
-    const stub = stubSurface();
-    const titles: Record<string, string> = { recorder: "녹음", notes: "Notes" };
-    const outcome: { current: ResolvedFloatingSurface | "unknown-plugin" | null } = { current: null };
-    const dock = new FloatingDock(stub.surface, (pluginId, extensionId) =>
-      outcome.current ?? { ...SURFACE, pluginId, extensionId, title: titles[extensionId] });
-
-    const recorder = dock.attach("meeting", { extensionId: "recorder" });
-    dock.attach("meeting", { extensionId: "notes" });
-    expect(stub.mounted.map((m) => m.surface.title)).toEqual(["녹음", "Notes"]);
-
-    // The UI language switched: the resolver now answers in English.
-    titles.recorder = "Recording";
-    dock.refreshTitles();
-    expect(stub.calls.filter((c) => c.startsWith("retitle:"))).toEqual([
-      `retitle:${recorder.panelId}:Recording`,
-    ]);
-
-    // Nothing changed — nothing is sent.
-    dock.refreshTitles();
-    expect(stub.calls.filter((c) => c.startsWith("retitle:"))).toHaveLength(1);
-
-    // A surface that no longer resolves keeps its title; detaching is not a side effect of a language switch.
-    outcome.current = "unknown-plugin";
-    dock.refreshTitles();
-    expect(stub.calls.filter((c) => c.startsWith("retitle:"))).toHaveLength(1);
-    expect(dock.attachedCount).toBe(2);
+  it("updates only a live slot whose title changed", () => {
+    const { stub, dock } = createDock();
+    const { panelId } = dock.attach(SURFACE);
+    dock.retitle(panelId, "녹음");
+    dock.retitle(panelId, "녹음");
+    dock.retitle("closed", "Ignored");
+    expect(stub.calls.filter(c => c.startsWith("retitle:"))).toEqual([ `retitle:${panelId}:녹음`]);
   });
 });
 
 describe("FloatingDock slot lifetime", () => {
   it("clamps a resize the same way and reports what was applied", async () => {
-    const { stub, dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
+    const { stub, dock, publish } = createDock();
+    const handle = dock.attach(SURFACE);
 
     expect(dock.resizeByPanelId("meeting", handle.panelId, 9999)).toBe(MAX_SLOT_HEIGHT);
-    expect(handle.height).toBe(MAX_SLOT_HEIGHT);
+    expect(publish).toHaveBeenCalledWith({ panelId: handle.panelId, height: MAX_SLOT_HEIGHT });
     expect(stub.calls).toContain(`resize:${handle.panelId}:${MAX_SLOT_HEIGHT}`);
   });
 
   it("does not count a slot's own height against its own resize", async () => {
     // Measuring against the full dock would make growing an existing slot impossible as soon as the dock neared its cap — the slot would be competing with itself.
     const { dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder", height: 400 });
+    const handle = dock.attach(SURFACE, 400);
 
     expect(dock.resizeByPanelId("meeting", handle.panelId, MAX_SLOT_HEIGHT)).toBe(MAX_SLOT_HEIGHT);
   });
@@ -340,124 +297,64 @@ describe("FloatingDock slot lifetime", () => {
   it("re-reads the work area on resize", async () => {
     // The user can move the app to another display mid-recording. A cap computed once at attach would then be the wrong screen's cap.
     const { stub, dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
+    const handle = dock.attach(SURFACE);
 
     stub.area.current = { x: 0, y: 0, width: 1200, height: 600 };
     expect(dock.resizeByPanelId("meeting", handle.panelId, 9999)).toBe(maxDockHeight(stub.area.current) - DOCK_CHROME_HEIGHT);
   });
 
-  it("notifies once with the reason when the user closes the dock", async () => {
-    const { stub, dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
-    const seen: DetachReason[] = [];
-    handle.onDetached((reason) => seen.push(reason));
-
+  it("publishes each retired slot once when the user closes the dock", () => {
+    const { stub, dock, publish } = createDock();
+    const { panelId } = dock.attach(SURFACE);
     stub.fire({ kind: "dock-closed" });
     stub.fire({ kind: "dock-closed" });
-
-    // Once, not twice: a second notification would cancel an already-cancelled recording. The reason has to survive so an orphaned session can be told apart
-    // from a deliberate stop.
-    expect(seen).toEqual(["user-closed"]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({ panelId, reason: "user-closed" });
     expect(dock.attachedCount).toBe(0);
     expect(dock.visible).toBe(false);
   });
 
-  it("carries a renderer crash through as its own reason", async () => {
-    const { stub, dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
-    const seen: DetachReason[] = [];
-    handle.onDetached((reason) => seen.push(reason));
-
-    stub.fire({ kind: "slot-gone", panelId: handle.panelId, reason: "renderer-gone" });
-
-    expect(seen).toEqual(["renderer-gone"]);
-  });
-
-  it("survives a listener that throws and still notifies the rest", async () => {
-    const { dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
-    const second = vi.fn();
-    handle.onDetached(() => {
-      throw new Error("listener blew up");
-    });
-    handle.onDetached(second);
-
-    await expect(handle.detach()).resolves.toBeUndefined();
-    expect(second).toHaveBeenCalledWith("requested");
-    expect(dock.attachedCount).toBe(0);
-  });
-
-  it("tells a late subscriber the slot is already gone", async () => {
-    const { dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
-    await handle.detach();
-
-    const late = vi.fn();
-    handle.onDetached(late);
-
-    // Silence would leave the subscriber waiting for an event that has already happened.
-    expect(late).toHaveBeenCalledTimes(1);
+  it("publishes the original reason when a slot renderer disappears", () => {
+    const { stub, dock, publish } = createDock();
+    const { panelId } = dock.attach(SURFACE);
+    stub.fire({ kind: "slot-gone", panelId, reason: "renderer-gone" });
+    expect(publish).toHaveBeenCalledExactlyOnceWith({ panelId, reason: "renderer-gone" });
   });
 
   it("makes detach idempotent", async () => {
     const { stub, dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
+    const handle = dock.attach(SURFACE);
 
-    await handle.detach();
-    await handle.detach();
+    dock.detach(handle.panelId, "requested");
+    dock.detach(handle.panelId, "requested");
 
     expect(stub.calls.filter((c) => c === `unmount:${handle.panelId}`)).toHaveLength(1);
   });
 
   it("refuses a resize after detach instead of silently doing nothing", async () => {
     const { dock } = createDock();
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
-    await handle.detach();
+    const handle = dock.attach(SURFACE);
+    dock.detach(handle.panelId, "requested");
 
     expect(() => dock.resizeByPanelId("meeting", handle.panelId, 200)).toThrow(FloatingDockError);
   });
 
   it("lets a surface be re-attached after it detaches", async () => {
     const { stub, dock } = createDock();
-    await dock.attach("meeting", { extensionId: "recorder" }).detach();
+    dock.detach(dock.attach(SURFACE).panelId, "requested");
 
-    dock.attach("meeting", { extensionId: "recorder" });
+    dock.attach(SURFACE);
 
     expect(stub.mounted).toHaveLength(2);
   });
 
-  it("detaches only the named plugin's slots", async () => {
-    const stub = stubSurface();
-    const dock = new FloatingDock(stub.surface, (pluginId, extensionId) => ({
-      ...SURFACE,
-      pluginId,
-      extensionId,
-    }));
-    const kept = dock.attach("meeting-notes", { extensionId: "recorder" });
-    dock.attach("meeting", { extensionId: "recorder" });
-
-    dock.detachForPlugin("meeting");
-
-    // Exact id, not a prefix: "meeting" must not take "meeting-notes" with it.
-    expect(dock.attachedCount).toBe(1);
-    expect(kept.height).toBe(MIN_SLOT_HEIGHT);
-  });
-
   it("detaches everything and takes the window down on shutdown", async () => {
-    const stub = stubSurface();
-    const dock = new FloatingDock(stub.surface, (pluginId, extensionId) => ({
-      ...SURFACE,
-      pluginId,
-      extensionId,
-    }));
+    const { dock, publish } = createDock();
     dock.setActivity({ conversation: "Quarterly report", summary: "working" });
-    const handle = dock.attach("meeting", { extensionId: "recorder" });
-    const seen: DetachReason[] = [];
-    handle.onDetached((reason) => seen.push(reason));
+    const handle = dock.attach(SURFACE);
 
     dock.shutdown();
 
-    expect(seen).toEqual(["host-shutdown"]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({ panelId: handle.panelId, reason: "host-shutdown" });
     expect(dock.attachedCount).toBe(0);
     expect(dock.visible).toBe(false);
   });

@@ -72,7 +72,6 @@ vi.mock("../link-window-service.js", () => ({ openLinkWindow: vi.fn() }));
 vi.mock("../auth-partition-viewer-service.js", () => ({ openAuthPartitionViewer: vi.fn() }));
 vi.mock("../audio-capture-surface.js", () => ({ ElectronAudioCaptureSurface: vi.fn() }));
 vi.mock("../floating-dock-surface.js", () => ({ ElectronFloatingDockSurface: vi.fn(), hostDockThemeSource: {} }));
-vi.mock("../../boot/steps/plugin-runtime/host-api-factory.js", () => ({ peekFloatingDock: vi.fn() }));
 vi.mock("../host-api/pick-folders.js", () => ({ pickFoldersForPlugin: vi.fn() }));
 vi.mock("../browser/browser-workspace-desktop.js", () => ({ getBrowserWorkspaceService: vi.fn() }));
 vi.mock("../../boot/desktop-relaunch.js", () => ({ relaunchDesktopHost: vi.fn() }));
@@ -118,7 +117,7 @@ afterEach(() => {
 });
 
 describe("desktop host resource startup", () => {
-  it("submits retirement effects before a queued replacement can take ownership", async () => {
+  it("routes retirement through the shared partition owner during unattended cleanup", async () => {
     const { app, session } = await import("electron");
     Object.defineProperty(app, "isPackaged", { value: true });
     const { turnExtensionPolicyContext, unattendedApprovalDenial } = await import("../../shared/turn-extension-policy.js");
@@ -137,15 +136,14 @@ describe("desktop host resource startup", () => {
     try {
       const { desktop } = host;
       if (!desktop) throw new Error("Missing desktop host");
-      queueMicrotask(() => order.push("replacement"));
       desktop.serverDisconnected("server");
       await turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, async () => {
         expect(unattendedApprovalDenial()).toBe("unattended-approval-denied");
-        await desktop.clearRetiredPartition("partition");
+        await desktop.pluginWindows.clear("partition", undefined, () => {});
       });
-      expect(order).toEqual(["broadcast", "clear", "reserve", "replacement"]);
+      expect(order).toEqual(["broadcast", "clear", "reserve"]);
       vi.mocked(clearAuthPartition).mockRejectedValueOnce(new Error("busy"));
-      await expect(desktop.clearRetiredPartition("busy")).rejects.toThrow("busy");
+      await expect(desktop.pluginWindows.clear("busy", undefined, () => {})).rejects.toThrow("busy");
     } finally { await host.close(); }
   });
 
