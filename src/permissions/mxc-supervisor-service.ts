@@ -148,7 +148,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               try {
                 if (frame.sealedDependency !== undefined) {
                   dependency = runtime.inspectDependency(frame.sealedDependency);
-                  if (dependency.chain.at(-1)?.identity !== wrapped.imageIdentity) throw new DependencySealMismatchError();
+                  if (dependency.chain.at(-1)?.identity !== wrapped.imageIdentity) throw new MxcImagePathUnverifiedError();
                 } else {
                   original = frame.managedPythonImage === undefined
                     ? runtime.holdExecutable(wrapped.originalLine)
@@ -222,8 +222,9 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                 if (dependency) {
                   try { dependency.verifyBeforeLaunch(); }
                   catch (cause) {
-                    if (cause instanceof MxcInstallAclWeakError || cause instanceof MxcImagePathUnverifiedError) throw cause;
-                    throw new DependencySealMismatchError();
+                    // Only a completed comparison can establish a seal mismatch. An unreadable tree is unverified.
+                    if (cause instanceof DependencySealMismatchError || cause instanceof MxcImagePathUnverifiedError) throw cause;
+                    throw new MxcImagePathUnverifiedError({ cause });
                   }
                   if (release !== true) assertMxcStartAuthorization(release);
                 }

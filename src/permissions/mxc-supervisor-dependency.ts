@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { win32 } from "node:path";
 import type * as Ffi from "koffi";
 import { treeDigest } from "../marketplace/resolve/tree-digest.js";
-import { DependencySealMismatchError, MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
 import { FILE_WRITE_RIGHTS, FOLDER_WRITE_RIGHTS, hasUntrustedWriters } from "./mxc-install-acl.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
@@ -42,7 +42,7 @@ export function inspectMxcSealedDependency(
     try {
       volume.verify(handle, path, directory);
       if (hasUntrustedWriters(readDacl(handle), directory ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS, trustedWriters)) {
-        throw new MxcInstallAclWeakError();
+        throw new MxcImagePathUnverifiedError();
       }
       return read(handle);
     } finally { close(handle); }
@@ -61,7 +61,7 @@ export function inspectMxcSealedDependency(
   const chain = measureChain(checkVolume());
   const verifyBeforeLaunch = () => {
     const volume = checkVolume();
-    if (measureChain(volume).some((entry, index) => entry.identity !== chain[index].identity)) throw new DependencySealMismatchError();
+    if (measureChain(volume).some((entry, index) => entry.identity !== chain[index].identity)) throw new MxcImagePathUnverifiedError();
     const files: { path: string; executable: boolean; sha256: string }[] = [];
     const walk = (directory: string, prefix: string) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -70,7 +70,7 @@ export function inspectMxcSealedDependency(
         inspect(volume, absolute, entry.isDirectory(), handle => {
           if (!entry.isDirectory() && path !== ".ave-seal.json") {
             if (absolute === pin.image && fileIdentity(handle).toString("hex") !== chain.at(-1)?.identity) {
-              throw new DependencySealMismatchError();
+              throw new MxcImagePathUnverifiedError();
             }
             files.push({ path, executable: pin.executables.includes(path), sha256: readMxcImageSha256(kernel, handle) });
           }

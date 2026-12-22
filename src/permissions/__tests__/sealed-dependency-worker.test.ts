@@ -86,26 +86,36 @@ const listing = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async original => ({ ...await original<typeof import("node:fs")>(), readdirSync: listing }));
 
 describe("sealed dependency verification at launch", () => {
-  it.each(["valid", "junction", "symlink", "untrusted", "changed image", "changed sibling", "missing image"])("checks the installed tree for %s", scenario => {
+  it.each(["valid", "junction", "symlink", "untrusted", "changed image", "changed sibling", "missing image",
+    "replaced before verification", "replaced during walk"])("checks the installed tree for %s", scenario => {
     const names = new Map<number, string>();
     const closed: number[] = [];
     const read = new Set<number>();
     let authorized = false;
+    let walking = false;
+    let tampered = false;
     const open = vi.fn((path: string, _access: number, share: number) => {
       expect(share).toBe(7);
       const id = names.size + 1;
       names.set(id, path.endsWith("C:\\") ? "C:\\" : path);
       return id;
     });
-    listing.mockImplementation((dir: string) => (dir === root ? ["bin"] : ["tool.exe", "codec.DLL"])
-      .filter(name => scenario !== "missing image" || name !== "tool.exe")
-      .map(name => ({ name, isDirectory: () => name === "bin" })));
+    listing.mockImplementation((dir: string) => {
+      expect(authorized).toBe(true);
+      walking = true;
+      return (dir === root ? ["bin"] : ["tool.exe", "codec.DLL"])
+        .filter(name => scenario !== "missing image" || name !== "tool.exe")
+        .map(name => ({ name, isDirectory: () => name === "bin" }));
+    });
     const calls: Record<string, unknown> = {
       CreateFileW: open, GetDriveTypeW() { return 3; }, CloseHandle(id: number) { closed.push(id); },
       GetFileInformationByHandleEx(id: number, kind: number, out: Buffer) {
         const path = names.get(id);
-        if (kind === 18) out.writeUInt32LE(1);
-        else if (kind === 9) {
+        if (kind === 18) {
+          out.writeUInt32LE(1);
+          if (path === image && ((authorized && scenario === "replaced before verification")
+            || (walking && scenario === "replaced during walk"))) out.writeUInt32LE(2, 8);
+        } else if (kind === 9) {
           const link = (scenario === "junction" && path === root) || (scenario === "symlink" && path === dll);
           out.writeUInt32LE((path === image || path === dll ? 0x81 : 0x10) | (link ? 0x400 : 0));
         } else return 0;
@@ -117,17 +127,21 @@ describe("sealed dependency verification at launch", () => {
       },
       ReadFile(id: number, bytes: Buffer, _size: number, count: Buffer) {
         expect(authorized).toBe(true);
-        const data = names.get(id) === image
-          ? scenario === "changed image" ? "other" : "image"
-          : scenario === "changed sibling" ? "other" : "codec";
-        count.writeUInt32LE(read.has(id) ? 0 : bytes.write(data));
+        const executable = names.get(id) === image;
+        const data = Buffer.from(executable ? "image" : "codec");
+        if (tampered && scenario === (executable ? "changed image" : "changed sibling")) data[data.length - 1] ^= 1;
+        count.writeUInt32LE(read.has(id) ? 0 : data.copy(bytes));
         read.add(id);
         return 1;
       },
     };
     const kernel = { func: (sig: string) => calls[sig.split("__stdcall ")[1].split("(")[0]] } as Ffi.LibraryHandle;
+    const pin = { root, image, treeDigest: digest, executables: ["bin/tool.exe"] };
     const verify = () => {
-      const selection = inspectMxcSealedDependency(kernel, { root, image, treeDigest: digest, executables: ["bin/tool.exe"] },
+      authorized = false;
+      walking = false;
+      read.clear();
+      const selection = inspectMxcSealedDependency(kernel, pin,
         handle => ({ owner: scenario === "untrusted" && names.get(Number(handle)) === dll ? "other" : "user", nullDacl: false, aces: [] }),
         new Set(["user"]));
       expect(selection.chain.at(-1)?.path).toBe(image);
@@ -139,9 +153,17 @@ describe("sealed dependency verification at launch", () => {
       verify();
       expect([...read].map(id => names.get(id))).toEqual([image, dll]);
     } else if (scenario.startsWith("changed") || scenario === "missing image") {
-      expect(verify).toThrow(expect.objectContaining({ code: "dependency-seal-mismatch" }));
+      if (scenario.startsWith("changed")) {
+        verify();
+        tampered = true;
+      }
+      expect(verify).toThrow(expect.objectContaining({
+        code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
+      }));
+      if (tampered) expect([...read].map(id => names.get(id))).toEqual([image, dll]);
     } else {
-      expect(verify).toThrow(expect.objectContaining({ code: scenario === "untrusted" ? "install-acl-weak" : "image-path-unverified" }));
+      expect(verify).toThrow(expect.objectContaining({ code: "image-path-unverified" }));
+      if (scenario.startsWith("replaced")) expect(read.size).toBe(0);
     }
     expect(closed).toEqual([...names.keys()]);
   });
