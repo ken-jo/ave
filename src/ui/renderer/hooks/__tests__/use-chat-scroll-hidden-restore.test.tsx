@@ -2,8 +2,9 @@
 import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
+import { connectWindow } from "../../state/transcript-range.js";
 import { TranscriptView } from "../../state/transcript-view.js";
 import { useChatScroll } from "../use-chat-scroll.js";
 
@@ -31,7 +32,9 @@ function installViewportGeometry(element: HTMLElement, geometry: Geometry): { sc
   return { scrollTop: () => top };
 }
 
-function Transcript({ hidden, view }: { hidden: boolean; view: TranscriptView }) {
+function Transcript({ hidden, view, match, navigation }: {
+  hidden: boolean; view: TranscriptView; match?: number; navigation?: Parameters<typeof connectWindow>[1];
+}) {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const { scrollViewportRef } = useChatScroll({
     view,
@@ -39,11 +42,15 @@ function Transcript({ hidden, view }: { hidden: boolean; view: TranscriptView })
     currentSessionId: "session-hidden-restore",
     chatEndRef,
     viewMode: null,
-    searchOpen: false,
-    searchMatches: [],
+    searchOpen: match !== undefined,
+    searchHighlight: navigation ? "answer" : undefined,
+    searchMatches: match === undefined ? [] : [match],
     searchIdx: 0,
     hidden,
   });
+  useLayoutEffect(() => {
+    if (scrollViewportRef.current && navigation) return connectWindow(scrollViewportRef.current, navigation);
+  }, [scrollViewportRef, navigation]);
   return (
     <div ref={scrollViewportRef} data-testid="viewport">
       <div ref={chatEndRef} />
@@ -53,6 +60,21 @@ function Transcript({ hidden, view }: { hidden: boolean; view: TranscriptView })
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("preserves the reading position on unhide and navigates to a changed Find target", () => {
+  const view = new TranscriptView(document, { tile: "one", scope: "main", lineage: "session-hidden-restore" });
+  const navigation = { pinned: () => false, around: vi.fn(), latest: vi.fn() };
+  const draw = (hidden: boolean, match: number) => <Transcript view={view} hidden={hidden} navigation={navigation} match={match} />;
+  const { rerender } = render(draw(false, 0));
+  expect(navigation.around).toHaveBeenCalledExactlyOnceWith(0);
+  rerender(draw(true, 0));
+  rerender(draw(false, 0));
+  expect(navigation.around).toHaveBeenCalledTimes(1);
+  rerender(draw(true, 1));
+  expect(navigation.around).toHaveBeenCalledTimes(1);
+  rerender(draw(false, 1));
+  expect(navigation.around.mock.calls).toEqual([[0], [1]]);
 });
 
 describe("useChatScroll — a hidden tile shown again", () => {

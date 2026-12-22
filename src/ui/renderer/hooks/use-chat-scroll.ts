@@ -217,12 +217,20 @@ export function useChatScroll({
   const fullMatches = windowed ? undefined : searchMatches;
   const fullIndex = windowed ? undefined : searchIdx;
   const suspended = windowed && hidden;
+  const navigatedSearch = useRef<{ view: TranscriptView; match: number; query: string; caseSensitive?: boolean } | undefined>(undefined);
   useEffect(() => {
+    if (match === undefined || !windowed) navigatedSearch.current = undefined;
     if (suspended || match === undefined) return;
+    const prior = navigatedSearch.current;
+    if (prior?.view === view && prior.match === match && prior.query === searchHighlight && prior.caseSensitive === searchCase) return;
+    const remember = () => {
+      if (windowed) navigatedSearch.current = { view, match, query: searchHighlight, caseSensitive: searchCase };
+    };
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
     const navigation = windowNavigation(viewport);
     if (navigation) {
+      remember();
       cancelAutoBottomPin();
       pinnedToBottomRef.current = false;
       navigation.around(match);
@@ -230,10 +238,13 @@ export function useChatScroll({
     }
     const frame = window.requestAnimationFrame(() => {
       const target = viewport.querySelector<HTMLElement>(`[data-chat-entry-index="${match}"]`);
-      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (target) {
+        remember();
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [cancelAutoBottomPin, suspended, match, scrollViewportRef, searchHighlight, searchCase, fullMatches, fullIndex]);
+  }, [cancelAutoBottomPin, suspended, match, scrollViewportRef, searchHighlight, searchCase, fullMatches, fullIndex, view, windowed]);
 
   useEffect(() => {
     setShowJumpToBottom(false);
