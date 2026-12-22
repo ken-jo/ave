@@ -18,26 +18,33 @@ export function loopbackNotice<S extends CoreSender, K extends keyof CoreNotific
   return (params: CoreNotificationsFrom<S>[K]) => writer.send(coreNotification(sender, method, params));
 }
 
-// Keep one physical frame in flight. Dispatch on receipt so a small call still takes one queue hop.
 function transfer(
   writer: LoopbackTransport, reader: CoreFrameChannel, from: CoreSender, message: CoreOutboundFrame,
   deliver: (message: DecodedCoreFrame) => void, reject: (error: unknown) => void,
 ): void {
+  // All pairs share the FIFO microtask queue. Post a whole notice before a later call can overtake it.
+  const sendTogether = "method" in message && message.method === "notify/show";
   let prepared: ReturnType<typeof prepareLoopbackMessage> | undefined = prepareLoopbackMessage(message, from);
   reader.onFrame(part => {
     try {
       if (!prepared) throw new Error("Unexpected extra desktop frame");
-      const next = prepared.accept(part);
-      if (typeof next === "string") writer.send(next);
-      else {
+      const received = prepared.accept(part);
+      if (received) {
         prepared = undefined;
-        deliver(next);
+        deliver(received);
+      } else if (!sendTogether) {
+        const next = prepared.next();
+        if (next !== undefined) writer.send(next);
       }
     } catch (error) {
+      prepared = undefined;
       reject(error);
     }
   });
   writer.send(prepared.first);
+  if (sendTogether) {
+    for (let next = prepared.next(); next !== undefined; next = prepared.next()) writer.send(next);
+  }
 }
 
 const ERROR_MAX_CHARS = 4096;

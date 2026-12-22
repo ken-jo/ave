@@ -1,5 +1,5 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
-import { deliverNotice } from "../../boot/desktop-loopback.js";
+import { deliverNotice, postNotice } from "../../boot/desktop-loopback.js";
 import * as markdown from "../../shared/strip-markdown.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Audit notification metadata, never the body, which may contain PII.
@@ -156,6 +156,22 @@ describe("NotificationService — routing decision", () => {
 
   beforeEach(() => {
     factoryStub = makeNotificationFactoryStub();
+  });
+
+  it.each(["direct", "close"])("delivers both notices to the renderer before the next microtask (%s)", async action => {
+    const state = { focused: true, destroyed: false };
+    const win = makeMockWindow(state);
+    const svc = createService(win, factoryStub.factory, { isAnyWindowFocused: () => !state.destroyed });
+    const cue = { kind: "system" as const, title: "A", body: "Body" };
+    const first = postNotice(svc, cue);
+    const second = deliverNotice(svc, { ...cue, title: "B" });
+    await Promise.resolve();
+    if (action === "direct") svc.fire({ ...cue, title: "direct" });
+    else state.destroyed = true;
+    await Promise.all([first, second]);
+    const titles = win.webContents.send.mock.calls.map(([, payload]) => payload.title);
+    expect(titles).toEqual(action === "direct" ? ["A", "B", "direct"] : ["A", "B"]);
+    expect(factoryStub.calls).toHaveLength(0);
   });
 
   it("focused, non-minimized system notification → in-app toast IPC", () => {

@@ -257,24 +257,31 @@ const CHUNK_UNITS = Math.floor(CORE_FRAME_BYTES_MAX / 8);
 export function prepareLoopbackMessage(frame: CoreOutboundFrame, from: CoreSender) {
   const text = serializeMessage(frame, from);
   if (utf8ByteLength(text) <= CORE_FRAME_BYTES_MAX) {
-    return { first: text, accept: (part: DecodedCoreFrame) => part };
+    return { first: text, next: () => undefined, accept: (part: DecodedCoreFrame) => part };
   }
 
   let offset = 0;
   const parts: string[] = [];
-  const next = () => encodeFrame(coreNotification(from, "$/chunk", {
-    offset, text: text.slice(offset, offset + CHUNK_UNITS),
+  const chunkAt = (start: number) => encodeFrame(coreNotification(from, "$/chunk", {
+    offset: start, text: text.slice(start, start + CHUNK_UNITS),
   }), from);
+  let sent = CHUNK_UNITS;
   return {
-    first: next(),
-    accept(part: DecodedCoreFrame): string | DecodedCoreFrame {
+    first: chunkAt(0),
+    next() {
+      if (sent >= text.length) return undefined;
+      const part = chunkAt(sent);
+      sent += CHUNK_UNITS;
+      return part;
+    },
+    accept(part: DecodedCoreFrame): DecodedCoreFrame | undefined {
       if (part.kind !== "notification" || part.frame.method !== "$/chunk") malformed("Expected a message fragment");
       const chunk = part.frame.params;
       if (chunk.offset !== offset || typeof chunk.text !== "string" ||
           chunk.text.length !== Math.min(text.length - offset, CHUNK_UNITS)) malformed("Unexpected message fragment");
       parts.push(chunk.text);
       offset += chunk.text.length;
-      if (offset < text.length) return next();
+      if (offset < text.length) return undefined;
       return parseMessage(parts.join(""), from);
     },
   };

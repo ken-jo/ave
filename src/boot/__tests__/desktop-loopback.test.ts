@@ -170,7 +170,10 @@ it("presents fragmented and short notices in send order with their original cont
   const contextRef = { sessionId: "second" };
   const second = postNotice(service, { kind: "system", title: "Next", body: "short", contextRef });
   contextRef.sessionId = "changed";
+  await Promise.resolve();
+  const presented = [...seen];
   await Promise.all([first, second]);
+  expect(presented).toEqual(["routine", "second"]);
   expect(seen).toEqual(["routine", "second"]);
 });
 
@@ -182,6 +185,41 @@ it("continues the notice stream after a presenter error", async () => {
   const next = deliverNotice({ deliver }, cue);
   await expect(first).rejects.toThrow("offline");
   await expect(next).resolves.toEqual({ accepted: true });
+  expect(deliver).toHaveBeenCalledTimes(2);
+});
+
+it("isolates a rejected fragment send and delivers the following notice once", async () => {
+  const { deliverNotice } = await import("../desktop-loopback.js");
+  const deliver = vi.fn(() => ({ accepted: true }));
+  const cue = { kind: "system" as const, title: "Next", body: "Body" };
+  const send = LoopbackTransport.prototype.send;
+  const spy = vi.spyOn(LoopbackTransport.prototype, "send")
+    .mockImplementationOnce(send)
+    .mockImplementationOnce(() => { throw new Error("send rejected"); });
+  try {
+    const failed = deliverNotice({ deliver }, { ...cue, body: "x".repeat(CORE_FRAME_BYTES_MAX) });
+    const next = deliverNotice({ deliver }, cue);
+    await expect(failed).rejects.toThrow("send rejected");
+    await expect(next).resolves.toEqual({ accepted: true });
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(cue);
+    // Two fragment attempts, then only the next request and its reply.
+    expect(spy).toHaveBeenCalledTimes(4);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("leaves no burst waiting for a previous receipt at teardown", async () => {
+  const { deliverNotice } = await import("../desktop-loopback.js");
+  const deliver = vi.fn(() => ({ accepted: true }));
+  const pending = Array.from({ length: 128 }, (_, i) =>
+    deliverNotice({ deliver }, { kind: "system", title: String(i), body: "Body" }));
+  await Promise.resolve();
+  const presented = deliver.mock.calls.length;
+  const settled = await Promise.race([Promise.all(pending), afterQueuedCallbacks()]);
+  expect(presented).toBe(pending.length);
+  expect(settled).toHaveLength(pending.length);
+  expect(deliver).toHaveBeenCalledTimes(pending.length);
 });
 
 it("rejects an oversized desktop error with bounded detail", async () => {

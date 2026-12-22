@@ -1,4 +1,3 @@
-import type { NotifyShowResult } from "../core-protocol/messages.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { FireOptions, NotificationService } from "../main/notification-service.js";
 import type { JsonObject } from "../core-protocol/json.js";
@@ -84,26 +83,13 @@ export function desktopEncryption(native: SecretEncryption): SecretEncryption {
   };
 }
 
-// One stream across all notice kinds. Start an idle stream immediately so a short notice still takes one hop.
-let noticeQueue: Promise<NotifyShowResult> | undefined;
-
 /** All focus, history, cooldown and native delivery decisions stay together in the presenter. */
 export async function deliverNotice(service: Pick<NotificationService, "deliver">, cue: FireOptions) {
-  // Once the presenter has the notice, a new arrival need not wait for the receipt to travel back.
-  const release = () => {
-    if (noticeQueue === pending) noticeQueue = undefined;
-  };
   const request = loopbackRequest("notify/show", ({ notification }) => {
-    release();
     const { accepted, toast } = service.deliver(notification as unknown as FireOptions);
     return { accepted, ...(toast && { toastSurfaceId: toast.surfaceId, toastGeneration: toast.generation }) };
   });
-  // A queued request serializes later. Snapshot its fields before returning to the caller.
-  const notification = noticeQueue ? { ...cue, ...(cue.contextRef && { contextRef: { ...cue.contextRef } }) } : cue;
-  const send = () => request({ deadlineMs: DESKTOP_DEADLINE_MS, notification: notification as unknown as JsonObject });
-  const pending = noticeQueue ? noticeQueue.then(send, send) : send();
-  noticeQueue = pending;
-  const result = await pending.finally(release);
+  const result = await request({ deadlineMs: DESKTOP_DEADLINE_MS, notification: cue as unknown as JsonObject });
   if (result.accepted === undefined) throw new Error("Missing notification receipt");
   if (result.toastSurfaceId === undefined) return { accepted: result.accepted };
   if (result.toastGeneration === undefined) throw new Error("Missing notification generation");
