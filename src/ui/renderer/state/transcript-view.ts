@@ -197,7 +197,14 @@ export class TranscriptView {
       if (!retired.size) break;
       for (const control of controls) {
         keep(control, control.key);
-        if (control.calls) for (const call of control.calls) keep(call, control.key);
+        if (control.calls) for (const call of control.calls) {
+          const saved = this.saved.get(call.key);
+          // An expanded inline call just acquired a parent. Open it once on that transition.
+          if (saved?.owner === call.key && matches(saved, call) && !this.saved.has(control.key)) {
+            this.store(control.key, snapshot(control, control.key));
+          }
+          keep(call, control.key);
+        }
       }
     }
     for (const key of retired) this.remove(key);
@@ -301,7 +308,7 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
         const occurrence = seen.get(tool.toolUseId) ?? 0;
         seen.set(tool.toolUseId, occurrence + 1);
         return { view, prompt, input: tool.input,
-          key: JSON.stringify([key, tool.sourceGroupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]) };
+          key: JSON.stringify([key, tool.sourceGroupId ?? entry.groupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]) };
       });
       return calls.length === 1 ? calls[0] : { view, prompt, key, calls };
     }

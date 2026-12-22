@@ -67,6 +67,22 @@ describe("transcript view ownership", () => {
     expect(element(container, group)).toHaveAttribute("aria-expanded", "false");
   });
 
+  it.each([1, 2])("keeps an expanded call when another source joins a group of %i", count => {
+    const view = new TranscriptView(document, identity);
+    const start = (rows: ChatEntry[], groupId: string, toolUseId: string) =>
+      applyToolStart(rows, { groupId, toolUseId, name: "read_file", input: { path: toolUseId } });
+    const first = start([prompt], "g", "first");
+    const initial = count === 1 ? first : start(first, "g", "second");
+    const tree = (rows: ChatEntry[]) => <Timeline entries={[...rows, answer]} view={view} />;
+    const { container, rerender } = render(tree(initial));
+    fireEvent.click(element(container, group));
+    if (count > 1) fireEvent.click(element(container, '[data-chat-entry-index="1"] button'));
+    fireEvent.click(element(container, tools));
+    rerender(tree(start(initial, "other", "third")));
+    expect([...container.querySelectorAll(tools)].map(button => button.getAttribute("aria-expanded")))
+      .toEqual(count === 1 ? ["true", "false"] : ["true", "false", "false"]);
+  });
+
   it("keeps an expanded call when a sibling sorts ahead of it and checks the call input on replay", () => {
     const view = new TranscriptView(document, identity);
     const start = (rows: ChatEntry[], toolUseId: string, displayOrder: number, path = "notes") =>
