@@ -87,7 +87,10 @@ const MAC_GIT_CONTROL_GLOBS = GIT_CONTROL_ENTRIES.flatMap(entry => [
   // A linked worktree keeps its own submodule stores.
   `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern(entry)}`,
 ]).concat(`/**/${caseInsensitivePattern(".git/ave-pins")}`, `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern("ave-pins")}`, `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("ave.id")}`,
-  `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern("ave-pins")}`);
+  `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern("ave-pins")}`,
+  // A worktree of a submodule.
+  `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern("worktrees")}/*/${caseInsensitivePattern("ave.id")}`,
+  `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern("worktrees")}/*/${caseInsensitivePattern("ave.id")}`);
 interface GitMetadataBudget { metadataBytes: number }
 interface GitControlEntryIdentity {
   readonly dev: number | bigint;

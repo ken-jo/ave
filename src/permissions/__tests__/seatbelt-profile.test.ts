@@ -600,7 +600,7 @@ it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0)("runs besid
       launchGrants: [work, own].map(path => policyGrantRow(path, "rw", "launch-grant", true)), floors: [policyFloorRow(state, "denied", "read-boundary", true)] });
     const build = () => buildSeatbeltShellRequest({ model, lookups: posixPolicyLookups(work, true), cwd: work, commandLine: "true",
       env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
-    expect(build).toThrow("EACCES");
+    expect(build).toThrow(expect.objectContaining({ roots: [closed], reason: "filesystem-access" }));
     vi.spyOn(process, "geteuid").mockReturnValue((process.geteuid?.() ?? 0) + 1);
     const { request, grants } = build();
     expect(grants.readwrite).toContain(closed);

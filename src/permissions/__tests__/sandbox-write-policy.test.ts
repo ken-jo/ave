@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import * as filesystem from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, matchesGlob, resolve, sep } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -813,7 +813,25 @@ describe("mandatory sandbox control-file writes", () => {
       "/**/.[gG][iI][tT]/[mM][oO][dD][uU][lL][eE][sS]/**/[aA][vV][eE]-[pP][iI][nN][sS]",
       "/**/.[gG][iI][tT]/[wW][oO][rR][kK][tT][rR][eE][eE][sS]/*/[aA][vV][eE].[iI][dD]",
     ]));
-    expect(darwin.filter(row => row.endsWith("[aA][vV][eE]-[pP][iI][nN][sS]") || row.endsWith("[aA][vV][eE].[iI][dD]")).filter(row => row.startsWith("/**/"))).toHaveLength(4);
+    expect(darwin.filter(row => row.endsWith("[aA][vV][eE]-[pP][iI][nN][sS]") || row.endsWith("[aA][vV][eE].[iI][dD]")).filter(row => row.startsWith("/**/"))).toHaveLength(6);
+  });
+
+  it.each(["darwin", "linux", "win32"] as const)("keeps the anchor of a submodule's worktree off a stage that can write the repository on %s", platform => {
+    const marker = join(root, ".git");
+    const stores = [join(marker, "modules", "sub"), join(marker, "worktrees", "linked", "modules", "sub")];
+    for (const directory of [marker, join(marker, "worktrees", "linked"), ...stores, ...stores.map(store => join(store, "worktrees", "w"))]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "HEAD"), "ref: refs/heads/main\n");
+    }
+    const anchors = stores.map(store => join(store, "worktrees", "w", "ave.id"));
+    for (const anchor of anchors) {
+      writeFileSync(join(anchor, "..", "commondir"), "../..\n");
+      writeFileSync(anchor, "");
+    }
+    const rows = nativeDenyRows(withPlatform(platform, () => buildMandatorySandboxWritePolicy([root])).denyWrite) ?? [];
+    const covered = (path: string) => rows.some(row => typeof row === "string" && (path === row || path.startsWith(`${row}/`) || matchesGlob(path, row)));
+    // Only the macOS patterns reach the submodules of another checkout. Elsewhere each checkout holds its own.
+    expect(anchors.filter(anchor => !covered(anchor))).toEqual(platform === "darwin" ? [] : [anchors[1]]);
   });
 
   it.each(["win32", "linux"] as const)("keeps the pins of stores under a folder named worktrees and the anchor of a stage's own admin folder on %s", platform => {

@@ -105,6 +105,14 @@ export function macWriteRootNameRules(writeRoots: readonly string[], literalRoot
   return rules.join("\n");
 }
 
+/** The profile cannot hold these write roots. The shell withholds them, and every write root that contains one. */
+export class UnheldWriteRootError extends Error {
+  constructor(readonly roots: readonly string[], readonly reason: "filesystem-access" | "profile-size", cause: unknown) {
+    super(`Container write root cannot be held (${reason}): ${roots.join(", ")}`, { cause });
+    this.name = "UnheldWriteRootError";
+  }
+}
+
 // A folder this user cannot enter is closed to the confined child too, which runs as the same user, so nothing behind it needs
 // following. The folder's owner is the exception: a command could open it with chmod. EPERM is macOS privacy protection, which
 // chmod does not lift.
@@ -212,7 +220,12 @@ export function inspectMacWriteRootNamedLinks(physicalRoots: readonly string[]) 
   const fold = (path: string): string => path.normalize("NFC").toLowerCase();
   const links: { root: string; physical: string; visited: string[] }[] = [];
   for (const root of physicalRoots) for (const entry of SANDBOX_NAMED_ENTRIES) {
-    const followed = followNamedEntry(root, entry);
+    let followed: ReturnType<typeof followNamedEntry>;
+    try { followed = followNamedEntry(root, entry); }
+    catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EACCES") throw new UnheldWriteRootError([root], "filesystem-access", error);
+      throw error;
+    }
     if (!followed.linked) continue;
     if (physicalRoots.some(held => fold(held) === fold(followed.physical) || fold(held).startsWith(`${fold(followed.physical).replace(/\/$/u, "")}/`))) {
       throw new Error(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry }));

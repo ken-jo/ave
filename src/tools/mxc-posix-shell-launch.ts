@@ -12,10 +12,11 @@ import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingR
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
+import { UnheldWriteRootError } from "../permissions/macos-sandbox-wrap.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
-import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
+import { atOrUnder, gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
 import { requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
 import { mxcRuntimeRootsArea, requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { MxcCwdChangedError, stageMxcShellRequest, startMxcShellSupervisor, writeMxcShellRequest, type MxcShellRunAuthorizer } from "../permissions/mxc-shell-supervisor-client.js";
@@ -105,19 +106,21 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     denyRead, userDenyRead, lookups, grants: [...allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal: lifecycle.signal,
   }) : { denyRead, userDenyRead, rows: [] };
   // Linux rows come from the one Linux container builder, shared with extension holders; macOS keeps its own.
+  let allowWrite: readonly string[] = mandatory.allowWrite;
+  let narrowedWriteRoots: readonly { readonly root: string; readonly reason: string; readonly link?: string }[] = mandatory.narrowedWriteRoots;
   const seatbeltModel = (enclosing?: EnclosingRepositoryGrant) => shellPolicyModel({
     allowRead: enclosing === undefined ? allowRead : [...allowRead, enclosing.root],
-    allowWrite: enclosing === undefined ? mandatory.allowWrite : [...mandatory.allowWrite, ...enclosing.rows.writableRoots],
+    allowWrite: enclosing === undefined ? allowWrite : [...allowWrite, ...enclosing.rows.writableRoots],
     denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, protectedFloor, denyWrite: [],
     floorPierces: input.floorPierces,
   }, [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows,
     ...[...sensitive, ...(enclosing === undefined ? [] : getUserWriteDenies())].map(entry =>
     policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
-  const model = programs !== undefined ? linuxContainerPolicyModel({
+  const linuxModel = programs === undefined ? undefined : linuxContainerPolicyModel({
     allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite,
     denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
     derivedRows: [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows], programs, runtimeRoot,
-  }) : seatbeltModel();
+  });
   const roots = [hostHome, input.cwd, ...mandatory.allowWrite];
   const foldsCase = !linux && roots.every(path => posixPathFoldsCase(lookups.canonical(path)));
 
@@ -125,8 +128,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
 
   assertAdmission();
   const env = containerShellEnvironment(input.env);
-  const held = programs === undefined ? undefined : await holdMxcLinuxPlaceholders(lookups,
-    (current) => rankPosixContainerRows(model, "bubblewrap", current));
+  const held = linuxModel === undefined ? undefined : await holdMxcLinuxPlaceholders(lookups,
+    (current) => rankPosixContainerRows(linuxModel, "bubblewrap", current));
   if (held !== undefined) lifecycle.defer(() => held.release());
   let enclosing: EnclosingRepositoryGrant | undefined;
   const onRefused = input._onEnclosingRepositoryRefusedForTest;
@@ -136,10 +139,22 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.project, input.cwd, lifecycle.signal, onRefused);
   const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => ({
     ...buildSeatbeltShellRequest({ ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
-      model: overlay === undefined ? model : seatbeltModel(overlay), lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
+      model: seatbeltModel(overlay), lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
       allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins, enclosingRepository: overlay }),
     environment: undefined,
   });
+  // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
+  const seatbeltBaseline = (): ReturnType<typeof seatbeltRequest> => {
+    try { return seatbeltRequest(); }
+    catch (error) {
+      if (!(error instanceof UnheldWriteRootError)) throw error;
+      const withheld = allowWrite.filter(root => error.roots.some(unheld => atOrUnder(unheld, lookups.canonical(root), foldsCase)));
+      if (withheld.length === 0) throw error;
+      allowWrite = allowWrite.filter(root => !withheld.includes(root));
+      narrowedWriteRoots = [...narrowedWriteRoots, ...withheld.map(root => ({ root, reason: error.reason }))];
+      return seatbeltBaseline();
+    }
+  };
   let projected: ReturnType<typeof seatbeltRequest> | undefined;
   if (candidate !== undefined) {
     if (input.project === undefined) onRefused?.("No project directory");
@@ -162,7 +177,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     ? { grants: held.grants, ...buildBubblewrapShellRequest({
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
-    : projected ?? seatbeltRequest();
+    : projected ?? seatbeltBaseline();
   if (enclosing !== undefined) lifecycle.defer(holdSandboxGitWrites([enclosing.root, ...enclosing.rows.writableRoots]));
   const { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } =
     await import("../permissions/mxc-background-shell-marker.js");
@@ -193,7 +208,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   return {
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
     proxyPort: listener.port,
-    narrowedWriteRoots: mandatory.narrowedWriteRoots,
+    narrowedWriteRoots,
     holdsHostGit: enclosing !== undefined || (cleanupGit !== undefined && writeRoots.length > 0),
     retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
     checkBackend() {
