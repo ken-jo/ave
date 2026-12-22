@@ -3857,7 +3857,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginDirectoryRead.plugin-read-root-revocation-pending": "이전 익스텐션과 워커가 종료되었는지 확인하지 못했습니다. Ave를 재시작한 후 권한 취소를 다시 시도하세요.",
   "pluginDirectoryRead.unauthorized-frame": "Ave 창에서 익스텐션 설정을 여세요.",
   "mainDialog.marketplacePickFolderTitle": "마켓플레이스나 패키지 폴더 선택",
-  "mainDialog.unauthorizedFrame": "권한이 없는 프레임입니다.",
   "mainDialog.pluginDisableNotPermitted": "이 익스텐션은 조직에서 관리하므로 비활성화할 수 없습니다.",
   "appCommandCard.archiveConversation": "대화 {target}을(를) 보관할까요?",
   "appCommandCard.deleteConversation": "대화 {target}을(를) 삭제할까요?",
