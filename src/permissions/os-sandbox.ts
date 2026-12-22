@@ -14,7 +14,7 @@ import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../
 import { AsyncLocalStorage } from "node:async_hooks";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, isUncPath, normalizePathForSandbox, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
-import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
+import { checkedWindowsGrantPaths, existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
@@ -413,15 +413,13 @@ function assertWindowsPolicyBudget(filesystem: WindowsDenyLists, configured = fa
 
 // Grant admission pins first, checks the pinned result, and hands off those same entries.
 // Denies retain their own conservative projection; uncertainty must keep a deny, never admit a grant.
-function admitFilesystemPolicy<T extends Pick<TrustedSandboxSettings, "allowRead" | "allowWrite" | "denyRead" | "denyWrite">>(filesystem: T): T {
+function admitFilesystemPolicy<T extends Pick<TrustedSandboxSettings, "allowRead" | "allowWrite" | "denyRead" | "denyWrite">>(filesystem: T, consumer: "runtime" | "mxc" = "runtime"): T {
   if (process.platform === "win32") {
     const requested = expandWindowsGrantRequests({
       allowRead: [...(filesystem.allowRead ?? [])], allowWrite: [...(filesystem.allowWrite ?? [])],
     });
     const pinned = pinWindowsGrantRequests(requested);
-    for (const entry of [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? [])]) {
-      if (typeof entry !== "string") void entry.path;
-    }
+    const checked = checkedWindowsGrantPaths([...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? [])]);
     // Preserve requested breadth as well as the resolved target after pinning.
     try {
       assertWindowsMachineRootWriteGrants(requested.allowWrite);
@@ -429,8 +427,11 @@ function admitFilesystemPolicy<T extends Pick<TrustedSandboxSettings, "allowRead
       throw new Error(`Windows filesystem grant reparse target refused: ${errorMessage(cause)}`, { cause });
     }
     const paths: Partial<Record<"allowRead" | "allowWrite", string[]>> = {};
+    const split = pinned.allowRead?.length ?? 0;
     for (const field of ["allowRead", "allowWrite"] as const) {
-      if (filesystem[field] !== undefined) paths[field] = windowsPinnedPaths(pinned[field] ?? []);
+      if (filesystem[field] === undefined) continue;
+      paths[field] = consumer === "runtime" ? windowsPinnedPaths(pinned[field] ?? [])
+        : field === "allowRead" ? checked.slice(0, split) : checked.slice(split);
     }
     const admitted = { ...filesystem, ...paths };
     try {
@@ -541,16 +542,18 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   }
   const lexicalNamespaces = [...pluginOwnedReadRoots(), resolvePluginPaths().cacheRoot, ...appOwnedSandboxPrivateRoots()];
   const namespacePins = pinWindowsFilesystemConfig<Partial<FilesystemConfig>>({ allowRead: lexicalNamespaces, allowWrite: [] });
-  const namespaceRoots = [...lexicalNamespaces, ...windowsPinnedPaths(namespacePins.allowRead ?? [])];
+  const namespaceRoots = [...lexicalNamespaces, ...checkedWindowsGrantPaths(namespacePins.allowRead ?? [])];
   assertMxcExtensionFilesystemOwnership({ ...filesystem, allowRead: filesystem.allowRead, allowWrite: filesystem.allowWrite,
     pluginNamespaceRoots: namespaceRoots, ownership });
   const ownershipPins = ownership === undefined ? undefined : pinWindowsFilesystemConfig<Partial<FilesystemConfig>>({
     allowRead: [...ownership.readRoots, ...ownership.hostStorageRoots], allowWrite: [...ownership.writeRoots],
   });
-  const pinnedOwnership = ownershipPins === undefined ? undefined : {
-    readRoots: windowsPinnedPaths((ownershipPins.allowRead ?? []).slice(0, ownership?.readRoots.length ?? 0)),
-    hostStorageRoots: windowsPinnedPaths((ownershipPins.allowRead ?? []).slice(ownership?.readRoots.length ?? 0)),
-    writeRoots: windowsPinnedPaths(ownershipPins.allowWrite ?? []),
+  const ownershipReads = ownershipPins?.allowRead ?? [];
+  const ownershipPaths = checkedWindowsGrantPaths([...ownershipReads, ...(ownershipPins?.allowWrite ?? [])]);
+  const pinnedOwnership = ownership === undefined ? undefined : {
+    readRoots: ownershipPaths.slice(0, ownership.readRoots.length),
+    hostStorageRoots: ownershipPaths.slice(ownership.readRoots.length, ownershipReads.length),
+    writeRoots: ownershipPaths.slice(ownershipReads.length),
   };
   const assertApprovedDirectoryReadBoundaries = () => {
     for (const path of filesystem.approvedDirectoryReads ?? []) {
@@ -564,7 +567,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
     allowRead: [...filesystem.allowRead], allowWrite: [...filesystem.allowWrite],
     denyRead: [...(filesystem.denyRead ?? [])],
     denyWrite: [...(filesystem.denyWrite ?? []), ...(_baseTrustedSettings?.denyWrite ?? [])],
-  });
+  }, "mxc");
   const pinned = admittedWindowsPolicies.get(admitted)?.pinned;
   if (pinned === undefined) throw new Error("Container filesystem admission has no pinned identity");
   if ([pinned.allowRead, pinned.allowWrite].some(entries => entries !== undefined && existingWindowsGrants(entries).length !== entries.length)) {
@@ -579,7 +582,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   const pierces = filesystem.floorPierces ?? [];
   const sensitiveWriteDenies = getDefaultSensitiveWriteDenyEntries();
   const mandatory = buildMandatorySandboxWritePolicy(
-    pinned.allowWrite ?? [], _baseTrustedSettings?.userDataDir,
+    admitted.allowWrite.map(path => ({ path, literal: true as const })), _baseTrustedSettings?.userDataDir,
     spelledPathEntries(sensitiveWriteDenies, "denyWrite"),
   );
   // Product rows name literal paths. User read patterns are expanded by the container rank.
@@ -632,16 +635,15 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
     launchGrants: [],
   });
   assertSandboxWritePolicySize([...writeFloor, ...requiredWrites], undefined, admitted.denyWrite);
+  const grantEntries = [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
+    ...ownershipReads, ...(ownershipPins?.allowWrite ?? []), ...(namespacePins.allowRead ?? [])];
   const assertStillValid = (): void => withLocalityDecision(() => {
     assertApprovedDirectoryReadBoundaries();
-    for (const entry of [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
-      ...(ownershipPins?.allowRead ?? []), ...(ownershipPins?.allowWrite ?? []), ...(namespacePins.allowRead ?? [])]) {
-      if (typeof entry !== "string") void entry.path;
-    }
+    checkedWindowsGrantPaths(grantEntries);
     assertMxcExtensionFilesystemOwnership({ allowRead: admitted.allowRead, allowWrite: admitted.allowWrite,
       pluginNamespaceRoots: namespaceRoots, ownership: pinnedOwnership });
     // The callers checked their spellings; these are the identities the container is granted.
-    assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot);
+    assertWriteGrantsOutsideConfinementState(admitted.allowWrite, declaredConfinementStatePaths(), stagingRoot);
   });
   assertStillValid();
   return {
