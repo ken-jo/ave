@@ -180,6 +180,10 @@ interface Classified {
 }
 
 const CLASSIFIED: Record<string, Classified> = {
+  "boot/desktop-browser-actions.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: one page action named by the typed browser/action request, on main's page action table; no turn entry",
+  },
   "boot/node-host-runtime.ts": {
     sites: { computedCall: 1 },
     classification: "computed: a Reflect.get forwarding proxy over a host runtime object; no turn entry",
