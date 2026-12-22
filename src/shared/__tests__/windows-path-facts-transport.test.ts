@@ -179,11 +179,14 @@ class BootChild {
 
   respond = (frame: Buffer): void => this.send(frame);
 
-  sendOversized(frame: Buffer, fault?: "stale ID" | "failure status" | "incomplete header"): void {
-    const id = frame.readUInt32LE(4) - (fault === "stale ID" ? 1 : 0);
+  sendOversized(frame: Buffer, { stale = false, status = "0", tail = [" "] }: {
+    stale?: boolean; status?: string; tail?: string[];
+  } = {}): void {
+    const id = frame.readUInt32LE(4) - (stale ? 1 : 0);
     this.chunks.push(Buffer.from(id.toString(16).padStart(8, "0")));
-    if (fault === "incomplete header") return;
-    this.chunks.push(Buffer.from(fault === "failure status" ? "4" : "0"), Buffer.alloc(8 * 1024 * 1024 + 1, " "));
+    if (!status) return;
+    const padding = 8 * 1024 * 1024 + 1 - tail.join("").length;
+    this.chunks.push(Buffer.from(status), Buffer.alloc(padding, " "), ...tail.map(part => Buffer.from(part)));
   }
 
   send(frame: Buffer, split = false): void {
@@ -364,14 +367,36 @@ describe("Windows path facts transport", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it.each(["stale ID", "failure status", "incomplete header"] as const)("does not split a session pin on %s", async fault => {
+  it.each([
+    { name: "stale ID", reply: { stale: true }, split: false },
+    { name: "failure status", reply: { status: "4" }, split: false },
+    { name: "unknown status", reply: { status: "?" }, split: false },
+    { name: "incomplete header", reply: { status: "" }, split: false },
+    { name: "early LF", reply: { tail: ["\nxx"] }, split: false },
+    { name: "early CRLF with trailing bytes", reply: { tail: ["\r\nxx"] }, split: false },
+    { name: "two CRLF endings", reply: { tail: ["\r\n\r\n"] }, split: false },
+    { name: "early split CRLF with trailing bytes", reply: { tail: ["\r", "\nxx"] }, split: false },
+    { name: "bare final LF", reply: { tail: ["x\n"] }, split: false },
+    { name: "bare final LF in a new chunk", reply: { tail: ["x", "\n"] }, split: false },
+    { name: "complete CRLF", reply: { tail: ["\r\n"] }, split: true },
+    { name: "complete split CRLF", reply: { tail: ["\r", "\n"] }, split: true },
+    { name: "incomplete reply", reply: { tail: ["x"] }, split: true },
+    { name: "pending LF", reply: { tail: ["\r"] }, split: true },
+  ])("classifies a session pin reply with $name (split=$split)", async ({ reply, split }) => {
     const child = new BootChild();
-    child.respond = frame => child.sendOversized(frame, fault);
+    child.respond = frame => child.sendOversized(frame, reply);
     startChild(child);
+    const next = new BootChild();
+    startChild(next);
+    const paths = [resolve("left"), resolve("right")];
     await runBoot(() => {
-      expect(() => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true })).toThrow("Invalid Windows path facts response");
+      const read = () => pinWindowsPaths(paths, { batch: true });
+      if (split) expect(read()).toEqual([MISSING, MISSING]);
+      else expect(read).toThrow("Invalid Windows path facts response");
     });
-    expect(startProcess).toHaveBeenCalledOnce();
+    expect(startProcess).toHaveBeenCalledTimes(split ? 2 : 1);
+    expect(next.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+      .toEqual(split ? paths.map(path => ["--pin", path]) : []);
     expect(child.write).toHaveBeenCalledOnce();
     expect(execute).not.toHaveBeenCalled();
   });

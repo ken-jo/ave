@@ -88,7 +88,10 @@ export function serveWindowsBootPathFacts({ port, handles, state, runtime, drive
     const expectedId = pending.id.toString(16).padStart(REPLY_ID_BYTES, "0");
     if (oversized) {
       const header = Buffer.concat(chunks, Math.min(size, REPLY_PREFIX_BYTES));
-      stop({ kind: header.toString("latin1") === `${expectedId}0` ? "overflow" : "framing" });
+      const endsWithCrlf = newline === chunk.length - 1
+        && (newline === 0 ? chunks.at(-2)?.at(-1) : chunk.at(-2)) === 0x0d;
+      const canSplit = header.toString("latin1") === `${expectedId}0` && (newline < 0 || endsWithCrlf);
+      stop({ kind: canSplit ? "overflow" : "framing" });
       return;
     }
     const bytes = Buffer.concat(chunks, size);
