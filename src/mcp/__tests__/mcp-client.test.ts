@@ -55,6 +55,7 @@ vi.mock("../../main/uv-runtime.js", () => ({
 // Import after mocks so transport bindings use the test doubles.
 import { McpClient } from "../mcp-client.js";
 import { t } from "../../i18n/index.js";
+import { MCP_RESOURCE_MAX_PAGES } from "../../shared/mcp-resource-bounds.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
@@ -2040,7 +2041,7 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
     const initInit = fetchMock.mock.calls.find(
       ([, i]) => readRpcMethod(i as RequestInit) === "initialize",
     )?.[1];
-    expect(readRpcParams(initInit as RequestInit)?.protocolVersion).toBe("2025-03-26");
+    expect(readRpcParams(initInit as RequestInit)?.protocolVersion).toBe("2025-06-18");
     const listInit = fetchMock.mock.calls.find(
       ([, i]) => readRpcMethod(i as RequestInit) === "tools/list",
     )?.[1];
@@ -2102,13 +2103,108 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
     const methodsOf = (fetchMock: ReturnType<typeof rcHttpClient>["fetchMock"]) =>
       fetchMock.mock.calls.map(([, init]) => readRpcMethod(init));
 
-    it.each(eras)("connects a %s server without tools and never asks it for a list", async (era) => {
+    it.each(eras)("connects a %s server that declares no tools and refuses the list", async (era) => {
       const { client, fetchMock } = serverOf(era, { resources: {} }, (id) => jsonRpcErrorResponse(id, -32601, "Method not found"));
       await client.connect();
       expect(client.getState()).toMatchObject({ status: "connected", registeredTools: [] });
-      expect(methodsOf(fetchMock)).toEqual(era === "final" ? ["server/discover"]
-        : ["server/discover", "initialize", "notifications/initialized"]);
+      expect(methodsOf(fetchMock)).toEqual(era === "final" ? ["server/discover", "tools/list"]
+        : ["server/discover", "initialize", "notifications/initialized", "tools/list"]);
       await client.disconnect();
+    });
+
+    it.each(eras)("keeps the tools of a %s server that forgets to declare them", async (era) => {
+      const { client } = serverOf(era, {}, (id) => jsonRpcResponse(id, { tools: [TOOL] }));
+      await client.connect();
+      expect(client.getState()).toMatchObject({ status: "connected", registeredTools: ["mcp_proof_alpha"] });
+      await client.disconnect();
+    });
+
+    it.each(eras)("refuses a %s server that declares tools and refuses the list", async (era) => {
+      const { client } = serverOf(era, { tools: {} }, (id) => jsonRpcErrorResponse(id, -32601, "Method not found"));
+      await expect(client.connect()).rejects.toThrow("Method not found");
+      expect(client.getState().status).toBe("error");
+    });
+
+    it("still reports a refused sign-in or version from a server that declares no tools", async () => {
+      for (const [answer, reason] of [
+        [() => new Response("no token", { status: 401 }), "HTTP 401"],
+        [(id: number) => jsonRpcErrorResponse(id, -32022, "unsupported version"), "unsupported version"],
+      ] as const) {
+        const { client } = serverOf("final", {}, answer);
+        await expect(client.connect()).rejects.toThrow(reason);
+      }
+    });
+
+    it.each(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"])("speaks %s when an older server answers with it", async (version) => {
+      const { client, fetchMock } = rcHttpClient("rev", (method, id) => {
+        if (method === "server/discover") return jsonRpcErrorResponse(id, -32601, "Method not found");
+        if (method === "initialize") return jsonRpcResponse(id, { protocolVersion: version, capabilities: { tools: {} } });
+        if (method === "notifications/initialized") return new Response(null, { status: 202 });
+        return jsonRpcResponse(id, { tools: [TOOL] });
+      });
+      await client.connect();
+      expect(client.getState()).toMatchObject({ status: "connected", registeredTools: ["mcp_rev_alpha"] });
+      const sent = fetchMock.mock.calls.map(([, init]) =>
+        [readRpcMethod(init), new Headers(init?.headers).get("mcp-protocol-version")]);
+      expect(sent).toEqual([["server/discover", "2026-07-28"], ["initialize", null],
+        ["notifications/initialized", version], ["tools/list", version]]);
+      const offer = readRpcParams(fetchMock.mock.calls[1][1]);
+      expect(offer?.protocolVersion).toBe("2025-06-18");
+      // Older servers elicit with a request of their own, which this client does not answer.
+      expect(offer?.capabilities).not.toHaveProperty("elicitation");
+      await client.disconnect();
+    });
+
+    describe("paged tool lists", () => {
+      const named = (name: string) => ({ ...TOOL, name });
+      /** Serves `pages` by cursor; the cursor of page n is `String(n)`. */
+      const pagedServer = (page: (index: number) => { tools: unknown[]; nextCursor?: unknown }) => {
+        const asked: unknown[] = [];
+        const { client, fetchMock } = serverOf("final", { tools: {} }, () => new Response("unexpected", { status: 500 }));
+        const answer = fetchMock.getMockImplementation();
+        fetchMock.mockImplementation(async (url, init) => {
+          if (readRpcMethod(init) !== "tools/list") return answer?.(url, init) ?? new Response("unexpected", { status: 500 });
+          const cursor = readRpcParams(init)?.cursor;
+          asked.push(cursor);
+          return jsonRpcResponse(readRpcId(init) ?? 0, page(Number(cursor ?? 0)));
+        });
+        return { client, asked };
+      };
+
+      it("registers the tools of every page, also on refresh", async () => {
+        let suffix = "";
+        const { client, asked } = pagedServer((index) => ({ tools: [named(`t${index}${suffix}`)], ...(index < 2 ? { nextCursor: String(index + 1) } : {}) }));
+        await client.connect();
+        expect(asked).toEqual([undefined, "1", "2"]);
+        expect(client.getState().registeredTools).toEqual(["mcp_proof_t0", "mcp_proof_t1", "mcp_proof_t2"]);
+        suffix = "b";
+        await (client as unknown as { refreshTools(): Promise<void> }).refreshTools();
+        expect(client.getState().registeredTools).toEqual(["mcp_proof_t0b", "mcp_proof_t1b", "mcp_proof_t2b"]);
+        await client.disconnect();
+      });
+
+      it("stops on a repeated cursor and keeps each tool once", async () => {
+        const { client, asked } = pagedServer(() => ({ tools: [named("same")], nextCursor: "1" }));
+        await client.connect();
+        expect(asked).toEqual([undefined, "1"]);
+        expect(client.getState().registeredTools).toEqual(["mcp_proof_same"]);
+        await client.disconnect();
+      });
+
+      it("stops after the page limit when every cursor is new", async () => {
+        const { client, asked } = pagedServer((index) => ({ tools: [], nextCursor: String(index + 1) }));
+        await client.connect();
+        expect(asked).toHaveLength(MCP_RESOURCE_MAX_PAGES);
+        await client.disconnect();
+      });
+
+      it("refuses a paged list over the server's tool limit without reading on", async () => {
+        const { maxTools } = httpApproval("proof", "https://api.example.com/proof/mcp");
+        const { client, asked } = pagedServer((index) => ({
+          tools: Array.from({ length: maxTools }, (_, i) => named(`t${index}_${i}`)), nextCursor: String(index + 1) }));
+        await expect(client.connect()).rejects.toThrow(`${maxTools * 2}/${maxTools}`);
+        expect(asked).toEqual([undefined, "1"]);
+      });
     });
 
     it.each(eras)("accepts an empty tool list from a %s server", async (era) => {
