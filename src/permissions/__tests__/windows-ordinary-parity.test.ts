@@ -765,6 +765,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   it("user-stdio-deferred-reconnect-MXC", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
     const config = { id: "parity-deferred", transport: "stdio" as const, command: process.execPath, args: ["parity-mcp"] };
+    writeFileSync(join(root, "servers.json"), JSON.stringify({ servers: [config] }));
     const registry = new ToolRegistry();
     const manager = new McpManager(new McpGovernance(join(root, "policy.json")), registry, unusedNetworkFetch,
       join(root, "servers.json"), undefined, undefined,

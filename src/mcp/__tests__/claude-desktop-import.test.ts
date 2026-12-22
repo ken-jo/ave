@@ -7,6 +7,12 @@ import { describe, expect, it } from "vitest";
 import { importFailureKind, parseClaudeDesktopConfig } from "../claude-desktop-import.js";
 
 describe("parseClaudeDesktopConfig — happy path", () => {
+  it.each([true, false])("holds out a declared confinement choice (%s)", sandboxEnabled => {
+    const result = parseClaudeDesktopConfig(JSON.stringify({ mcpServers: { notes: { command: "notes", sandboxEnabled } } }));
+    expect(result.entries).toEqual([]);
+    expect(result.errors).toEqual([{ id: "notes", reason: "Configure confinement in Settings" }]);
+  });
+
   it("maps a single stdio server with command+args+env", () => {
     const raw = JSON.stringify({
       mcpServers: {

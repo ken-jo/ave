@@ -6,7 +6,7 @@ import { canonicalStringify } from "../shared/canonical-json.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isRecord } from "../shared/is-record.js";
 import type { McpServerConfig } from "./types.js";
-import { userServerFingerprint } from "./user-server-trust.js";
+import { userServerFingerprint, validMcpRoute } from "./user-server-trust.js";
 
 export interface McpPackageRevision {
   record: unknown;
@@ -46,7 +46,7 @@ export function parseMcpSelection(value: unknown): McpSelection | undefined {
     throw new Error("Invalid MCP selection file");
   }
   const ids = new Set(value.servers.map((server: unknown) => {
-    if (!isRecord(server) || typeof server.id !== "string" || server.apiKey !== undefined) {
+    if (!isRecord(server) || typeof server.id !== "string" || server.apiKey !== undefined || !validMcpRoute(server)) {
       throw new Error("Invalid selected MCP server");
     }
     return server.id;

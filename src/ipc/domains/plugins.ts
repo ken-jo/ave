@@ -1,6 +1,7 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
+import { Tickets } from "../../marketplace/app/tickets.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { showMainWindowFromNotification } from "../../main/main-window-presentation.js";
 import { stripMcpErrorCode } from "../../shared/mcp-error-code.js";
@@ -164,6 +165,13 @@ function sanitizeNotificationContextRef(value: unknown): NotificationContextRef 
     }
   }
   return Object.keys(contextRef).length > 0 ? contextRef : undefined;
+}
+
+function isMcpRouteChange(value: unknown): value is import("../../mcp/types.js").McpSettingsRouteChange {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "mode")) return false;
+  const { mode, image, reviewId } = value as Record<string, unknown>;
+  if (mode === "on" || mode === "inherit") return Object.keys(value).length === 1;
+  return mode === "off" && Object.keys(value).length === 3 && typeof reviewId === "string" && typeof image === "string" && /^[a-f0-9]{64}$/u.test(image);
 }
 
 function mcpServerLogId(serverId: unknown): string | undefined {
@@ -904,24 +912,62 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!admitHostRendererSender(e, CHANNELS.mcp.configPath)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.getConfigPath();
   });
-  ipcMain.handle(CHANNELS.mcp.managementState, (event) => {
+  const offReviews = new Tickets<{
+    sender: WebContents; frame: WebContents["mainFrame"]; current: () => boolean; serverId: string; fingerprint: string; image: string;
+  }>("MCP host review", () => Date.now(), 60_000);
+  ipcMain.handle(CHANNELS.mcp.managementState, async (event, reviewOff?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.mcp.managementState)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.getManagementState();
+    if (reviewOff === undefined) return deps.mcpManager.getManagementState();
+    const { sender, senderFrame: frame } = event;
+    const operation = { channel: CHANNELS.mcp.managementState, payload: { serverId: reviewOff, mode: "off" } };
+    if (!isUsableMcpServerId(reviewOff) || frame !== sender.mainFrame || !sender.isFocused() || !hasUserKeyboardIntent(intent)) {
+      throw new Error("mcp-owner-required: Open the review from local Settings");
+    }
+    const proof = securitySettingsGestures.consume(sender, operation);
+    if (!proof) throw new Error("user-keyboard-required: A native user gesture is required");
+    const state = await deps.mcpManager.getManagementState();
+    const launch = state.servers[reviewOff];
+    if (sender.isDestroyed() || !sender.isFocused() || sender.mainFrame !== frame || !validateHostRendererSender(event)
+      || !securitySettingsGestures.matches(sender, proof, operation) || !launch) {
+      throw new Error("mcp-trust-stale: Reopen the server review");
+    }
+    if (launch.image) {
+      const ticket = offReviews.issue({ sender, frame, current: securitySettingsGestures.bindSurface(sender), serverId: reviewOff, fingerprint: launch.fingerprint,
+        image: launch.image.identity }, String(sender.id));
+      launch.offReviewId = ticket.id;
+    }
+    return state;
   });
-  ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown) => {
+  ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown, change?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
       auditUnauthorized(CHANNELS.mcp.startServer);
       return UNAUTHORIZED_FRAME;
     }
-    if (!hasUserKeyboardIntent(intent)
-      || !securitySettingsGestures.consume(event.sender, { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint } })) {
+    if (change !== undefined && (!isMcpRouteChange(change) || approvedFingerprint === undefined)) {
+      throw new Error("invalid-mcp-route: Invalid server confinement setting");
+    }
+    const operation = { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint, change } };
+    const proof = hasUserKeyboardIntent(intent) && securitySettingsGestures.consume(event.sender, operation);
+    if (change?.mode === "off") {
+      const stale = new Error("mcp-trust-stale: Reopen the server review");
+      let review: ReturnType<typeof offReviews.take>;
+      try { review = offReviews.take(change.reviewId); }
+      catch { throw stale; }
+      if (review.sender !== event.sender || review.frame !== event.senderFrame || !review.current() || !event.sender.isFocused()
+        || review.serverId !== serverId || review.fingerprint !== approvedFingerprint || review.image !== change.image) throw stale;
+    }
+    if (!proof) {
       logPermissionEvent("mcp_server_start_refused", { sessionId: permissionLogId("mcp"), action: permissionLogId("mcp_server_start_refused") }, "warn");
       throw new Error("user-keyboard-required: A native user gesture is required");
     }
     if (!isUsableMcpServerId(serverId) || approvedFingerprint !== undefined && (typeof approvedFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(approvedFingerprint))) {
       throw new Error("invalid-mcp-start: Invalid server start request");
     }
-    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined);
+    const frame = event.senderFrame;
+    const owner = () => !event.sender.isDestroyed() && event.sender.isFocused() && event.sender.mainFrame === frame
+      && validateHostRendererSender(event) && securitySettingsGestures.matches(event.sender, proof, operation);
+
+    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined, change, owner);
   });
   ipcMain.handle(CHANNELS.mcp.undoRemove, async (event, serverId: unknown, intent?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {

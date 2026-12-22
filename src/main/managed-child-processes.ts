@@ -929,7 +929,7 @@ function scheduleProcessGroupDisposal(entry: ManagedChildProcess): void {
 }
 
 // Only ESRCH proves a process is gone; permission and unexpected probe errors retain ownership.
-function processExists(pid: number): boolean {
+export function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

@@ -103,6 +103,7 @@ let _pluginWorkerConfinementRequestedAtBoot = false;
 let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
+let windowsHolderChecking = false;
 let _windowsHolderPlan: SandboxWindowsExtensionPlan | undefined;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
 let _mxcShellCapability: SandboxCapability | undefined;
@@ -225,6 +226,10 @@ export function isPluginWorkerConfinementRequestedAtBoot(): boolean {
   return _pluginWorkerConfinementRequestedAtBoot;
 }
 
+export function isExtensionConfinementForcedAtBoot(): boolean {
+  return _pluginWorkerConfinementForcedAtBoot;
+}
+
 export function isPosixExtensionConfinementForcedAtBoot(): boolean {
   return (process.platform === "darwin" || process.platform === "linux") && _pluginWorkerConfinementForcedAtBoot;
 }
@@ -310,6 +315,7 @@ export function setWindowsSandboxSubstrate(
   const extensionPlan = plan === undefined ? undefined
     : previousPlan !== undefined && sameExtensionPlan(previousPlan, plan) ? previousPlan
       : Object.freeze(plan);
+  windowsHolderChecking = extensionCheckPending === true;
   const previousHolderPlan = _windowsHolderPlan;
   _windowsHolderPlan = holderReady
     ? _windowsHolderPlan ?? Object.freeze(planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }))
@@ -450,15 +456,25 @@ export function getContainerHolderInfo(): SandboxContainerHolderSupport | undefi
   return process.platform === "linux" && isContainerHolderRouteEnabled("linux") ? _linuxHolderSupport : undefined;
 }
 
+/** Shared holder proof is independent of the extension policy switch. */
+export function getMcpHolderReadiness(): "checking" | "ready" | "absent" {
+  if (process.platform === "win32") {
+    if (_windowsHolderPlan) return "ready";
+    return windowsHolderChecking ? "checking" : "absent";
+  }
+  const platform = process.platform;
+  if ((platform !== "darwin" && platform !== "linux") || !isContainerHolderRouteEnabled(platform)) return "absent";
+  if ((platform === "darwin" ? _macHolderCapability : _linuxHolderSupport)?.state === "checking") return "checking";
+  return _activeCapability?.platform === platform && isPosixRelayCapability(_activeCapability) && posixHolderRouteProven(platform)
+    ? "ready" : "absent";
+}
+
 export function getExtensionHolderReadiness(): SandboxMacExtensionPlan["readiness"] | undefined {
   const platform = process.platform;
   if ((platform !== "darwin" && platform !== "linux") || !isContainerHolderRouteEnabled(platform)) return undefined;
   if (!isPluginWorkerConfinementRequestedAtBoot()) return "off";
-  if (platform === "darwin" ? _macHolderCapability?.state === "checking" : _linuxHolderSupport?.state === "checking") {
-    return "checking";
-  }
-  return _activeCapability?.platform === platform && isPosixRelayCapability(_activeCapability) && posixHolderRouteProven(platform)
-    ? "ready" : "unavailable";
+  const readiness = getMcpHolderReadiness();
+  return readiness === "absent" ? "unavailable" : readiness;
 }
 
 const containerShellSubstrates: Partial<Record<"darwin" | "linux", SandboxContainerShellSupport>> = {};
@@ -574,6 +590,7 @@ export function __resetSandboxHomesUnavailableForTest(): void {
 export function __resetWindowsSandboxSubstrateForTest(): void {
   if (_windowsSubstrate !== null || _mxcShellCapability !== undefined) _sandboxGeneration += 1;
   _windowsSubstrate = null;
+  windowsHolderChecking = false;
   _windowsHolderPlan = undefined;
   _mxcShellCapability = undefined;
   _windowsMxcShellEgressMeasurement = undefined;
@@ -901,7 +918,9 @@ export function resolveReviewerSandboxCapability(
   }
   // External server confinement needs both its successful local wrap record and the still-live verified published capability; teardown or missing markers returns none without renderer-unsafe runtime imports.
   if (source === "mcp" && mcpServerId !== undefined && isMcpServerWrapped(mcpServerId)) {
-    const active = detectMarkedExtensionCapability();
+    const active = process.platform !== "win32" && getMcpHolderReadiness() === "ready"
+      ? process.platform === "darwin" ? MAC_CONTAINER_HOLDER_CAPABILITY : LINUX_CONTAINER_HOLDER_CAPABILITY
+      : detectMarkedExtensionCapability();
     if (active.kind === "os-sandbox") {
       return {
         ...active,
