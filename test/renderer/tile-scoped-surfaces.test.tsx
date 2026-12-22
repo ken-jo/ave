@@ -2290,21 +2290,16 @@ describe("opening a conversation while another is mid-turn", () => {
     });
   });
 
-  it("answers each request once across a live session change with both replies outstanding", async () => {
+  it("answers each request once when both cards remount with replies outstanding", async () => {
     const sessionId = MOCK_DEFAULT_SESSION_ID;
-    const first = "Original message";
-    const second = "Other conversation";
-    const history = { sessionId, messages: [{ index: 0, role: "user", content: first }] };
+    const send = deferred<{ ok: true }>();
     const { container, api, emitApproval, emitAskUserQuestion } = await renderApp({
-      ...withOtherSession, history,
-      historyBySession: {
-        [sessionId]: history,
-        [OTHER_SESSION]: { sessionId: OTHER_SESSION, messages: [{ index: 0, role: "user", content: second }] },
-      },
+      ...withOtherSession, shellWidth: 600, canvasWidth: 600,
     });
-    await waitFor(() => expect(mountedTileIds(container)).toEqual([MAIN_CHAT_GROUP_ID]));
+    api.chatSend.mockImplementationOnce(() => send.promise);
+    await submitChatMessage(container, "Read the notes");
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     const tile = collectTiles(container)[0].element;
-    await waitFor(() => expect(within(tile).getByTestId("user-message-bubble")).toHaveTextContent(first));
     const approval = deferred<{ ok: true }>();
     const question = deferred<{ ok: true }>();
     const respond = vi.mocked(window.ave.approval.respond);
@@ -2320,25 +2315,31 @@ describe("opening a conversation while another is mid-turn", () => {
     await act(async () => {
       emitApproval(approvalRequest({ id: "decision", sessionId, nonce: "n", hmac: "h" }));
     });
-    fireEvent.click(await within(tile).findByTestId("deny-button"));
+    const deny = await within(tile).findByTestId("deny-button");
+    fireEvent.click(deny);
     await waitFor(() => expect(respond).toHaveBeenCalledOnce());
 
-    // The loop is idle, so navigation must replace the existing tile's binding.
-    const load = async (id: string, message: string) => {
-      await expandSidebar(container);
-      await act(async () => { fireEvent.click(await rowFor(container, id)); });
-      await waitFor(() => expect(within(tile).getByTestId("user-message-bubble")).toHaveTextContent(message));
-      expect(mountedTileIds(container)).toEqual([MAIN_CHAT_GROUP_ID]);
-      expect(collectTiles(container)[0].element).toBe(tile);
-    };
-    await load(OTHER_SESSION, second);
-    await load(sessionId, first);
-    // Try the controls again if either request is still drawn.
+    await expandSidebar(container);
+    await act(async () => { fireEvent.click(await rowFor(container, OTHER_SESSION)); });
+    await waitFor(() => expect(mountedTileIds(container)).toHaveLength(2));
+    await waitFor(() => {
+      expect(questionCard.isConnected).toBe(false);
+      expect(deny.isConnected).toBe(false);
+    });
+    await expandSidebar(container);
+    await act(async () => { fireEvent.click(await rowFor(container, sessionId)); });
+    const remounted = await within(tile).findByTestId("question-overlay");
+    const nextDeny = await within(tile).findByTestId("deny-button");
+    expect(remounted).not.toBe(questionCard);
+    expect(nextDeny).not.toBe(deny);
+    const other = within(remounted).getAllByRole("option", { hidden: true })[1];
+    expect(other).toBeDisabled();
+    fireEvent.click(other);
+    fireEvent.click(nextDeny);
     await act(async () => {
-      tile.querySelector<HTMLElement>('[data-testid="deny-button"]')?.click();
-      tile.querySelector<HTMLElement>('[data-testid="question-overlay"] [role="option"]')?.click();
       question.resolve({ ok: true });
       approval.resolve({ ok: true });
+      send.resolve({ ok: true });
     });
     await waitFor(() => {
       expect(tile.querySelector('[data-testid="question-overlay"]')).toBeNull();
