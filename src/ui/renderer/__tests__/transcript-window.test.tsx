@@ -1,6 +1,8 @@
 import "../../../../test/renderer/setup.js";
-import { act, render } from "@testing-library/react";
+import { act, render, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { t } from "../../../i18n/runtime.js";
+import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { type ChatEntry, upsertPermissionReview } from "../../../lib/chat-stream-state.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
@@ -331,6 +333,39 @@ describe("transcript window", () => {
     } finally {
       mounted.unmount();
       host.remove();
+    }
+  });
+
+  it("restores an expanded captured result after its turn leaves the window", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { api } = makeMockAveApi();
+    const fetchResult = vi.fn(async () => ({ content: "captured output", lineCount: 1 }));
+    api.chatGetVerbatimToolResult = fetchResult;
+    vi.stubGlobal("aveApi", api);
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i) }));
+    entries.push({
+      kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ name: "read", status: "done", toolUseId: "tool", displayOrder: 0,
+        result: "[tool_result stripped: tool=read, origLen=1200]" }],
+    }, { kind: "assistant", text: "done" });
+    const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s" entries={entries}
+      streaming={false} windowing={{ viewport: { current: host }, hidden: false }} workGroupsForceOpen /></TooltipProvider>,
+    { container: host });
+    try {
+      const body = within(host);
+      await act(async () => { body.getByText(t("compactedToolResult.expandButton")).click(); });
+      expect(body.getByText("captured output")).toBeTruthy();
+      act(() => windowNavigation(host)?.around(3));
+      expect(body.queryByText("captured output")).toBeNull();
+      act(() => windowNavigation(host)?.latest());
+      expect(body.getByText("captured output")).toBeTruthy();
+      expect(fetchResult).toHaveBeenCalledTimes(1);
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
     }
   });
 

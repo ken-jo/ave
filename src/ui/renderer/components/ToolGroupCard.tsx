@@ -329,6 +329,8 @@ function SingleToolInline({
     return (
       <>
         <CompactedToolResult
+          key={control.capture?.key}
+          control={control.capture}
           toolUseId={tool.toolUseId}
           toolName={getToolCallLabel(tool.name, tool.input)}
           input={tool.input}
@@ -608,6 +610,8 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                         {/* Stub results render as collapsible CompactedToolResult. */}
                         {isToolResultStub(tool.result) && sessionId ? (
                           <CompactedToolResult
+                            key={control.calls?.[index]?.capture?.key}
+                            control={control.calls?.[index]?.capture}
                             toolUseId={tool.toolUseId}
                             toolName={getToolCallLabel(tool.name, tool.input)}
                             input={tool.input}
