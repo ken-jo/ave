@@ -131,6 +131,11 @@ async function startShell(shellPath: string, options: { notFoundProgram?: string
   };
 }
 
+it.runIf(TERMINAL_TEST_ZSH !== undefined)("starts zsh with its integration when HISTCHARS leaves out the comment character", async () => {
+  const shell = await startShell(TERMINAL_TEST_ZSH!, { profile: "HISTCHARS='!^'\n" });
+  expect(await ranCommand(shell, await shell.type("echo approved"))).toBe("echo approved");
+}, 30_000);
+
 // The command text the shell recorded for the block typing produced.
 async function ranCommand(shell: LiveShell, result: TypeTerminalCommandResult): Promise<string> {
   if (!result.ok) throw new Error(`not typed (${result.reason}): ${result.message}`);
