@@ -841,13 +841,12 @@ export class ConversationLoop {
     kind: SessionKind = "main",
     project?: SessionProjectContext,
     lease?: SessionTransitionLease,
-    replay?: CommandReplay,
   ): Promise<void> {
     const targetProject = project ?? (kind === "main" ? this.deps.getDefaultProject?.() : undefined);
-    if (lease !== undefined) return newConversation(this, kind, targetProject, lease, replay);
+    if (lease !== undefined) return newConversation(this, kind, targetProject, lease);
     return this.runSessionTransition(
       "new-conversation",
-      (ownedLease) => newConversation(this, kind, targetProject, ownedLease, replay),
+      (ownedLease) => newConversation(this, kind, targetProject, ownedLease),
     );
   }
 
@@ -1108,11 +1107,11 @@ export class ConversationLoop {
     }));
   }
 
-  loadSession(sessionId: string, lease?: SessionTransitionLease, replay?: CommandReplay): Promise<boolean> {
-    if (lease !== undefined) return loadSession(this, sessionId, lease, replay);
+  loadSession(sessionId: string, lease?: SessionTransitionLease): Promise<boolean> {
+    if (lease !== undefined) return loadSession(this, sessionId, lease);
     return this.runSessionTransition(
       "load-session",
-      (ownedLease) => loadSession(this, sessionId, ownedLease, replay),
+      (ownedLease) => loadSession(this, sessionId, ownedLease),
     );
   }
 

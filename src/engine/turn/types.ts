@@ -212,7 +212,7 @@ export interface RunTurnOptions {
   // Preserve user display text when replay folds server attachment bodies into durable input.
   displayText?: string;
   /** The original prefix stays live until the replacement commits. Session switches retire their own history. */
-  replay?: { from: number; accept: (transition?: "session-replaced") => void };
+  replay?: { from: number; accept: () => void };
   // Host-exit continuation is a host instruction; retain the original user request as the title source.
   resumesInterruptedTurn?: true;
   // Use the caller-announced ID for the same appended user row.

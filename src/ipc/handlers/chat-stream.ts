@@ -154,22 +154,19 @@ export async function runStreamedTurn(
   let endedOnToolError = false;
   const { replay } = options;
   let pending = replay !== undefined;
-  let sessionReplaced = false;
+  const sessionEpoch = conversationLoop.sessionEpoch;
+  const sessionReplaced = () => replay && conversationLoop.sessionEpoch !== sessionEpoch;
   send({ kind: "turn.started", ...(replay ? { replayState: "pending" as const } : {}) });
   const refusePendingReplay = () => {
     if (!pending) return {};
     pending = false;
     return { replayState: "refused" as const };
   };
-  const announce = (transition?: "session-replaced") => {
+  const announce = () => {
     if (replay) {
       if (!pending) throw new Error("Replay already settled");
-      replay.accept(transition);
+      replay.accept();
       pending = false;
-      if (transition === "session-replaced") {
-        sessionReplaced = true;
-        return;
-      }
     }
     send({
       kind: "user.message",
@@ -193,7 +190,7 @@ export async function runStreamedTurn(
         ownerDetail: { text },
       }),
       onTextDelta: (text) => {
-        if (sessionReplaced) return;
+        if (sessionReplaced()) return;
         hasFinalAnswer = false;
         send({ kind: "assistant.text.delta", text });
       },
@@ -437,7 +434,7 @@ export async function runStreamedTurn(
     : undefined;
   send({
     kind: "turn.completed",
-    ...(sessionReplaced ? { replayState: "accepted" as const } : refusePendingReplay()),
+    ...(sessionReplaced() ? { replayState: "accepted" as const } : refusePendingReplay()),
     ...(answerSucceeded === undefined ? {} : { ownerDetail: { answerMessageId: answerSucceeded } }),
     ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),

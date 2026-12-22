@@ -622,11 +622,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       const publishNotices = () => {
         for (const notice of notices.splice(0)) sink(notice);
       };
+      const sessionEpoch = loop.sessionEpoch;
       let accepted = replayFrom === "resume";
       const replay = replayFrom === "resume" ? undefined : {
         ...replayFrom,
-        accept(transition?: "session-replaced") {
-          if (!transition) loop.getHistory().truncate(replayFrom.from);
+        accept() {
+          loop.getHistory().truncate(replayFrom.from);
           accepted = true;
           publishNotices();
         },
@@ -654,7 +655,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           ...(replay ? { replay } : { resumesInterruptedTurn: true }),
         },
       ).finally(publishNotices);
-      if (accepted) await markMainActiveAfterTurn(groupDeps, sanitized.input, replayStagedInputOrigin ?? "user-keyboard");
+      if (accepted || loop.sessionEpoch !== sessionEpoch) await markMainActiveAfterTurn(groupDeps, sanitized.input, replayStagedInputOrigin ?? "user-keyboard");
       return result;
     };
     const tryStreamTurn = <T>(

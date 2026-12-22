@@ -3,7 +3,6 @@ import {
   MemoryCaptureService,
   type MemoryCaptureReviewer,
 } from "../memory-capture-service.js";
-import { ManagedMemoryWriter } from "../managed-memory-writer.js";
 import type { MemoryManager, NoteEntry } from "../memory-manager.js";
 import type { MemorySaveNotices } from "../memory-save-notices.js";
 import { MAX_MEMORY_SOURCE_CHARS, MEMORY_KINDS, MemoryManager as RealMemoryManager } from "../memory-manager.js";
@@ -88,21 +87,6 @@ const SESSION_ID = "0b6f3f43-3c5e-4f5f-9a51-2b0b6c1e9d10";
 const TURN_MESSAGE_ID = "7d1c2a4e-9f0b-4c3d-8e6f-5a4b3c2d1e0f";
 
 describe("MemoryCaptureService", () => {
-  it("drops an explicit save stopped during review even if the reviewer returns a valid note", async () => {
-    const { manager, saveMemory } = makeMemoryManager();
-    const controller = new AbortController();
-    const service = createCaptureService(manager, { review: async () => {
-      controller.abort();
-      return reviewedCapture();
-    } });
-    const onCommitted = vi.fn();
-    const capture = service.captureExplicit({ content: SOURCE, sessionId: SESSION_ID,
-      commit: { signal: controller.signal, onCommitted } });
-    await expect(capture).rejects.toMatchObject({ name: "AbortError" });
-    expect(saveMemory).not.toHaveBeenCalled();
-    expect(onCommitted).not.toHaveBeenCalled();
-  });
-
   it("host-validates a trusted automatic capture before saving it as active", async () => {
     const { manager, saveMemory } = makeMemoryManager();
     const { memoryReviewer, review } = makeMemoryReviewer();
@@ -324,35 +308,6 @@ describe("MemoryCaptureService notices", () => {
 });
 
 describe("MemoryCaptureService with the real store", () => {
-  it("commits the reviewed note once and never falls back to a save after Stop in the write decision", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ave-capture-commit-"));
-    const store = new RealMemoryManager({ aveDir: dir });
-    try {
-      store.load();
-      const controller = new AbortController();
-      const onCommitted = vi.fn();
-      const notices = makeNotices();
-      const service = new MemoryCaptureService({
-        memoryManager: store, memoryWriter: new ManagedMemoryWriter({ store }), notices, sessionStore: "main",
-        memoryReviewer: { review: async task => {
-          if (task === "capture") return reviewedCapture();
-          controller.abort();
-          throw new Error("stopped");
-        } },
-      });
-      const request = { content: SOURCE, sessionId: SESSION_ID, commit: { signal: controller.signal, onCommitted } };
-      await expect(service.captureExplicit(request)).resolves.toMatchObject({ status: "saved" });
-      expect(onCommitted).toHaveBeenCalledBefore(notices.saved);
-      await expect(service.captureExplicit(request)).rejects.toMatchObject({ name: "AbortError" });
-      expect(onCommitted).toHaveBeenCalledOnce();
-      expect(notices.saved).toHaveBeenCalledOnce();
-      expect(notices.skipped).not.toHaveBeenCalled();
-    } finally {
-      store.stopPersistentContextWatcher();
-      await cleanupTmpDir(dir);
-    }
-  });
-
   it("persists where an automatic capture was learned and reads it back", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-capture-origin-"));
     const store = new RealMemoryManager({ aveDir: dir });

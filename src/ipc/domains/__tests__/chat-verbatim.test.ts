@@ -2591,8 +2591,8 @@ describe("keyboard attestation at chat IPC", () => {
     expect(loop.runTurn).toHaveBeenCalledOnce();
   });
 
-  it.each(["/new", "/load", "/remember note", "stop /new", "stop /load", "reset failure"])(
-    "settles a replay at the command effect for %s", async scenario => {
+  it.each(["/new", "/load"])(
+    "shows only the replacement session after %s", async scenario => {
       const runtime = createConversationSurfaceRuntime();
       const target = "7cf4f2ec-8510-49ec-b983-7086352ef400";
       const sessions = {
@@ -2603,51 +2603,26 @@ describe("keyboard attestation at chat IPC", () => {
       };
       const real = new ConversationLoop(makeBasicConversationLoopDeps({
         memoryManager: { sessions },
-        memoryCaptureService: { captureExplicit: async () => {
-          runtime.activity.abortActiveTurn();
-          return { status: "saved", entry: { title: "note" } };
-        } },
       }));
       real.initializeConversation("main");
       await real.whenProviderReady();
       Object.assign(real, { provider: new ScriptedTurnProvider([]) });
       const outgoing = real.getSessionId();
-      const epoch = real.getSessionEpoch();
       const rows = real.getHistory();
       rows.append({ role: "user", content: "prefix" });
       const question = rows.append({ role: "user", content: "question" });
       rows.append({ role: "assistant", content: "old answer" });
-      const before = structuredClone(rows.getMessages());
       const events: string[] = [];
       runtime.timeline.subscribe(({ event }) => {
         events.push("replayState" in event ? `${event.kind}/${event.replayState}` : event.kind);
       });
-      const loop = makeConversationLoop(outgoing, []);
-      Object.assign(loop, { getHistory: () => rows, getSessionId: () => real.getSessionId(), runTurn: real.runTurn.bind(real) });
-      await setupHandlers(loop, {}, { conversationSurfaceRuntime: runtime });
-      if (scenario.startsWith("stop")) {
-        const cleanup = vi.spyOn(shellTasks, "endShellSession").mockImplementationOnce(async () => {
-          runtime.activity.abortActiveTurn();
-          return undefined;
-        });
-        onTestFinished(() => cleanup.mockRestore());
-      }
-      if (scenario === "reset failure") vi.spyOn(real, "resetSessionModelOverride").mockRejectedValueOnce(new Error("reset failed"));
-      const command = scenario.endsWith("/new") ? "/new" : scenario.startsWith("/remember") ? scenario : `/load ${target}`;
+      await setupHandlers(makeConversationLoop(outgoing, []), {}, { conversationLoop: real, conversationSurfaceRuntime: runtime });
+      const command = scenario === "/new" ? "/new" : `/load ${target}`;
       const turn = invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, question.meta.messageId, command, "main", KEYBOARD_GESTURE);
-      if (scenario === "/new" || scenario === "/load") {
-        await expect(turn).resolves.toMatchObject({ ok: true });
-        expect(real.getSessionId()).not.toBe(outgoing);
-        expect(rows.getMessages().map(row => row.content)).toEqual(scenario === "/new" ? [] : ["incoming"]);
-        expect(events).toEqual(["turn.started/pending", "turn.completed/accepted"]);
-      } else {
-        if (scenario === "reset failure") await expect(turn).rejects.toThrow("reset failed");
-        else await expect(turn).resolves.toMatchObject({ result: { stopReason: "interrupted" } });
-        expect(real.getSessionId()).toBe(outgoing);
-        expect(real.getSessionEpoch()).toBe(epoch);
-        expect(rows.getMessages()).toEqual(before);
-        expect(events).toEqual(["turn.started/pending", "turn.completed/refused"]);
-      }
+      await expect(turn).resolves.toMatchObject({ ok: true });
+      expect(real.getSessionId()).not.toBe(outgoing);
+      expect(rows.getMessages().map(row => row.content)).toEqual(scenario === "/new" ? [] : ["incoming"]);
+      expect(events).toEqual(["turn.started/pending", "turn.completed/accepted"]);
     },
   );
 

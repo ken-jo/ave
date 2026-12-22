@@ -1,6 +1,5 @@
 // Adapt the canonical semantic timeline to legacy IPC and SSE frames.
 import { CHANNELS } from "../contract/app-contract.js";
-import type { LiveChatHistory } from "../shared/chat-history-types.js";
 import type { ChatStreamTextReplacement } from "../lib/chat-stream-state.js";
 import { createStreamBroadcaster } from "./stream-broadcaster.js";
 import { createPlatformTurnId } from "../engine/conversation-platform-protocol.js";
@@ -264,10 +263,7 @@ export function createLegacyChatStreamEventSink(
 // Display adapters may subscribe to the semantic timeline but cannot publish to it.
 export function createPlatformConversationLegacyStreamAdapter(
   timeline: PlatformConversationTimeline,
-  { includeAnswerSucceeded = false, getReplay }: {
-    includeAnswerSucceeded?: boolean;
-    getReplay?: () => LiveChatHistory["replay"];
-  } = {},
+  { includeAnswerSucceeded = false } = {},
 ): LegacyChatStreamEventSource {
   const broadcaster = createStreamBroadcaster();
   const turns = new Map<string, { turnId: string; project: ReturnType<typeof createLegacyRoundProjection> }>();
@@ -307,16 +303,6 @@ export function createPlatformConversationLegacyStreamAdapter(
     subscribe: (subscriber) => {
       const unsubscribe = broadcaster.subscribe(subscriber);
       attach();
-      // A streaming connection has no history read. Seed only this subscriber with the current state.
-      const replay = getReplay?.();
-      if (replay) {
-        try {
-          subscriber(CHANNELS.chat.stream, { type: "turn_started", streamId: replay.streamId, replayState: replay.state });
-        } catch {
-          unsubscribe();
-          detach();
-        }
-      }
       let active = true;
       return () => {
         if (!active) return;

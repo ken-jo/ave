@@ -350,12 +350,7 @@ async function runTurnInSpan(
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };
-        try {
-          return await self.handleCommand(routeResult.command, routeResult.args, inputOrigin, callbacks, options.userMessageId, replay);
-        } catch (error) {
-          if (!replay || !turnSignal.aborted || error !== turnSignal.reason) throw error;
-          return { text: "", toolCalls: [], route: "command", stopReason: "interrupted" };
-        }
+        return await self.handleCommand(routeResult.command, routeResult.args, inputOrigin, callbacks, options.userMessageId, replay);
       }
     }
 

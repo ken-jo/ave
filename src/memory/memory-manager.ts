@@ -228,12 +228,6 @@ export interface MemorySaveOptions extends ProjectScopedMemoryOptions {
   origin?: MemoryOriginV1;
 }
 
-/** Live save context. Only the conversation id belongs in the history record. */
-export interface MemoryWriteContext {
-  sessionId?: string;
-  commit?: { signal: AbortSignal; onCommitted: () => void };
-}
-
 export interface MemorySaveResult {
   op: "created" | "updated";
   entry: NoteEntry;
@@ -1010,7 +1004,7 @@ export class MemoryManager implements PromptMemorySource {
     content: string,
     options: MemorySaveOptions,
     actor: MemoryHistoryActor,
-    requestedIn?: MemoryWriteContext,
+    requestedIn?: { sessionId?: string },
   ): Promise<MemorySaveResult> {
     const input = this.assertManagedMemoryInput(title, content);
     let metadata = this.createMemoryMetadata(options);
@@ -1042,9 +1036,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      requestedIn?.commit?.signal.throwIfAborted();
       this.writeNote(join(this.memoryDir, filename), storedContent);
-      requestedIn?.commit?.onCommitted();
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, filename, input.title, input.content);
@@ -1097,7 +1089,7 @@ export class MemoryManager implements PromptMemorySource {
       managed?: ManagedMemoryRewrite;
     },
     actor: MemoryHistoryActor,
-    requestedIn?: MemoryWriteContext,
+    requestedIn?: { sessionId?: string },
   ): Promise<MemorySaveResult> {
     const safeId = this.validateManagedMemoryId(id, "updateMemoryById");
     const input = this.assertManagedMemoryInput(title, content);
@@ -1157,9 +1149,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      requestedIn?.commit?.signal.throwIfAborted();
       this.writeNote(join(this.memoryDir, found.filename), storedContent);
-      requestedIn?.commit?.onCommitted();
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, found.filename, input.title, input.content);

@@ -9,25 +9,6 @@ import {
 } from "../platform-conversation-legacy-adapter.js";
 
 describe("platform conversation legacy adapter", () => {
-  it.each(["pending", "accepted"] as const)("seeds only the joining stream from a %s replay snapshot", state => {
-    const timeline = createPlatformConversationTimeline();
-    let replay: { state: typeof state; streamId: number } | undefined;
-    const adapter = createPlatformConversationLegacyStreamAdapter(timeline, { getReplay: () => replay });
-    const first = vi.fn();
-    const detach = adapter.subscribe(first);
-    replay = { state, streamId: 8 };
-    const late = vi.fn();
-    const unsubscribe = adapter.subscribe(late);
-    expect(late).toHaveBeenCalledExactlyOnceWith(CHANNELS.chat.stream, { type: "turn_started", streamId: 8, replayState: state });
-    expect(first).not.toHaveBeenCalled();
-    unsubscribe();
-    detach();
-    replay = undefined;
-    const idle = vi.fn();
-    adapter.subscribe(idle)();
-    expect(idle).not.toHaveBeenCalled();
-  });
-
   it("delivers replay decisions in stream order without announcing refused input", () => {
     const frames: unknown[] = [];
     const send = createLegacyChatStreamEventSink((_channel, payload) => frames.push(payload), { streamId: 8 });

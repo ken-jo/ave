@@ -13,7 +13,6 @@ import type {
   MemoryOriginV1,
   MemorySaveOptions,
   MemorySaveResult,
-  MemoryWriteContext,
   NoteEntry,
   ProjectScopedMemoryOptions,
 } from "./memory-manager.js";
@@ -71,7 +70,6 @@ export interface MemoryHarvestRequest {
 }
 
 export interface ExplicitMemoryCaptureRequest extends ProjectScopedMemoryOptions {
-  commit?: MemoryWriteContext["commit"];
   content: string;
   title?: string;
   /** The conversation the save was asked from; absent for a direct save from the memory UI. */
@@ -108,7 +106,6 @@ export type MemoryCaptureResult =
   | { status: "skipped"; reason: string };
 
 interface PendingCapture {
-  commit?: MemoryWriteContext["commit"];
   scope: ProjectScopedMemoryOptions;
   source: string;
   /** The assistant question a short reply answers; reviewed together with it. */
@@ -254,7 +251,6 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     try {
       result = await this.captureExplicitUnnoticed(request);
     } catch (error) {
-      request.commit?.signal.throwIfAborted();
       this.deps.notices.skipped(target, (error as Error).message?.includes("unsafe-text") ? "unsafe-text" : "write-failed");
       throw error;
     }
@@ -280,7 +276,6 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
       source,
       sourceDigest: sha256Hex(source),
       trigger: "explicit",
-      commit: request.commit,
       ...(request.sessionId !== undefined ? { origin: this.originFor(request.sessionId, undefined) } : {}),
       ...(request.sessionId !== undefined && request.anchorMessageId !== undefined ? { anchorMessageId: request.anchorMessageId } : {}),
       ...(requestedTitle ? { requestedTitle } : {}),
@@ -352,7 +347,7 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     let raw: string;
     try {
       raw = await memoryReviewer.review("capture", buildReviewPrompt(pending.source, pending.requestedTitle, pending.pairedQuestion), {
-        signal: pending.commit ? AbortSignal.any([controller.signal, pending.commit.signal]) : controller.signal,
+        signal: controller.signal,
         systemPrompt:
           "Return exactly the requested JSON object and nothing else.",
       });
@@ -361,7 +356,6 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     }
     if (this.closed) return { status: "skipped", reason: "shutdown" };
 
-    pending.commit?.signal.throwIfAborted();
     const evidenceSource = pending.pairedQuestion ? pairedSource(pending.pairedQuestion, pending.source) : pending.source;
     const reviewed = parseReviewedCapture(raw, evidenceSource);
     if (reviewed === "skip") return { status: "skipped", reason: "reviewer-skip" };
@@ -372,7 +366,7 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     const target = pending.sessionId !== undefined
       ? { sessionId: pending.sessionId, ...(anchorMessageId !== undefined ? { anchorMessageId } : {}) }
       : pending.origin ? { sessionId: pending.origin.sessionId, ...(anchorMessageId !== undefined ? { anchorMessageId } : {}) } : undefined;
-    const stored = await this.store(reviewed, pending.scope, pending.trigger, pending.sourceDigest, pending.origin, pending.commit);
+    const stored = await this.store(reviewed, pending.scope, pending.trigger, pending.sourceDigest, pending.origin);
     if (stored.status === "unchanged") {
       if (pending.trigger === "explicit") this.deps.notices.skipped(target, "already-stored");
       return { status: "skipped", reason: "already-stored" };
@@ -389,7 +383,6 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     trigger: MemoryCaptureTrigger,
     sourceDigest: string,
     origin: MemoryOriginV1 | undefined,
-    commit?: MemoryWriteContext["commit"],
   ): Promise<{ status: "saved"; saved: MemorySaveResult; managed: ManagedSaveNotice } | { status: "unchanged" }> {
     const options: MemorySaveOptions = {
       ...(scope.projectRoot ? { projectRoot: scope.projectRoot } : {}),
@@ -401,12 +394,11 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     };
     const actor = trigger === "automatic" ? "capture" : "user";
     const writer = this.deps.memoryWriter;
-    const requestedIn = origin || commit ? { sessionId: origin?.sessionId, ...(commit ? { commit } : {}) } : undefined;
     if (!writer) {
-      return { status: "saved", saved: await this.deps.memoryManager.saveMemory(reviewed.title, reviewed.content, options, actor, ...(commit ? [requestedIn] as const : [])), managed: {} };
+      return { status: "saved", saved: await this.deps.memoryManager.saveMemory(reviewed.title, reviewed.content, options, actor), managed: {} };
     }
     const outcome = await writer.write({ title: reviewed.title, content: reviewed.content }, options, actor,
-      requestedIn, commit?.signal);
+      origin ? { sessionId: origin.sessionId } : undefined);
     if (outcome.status === "unchanged") return { status: "unchanged" };
     return {
       status: "saved",
