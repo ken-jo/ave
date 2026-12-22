@@ -346,11 +346,11 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (routeResult.command === "compact") {
-          return await self.handleCommand(routeResult.command, routeResult.args, inputOrigin, callbacks, options.userMessageId);
-        }
-        self.currentAbortController = null;
-        return self.handleCommand(routeResult.command, routeResult.args, inputOrigin, callbacks, options.userMessageId);
+        if (options.replay && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        // Session commands must release the turn controller before entering a session transition.
+        if (routeResult.command !== "compact") self.currentAbortController = null;
+        const replay = options.replay && { ...options.replay, signal: turnSignal };
+        return await self.handleCommand(routeResult.command, routeResult.args, inputOrigin, callbacks, options.userMessageId, replay);
       }
     }
 
@@ -585,6 +585,11 @@ async function runTurnInSpan(
     // Stamp exactly the row holding a child report, whether turn input or guidance.
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
       userMeta.subAgentReport = options.subAgentReport;
+    }
+    // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
+    if (options.replay) {
+      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      options.replay.accept();
     }
     const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({
