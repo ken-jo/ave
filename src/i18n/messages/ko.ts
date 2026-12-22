@@ -1225,7 +1225,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_memoryWrite.authorizationKeyRejected": "memory_write: title/content 에 Authorization 류 키의 값이 들어 있습니다(단어 \"authorization\" 뒤 같은 줄이나 다음 줄에 : 또는 = 가 오는 경우, 예: Authorization:, authorization_header=, authorization_url=, \"authorization flow: PKCE\"). 이런 값은 평범한 URL 이나 문장이어도 자격 증명으로 취급해 저장하지 않습니다. 그 키와 값을 빼고 사실을 다시 적으세요.",
 
   // be_mxcExtensionErrors
-  "be_mxcExtensionErrors.dependencySealMismatch": "봉인된 의존성을 검증할 수 없습니다. 플러그인을 다시 설치하세요.",
+  "be_mxcExtensionErrors.dependencySealMismatch": "봉인된 의존성을 검증할 수 없습니다. 익스텐션을 다시 설치하세요.",
   "be_mxcExtensionErrors.managedPythonUnverified": "Ave가 관리형 Python을 검증할 수 없어 워커 시작을 거부했습니다.",
   "be_mxcExtensionErrors.workerTransportUnsupported": "이 익스텐션의 워커는 Windows 익스텐션 컨테이너가 지원하지 않는 연결 방식을 씁니다. 워커에는 stdio control v1 이 필요하니 익스텐션을 업데이트하세요({code})",
   "be_mxcExtensionErrors.nativeEntryRequired": "이 프로세스 유형은 아직 익스텐션 컨테이너용으로 갱신되지 않아 시작하지 않았습니다({code})",

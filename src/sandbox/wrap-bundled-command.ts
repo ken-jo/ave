@@ -745,8 +745,12 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   // A sealed image already names the native executable. Never look it up or expand an interpreter line.
   const posixLaunch = windowsHost() || sealed ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
   const posixReads = posixLaunch?.files.map(file => posixExecutableReadRoot(file));
+  let requestedReads = input.allowRead;
   if (!windowsHost()) {
-    assertOutsideDependencyStore([...input.allowRead, ...input.allowWrite, ...(input.floorPierces ?? []), ...(posixReads ?? []), ...(posixLaunch?.files ?? [])]);
+    // The home deny wins over an equal ordinary read. Drop that ineffective grant before checking store overlap.
+    const home = aveHome();
+    requestedReads = requestedReads.filter(path => posixHolderPaths.normalize(path) !== home);
+    assertOutsideDependencyStore([...requestedReads, ...input.allowWrite, ...(input.floorPierces ?? []), ...(posixReads ?? []), ...(posixLaunch?.files ?? [])]);
   }
   input.managedPython?.assertCurrent();
   // A Windows holder runs the holder image (a development build's staged copy) in place of this process's own image.
@@ -778,7 +782,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   const runtimeReads = pin ? [pin.root] : input.managedPython === undefined ? [] : hostRuntimeReads(executable);
   // The verified generation already covers the image and its libraries. Only that exact root can reopen the home boundary.
   const executableReads = pin ? [] : posixReads ?? [hostPath().dirname(executable)];
-  const allowRead = [...new Set([...input.allowRead, ...runtimeReads, ...executableReads])];
+  const allowRead = [...new Set([...requestedReads, ...runtimeReads, ...executableReads])];
   const cwd = requestedCwd ?? staging.home;
   const scoped = input.replacementScope !== undefined;
   // A delegated Windows worker can fail before returning a handle. Its lifetime still owns staging through verified release.
