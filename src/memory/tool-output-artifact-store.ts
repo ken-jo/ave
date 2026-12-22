@@ -218,7 +218,7 @@ class ArtifactCapture implements ToolOutputCapture {
       this.reason = "queue-limit";
       return true;
     }
-    this.queue.push(Buffer.from(chunk.subarray(0, size)));
+    this.queue.push(Buffer.from(size === chunk.byteLength ? chunk : chunk.subarray(0, size)));
     this.acceptedBytes += size;
     this.pendingBytes += size;
     if (size < chunk.byteLength) this.reason = "artifact-limit";
@@ -244,6 +244,7 @@ class ArtifactCapture implements ToolOutputCapture {
     await Promise.resolve();
     try {
       while (this.queue.length > 0) {
+        // Each chunk is a failure boundary. A rejected combined write cannot identify the writable prefix.
         const chunk = this.queue.shift()!;
         let offset = 0;
         while (offset < chunk.length) {
@@ -257,7 +258,7 @@ class ArtifactCapture implements ToolOutputCapture {
           if (!Number.isSafeInteger(written) || written <= 0 || written > chunk.length - offset) {
             throw new Error("tool-output-write-incomplete");
           }
-          const accepted = chunk.subarray(offset, offset + written);
+          const accepted = written === chunk.length ? chunk : chunk.subarray(offset, offset + written);
           this.hash.update(accepted);
           this.capturedChars += this.decoder.write(accepted).length;
           this.capturedBytes += written;
