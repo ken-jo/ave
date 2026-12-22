@@ -1,6 +1,6 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
@@ -45,6 +45,7 @@ import {
 import { countLines } from "../shared/tool-result-trim.js";
 import { estimateTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
+import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -86,7 +87,23 @@ interface ArtifactReferences {
 // Include replacement and change identity so a same-size rewrite with a restored mtime invalidates ownership.
 function fileVersion(path: string): string | undefined {
   const file = statSync(path, { bigint: true, throwIfNoEntry: false });
-  if (file) return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
+  if (file) return versionOf(file);
+}
+
+function versionOf(file: BigIntStats): string {
+  return `${file.size}:${file.mtimeNs}:${file.ctimeNs}:${file.dev}:${file.ino}`;
+}
+
+function usageVersion(fd: number, journalPath?: string): string | undefined {
+  try {
+    const file = fstatSync(fd, { bigint: true });
+    if (journalPath && lstatSync(journalPath, { throwIfNoEntry: false })) return undefined;
+    if (file.isFile()) return versionOf(file);
+  } catch (error) {
+    // An inconclusive probe leaves the ordinary reader to determine what is readable.
+    if (!isSessionIoError(error)) throw error;
+  }
+  return undefined;
 }
 
 // A failed sidecar probe cannot prove a cache hit. Let the metadata reader report the I/O error.
@@ -1470,11 +1487,39 @@ export class SessionRepository {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
 
+  loadSessionForUsage(sessionId: string, previousVersion?: string):
+    "unchanged" | { messages: unknown[]; version?: string } | null {
+    if (!isValidSessionId(sessionId)) return null;
+    // Bind the version to the bytes we read even if the path changes targets and back.
+    let fd: number;
+    try {
+      fd = openSync(join(this.sessionsDir, `${sessionId}.jsonl`), "r");
+    } catch (error) {
+      if (isMissingPathError(error)) return null;
+      throw error;
+    }
+    try {
+      const version = this.isTurnJournalLive(sessionId)
+        ? undefined : usageVersion(fd, turnInflightPath(this.sessionsDir, sessionId));
+      if (version && version === previousVersion) return "unchanged";
+      const loaded = this.decodeSession(sessionId, readFileSync(fd, "utf-8"));
+      // Only a user row in the transcript itself rules out checkpoint recovery on future reads.
+      if (version && loaded.transcriptOnly && loaded.messages.some(isRenderableUserRecord) && version === usageVersion(fd)) {
+        return { messages: loaded.messages, version };
+      }
+      return { messages: loaded.messages };
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   private loadSessionWithSource(sessionId: string, readMetadata?: MetadataReader): { messages: unknown[]; transcriptOnly: boolean } | null {
     if (!isValidSessionId(sessionId)) return null;
-    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
-    const raw = readUtf8FileIfPresent(path);
-    if (raw === null) return null;
+    const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
+    return raw === null ? null : this.decodeSession(sessionId, raw, readMetadata);
+  }
+
+  private decodeSession(sessionId: string, raw: string, readMetadata?: MetadataReader) {
     const messages: unknown[] = [];
     for (const line of parseJsonlLines(raw)) {
       try {
@@ -2163,6 +2208,9 @@ export class SessionRepository {
     for (const id of missing) this.sessionSummaries.delete(id);
     const page: SessionListEntry[] = [];
     for (const session of candidates) {
+      if (!isValidSessionId(session.id)) {
+        throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
+      }
       const metadata = readMetadata(session.id);
       if (!matchesSessionScope(metadata, options)) continue;
       // Checkpoint recovery can change the summary independently of the transcript.
