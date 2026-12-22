@@ -236,7 +236,7 @@ test("keeps the core protocol self-contained, type-only imports included", async
     assert.match(found[0], /never reached core-protocol\/index\.ts; run the boundary check with src as the root/u);
   });
   await t.test("the CLI reports the wrong root as a failure", () => {
-    const root = mkdtempSync(join(tmpdir(), "ave-core-protocol-root-"));
+    const root = mkdtempSync(join(tmpdir(), "ave-protocol-root-"));
     try {
       writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
       const result = spawnSync(process.execPath, [cycleChecker, root], { encoding: "utf8" });

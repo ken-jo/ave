@@ -6,8 +6,6 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 
-import { daemonSigningPolicy } from "./lib/daemon-signature.mjs";
-import { assertPosixDaemon } from "./lib/posix-daemon-package.mjs";
 import { verifyReleasedMacosDirOps } from "./lib/macos-dir-ops-package.mjs";
 import { requireStableReleaseVersion } from "./release-profile.mjs";
 
@@ -30,16 +28,13 @@ function requireArm64(file, label = file) {
   if (architectures !== "arm64") throw new Error(`Expected arm64 Mach-O, found ${architectures}: ${label}`);
 }
 
-function verifyMacosPackageArch(app, executable, policy, packageContract) {
+function verifyMacosPackageArch(app, executable, packageContract) {
   const contents = path.join(app, "Contents");
   const main = path.join(contents, "MacOS", executable);
   // Validate the main executable even when the rest of the app contains no Mach-O files.
   requireArm64(main);
   const resources = path.join(contents, "Resources");
   verifyReleasedMacosDirOps(resources, packageContract);
-  if (packageContract !== "0.16.0") {
-    assertPosixDaemon(resources, "arm64", undefined, app, policy);
-  }
   const header = Buffer.alloc(4);
   let binaries = 1;
   for (const entry of readdirSync(contents, { recursive: true, withFileTypes: true })) {
@@ -77,9 +72,8 @@ export function verifyMacosPackage(args) {
     console.log(`Verifying prior macOS package contract ${packageContract}`);
   }
   const { build: { productName } } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const policy = daemonSigningPolicy(values["skip-code-sign"] ? "disabled" : "release", process.env.APPLE_TEAM_ID);
   const app = positionals[0] ?? path.join("release", "mac-arm64", `${productName}.app`);
-  return { app, binaries: verifyMacosPackageArch(app, productName, policy, packageContract) };
+  return { app, binaries: verifyMacosPackageArch(app, productName, packageContract) };
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

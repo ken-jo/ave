@@ -429,10 +429,6 @@ async function main() {
   const env = {
     ...process.env,
   };
-  if (selected.includes("mac")) {
-    const { daemonSigningPolicy } = await import("./lib/daemon-signature.mjs");
-    env.AVE_MAC_DAEMON_PROFILE = daemonSigningPolicy(skipCodeSign ? "disabled" : "release", env.APPLE_TEAM_ID).profile;
-  }
   if (selected.includes("win")) {
     env.CSC_LINK = env.CSC_LINK ?? env.WIN_CSC_LINK;
     env.CSC_KEY_PASSWORD = env.CSC_KEY_PASSWORD ?? env.WIN_CSC_KEY_PASSWORD;
@@ -476,12 +472,7 @@ async function main() {
     }
     if (!skipBuild) {
       run("bun", ["run", "build"], {
-        env: {
-          ...process.env,
-          AVE_MAC_DAEMON_PROFILE: env.AVE_MAC_DAEMON_PROFILE,
-          AVE_LINUX_PACKAGE_ARCH: arch,
-          AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT: env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT,
-        },
+        env: { ...process.env, AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT: env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT },
       });
     }
     if (crossBuild) retargetLinuxNativeModules(arch);

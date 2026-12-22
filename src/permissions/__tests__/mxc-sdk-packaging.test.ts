@@ -5,8 +5,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { contentHash } from "../../__tests__/support/content-hash.js";
-import { writePageRuntimeResources } from "../../__tests__/support/page-runtime-package.js";
-import { writePosixDaemonPackage } from "../../__tests__/support/posix-daemon-package.js";
 import { buildMainBoundaryBundle } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { assertMxcSdkInventory, MxcIntegrityError, verifyMxcSdk, verifyMxcSdkSource } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import type { MxcSdkPins } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
@@ -60,8 +58,7 @@ describe("packaged launcher inventory", () => {
     mkdirSync(path.dirname(binary), { recursive: true });
     copyFileSync(path.join("node_modules", PINS.package, library.member), binary);
     const app = path.join(appOutDir, `${productFilename}.app`);
-    writePageRuntimeResources(resources, writePosixDaemonPackage(resources, "arm64", undefined, { profile: "disabled" }));
-    // Exercise the library hash and daemon pin and record the other checks at the hook boundary.
+    // Exercise the library hash and record the other checks at the hook boundary.
     // Their signing behavior is covered in the helper packaging tests.
     const require = createRequire(import.meta.url);
     const script = `
@@ -89,9 +86,9 @@ describe("packaged launcher inventory", () => {
         console.log(JSON.stringify({ calls, message: error.message }));
       }
     `;
-    const run = (profile = "disabled") => {
+    const run = () => {
       const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, require.resolve("../../../scripts/electron-after-sign.cjs"), appOutDir, productFilename],
-        { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AVE_MAC_DAEMON_PROFILE: profile, APPLE_TEAM_ID: "ABCDE12345" },
+        { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
           encoding: "utf8", windowsHide: true });
       expect(result.status, result.stderr).toBe(0);
       return JSON.parse(result.stdout) as { calls: unknown[][]; message?: string };
@@ -100,7 +97,6 @@ describe("packaged launcher inventory", () => {
       ["dir-ops", appOutDir, resources, app, { verifyAppSeal: false }],
       ["holder-sweep", appOutDir, resources, app, "arm64"],
     ] });
-    expect(run("release")).toEqual({ calls: [], message: expect.stringMatching(/signing policy mismatch/u) });
     writeFileSync(binary, "changed");
     expect(run()).toEqual({ calls: [], message: expect.stringMatching(/hash mismatch/u) });
   });

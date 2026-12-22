@@ -6,7 +6,6 @@ import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "
 import { toUSVString } from "node:util";
 import { isWindowsHelperReplyOverflow, isWindowsPathKindHelperUnavailable, WindowsHelperReplyOverflowError, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { raceWithAbort } from "./abortable-deadline.js";
-import { windowsHelper } from "./windows-native-host.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import {
   startWindowsBootPathFactsProcess, type WindowsBootPathFactsHandles, type WindowsBootPathFactsProcess,
@@ -264,9 +263,7 @@ class WindowsBootPathFactsSession {
         }
         this.identity = identity;
         this.executable = executable;
-        // Keep the session's owner, image and deadline checks around a daemon read.
         // A live connection continues to own its observations until retirement.
-        if (!this.connection && windowsHelper?.available) return recover();
       }
       let connection: WindowsBootPathFactsConnection | undefined;
       try {

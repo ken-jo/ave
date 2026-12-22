@@ -8,7 +8,7 @@ import {
   type WindowsBootPathFactsFailure,
 } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
-import { decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "./windows-native-host.js";
+import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 
 // The helper's one answer about a drive: the OS has no mapping for it (native/windows-path-kind/README.md).
 const EXIT_NO_MAPPING = 1;
@@ -25,13 +25,13 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   let identityFailure: unknown;
   let fault: WindowsBootPathFactsFailure["kind"] | undefined;
   // Image verification finishes before the one-shot spawn timeout starts.
-  const spawnOneShot = (helper: string, timeout: number = budget) => spawnSync(helper, [drive], {
-    windowsHide: true, shell: false, timeout, encoding: "buffer",
+  const spawnOneShot = (helper: string) => spawnSync(helper, [drive], {
+    windowsHide: true, shell: false, timeout: budget, encoding: "buffer",
   });
 
   try {
     let oneShot: ReturnType<typeof spawnOneShot> | undefined;
-    if (entry !== undefined && !windowsHelper?.available) {
+    if (entry !== undefined) {
       const warm = runWindowsNative(() => {
         let keepSession = false;
         try {
@@ -68,10 +68,7 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
       oneShot = warm.result;
     }
 
-    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(helper => {
-      const read = windowsHelper?.read(budget);
-      return read?.sync([drive], 1024 * 1024) ?? spawnOneShot(helper, read?.remaining());
-    }, resourcePath));
+    const result = oneShot ?? runWindowsNative(() => withWindowsPathKindHelper(spawnOneShot, resourcePath));
     if (result.error) {
       // A launch failure or a timeout is no answer; the spawn error names the install path, so only its code is kept.
       const { code } = result.error as NodeJS.ErrnoException;

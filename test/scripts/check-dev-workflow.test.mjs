@@ -9,7 +9,6 @@ import { GenericProvider } from "electron-updater/out/providers/GenericProvider.
 import { parse } from "yaml";
 import { parseArgs } from "../../scripts/build-installers.mjs";
 import { devBuild, pruneDevBuilds } from "../../scripts/lib/dev-release.mjs";
-import { installerArguments } from "./probes/installer-workflow.mjs";
 import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
 const WORKFLOW = parse(readFileSync(".github/workflows/build-installers.yml", "utf8"));
@@ -67,44 +66,20 @@ test("dev Linux uses the native shared action and packages the prerelease unsign
   const build = action.runs.steps.find(({ name }) => name === "Build Linux installers");
   assert.equal(build.env.DEV_VERSION, `\${{ inputs.dev-version }}`);
   for (const event of ["schedule", "workflow_dispatch"]) {
-    const args = installerArguments(build.run, {
-      GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version,
-      INSTALLER_TARGET: "linux", INSTALLER_ARCH: action.inputs.arch.default,
+    const run = spawnSync("bash", ["-e", "-c", `node() { printf '%s\\n' "$@"; }\n${build.run}`], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH, GITHUB_EVENT_NAME: event, SKIP_CODE_SIGN: "false", DEV_VERSION: BUILD.version,
+        INSTALLER_ARCH: action.inputs.arch.default,
+      },
     });
-    assert.deepEqual(args, [
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/u), [
       "scripts/build-installers.mjs", "--linux", "--skip-native-rebuild", "--arch", "x64", "--publish", "never",
       "--skip-code-sign", "--dev-version", BUILD.version,
     ]);
   }
-});
-
-test("workflow Bash ignores parent startup files and uses a private home", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "workflow-parent-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const name of [".bashrc", ".bash_profile", "startup.sh"]) {
-    writeFileSync(join(home, name), `echo "sourced ${name}" >&2\n`);
-  }
-  const startup = join(home, "startup.sh");
-  const run = spawnWorkflow("bash", ["-e", "-c", `
-    [[ -d "$HOME" && ! "$HOME" -ef "$1" ]]
-    [[ -z \${BASH_ENV+x} && -z \${ENV+x} ]]
-    echo isolated
-  `, "workflow", home], {
-    encoding: "utf8",
-    env: { ...process.env, HOME: home, BASH_ENV: startup, ENV: startup },
-  });
-  assert.equal(run.stderr, "");
-  assert.equal(run.status, 0);
-  assert.equal(run.stdout.trim(), "isolated");
-});
-
-test("command rustup in the installer step reaches the fixture executable", () => {
-  const action = parse(readFileSync(".github/actions/package-linux/action.yml", "utf8"));
-  const build = action.runs.steps.find(({ name }) => name === "Build Linux installers");
-  const script = build.run.replace(/^(?:command )?rustup /mu, "command rustup ");
-  assert.match(script, /^command rustup /mu);
-  const args = installerArguments(script, { INSTALLER_TARGET: "linux", INSTALLER_ARCH: "x64" });
-  assert.equal(args[0], "scripts/build-installers.mjs");
 });
 
 test("the tag installer job matches main's Linux packaging baseline", () => {
@@ -115,7 +90,7 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
     + "&& (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' "
     + "&& (inputs.installer_scope == '' || inputs.installer_scope == 'all' || inputs.installer_scope == 'windows-disposable')))");
   // Remove the dev routing to compare the parsed job against main at 8748385f8c, with the
-  // shared architecture inputs, macOS toolchain setup and signing-aware verification.
+  // shared architecture inputs and the current macOS toolchain step.
   // Pin its fingerprint so the check also runs in shallow checkouts.
   installers.needs = "release-profile";
   for (const job of ["installers", "dev-installers"]) {
@@ -123,7 +98,7 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   }
   delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
-    "3a13d7f8c1f9f306fa25a92b15a8f95a9b81ee9008c3127f12e7f42869c3beeb");
+    "0a11698a801fbb74dc36a5e02c5cfbcfb78432f1a07fd41eb93d490c36da2ed3");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {
@@ -265,4 +240,24 @@ test("retention deletes only exact old dev build keys and preserves the pointer 
     ["list-objects-v2", "--bucket", "fixture", "--prefix", "dev/"],
     ...oldKeys.map((key) => ["delete-object", "--bucket", "fixture", "--key", key]),
   ]);
+});
+
+test("workflow Bash ignores parent startup files and uses a private home", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "workflow-parent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const name of [".bashrc", ".bash_profile", "startup.sh"]) {
+    writeFileSync(join(home, name), `echo "sourced ${name}" >&2\n`);
+  }
+  const startup = join(home, "startup.sh");
+  const run = spawnWorkflow("bash", ["-e", "-c", `
+    [[ -d "$HOME" && ! "$HOME" -ef "$1" ]]
+    [[ -z \${BASH_ENV+x} && -z \${ENV+x} ]]
+    echo isolated
+  `, "workflow", home], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, BASH_ENV: startup, ENV: startup },
+  });
+  assert.equal(run.stderr, "");
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout.trim(), "isolated");
 });

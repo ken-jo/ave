@@ -1,4 +1,3 @@
-import { writePosixDaemonPackage } from "../../src/__tests__/support/posix-daemon-package.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -236,7 +235,7 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
   putFile(join(modules, "better-sqlite3", "prebuilds", `${target}.node`));
   writeImageRuntimePackage(modules, platform, arch);
   writeCanvasRuntimePackage(modules, platform, arch);
-  writePageRuntimeResources(resources, platform === "win32" ? { "dist/src/main/main.js": PATH_KIND_BUNDLE } : writePosixDaemonPackage(resources, arch));
+  writePageRuntimeResources(resources, platform === "win32" ? { "dist/src/main/main.js": PATH_KIND_BUNDLE } : {});
   const ripgrep = join(modules, "@vscode", `ripgrep-${target}`);
   putFile(join(ripgrep, "package.json"), JSON.stringify({ name: `@vscode/ripgrep-${target}` }));
   putFile(join(ripgrep, "bin", platform === "win32" ? "rg.exe" : "rg"));
@@ -320,13 +319,6 @@ describe("packaged graphics runtime", () => {
     expect(existsSync(signature)).toBe(false);
   });
 
-  it.each(["linux", "darwin"] as const)("refuses a changed %s daemon before signing", async platform => {
-    const { context, resources } = await createPackage(platform);
-    const arch = platform === "darwin" ? "arm64" : "x64";
-    putFile(join(resources, "ave-core", arch, "ave-core"), "changed");
-    await expect(afterPack(context)).rejects.toThrow("Packaged helper daemon differs from build");
-  });
-
   it("rejects a missing native SDK payload with a typed packaging error", async () => {
     const { context, modules } = await createPackage("win32");
     const missing = join(modules, "@koromix");
@@ -344,7 +336,7 @@ describe("packaged graphics runtime", () => {
     putFile(binding, "native addon fixture");
     rmSync(join(resources, "licenses", "canvas", "THIRD-PARTY-NOTICES.txt"));
     await expect(afterPack(context)).rejects.toThrow("page renderer license notice missing");
-    writePageRuntimeResources(resources, writePosixDaemonPackage(resources, "x64"));
+    writePageRuntimeResources(resources);
     await expect(afterPack(context)).resolves.toBeUndefined();
   });
 
