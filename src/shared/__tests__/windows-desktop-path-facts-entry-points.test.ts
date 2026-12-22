@@ -140,7 +140,8 @@ it("keeps desktop path facts borrowing on the audited return paths", () => {
   expect(desktopReads, AUDIT).toEqual([`${BOOT}:${TRANSPORT}`]);
   expect(leaseAccesses, AUDIT).toEqual([
     "stopped", "activateWindowsDesktopPathFacts", "activateWindowsDesktopPathFacts", "retireWindowsDesktopPathFacts",
-    "retireWindowsDesktopPathFacts", BOUNDARY, "windowsDesktopPathFactsHome", TRANSPORT, "withWindowsBootPathFacts",
+    "retireWindowsDesktopPathFacts", BOUNDARY, "windowsDesktopPathFactsHome", TRANSPORT,
+    "captureWindowsHomeSession", "captureWindowsHomeSession", "withWindowsBootPathFacts",
     "withWindowsBootPathFacts", "withWindowsBootPathFacts", "readWindowsBootPathFacts",
   ].map(name => `${BOOT}:${name}`));
   expect(borrowingCalls.sort(), AUDIT).toEqual([

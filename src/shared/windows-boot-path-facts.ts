@@ -698,7 +698,7 @@ export function retireWindowsHomePathFacts(): void {
   runtimePathFacts?.retireRuntime();
 }
 
-setWindowsHomeSessionRetirement(() => {
+function captureWindowsHomeSession() {
   const retired = homeRetirement;
   const runtime = runtimePathFacts;
   const lease = desktopLease;
@@ -706,7 +706,9 @@ setWindowsHomeSessionRetirement(() => {
     isCurrent: () => retired === homeRetirement && runtime === runtimePathFacts && lease === desktopLease,
     retire: retireWindowsHomePathFacts,
   };
-});
+}
+
+setWindowsHomeSessionRetirement(captureWindowsHomeSession);
 
 function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
