@@ -1,6 +1,7 @@
-import { createContext, Fragment, useContext, useEffect, useMemo, useReducer, useRef } from "react";
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { blockEnd } from "../../../shared/transcript-blocks.js";
 import { contentMatch } from "../state/transcript-find.js";
+import { unshownText } from "../state/transcript-selection.js";
 
 // Only the number of revealed blocks survives eviction. Weak keys keep
 // replaced entries and payloads out of the view's retained state.
@@ -8,8 +9,8 @@ export const ProgressiveBlocksContext = createContext<WeakMap<object, number> | 
 
 export const ContentSearchContext = createContext<{ query?: string; sensitive?: boolean } | undefined>(undefined);
 
-// Match against the entire display text, then take a bounded excerpt. Searching
-// each progressive block separately would lose matches across block edges.
+// Match against the entire display text. Searching each progressive block
+// separately would lose matches across block edges.
 export function useContentMatch(text: string, enabled = true) {
   const search = useContext(ContentSearchContext);
   const query = enabled ? search?.query : undefined;
@@ -26,25 +27,28 @@ export function markMatch(text: string, start: number, end: number, match?: { st
 
 // Render source as source. Independent Markdown parsers cannot share a list,
 // footnote definition or fence across arbitrary block boundaries.
-export function ProgressiveContent({ text, source, searchable = true }: {
+export function ProgressiveContent({ text, source, searchable = false }: {
   text: string;
   source?: object;
   searchable?: boolean;
 }) {
   const match = useContentMatch(text, searchable);
   const progress = useContext(ProgressiveBlocksContext);
-  const [localBlocks, showMore] = useReducer((count: number) => count + 1, 1);
+  const [localBlocks, setLocalBlocks] = useState(1);
   const blocks = source && progress ? progress.get(source) ?? 1 : localBlocks;
   const edges = useMemo(() => {
     const ends = [0];
-    for (let i = 0; i < blocks && ends[i] < text.length; i++) ends.push(blockEnd(text, ends[i]));
+    for (let end = 0; end < text.length && (ends.length <= blocks || end < (match?.end ?? 0));) {
+      end = blockEnd(text, end);
+      ends.push(end);
+    }
     return ends;
-  }, [text, blocks]);
-  const end = edges[edges.length - 1];
-  const later = match && match.end > end ? match : undefined;
-  // Text loaded above the excerpt would push the match out of view.
-  const more = end < text.length && !later;
+  }, [text, blocks, match]);
+  const shown = edges.length - 1;
+  const end = edges[shown];
+  const more = end < text.length;
   const sentinel = useRef<HTMLSpanElement>(null);
+  const rest = useRef<HTMLSpanElement>(null);
   // An observer reports a sentinel that stays in view only once, so every block gets a new one.
   useEffect(() => {
     const node = sentinel.current;
@@ -52,22 +56,33 @@ export function ProgressiveContent({ text, source, searchable = true }: {
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      if (source) progress?.set(source, blocks + 1);
-      showMore();
+      if (source) progress?.set(source, shown + 1);
+      setLocalBlocks(shown + 1);
     }, { root: node.closest("[data-radix-scroll-area-viewport],.overflow-y-auto"), rootMargin: "600px 0px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [more, blocks, source, progress]);
+  }, [more, shown, source, progress]);
+  // A selection across the result covers its whole text, so a copy puts in what is not shown yet.
+  useLayoutEffect(() => {
+    const node = rest.current;
+    if (!more || !node) return;
+    unshownText.set(node, text.slice(end));
+    const clear = () => { node.textContent = ""; };
+    const fill = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !selection.containsNode(node, true)) return;
+      node.textContent = text.slice(end);
+      setTimeout(clear, 0);
+    };
+    window.addEventListener("copy", fill, true);
+    return () => { window.removeEventListener("copy", fill, true); clear(); };
+  }, [more, text, end]);
   return <>
     <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {/* One text node per block: growing a shared node would drop a selection inside it. */}
-      {edges.slice(1).map((to, i) => <Fragment key={edges[i]}>{markMatch(text, edges[i], to, later ? undefined : match)}</Fragment>)}
+      {edges.slice(1).map((to, i) => <Fragment key={edges[i]}>{markMatch(text, edges[i], to, match)}</Fragment>)}
+      {more && <span ref={rest} aria-hidden="true" />}
     </span>
     {more && <span ref={sentinel} data-transcript-more="" aria-hidden="true" className="block h-px" />}
-    {later && (
-      <span data-transcript-excerpt="" className="block whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-        {"\u2026"}{markMatch(text, later.start, blockEnd(text, later.end), later)}
-      </span>
-    )}
   </>;
 }

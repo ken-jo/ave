@@ -47,6 +47,9 @@ export class TranscriptSelection {
   }
 }
 
+/** Where a long result continues past its shown part: the display text still to come, by its placeholder. */
+export const unshownText = new WeakMap<Node, string>();
+
 interface Run { node: Text; turn: number; offset: number }
 
 function sameRevision(saved: TranscriptTurn, current: TranscriptTurn | undefined) {
@@ -76,8 +79,7 @@ export function selectedText(
   return text.join("\n");
 }
 
-function project(root: HTMLElement, turns: TranscriptTurn[], state: TranscriptSelection, include?: (turn: number) => boolean) {
-  const { rows } = state;
+function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean) {
   const runs: Run[] = [];
   for (const marker of root.querySelectorAll<HTMLElement>("[data-window-turn]")) {
     const turn = Number(marker.dataset.windowTurn);
@@ -90,6 +92,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], state: TranscriptSe
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const parent = node.parentElement;
         if (!parent || parent.closest("button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none")) continue;
+        text += unshownText.get(node) ?? "";
         if (node.nodeName === "BR") text += "\n";
         // Separate rows and cells by element: an empty cell has no text node.
         if (node.nodeName === "TR" && text && !text.endsWith("\n")) text += "\n";
@@ -107,17 +110,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], state: TranscriptSe
     }
     const saved = rows.get(turn);
     if (!saved && turns[turn]) rows.set(turn, { revision: turns[turn], text });
-    else if (saved && saved.text !== text) {
-      // A long tool result continues by itself. Text added in one place keeps the rest of the selection valid.
-      const added = text.length - saved.text.length;
-      let at = 0;
-      while (at < saved.text.length && saved.text[at] === text[at]) at++;
-      if (added < 0 || !text.endsWith(saved.text.slice(at))) saved.changed = true;
-      else {
-        saved.text = text;
-        for (const point of new Set([state.anchor, state.focus])) if (point?.turn === turn && point.offset > at) point.offset += added;
-      }
-    }
+    else if (saved && saved.text !== text) saved.changed = true;
   }
   return runs;
 }
@@ -184,7 +177,7 @@ export function bindTranscriptSelection(
       if (!pointer && state.anchor && root.querySelector(`[data-window-turn="${state.anchor.turn}"]`)) clear();
       return;
     }
-    const runs = project(root, turns(), state);
+    const runs = project(root, turns(), rows);
     const range = selection.getRangeAt(0);
     const forward = range.startContainer === selection.anchorNode && range.startOffset === selection.anchorOffset;
     const start = point(runs, selection.anchorNode, selection.anchorOffset, forward);
@@ -200,7 +193,7 @@ export function bindTranscriptSelection(
     if (!anchor || !focus || !root.clientHeight) return;
     const first = Math.min(anchor.turn, focus.turn);
     const last = Math.max(anchor.turn, focus.turn);
-    const runs = project(root, turns(), state, turn =>
+    const runs = project(root, turns(), rows, turn =>
       state.dragging || turn === pending?.turn || (turn >= first && turn <= last));
     if (pending) {
       const next = rows.get(pending.turn);
@@ -222,7 +215,7 @@ export function bindTranscriptSelection(
     if (dy) root.scrollTop += dy;
     const caret = doc.caretRangeFromPoint?.(pointer.clientX, Math.max(bounds.top + 4, Math.min(y, bounds.bottom - 4)));
     if (caret && state.retained) {
-      const runs = project(root, turns(), state);
+      const runs = project(root, turns(), rows);
       state.focus = point(runs, caret.startContainer, caret.startOffset) ?? state.focus;
       paint(runs);
     }

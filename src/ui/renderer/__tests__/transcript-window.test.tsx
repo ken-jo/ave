@@ -237,21 +237,24 @@ describe("transcript window", () => {
       .toContain("Costs\n\na\tb\tc\n1\t\t3\n\t5\t\n\nDone");
   });
 
-  it("finds a case-sensitive match across an inline block edge and restores the original excerpt", () => {
-    const text = `needle${"a".repeat(BLOCK_UNITS - 8)}Needle😀`;
+  it("shows a long result up to a case-sensitive match across a block edge and reads on from there", () => {
+    const text = `needle${"a".repeat(BLOCK_UNITS - 8)}Needle😀${"b".repeat(BLOCK_UNITS * 2)}`;
     const draw = (query: string) => (
       <ContentSearchContext.Provider value={{ query, sensitive: true }}>
-        <ProgressiveContent text={text} />
+        <ProgressiveContent text={text} searchable />
       </ContentSearchContext.Provider>
     );
-    const result = render(draw("Needle"));
-    const more = () => result.container.querySelector("[data-transcript-more]");
-    expect(result.container.querySelector("[data-transcript-hit]")?.textContent).toBe("Needle");
-    // Loading above the excerpt would move the match away.
-    expect(more()).toBeNull();
-    result.rerender(draw(""));
-    expect(result.container.firstChild?.textContent).toBe(text.slice(0, BLOCK_UNITS));
-    expect(more()).toBeTruthy();
+    const result = render(draw(""));
+    const shown = () => result.container.textContent;
+    expect(shown()).toBe(text.slice(0, BLOCK_UNITS));
+    result.rerender(draw("Needle"));
+    expect(Array.from(result.container.querySelectorAll("[data-transcript-hit]"), hit => hit.textContent).join("")).toBe("Needle");
+    const second = blockEnd(text, BLOCK_UNITS);
+    expect(shown()).toBe(text.slice(0, second));
+    const more = result.container.querySelector("[data-transcript-more]");
+    if (!more) throw new Error("Missing continuation");
+    act(() => { triggerIntersection(more, true, null); });
+    expect(shown()).toBe(text.slice(0, blockEnd(text, second)));
     result.unmount();
   });
 
@@ -292,27 +295,49 @@ describe("transcript window", () => {
     }
   });
 
-  it("keeps a selection around a tool result that grows", async () => {
+  it("copies the whole tool result from a selection across its shown part, also after it grew and left the page", async () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const text = `${"word ".repeat(BLOCK_UNITS / 2)}끝`;
     const host = document.createElement("div");
     document.body.append(host);
     Object.defineProperty(host, "clientHeight", { value: 200 });
     const turns = [makeTurn(0, [{ kind: "user", text: "turn" }])];
-    const marker = document.createElement("span");
-    marker.dataset.windowTurn = "0";
-    const body = document.createElement("div");
-    body.append("before ", "first ", "after");
-    host.append(marker, body);
+    const mounted = render(<TooltipProvider><span data-window-turn="0" /><p>before</p>
+      <ToolPayloadBlock value={text} result /><p>after</p></TooltipProvider>, { container: host });
     const selection = new TranscriptSelection();
-    selection.anchor = { turn: 0, offset: 3 };
-    selection.focus = { turn: 0, offset: "before first aft".length };
     const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn());
     try {
-      body.insertBefore(document.createTextNode("second "), body.lastChild);
-      await Promise.resolve();
-      expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBe("ore first second aft");
+      const first = mounted.getByText("before").firstChild;
+      const last = mounted.getByText("after").firstChild;
+      if (!first || !last) throw new Error("Missing text");
+      const shown = host.textContent;
+      expect(shown?.length).toBeLessThan(text.length);
+      document.getSelection()?.setBaseAndExtent(first, 3, last, 2);
+      document.dispatchEvent(new Event("selectionchange"));
+      let copied: string | undefined;
+      document.addEventListener("copy", () => { copied = document.getSelection()?.toString(); }, { once: true });
+      fireEvent.copy(host);
+      // The test page also counts the scroll area's style sheet as text.
+      expect(copied?.replace(host.querySelector("style")?.textContent ?? "", "")).toBe(`ore${text}af`);
+      vi.runAllTimers();
+      expect(host.textContent).toBe(shown);
+      const logical = () => selection.anchor && selection.focus
+        && selectedText(turns, selection.rows, selection.anchor, selection.focus);
+      expect(logical()).toBe(`ore\n${text}\naf`);
+      const more = host.querySelector("[data-transcript-more]");
+      if (!more) throw new Error("Missing continuation");
+      await act(async () => { triggerIntersection(more, true, more.closest("[data-radix-scroll-area-viewport]")); });
+      expect(host.textContent?.length).toBeGreaterThan(shown?.length ?? 0);
+      release?.();
+      expect(logical()).toBe(`ore\n${text}\naf`);
     } finally {
       release?.();
+      document.getSelection()?.removeAllRanges();
+      mounted.unmount();
       host.remove();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
     }
   });
 
