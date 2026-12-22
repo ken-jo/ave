@@ -123,7 +123,7 @@ describe("conversation input queue claims", () => {
     const queue = new ConversationInputQueue();
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
     try {
-      queue.add("expired", "steer");
+      queue.add("expired", "steer", "app:demo");
       now.mockReturnValue(2_000);
       const live = queue.add("live", "steer");
       const [expiring] = queue.snapshot().rows;
@@ -131,6 +131,21 @@ describe("conversation input queue claims", () => {
       now.mockReturnValue(expiring.expiresAt);
       queue.settleHandoff("turn", "handoff", false);
       expect(queue.snapshot().rows).toEqual([expect.objectContaining({ id: live, delivery: { state: "pending" } })]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps a message the user typed however long the turn runs", () => {
+    const queue = new ConversationInputQueue();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const steer = queue.add("typed steer", "steer");
+      const later = queue.add("typed later", "queue");
+      queue.add("from an app", "queue", "app:demo");
+      now.mockReturnValue(1_000 + 24 * 60 * 60 * 1000);
+      expect(queue.isFull()).toBe(false);
+      expect(queue.snapshot().rows.map(row => row.id)).toEqual([steer, later]);
     } finally {
       now.mockRestore();
     }

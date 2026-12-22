@@ -19,6 +19,7 @@ import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { wrapChildReportForParentJudgment } from "../a2a-subagent-message-codec.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import { t } from "../../i18n/runtime.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -169,7 +170,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     }
   });
 
-  it.each(["single", "mixed"])("reports only the expired steer from a %s handoff when the turn ends", async batch => {
+  it.each(["single", "mixed"])("reports only the expired app steer from a %s handoff when the turn ends", async batch => {
     const provider = new FakeProvider(endTurnScript("Initial response completed."));
     const loop = makeLoop(provider);
     const activity = createConversationActivityCoordinator();
@@ -191,7 +192,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     });
     binding.observe(activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
     const queue = binding.current();
-    const add = (text: string) => binding.command({ kind: "add", mode: "steer", text, generation: queue.generation }, false);
+    const add = (text: string, appSource?: string) =>
+      binding.command({ kind: "add", mode: "steer", text, generation: queue.generation, ...(appSource === undefined ? {} : { appSource }) }, true);
     const now = vi.spyOn(Date, "now");
     try {
       const result = await activity.trackTurn(() => loop.runTurn("Start", {
@@ -199,7 +201,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
           // This round has already decided to end. The steer reaches turn cleanup unapplied.
           const createdAt = Date.now();
           now.mockReturnValue(createdAt);
-          expect(add(expiredText).ok).toBe(true);
+          expect(add(expiredText, "app:demo").ok).toBe(true);
           if (batch === "mixed") {
             now.mockReturnValue(createdAt + 10);
             expect(add(liveText).ok).toBe(true);
@@ -219,7 +221,9 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       expect(result.stopReason).toBe("end_turn");
       expect(send).not.toHaveBeenCalled();
       expect(provider.requests).toHaveLength(1);
-      expect(dropped).toHaveBeenCalledExactlyOnceWith(expiredText, "turn-ended");
+      expect(dropped).toHaveBeenCalledExactlyOnceWith(
+        batch === "single" ? formatAppMessageEnvelope(expiredText, "app:demo") : expiredText, "turn-ended",
+      );
       expect(queue.snapshot().rows).toEqual(batch === "single" ? [] : [
         expect.objectContaining({ text: liveText, delivery: { state: "pending" } }),
       ]);

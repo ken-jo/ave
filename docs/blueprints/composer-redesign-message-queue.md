@@ -75,8 +75,10 @@ Store rules:
 - Caps: 50 items, 524,288 characters per item, a sanity bound. `add` and `update`
   refuse past either cap and on empty text; the composer keeps its text when `add`
   fails. A steer longer than the running turn accepts (8,000 characters) stays in
-  the queue, says so, and is sent whole after the turn.
-- Items expire 30 minutes after creation or last edit, pruned lazily on read.
+  the queue, says so, and is sent whole after the turn. Later steers still go to
+  the turn, and an edit tries the long one again.
+- A message the user typed does not expire. App text expires 30 minutes after it
+  was added, pruned lazily on read.
 - The store is in memory and is cleared when the session changes or its project work is revoked.
 - Item actions in the panel: toggle selection, edit (double-click; empty text
   removes the row), move up/down, send now, remove. Moves preserve selection,
@@ -111,9 +113,9 @@ path:
   match because the engine may merge several hand-offs into one block).
 - `guidance_dropped` returns handed-off rows to pending (`releaseHandedOff`) so
   the end-of-turn drain sends them.
-- A refusal (`queue-full`, `too-long`, `no-active-turn`) keeps the items, shows
-  one error, and blocks further hand-offs for the rest of that turn. `done` or
-  `error` clears the block.
+- A refusal (`queue-full`, `no-active-turn`) keeps the items, shows one error,
+  and blocks further hand-offs for the rest of that turn. `too-long` holds only
+  the row that is too long. `done` or `error` clears the block.
 - An in-flight guard prevents a burst of `tool_end` events from sending the
   same items twice.
 

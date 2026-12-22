@@ -36,7 +36,7 @@ export interface ConversationInputClaim {
   readonly turnId?: string;
 }
 
-const TTL_MS = 30 * 60 * 1000;
+const APP_ROW_TTL_MS = 30 * 60 * 1000;
 const PENDING = { state: "pending" } as const;
 
 /** Created and retired by the authorized conversation holder, once per session generation. */
@@ -66,7 +66,7 @@ export class ConversationInputQueue {
     const id = createDlpSafeUuid();
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
-      createdAt: now, expiresAt: now + TTL_MS, delivery: PENDING,
+      createdAt: now, expiresAt: appSource === undefined ? Infinity : now + APP_ROW_TTL_MS, delivery: PENDING,
     }];
     return id;
   }
