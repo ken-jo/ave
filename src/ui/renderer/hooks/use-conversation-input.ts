@@ -16,7 +16,7 @@ import { captureComposerKeyboardIntent, type ComposerHandle } from "../component
 import type { Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import { getRefusedDrafts, hasPendingQueueDraft, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
-import { augmentFileReferenceMarkers } from "../utils/compose.js";
+import { composeOutgoingText } from "../utils/compose.js";
 import type { ComposerSendOptions } from "./use-send-message.js";
 import { matchesShortcut } from "./use-shortcuts.js";
 import { retainDraftAttachments } from "./use-attachment-reclaim.js";
@@ -81,6 +81,11 @@ export interface QueueDraftOverLimit {
   reason: string;
 }
 
+/** Queued, steered and guided input is text. An image or a resource is sent beside the text, so its draft stays in the composer. */
+function fitsInText(attachments: readonly Attachment[]): boolean {
+  return attachments.every(({ kind }) => kind === "paste" || kind === "file");
+}
+
 /** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
@@ -95,7 +100,7 @@ export function useConversationInput({
   const renderedQueueRevision = useRef(0);
   const attachmentRef = useRef<{ sessionId: string }>(null);
   const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
-  const [notice, setNotice] = useState<string | { draft: typeof draftRef.current }>();
+  const [notice, setNotice] = useState<string | { draft: typeof draftRef.current; error?: string; mode?: "steer" }>();
   const previousDraft = draftRef.current;
   if (previousDraft.currentSessionId !== currentSessionId || previousDraft.draftIdentity !== draftIdentity
     || previousDraft.appSource !== appSource || previousDraft.attachments !== attachments || previousDraft.question !== question) {
@@ -210,7 +215,7 @@ export function useConversationInput({
   const queueIsFull = useCallback(() => {
     const now = Date.now();
     return (stateRef.current?.snapshot.rows.filter(row =>
-      row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off"
+      row.expiresAt === undefined || row.expiresAt > now || row.delivery.state === "reserved" || row.delivery.state === "handed-off"
     ).length ?? 0) >= CONVERSATION_INPUT_MAX_ROWS;
   }, []);
   const streaming = state?.running === true;
@@ -227,7 +232,7 @@ export function useConversationInput({
   // that interceptSubmit takes is routed before enqueue (as handleComposerSend and submitOtherMode do), so no limit applies.
   const queueBound = streaming && !(appSource === undefined && interceptSubmit !== undefined && draftInterceptedOnSubmit);
   const queueDraftLength = useMemo(
-    () => queueBound ? augmentFileReferenceMarkers(question, attachments).length : 0,
+    () => queueBound ? composeOutgoingText(question, attachments).length : 0,
     [queueBound, question, attachments],
   );
   const queueDraftOverLimit = useMemo((): QueueDraftOverLimit | undefined => {
@@ -261,7 +266,11 @@ export function useConversationInput({
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
     if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
-    const text = augmentFileReferenceMarkers(draft.question, draft.attachments);
+    if (!fitsInText(draft.attachments)) {
+      setNotice({ draft, error: "attachment-while-running" });
+      return;
+    }
+    const text = composeOutgoingText(draft.question, draft.attachments);
     if (text.length > CONVERSATION_INPUT_MAX_CHARS) {
       setNotice({ draft });
       return;
@@ -401,11 +410,11 @@ export function useConversationInput({
         if (!draft.question.trim() || isSubmitBlocked()) return;
         event.preventDefault();
         if (submittedDrafts.current.has(draft)) return;
-        const input = augmentFileReferenceMarkers(draft.question.trim(), draft.attachments);
-        if (input.length > CONVERSATION_INPUT_MAX_CHARS) {
-          setNotice({ draft });
+        if (!fitsInText(draft.attachments)) {
+          setNotice({ draft, error: "attachment-while-running" });
           return;
         }
+        const input = composeOutgoingText(draft.question.trim(), draft.attachments);
         submittedDrafts.current.add(draft);
         setNotice(undefined);
         const attachment = attachmentRef.current;
@@ -416,7 +425,7 @@ export function useConversationInput({
               submittedDrafts.current.delete(draft);
               if (attachmentRef.current !== attachment) return;
               if (result.error === "too-long") {
-                if (draftRef.current === draft) setNotice({ draft });
+                if (draftRef.current === draft) setNotice({ draft, mode: "steer" });
               } else setNotice(queueRefusalMessage(result.error, "steer"));
             }
           }, () => {
@@ -437,7 +446,7 @@ export function useConversationInput({
     // Over the limit, the live-region notice is the fixed refusal, so it is announced once on crossing, not per keystroke;
     // the changing figure is `queueDraftOverLimit.count`, drawn outside the live region.
     notice: queueDraftOverLimit ? queueRefusalMessage("too-long") : (typeof notice === "object"
-      ? (notice.draft === draftRef.current ? queueRefusalMessage("too-long") : undefined)
+      ? (notice.draft === draftRef.current ? queueRefusalMessage(notice.error ?? "too-long", notice.mode) : undefined)
       : notice),
     /** The mid-turn draft is over the row limit: the live count and the disabled actions' reason; else undefined. */
     queueDraftOverLimit,

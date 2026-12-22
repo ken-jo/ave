@@ -1436,7 +1436,8 @@ describe("host input queue through the side-chat adapter", () => {
     const event = ev("file:///index.html", 1, owner);
     const loop = new ConversationLoop(makeBasicConversationLoopDeps());
     const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:queue-fifo" } : undefined;
-    const prompts = ["Start", "A", "B", "C"];
+    const pasted = `----- Pasted text #1 (900 lines) -----\n${"a pasted line\n".repeat(900)}----- end Pasted text #1 -----`;
+    const prompts = ["Start", "A", pasted, "C"];
     const responses = prompts.map(() => deferred<void>());
     const requests: string[][] = [];
     loop.provider = {
@@ -1474,7 +1475,7 @@ describe("host input queue through the side-chat adapter", () => {
       await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({
         running: false, snapshot: { paused: false, rows: [] },
       }));
-      expect(requests.slice(1)).toEqual([["A"], ["B"], ["C"]]);
+      expect(requests.slice(1)).toEqual([["A"], [pasted], ["C"]]);
     } finally {
       for (const response of responses) response.resolve();
       await first;

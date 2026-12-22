@@ -10,6 +10,7 @@ import { resolveIpcErrorKey } from "../format-ipc-error.js";
 import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
 import {
   augmentFileReferenceMarkers,
+  expandPastedText,
   composeImportedTriggerOutgoing,
   composeOutgoing as composeOutgoingUtil,
 } from "../utils/compose.js";
@@ -339,7 +340,9 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         ? composeOutgoing(trimmed)
         : composeImportedTriggerOutgoing(trimmed);
       const outgoing = composed.text;
-      const displayText = interactiveComposerSend ? augmentFileReferenceMarkers(trimmed, draftAttachments) : trimmed;
+      // The row holds the pasted text itself, as after a reload: editing it resends what the row holds.
+      const displayText = interactiveComposerSend
+        ? expandPastedText(augmentFileReferenceMarkers(trimmed, draftAttachments), draftAttachments) : trimmed;
 
       const outgoingAttachments = composed.attachments;
       // Staged modes skip only the user-bubble append. The imported_trigger marker

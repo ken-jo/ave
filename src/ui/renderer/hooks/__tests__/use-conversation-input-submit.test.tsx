@@ -360,7 +360,7 @@ describe("after-turn composer submissions", () => {
     expect(composer.command.mock.calls.filter(([command]) => command.kind === "add")).toHaveLength(1);
     const notice = screen.getByTestId("message-queue-notice");
     expect(notice).toHaveTextContent(t("messageQueuePanel.tooLong"));
-    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
+    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") }));
     expect(screen.queryByTestId("status-toast")).toBeNull();
     const restore = within(notice).getByRole("button", { name: t("messageQueuePanel.restoreDraft") });
     expect(restore).toBeDisabled();
@@ -382,9 +382,9 @@ describe("after-turn composer submissions", () => {
 
     composer.type("x");
     // Before any send is refused: the count, with locale digit grouping, and the action that would be refused is off.
-    const reason = t("messageQueuePanel.tooLongCount", { count: "8,001", max: "8,000" });
+    const reason = t("messageQueuePanel.tooLongCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") });
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.tooLong"));
-    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,001", max: "8,000" }));
+    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 1).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") }));
     // The one send control carries the reason as its tooltip and accessible description; the notice above announces it.
     expect(send).toBeDisabled();
     expect(send.parentElement).toHaveAttribute("title", reason);
@@ -411,7 +411,7 @@ describe("after-turn composer submissions", () => {
     expect(after).toBe(status);
     expect([...after.children]).toEqual(announced);
     expect(after.textContent).toBe(t("messageQueuePanel.tooLong"));
-    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: "8,003", max: "8,000" }));
+    expect(screen.getByTestId("message-queue-notice-count")).toHaveTextContent(t("messageQueuePanel.draftCount", { count: (CONVERSATION_INPUT_MAX_CHARS + 3).toLocaleString("en-US"), max: CONVERSATION_INPUT_MAX_CHARS.toLocaleString("en-US") }));
   });
 
   it("applies no queue limit to a draft that the submit interceptor takes before enqueue", async () => {
