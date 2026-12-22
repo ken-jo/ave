@@ -84,7 +84,10 @@ const MAC_GIT_CONTROL_GLOBS = GIT_CONTROL_ENTRIES.flatMap(entry => [
   `/**/${caseInsensitivePattern(`.git/${entry}`)}`,
   `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern(entry)}`,
   `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern(entry)}`,
-]).concat(`/**/${caseInsensitivePattern(".git/ave-pins")}`, `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern("ave-pins")}`, `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("ave.id")}`);
+  // A linked worktree keeps its own submodule stores.
+  `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern(entry)}`,
+]).concat(`/**/${caseInsensitivePattern(".git/ave-pins")}`, `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern("ave-pins")}`, `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("ave.id")}`,
+  `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern("ave-pins")}`);
 interface GitMetadataBudget { metadataBytes: number }
 interface GitControlEntryIdentity {
   readonly dev: number | bigint;
@@ -574,11 +577,13 @@ function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: 
 }
 
 // The stores of a repository's submodules, by HEAD. Submodule names may contain slashes, so folders without one are searched.
-function moduleStores(container: string): string[] {
-  return readdirSync(container, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+function* moduleStores(container: string): Generator<string> {
+  for (const entry of readdirSync(container, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
     const child = join(container, entry.name);
-    return hasGitHead(child) ? [child] : moduleStores(child);
-  });
+    if (hasGitHead(child)) yield child;
+    else yield* moduleStores(child);
+  }
 }
 
 // One metadata directory and the submodule stores it holds. Of its linked worktrees only the run anchors are held: their
@@ -609,9 +614,13 @@ function addGitStoreControls(directory: string, controls: GitControls): void {
       continue;
     }
     const modules = { ...controls, paths: new Set<string>() };
-    for (const store of moduleStores(container)) addGitStoreControls(store, modules);
-    const bytes = [...modules.paths].reduce((total, path) => total + Buffer.byteLength(path), 0);
-    for (const path of bytes > MAX_GIT_MODULE_POLICY_BYTES ? [container] : modules.paths) paths.add(path);
+    let tooMany = false;
+    for (const store of moduleStores(container)) {
+      addGitStoreControls(store, modules);
+      tooMany = [...modules.paths].reduce((total, path) => total + Buffer.byteLength(path), 0) > MAX_GIT_MODULE_POLICY_BYTES;
+      if (tooMany) break;
+    }
+    for (const path of tooMany ? [container] : modules.paths) paths.add(path);
   }
 }
 

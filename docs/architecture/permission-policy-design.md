@@ -1035,7 +1035,7 @@ be created during execution and is quarantined after confirmed exit:
 | Path relative to a repository metadata directory | Write policy |
 | --- | --- |
 | `hooks/**`, `config`, `config.worktree` | Protected configuration and executable hooks. |
-| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. On Linux and Windows a repository with many submodules has its whole `modules` folder denied. |
+| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. The submodule stores of a linked worktree, `worktrees/*/modules/**`, are protected the same way: on macOS for all linked worktrees, on Linux and Windows for the checkout in use. On Linux and Windows a repository with many submodules has its whole `modules` folder denied. |
 | `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery. macOS: all linked worktrees. Linux and Windows: only the checkout in use. |
 | `commondir`, `gitdir` and a checkout's regular `.git` pointer file | Protected routing entries, including already resolved control targets. |
 | `objects/info/alternates`, `objects/info/http-alternates` | Protected object-store paths and alternate URLs. |

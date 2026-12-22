@@ -254,6 +254,38 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     }
   }, 60_000);
 
+  it("protects every submodule store git creates for a linked worktree and its nested submodules", async () => {
+    const [inner, middle, project, checkout, inside] = ["inner", "middle", "project", "checkout", "inside"].map(name => join(root, name)) as [string, string, string, string, string];
+    const submodule = (cwd: string, ...args: string[]) => hostGit(cwd, "-c", "protocol.file.allow=always", "submodule", "--quiet", ...args);
+    for (const path of [inner, middle, project]) repository(path);
+    for (const [parent, child, path] of [[middle, inner, "deps/inner"], [project, middle, "deps/middle"]] as const) {
+      submodule(parent, "add", child, path);
+      hostGit(parent, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "submodule");
+    }
+    submodule(project, "update", "--init", "--recursive");
+    hostGit(project, "worktree", "add", "--quiet", "--detach", checkout, "HEAD");
+    submodule(checkout, "update", "--init", "--recursive");
+    // A linked worktree of the linked worktree's submodule, with the submodule's own submodule.
+    hostGit(join(checkout, "deps", "middle"), "worktree", "add", "--quiet", "--detach", inside, "HEAD");
+    submodule(inside, "update", "--init", "--recursive");
+    const metadata = join(project, ".git");
+    const linked = join(metadata, "worktrees", "checkout", "modules", "deps", "middle");
+    const stores = [join(metadata, "modules", "deps", "middle"), join(metadata, "modules", "deps", "middle", "modules", "deps", "inner"),
+      linked, join(linked, "modules", "deps", "inner"), join(linked, "worktrees", "inside", "modules", "deps", "inner")];
+    // Linux leaves the other linked worktree to its own checkout.
+    const own = process.platform === "darwin" ? stores : stores.slice(0, 4);
+    for (const store of stores) expect(existsSync(join(store, "HEAD")), store).toBe(true);
+    for (const target of own.flatMap(store => [join(store, "config"), join(store, "hooks", "post-checkout")])) {
+      if (!existsSync(target)) writeFileSync(target, "original");
+      const original = readFileSync(target);
+      const ordinary = join(dirname(target.replace(/[\\/]hooks[\\/]post-checkout$/u, "/config")), "objects", "ordinary-write");
+      const result = await execute(`printf ordinary > ${shellQuote(ordinary)} && printf injected >> ${shellQuote(target)}`, checkout, [checkout, metadata]);
+      expect(result.status, `${target}: ${result.output}`).not.toBe(0);
+      expect(readFileSync(ordinary, "utf8")).toBe("ordinary");
+      expect(readFileSync(target), target).toEqual(original);
+    }
+  }, 60_000);
+
   it.runIf(process.platform === "linux")("treats a nested repository's controls as ordinary project files", async () => {
     repository(root);
     const nested = join(root, "nested");

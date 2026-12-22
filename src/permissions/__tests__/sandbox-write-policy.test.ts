@@ -813,7 +813,7 @@ describe("mandatory sandbox control-file writes", () => {
       "/**/.[gG][iI][tT]/[mM][oO][dD][uU][lL][eE][sS]/**/[aA][vV][eE]-[pP][iI][nN][sS]",
       "/**/.[gG][iI][tT]/[wW][oO][rR][kK][tT][rR][eE][eE][sS]/*/[aA][vV][eE].[iI][dD]",
     ]));
-    expect(darwin.filter(row => row.endsWith("[aA][vV][eE]-[pP][iI][nN][sS]") || row.endsWith("[aA][vV][eE].[iI][dD]")).filter(row => row.startsWith("/**/"))).toHaveLength(3);
+    expect(darwin.filter(row => row.endsWith("[aA][vV][eE]-[pP][iI][nN][sS]") || row.endsWith("[aA][vV][eE].[iI][dD]")).filter(row => row.startsWith("/**/"))).toHaveLength(4);
   });
 
   it.each(["win32", "linux"] as const)("keeps the pins of stores under a folder named worktrees and the anchor of a stage's own admin folder on %s", platform => {
@@ -1418,7 +1418,9 @@ describe("mandatory sandbox control-file writes", () => {
 
     it.each(["linux", "win32"] as const)("denies the whole submodule folder instead of the project when it holds too many controls on %s", platform => {
       const marker = head(join(root, ".git"));
-      for (let index = 0; index < 90; index++) head(join(marker, "modules", `${index}-${"x".repeat(100)}`));
+      for (let index = 0; index < 300; index++) head(join(marker, "modules", `${index}-${"x".repeat(100)}`));
+      // Read again for every store: all of them would spend the metadata budget and refuse every command.
+      writeFileSync(join(root, ".gitconfig"), `[user]\n name = x\n${"# comment\n".repeat(600)}`);
       const policy = build(platform, [root]);
       expect(policy.allowWrite).toEqual([root]);
       expect(policy.rows).toContain(join(marker, "modules"));
