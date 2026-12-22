@@ -1,4 +1,3 @@
-import { writePosixDaemonPackage } from "../../src/__tests__/support/posix-daemon-package.js";
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
@@ -27,7 +26,6 @@ describe('memory runtime packaging', () => {
       const directory = (platform: string, arch: string) => resolve(root, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6', platform, arch);
       const architectures = [[1, 'x64'], [3, 'arm64']] as const;
       for (const [arch, name] of architectures) {
-        writePosixDaemonPackage(join(root, "resources"), name, verification);
         copyMxcLauncherPackageInputs(root, `linux-${name}`);
         await beforePack({ packager, electronPlatformName: 'linux', arch });
         const matcher = getNodeModuleFileMatcher(root, root, (value: string) => value.replace(/\$\{arch\}/g, name), config.linux, packager);

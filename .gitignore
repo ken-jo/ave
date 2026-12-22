@@ -80,7 +80,6 @@ smoke-live-model.status.txt
 smoke-live-app.status.txt
 
 /resources/windows-job/
-/resources/ave-core/
 /native/target/
 /resources/windows-path-kind/
 /resources/macos-dir-ops/
