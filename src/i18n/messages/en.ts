@@ -3855,7 +3855,6 @@ export const en = {
   "pluginDirectoryRead.plugin-read-root-revocation-pending": "Ave has not confirmed that the previous extension and worker stopped. Retry revocation in extension settings.",
   "pluginDirectoryRead.unauthorized-frame": "Open extension settings in an Ave window.",
   "mainDialog.marketplacePickFolderTitle": "Choose a marketplace or package folder",
-  "mainDialog.unauthorizedFrame": "Unauthorized frame.",
   "mainDialog.pluginDisableNotPermitted": "This extension is managed by your organization and cannot be disabled.",
   "appCommandCard.archiveConversation": "Archive conversation {target}?",
   "appCommandCard.deleteConversation": "Delete conversation {target}?",
