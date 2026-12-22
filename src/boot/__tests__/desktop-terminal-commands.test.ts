@@ -9,6 +9,7 @@ import { capturePersistedPolicyVersion } from "../../permissions/persisted-polic
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
 import { requiredValue } from "../../__tests__/support/required-value.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { terminalSessionFixture } from "../../__tests__/support/terminal-session-fixtures.js";
 import { TERMINAL_TEST_NONCE, terminalMarker as mark } from "../../__tests__/support/terminal-markers.js";
 import { currentHostTerminalTurn, runWithHostTerminalTurn } from "../../tools/host-terminal-turn.js";
@@ -19,6 +20,8 @@ const TURN = { sessionId: "pane", turnId: "turn-1" };
 const session = terminalSessionFixture("terminal:0000c0de-9", "manual");
 let dir: string;
 
+// The directory check reads through the shipped path-kind helper on Windows; boot configures its resources first.
+withSourceHostResources();
 beforeEach(() => {
   dir = realpathSync(resources.makeTmpDir("ave-terminal-commands-"));
   const tracker = new TerminalBlockTracker({ nonce: TERMINAL_TEST_NONCE, marksPromptEnd: true });
