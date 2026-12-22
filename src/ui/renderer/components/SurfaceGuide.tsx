@@ -320,7 +320,8 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
       const dock = dockOf(cue);
       if (!dock) return false;
       const tab = dockTab(controlRef.current, dock);
-      return actionHolds(tab) || (automatic && tab?.owner != null);
+      // Until the host lists a tab, only an agent's own opening says whose it may be. The listing asks again.
+      return actionHolds(tab) || (automatic && (tab ? tab.owner != null : dock.hasAttribute("data-agent-opened")));
     };
     const hidden = document.visibilityState !== "visible";
     const active = activeRef.current;
