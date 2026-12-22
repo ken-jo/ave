@@ -81,12 +81,12 @@ export interface QueueDraftOverLimit {
   reason: string;
 }
 
-/** The view mirrors the host; only user actions invoke commands. */
 /** Queued, steered and guided input is text. An image or a resource is sent beside the text, so its draft stays in the composer. */
 function fitsInText(attachments: readonly Attachment[]): boolean {
   return attachments.every(({ kind }) => kind === "paste" || kind === "file");
 }
 
+/** The view mirrors the host; only user actions invoke commands. */
 export function useConversationInput({
   command, subscribe, composerRef, currentSessionId, question, appSource, draftIdentity, attachments, attachmentNCounter, busyEnterMode = "steer",
   setQuestion, setAttachments, restoreAppDraft, onAsk, guide, onAbort, onQueueInterrupt, interceptSubmit, draftInterceptedOnSubmit = false, chatSubmitBlocked,

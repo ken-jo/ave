@@ -143,6 +143,26 @@ describe("sent message", () => {
     }
   });
 
+  it("keeps an open card in line and its end marker in the flow of the shown text", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(draw(sent("Look [Pasted text #1]", paste(1, log))));
+      const bubble = view.getByTestId("user-message-bubble");
+      fireEvent.click(view.getByRole("button", { name: new RegExp(t("attachmentChip.pasteLabel", { n: 1 })) }));
+      const box = view.getByRole("region");
+      // A scrollbar that takes its width after layout pushes the message past the column's right edge.
+      expect(box).toHaveClass("[scrollbar-gutter:stable]");
+      window.getSelection()?.selectAllChildren(bubble);
+      fireEvent.copy(bubble);
+      // Leaving the box would put a line break into the copied text.
+      expect(box.textContent).toBe(`${log}\n----- end Pasted text #1 -----\n`);
+      vi.runAllTimers();
+      expect(box.textContent).not.toContain("-----");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("copies only what a triple click selects, and a card that the selection enters above and leaves below", () => {
     vi.useFakeTimers();
     const next = document.createElement("p");

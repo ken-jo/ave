@@ -166,6 +166,8 @@ function PasteCard({ paste, control, reveal, searchHighlight }: {
   }, [header, footer, text, shown]);
 
   const copied = "absolute h-px w-px select-text overflow-hidden whitespace-pre";
+  // Inside the open box, or the copy gets a line break where the box ends.
+  const rest = <span ref={after} hidden aria-hidden="true" className={copied} />;
   return (
     <div data-testid="sent-paste-card" className="mt-2 min-w-0 rounded-md border border-border bg-background text-foreground first:mt-0">
       <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} onClick={toggle}
@@ -180,17 +182,17 @@ function PasteCard({ paste, control, reveal, searchHighlight }: {
         {open ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
       </button>
       <span ref={before} hidden aria-hidden="true" className={copied} />
-      {open && (
+      {open ? (
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user must be able to scroll the text.
         <section ref={box} id={id} tabIndex={0} aria-label={t("attachmentChip.pastedTextOriginal", { n: paste.n })}
-          className="max-h-[16rem] cursor-text select-text overflow-y-auto whitespace-pre-wrap break-words border-t border-border px-2 py-1.5 font-mono text-dense [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-ring">
+          className="relative max-h-[16rem] cursor-text select-text overflow-y-auto [scrollbar-gutter:stable] whitespace-pre-wrap break-words border-t border-border px-2 py-1.5 font-mono text-dense [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-ring">
           {/* One text node per block: growing a shared node would drop a selection inside it. */}
           {searchHighlight ? highlightText(text.slice(0, shown), searchHighlight)
             : edges.slice(1).map((end, index) => <Fragment key={end}>{text.slice(edges[index], end)}</Fragment>)}
+          {rest}
           {more && <span ref={sentinel} data-paste-more="" aria-hidden="true" className="block h-px" />}
         </section>
-      )}
-      <span ref={after} hidden aria-hidden="true" className={copied} />
+      ) : rest}
     </div>
   );
 }
