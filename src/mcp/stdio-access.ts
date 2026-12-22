@@ -81,6 +81,16 @@ export function readMcpAccess(stored: string | null): McpAccessReceipt | undefin
   return receipt;
 }
 
+function folderIsCurrent(receipt: McpAccessReceipt, path: string, index: number): boolean {
+  try { return folderPath(path) === path && directoryPin(path) === receipt.pins[index]; }
+  catch { return false; }
+}
+
+export function unavailableMcpFolders(receipt: McpAccessReceipt): readonly string[] | undefined {
+  const folders = withWindowsRuntimePathFacts(() => receipt.scope.folders.filter((path, index) => !folderIsCurrent(receipt, path, index)));
+  return folders.length > 0 ? folders : undefined;
+}
+
 export function mcpTrustValue(stored: string | null): string | null {
   return readMcpAccess(stored)?.trust ?? stored;
 }
@@ -112,8 +122,7 @@ export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host:
   const home = await profiles.childDir(`${receipt.key}/home`, { assertStillValid: assertParents });
   const pin = directoryPin(home);
   const assertCurrent = () => withWindowsRuntimePathFacts(() => {
-    if (directoryPin(home) !== pin || receipt.scope.folders.some((path, index) =>
-      folderPath(path) !== path || directoryPin(path) !== receipt.pins[index])) throw invalid();
+    if (directoryPin(home) !== pin || receipt.scope.folders.some((path, index) => !folderIsCurrent(receipt, path, index))) throw invalid();
   });
   assertCurrent();
   if (process.platform === "darwin") seedUvCacheMarker(home);

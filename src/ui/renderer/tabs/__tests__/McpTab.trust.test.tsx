@@ -145,12 +145,13 @@ describe("McpTab server trust", () => {
 it("names every blocked site and says when a write folder is too large", async () => {
   const mcp = install(true);
   const state = await mcp.getManagementState();
-  Object.assign(state.servers[config.id], { blockedSites: ["cdn.example.test", "fonts.example.test"] });
+  Object.assign(state.servers[config.id], { blockedSites: ["cdn.example.test", "fonts.example.test"], unavailableFolders: ["/data/notes"] });
   mcp.getManagementState.mockResolvedValue(state);
   mcp.servers.mockImplementation(async () => [{ id: config.id, status: "error", registeredTools: [],
     lastError: "Container holder write roots could not be protected: /data/archive (entry-budget)" }]);
   render(<McpTab />);
   expect(await screen.findByText(t("mcpTab.blockedSites", { sites: "cdn.example.test, fonts.example.test" }))).toBeVisible();
+  expect(screen.getByText(t("mcpTab.unavailableFolders", { folders: "/data/notes" }))).toBeVisible();
   expect(screen.getByText(t("mcpTab.folderTooLarge"))).toBeVisible();
 });
 

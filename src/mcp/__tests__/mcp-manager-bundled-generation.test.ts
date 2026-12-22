@@ -3,7 +3,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 
 useConfigurationOwner();
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,7 @@ const constructedConfigs: Array<Record<string, unknown>> = [];
 const constructedFetches: unknown[] = [];
 let stdioAccess: { access?: { onBlocked(host: string): void } } | undefined;
 let discoveryReadOnlyHint = false;
+let toolPerServer = false;
 const oauth = vi.hoisted(() => ({ sessions: [] as Array<{ config: { id: string }; credentialKey: string; status: string; fetch: unknown; authenticate: () => Promise<void> }> }));
 const sandboxPreparation = vi.hoisted(() => ({ afterMkdir: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -91,7 +92,7 @@ vi.mock("../mcp-client.js", () => ({
     async connect() {
       await beforeConnect(this.config, this.admitStart);
       this.registry.register(createDynamicTool({
-        name: "mcp_sampleportal_portal_read",
+        name: toolPerServer ? `mcp_${this.config.id}_read` : "mcp_sampleportal_portal_read",
         description: "read",
         source: "mcp",
         category: "network",
@@ -1062,4 +1063,75 @@ it("binds browser automation access in Settings to its exact bundled projection 
     expect(await release({ generationId: "3".repeat(64), activationId: "third", publisher: "source-b" }, "d".repeat(64))).toBeUndefined();
     expect(constructedConfigs.at(-1)?.sandboxRoot).not.toBe(sandboxRoot);
   } finally { await manager.disconnectAll(); }
+});
+
+it("fails only the server whose approved folder is gone, on a restart and on an update, and lets Settings choose again", async () => {
+  toolPerServer = true;
+  const configPath = join(root, "missing-folder-servers.json");
+  const trust = new PluginMcpTrustStore(join(root, "missing-folder-trust.json"));
+  const folder = join(realpathSync.native(root), "approved-notes");
+  const other = join(realpathSync.native(root), "other-notes");
+  mkdirSync(folder);
+  mkdirSync(other);
+  const names = ["notes", "clock"];
+  const declaration = { transport: "stdio", command: "fixture-server" } as const;
+  const generation = (activationId: string, digit: string) => names.map(localId => prepareBundledMcpProjection({
+    pluginId: "note-kit", pluginVersion: "1.0.0", generationId: digit.repeat(64), activationId, localId, fingerprint: digit.repeat(64), publisher: "source-a",
+  }, declaration, "d".repeat(64)));
+  const start = () => new McpManager(new McpGovernance(join(root, "missing-folder-policy.json")), new ToolRegistry(), unusedNetworkFetch, configPath, undefined, undefined, {
+    getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},
+  });
+  const publish = async (manager: McpManager, projections: ReturnType<typeof generation>) => {
+    for (const projection of projections) trust.approve(projection);
+    const owner = { pluginId: "note-kit", generationId: projections[0]?.owner.activationId ?? "" };
+    const reconnect = async () => {
+      const prepared = await manager.prepareBundledGeneration(owner, projections, trust);
+      manager.publishBundledGeneration(prepared);
+      return prepared;
+    };
+    manager.registerBundledCredentialSource("plugin", {
+      list: () => names.map(serverName => ({ ...declaration, packageName: "note-kit", serverName })),
+      installedPackages: async () => new Set(["note-kit"]), reconnect: async () => { await reconnect(); },
+    });
+    return reconnect();
+  };
+  const review = async (manager: McpManager, id: string, folders: string[]) => {
+    const current = (await manager.getManagementState()).servers[id];
+    return manager.startServer(id, current?.fingerprint, { mode: "on", accessRevision: current?.accessRevision ?? "",
+      access: { sites: [], deniedSites: [], folders } }, () => true);
+  };
+  const first = generation("one", "a");
+  const [notes, clock] = first.map(projection => projection.serverId) as [string, string];
+  const before = start();
+  await publish(before, first);
+  await review(before, notes, [folder]);
+  await before.disconnectAll();
+  rmSync(folder, { recursive: true });
+
+  const manager = start();
+  // Settings lists a server that is not running under its package and name.
+  const stopped = bundledConfigId({ kind: "plugin", name: "note-kit" }, "notes");
+  const expectOnlyNotesFailed = async (prepared: Awaited<ReturnType<typeof publish>>, healthy: string) => {
+    expect(prepared.degraded).toMatchObject([{ localId: "notes", code: "connection_failed" }]);
+    expect(prepared.records.map(record => record.projection.serverId)).toEqual([healthy]);
+    expect((await manager.getManagementState()).servers[stopped]).toMatchObject({
+      access: { folders: [folder] }, accessRevision: expect.any(String), unavailableFolders: [folder] });
+  };
+  try {
+    await expectOnlyNotesFailed(await publish(manager, first), clock);
+    const second = generation("two", "b");
+    const [nextNotes, nextClock] = second.map(projection => projection.serverId) as [string, string];
+    await expectOnlyNotesFailed(await publish(manager, second), nextClock);
+    await manager.disconnectBundledGeneration("note-kit", "one");
+    // This host has no confinement backend, so the saved review waits for a start.
+    expect(await review(manager, stopped, [other])).toMatchObject({ pending: "restart" });
+    await publish(manager, second);
+    const repaired = (await manager.getManagementState()).servers[nextNotes];
+    expect(repaired).toMatchObject({ access: { folders: [other] } });
+    expect(repaired?.unavailableFolders).toBeUndefined();
+    expect(manager.listServers().map(server => server.id)).toContain(nextNotes);
+  } finally {
+    toolPerServer = false;
+    await manager.disconnectAll();
+  }
 });

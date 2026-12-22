@@ -815,6 +815,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               onClick={() => void handleReview(id, launch, "on")}>{t("mcpTab.editAccess")}</Button>}
                           </div>
                         )}
+                        {launch?.unavailableFolders && <p role="status" className="mt-1 break-all text-dense text-warning">
+                          {t("mcpTab.unavailableFolders", { folders: launch.unavailableFolders.join(", ") })}
+                        </p>}
                         {launch?.blockedSites && <p role="status" className="mt-1 break-all text-dense text-warning">
                           {t("mcpTab.blockedSites", { sites: launch.blockedSites.join(", ") })}
                         </p>}

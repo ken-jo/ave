@@ -8242,6 +8242,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "mcpTab.trustAndStart": "신뢰하고 시작",
   "mcpTab.editAccess": "격리 접근 검토",
   "mcpTab.blockedSites": "차단된 사이트 · {sites}",
+  "mcpTab.unavailableFolders": "쓰기 폴더가 없거나 바뀌었습니다 · {folders}. 폴더를 복원하거나 격리 접근 검토에서 다른 폴더를 선택하세요.",
   "mcpTab.folderTooLarge": "쓰기 폴더에 파일이나 Git 저장소가 너무 많아 안전하게 확인할 수 없습니다. 더 작은 폴더를 선택한 뒤 서버를 다시 검토하세요.",
   "mcpTab.accessHelp": "줄마다 정확한 공개 사이트 이름 또는 존재하는 폴더의 절대 경로를 입력하세요. 로컬 데이터베이스를 포함한 로컬 및 사설 서비스에는 연결할 수 없습니다. 승인한 폴더에서는 파일 기록을 거치지 않고 파일을 만들거나 변경하거나 삭제할 수 있습니다. 서버를 제거해도 전용 HOME, 로그인 및 캐시는 보존됩니다. 저장하면 서버가 재시작되며 활성 세션이 중단됩니다. 환경 변수 값에 {homeVariable} 또는 {proxyVariable}를 입력하면 전용 HOME 또는 릴레이 주소를 사용할 수 있습니다.",
   "mcpTab.inheritedSites": "기본 허용 사이트 · {sites}",

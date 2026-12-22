@@ -1,6 +1,6 @@
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
-import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess } from "./stdio-access.js";
+import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
 import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
@@ -1622,9 +1622,18 @@ export class McpManager {
         }
 
         const candidateScope = readMcpAccess(scopeRecord ?? null);
-        const access = candidateScope?.trust === bundledAccessIdentity(inputProjection)
-          ? await openMcpAccess(candidateScope, host => this.noteBlockedSite(stableId ?? projection.serverId, host)) : undefined;
         if (stableId) this.blockedSites.delete(stableId);
+        let access: McpStdioAccess | undefined;
+        try {
+          if (candidateScope?.trust === bundledAccessIdentity(inputProjection)) {
+            access = await openMcpAccess(candidateScope, host => this.noteBlockedSite(stableId ?? projection.serverId, host));
+          }
+        } catch (error) {
+          // A deleted write folder is this server's failure; the package's other servers and its update go on.
+          if (replacingConnection) throw error;
+          report(projection, "connection_failed", true, portable ? undefined : errorMessage(error));
+          continue;
+        }
         const scopedGovernance = this.governance.scopedRuntimeApproval(projection.approval);
         const stagingRegistry = new ToolRegistry();
         const connectConfig = projection.config.transport === "stdio"
@@ -2487,7 +2496,7 @@ export class McpManager {
           : stdioRoute(config.sandboxEnabled, trusted);
       servers[config.id] = { fingerprint, trusted, ...(route ? {
         route, image, accessRevision: sha256Hex(stored ?? ""), inheritedSites: workerEgressAllowedDomains(undefined),
-        ...(scope && scope.trust === expected ? { access: scope.scope } : {}),
+        ...(scope && scope.trust === expected ? { access: scope.scope, unavailableFolders: unavailableMcpFolders(scope) } : {}),
         blockedSites: this.blockedSites.get(config.id),
       } : {}),
         arguments: (config.args ?? []).map((argument) => secrets.some((secret) => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
@@ -2509,7 +2518,7 @@ export class McpManager {
       const access = readMcpAccess(scope ?? null);
       servers[config.id] = { fingerprint, trusted: true, accessRevision: sha256Hex(scope ?? ""),
         inheritedSites: workerEgressAllowedDomains(undefined), blockedSites: this.blockedSites.get(stableId),
-        ...(access?.trust === bundledAccessIdentity(review.projection) ? { access: access.scope } : {}),
+        ...(access?.trust === bundledAccessIdentity(review.projection) ? { access: access.scope, unavailableFolders: unavailableMcpFolders(access) } : {}),
         arguments: (definition.args ?? []).map(argument => secrets.some(secret => containsStoredCredential(argument, secret)) ? "[redacted]" : argument),
         argumentCount: definition.args?.length ?? 0, environmentKeys: Object.keys(definition.env ?? {}) };
     }

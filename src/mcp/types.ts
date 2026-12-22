@@ -438,6 +438,8 @@ interface McpServerLaunchSummary {
   accessRevision?: string;
   inheritedSites?: readonly string[];
   blockedSites?: readonly string[];
+  /** Approved write folders that are missing or were replaced since the review; the server cannot start with them. */
+  unavailableFolders?: readonly string[];
   image?: { path: string; identity: string };
   fingerprint: string;
   trusted: boolean;
