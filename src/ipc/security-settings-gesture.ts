@@ -53,11 +53,11 @@ function payloadDigest(payload: unknown): string {
  * spends it, and a receipt older than the preload gesture token's lifetime authorizes nothing.
  */
 function createSecuritySettingsGestureTracker() {
+  const generations = new WeakMap<WebContents, number>();
   const isFresh = (receivedAt: number) => {
     const age = Date.now() - receivedAt;
     return age >= 0 && age <= USER_GESTURE_LIFETIME_MS;
   };
-  let observed: WeakSet<WebContents> | undefined;
   let latest: WeakMap<WebContents, NativeInputReceipt> | undefined;
   let epoch: string | undefined;
   let pending: Map<number, { recipient: SurfaceRef; proof: SecuritySettingsGestureProof }> | undefined;
@@ -76,19 +76,28 @@ function createSecuritySettingsGestureTracker() {
   };
   return {
     observe(contents: WebContents): void {
-      if (observed?.has(contents)) return;
-      observed ??= new WeakSet();
-      observed.add(contents);
+      if (generations.has(contents)) return;
+      let generation = 0;
+      generations.set(contents, generation);
+      const leave = () => {
+        invalidate(contents);
+        generations.set(contents, ++generation);
+      };
       contents.on("before-input-event", (_event, input) => {
         if (input.type === "keyDown" && !input.isAutoRepeat) record(contents, "keyboard");
       });
       contents.on("before-mouse-event", (_event, input) => {
         if (input.type === "mouseDown" || input.type === "mouseUp") record(contents, "pointer");
       });
-      contents.on("blur", () => invalidate(contents));
-      contents.on("did-start-navigation", () => invalidate(contents));
-      contents.on("render-process-gone", () => invalidate(contents));
-      contents.on("destroyed", () => invalidate(contents));
+      contents.on("blur", leave);
+      contents.on("did-start-navigation", leave);
+      contents.on("render-process-gone", leave);
+      contents.on("destroyed", leave);
+    },
+    /** A review may span inputs, but never a change of document or a loss of focus. */
+    bindSurface(contents: WebContents): () => boolean {
+      const generation = generations.get(contents);
+      return () => generation !== undefined && generations.get(contents) === generation;
     },
     /** Spend the latest native input on `operation` if it is fresh, unspent and of the required kind. */
     consume(contents: WebContents, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): SecuritySettingsGestureProof | null {

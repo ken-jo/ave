@@ -218,7 +218,9 @@ describe("remote authorization lifecycle", () => {
     await retired;
     expect(owner.listServers()).toEqual([]);
     expect(harness.clients[0].disconnect).toHaveBeenCalled();
-    expect(unregisterByMcp).toHaveBeenCalledWith(config.id);
+    // Windows registers tools only when a connection is published, so shutdown has none to remove here.
+    if (process.platform === "win32" && retirement === "shutdown") expect(unregisterByMcp).not.toHaveBeenCalled();
+    else expect(unregisterByMcp).toHaveBeenCalledWith(config.id);
   });
 
   it("keeps an unrelated server's kill switch responsive during authentication reconnect", async () => {
