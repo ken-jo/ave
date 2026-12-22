@@ -251,7 +251,7 @@ describe("an MCP server start that nothing confines", () => {
     mockConnect.mockImplementation(async () => {
       connects += 1;
       if (connects === 2) {
-        await manager.connectServer(edited, { force: true }).catch(() => {});
+        await expect(manager.connectServer(edited, { force: true })).rejects.toThrow("mcp-start-pending");
         left.push(takeExtensionStartGrant(mcpStdioStartKey("files")));
       }
       throw refused();
@@ -261,6 +261,9 @@ describe("an MCP server start that nothing confines", () => {
     setExtensionStartAsker({ ask, notify: vi.fn() });
     await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
     expect(left).toEqual([undefined]);
+    expect(connects).toBe(2);
+    expect(listPendingExtensionStarts()).toEqual([]);
+    await expect(manager.connectServer(edited, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
     expect(listPendingExtensionStarts()).toMatchObject([{ key: mcpStdioStartKey("files"), state: "pending" }]);
 
     created.length = 0;

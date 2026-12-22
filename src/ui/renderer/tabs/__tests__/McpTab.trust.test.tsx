@@ -28,6 +28,23 @@ function install(trusted = false, policy: { policyStatus: string; userServersAll
 }
 
 describe("McpTab server trust", () => {
+  it.each([
+    ["en", "mcp-stop-timeout", "Saved, restart pending.", "Try stopping it again."],
+    ["ko", "mcp-stop-unverified", "저장했지만 서버를 다시 시작하지 못했습니다.", "Ave를 다시 시작"],
+  ])("explains saved changes and recovery in %s", async (locale, code, saved, remedy) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const mcp = install(true);
+      mcp.startServer.mockImplementationOnce(async () => ({ connected: false, warning: `${code}: refused` }));
+      render(<McpTab />);
+      fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.reconnect") }));
+      await waitFor(() => expect(document.body.textContent).toContain(saved));
+      expect(document.body.textContent).toContain(remedy);
+      expect(document.body.textContent).not.toContain(code);
+    } finally { setLocale(previous); }
+  });
+
   it.each(["mcp-stop-timeout", "mcp-stop-unverified"])("refreshes the badge and explains %s after Stop", async code => {
     const mcp = install(true);
     await mcp.startServer();

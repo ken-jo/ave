@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpOAuthDependencies } from "../../mcp/mcp-oauth.js";
 
-const capture = vi.hoisted(() => ({ args: [] as unknown[], sink: undefined as { getAllWindows(): unknown[] } | undefined }));
+const capture = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn(), args: [] as unknown[], sink: undefined as { getAllWindows(): unknown[] } | undefined }));
 vi.mock("../../mcp/mcp-manager.js", () => ({
   McpManager: class {
     constructor(...args: unknown[]) { capture.args = args; }
-    async loadFromConfig() { return []; }
-    async connectAll() { return { connected: [], failed: [] }; }
+    async loadFromConfig() { return [{ id: "local" }]; }
+    async connectAll() { await capture.connect(); }
+    async disconnectAll() { await capture.disconnect(); }
     async handlePolicyWithdrawal() {}
   },
 }));
@@ -19,7 +20,7 @@ import type { BootContext } from "../context.js";
 
 beforeEach(() => { capture.args = []; capture.sink = undefined; });
 
-async function wiring(encrypted = true) {
+async function wiring(encrypted = true, register: (disconnect: () => Promise<void>) => void = vi.fn()) {
   const settings = {
     isSecretStorageEncrypted: vi.fn(() => encrypted),
     getSecret: vi.fn(() => "development-plaintext"),
@@ -35,11 +36,20 @@ async function wiring(encrypted = true) {
     settingsService: settings, singleHopNetworkFetch: hostFetch,
     host: { desktop: { shellOpenExternal, openOAuthLogin, getAppWindows: () => windows } },
   } as unknown as BootContext;
-  await setupMcp(context);
+  await setupMcp(context, register);
   return { windows, settings, hostFetch, shellOpenExternal, openOAuthLogin, oauth: capture.args[7] as McpOAuthDependencies };
 }
 
 describe("remote authorization boot boundaries", () => {
+  it("registers shutdown before a server can start during bootstrap", async () => {
+    const register = vi.fn<(disconnect: () => Promise<void>) => void>();
+    capture.connect.mockImplementationOnce(async () => {
+      await register.mock.calls[0]?.[0]();
+    });
+    await wiring(true, register);
+    expect(capture.disconnect).toHaveBeenCalledOnce();
+  });
+
   it("resolves disconnect recipients through live app ownership", async () => {
     const { windows } = await wiring();
     expect(capture.sink?.getAllWindows()).toEqual([]);

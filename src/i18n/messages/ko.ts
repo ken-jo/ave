@@ -8250,6 +8250,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "mcpTab.isolationForced": "로컬 설정에서 확장 프로그램 격리를 강제하고 있습니다.",
   "mcpTab.confinedAncestor": "상위 프로세스의 격리를 유지해야 합니다.",
   "mcpTab.homeInterlock": "격리를 끄기 전에 Ave 폴더의 개인정보 보호 및 신뢰 설정을 확인하세요.",
+  "mcpTab.savedRestartPending": "저장했지만 서버를 다시 시작하지 못했습니다. {reason}",
+  "mcpTab.startPending": "서버를 시작하거나 종료하는 중입니다. 완료되면 다시 시도하세요.",
   "mcpTab.stopTimeout": "제한 시간 안에 서버 종료를 확인하지 못했습니다. 서버 종료를 다시 시도하세요.",
   "mcpTab.stopUnverified": "서버 종료를 확인할 수 없습니다. Ave를 다시 시작한 후 시도하세요.",
   "mcpTab.ancestorUnknown": "상위 프로세스의 격리 상태를 확인할 수 없습니다. Ave를 다시 시작한 후 격리를 끄세요.",

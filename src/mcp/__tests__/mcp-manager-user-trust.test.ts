@@ -1,7 +1,7 @@
 import * as selection from "../windows-mcp-selection.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../permissions/sandbox-capability.js";
-import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
+import { collectPermissionEvents, watchPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { hasMcpHolderDemand } from "../holder-demand.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,12 +14,12 @@ import { bundledCredentialKey } from "../bundled-credential.js";
 import type { McpServerConfig } from "../types.js";
 
 const { connect, disconnect, constructed } = vi.hoisted(() => ({ connect: vi.fn(async () => undefined),
-  disconnect: vi.fn(async (_wait?: boolean | "stop") => undefined), constructed: [] as McpServerConfig[] }));
+  disconnect: vi.fn(async (_wait?: boolean) => undefined), constructed: [] as McpServerConfig[] }));
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     connect = connect;
     private status = "connected";
-    async disconnect(wait?: boolean | "stop") {
+    async disconnect(wait?: boolean) {
       await disconnect(wait);
       this.status = "disconnected";
     }
@@ -202,15 +202,17 @@ describe("user server configuration transactions", () => {
     const before = await readFile(configPath, "utf8");
     const trust = stored.get(userServerTrustSecretId(keyed.id));
     const rename = vi.spyOn(fileSystem, "rename").mockRejectedValueOnce(new Error("Configuration write refused"));
+    const audit = collectPermissionEvents();
     try {
       await expect(owner.setApiKey(keyed.id, "throwaway-new-key")).rejects.toThrow("Configuration write refused");
       expect(await readFile(configPath, "utf8")).toBe(before);
       expect(stored.get(apiKeyId)).toBe(keyed.apiKey);
       expect(stored.get(userServerTrustSecretId(keyed.id))).toBe(trust);
+      expect(audit.events.map(entry => entry.event)).toContain("mcp_api_key_write_failed");
       expect(disconnect).not.toHaveBeenCalled();
       expect(connect).toHaveBeenCalledOnce();
       expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "connected" }]);
-    } finally { rename.mockRestore(); }
+    } finally { audit.restore(); rename.mockRestore(); }
   });
 
   it.each(["secret", "config"] as const)("restores key, trust and file for a fresh start after remove %s failure", async (failure) => {
@@ -228,7 +230,7 @@ describe("user server configuration transactions", () => {
       expect(await readFile(configPath, "utf8")).toBe(before);
       expect(stored.get(apiKeyId)).toBe(keyed.apiKey);
       expect(stored.get(userServerTrustSecretId(keyed.id))).toBe(trust);
-      expect(disconnect).toHaveBeenCalledExactlyOnceWith("stop");
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
       expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "disconnected" }]);
       await expect(owner.startServer(keyed.id)).resolves.toEqual({ connected: true });
       expect(connect).toHaveBeenCalledTimes(2);
@@ -268,7 +270,7 @@ describe("user server configuration transactions", () => {
       expect(await readFile(configPath, "utf8")).toBe(before);
       expect(stored.get(apiKeyId)).toBe(keyed.apiKey);
       expect(stored.get(userServerTrustSecretId(keyed.id))).toBe(trust);
-      expect(disconnect).toHaveBeenCalledExactlyOnceWith("stop");
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
       expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "disconnected" }]);
       await expect(owner.startServer(keyed.id)).resolves.toEqual({ connected: true });
       expect(connect).toHaveBeenCalledTimes(2);
@@ -423,7 +425,7 @@ describe("local route review", () => {
     expect(await owner.getConfigs()).toEqual([]);
   });
 
-  it("keeps a replacement that took the slot while Remove waited for exit", async () => {
+  it("refuses a replacement while Remove waits for exit", async () => {
     const { owner, approve } = await reviewOff();
     await approve();
     const exit = deferred<void>();
@@ -432,11 +434,12 @@ describe("local route review", () => {
     const remove = owner.removeConfig(local.id);
     await stopping.promise;
     try {
-      await expect(owner.startServer(local.id, undefined, undefined, () => true)).resolves.toEqual({ connected: true });
+      await expect(owner.startServer(local.id, undefined, undefined, () => true)).rejects.toThrow("mcp-stop-timeout");
+      expect(connect).toHaveBeenCalledOnce();
     } finally { exit.resolve(); }
-    await expect(remove).rejects.toThrow("mcp-trust-stale");
-    expect(owner.listServers()).toMatchObject([{ status: "connected" }]);
-    expect(await owner.getConfigs()).toMatchObject([{ id: local.id }]);
+    await remove;
+    expect(owner.listServers()).toEqual([]);
+    expect(await owner.getConfigs()).toEqual([]);
   });
 
   it("waits for host exit before Remove without locking other config changes", async () => {
@@ -453,8 +456,10 @@ describe("local route review", () => {
     } finally { exit.resolve(); }
     expect(await remove).toBe("exit unverified");
     expect(owner.listServers()).toHaveLength(1);
-    await owner.removeConfig(local.id);
-    expect(await owner.getConfigs()).toMatchObject([{ id: "other" }]);
+    await expect(owner.removeConfig(local.id)).rejects.toThrow("exit unverified");
+    const restarted = manager();
+    await restarted.removeConfig(local.id);
+    expect(await restarted.getConfigs()).toMatchObject([{ id: "other" }]);
   });
 
   it.each(["edit", "owner", "policy"])("refuses a route change after staging loses the %s check", async (cause) => {
@@ -519,9 +524,9 @@ describe("local route review", () => {
     await approve();
     const exit = deferred<void>();
     const stopping = deferred<void>();
-    disconnect.mockImplementationOnce(async (...args: unknown[]) => {
+    disconnect.mockImplementationOnce(async () => {
       stopping.resolve();
-      if (args[0] === "stop") await exit.promise;
+      await exit.promise;
     });
     const stop = owner.killSwitch(local.id);
     await stopping.promise;
@@ -529,21 +534,20 @@ describe("local route review", () => {
     try {
       await new Promise(resolve => setImmediate(resolve));
       expect(owner.listServers()).toHaveLength(1);
-      expect(disconnect).toHaveBeenCalledWith("stop");
+      expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
     } finally { exit.resolve(); await stop; await edit; }
     expect(owner.listServers()).toHaveLength(0);
   });
 
-  it.each(["Stop", "shutdown"])("refuses a route replacement if %s cannot prove the predecessor exited", async action => {
+  it.each(["Stop", "shutdown"])("saves required isolation but blocks launch if %s cannot prove exit", async action => {
     const { owner, approve } = await reviewOff();
     await approve();
-    const before = await readFile(configPath, "utf8");
-    disconnect.mockRejectedValueOnce(new Error("exit unverified")).mockRejectedValueOnce(new Error("exit unverified"));
+    disconnect.mockRejectedValueOnce(new Error("mcp-stop-unverified: exit unverified"));
     await expect(action === "Stop" ? owner.killSwitch(local.id) : owner.disconnectAll()).rejects.toThrow("exit unverified");
     await expect(owner.startServer(local.id, userServerFingerprint({ ...local, sandboxEnabled: false }),
-      { mode: "on" }, () => true)).rejects.toThrow("exit unverified");
+      { mode: "on" }, () => true)).resolves.toMatchObject({ connected: false, warning: expect.stringContaining("mcp-stop-unverified") });
     expect(owner.listServers()).toHaveLength(1);
-    expect(await readFile(configPath, "utf8")).toBe(before);
+    expect((await owner.getConfigs())[0].sandboxEnabled).toBe(true);
     expect(connect).toHaveBeenCalledOnce();
   });
 

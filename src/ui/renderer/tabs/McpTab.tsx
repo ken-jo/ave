@@ -26,12 +26,18 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
+  if (message.includes("mcp-start-pending:")) return t("mcpTab.startPending");
   if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");
   if (message.includes("mcp-stop-unverified:")) return t("mcpTab.stopUnverified");
   if (message.includes("mcp-ancestor-unknown:")) return t("mcpTab.ancestorUnknown");
   if (message.includes(`${MCP_CONFIG_RECOVERY_REQUIRED}:`)) return t("mcpTab.configRecoveryRequired");
   if (message.includes(`${MCP_COMMAND_RELATIVE_PATH}:`)) return t("mcpTab.commandRelativePath");
   return undefined;
+}
+
+function savedRestartPending(error: unknown): string | undefined {
+  if (!/mcp-(stop-(timeout|unverified)|start-pending):/.test(errorMessage(error))) return undefined;
+  return t("mcpTab.savedRestartPending", { reason: getMcpConfigError(error) ?? t("mcpTab.unknownCause") });
 }
 
 type Transport = "stdio" | "http";
@@ -475,7 +481,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
     setStartingServerId(id);
     try {
       const result = change ? await window.ave.mcp.startServer(id, fingerprint, change) : await window.ave.mcp.startServer(id, fingerprint);
-      if (result.pending) showBanner("success", t(ROUTE_LABELS[result.pending]));
+      const pending = savedRestartPending(result.warning);
+      if (pending) showBanner("error", pending);
+      else if (result.pending) showBanner("success", t(ROUTE_LABELS[result.pending]));
       else if (!result.connected) showBanner("error", getAuthErrorMessage(result.errorCode));
       else showBanner("success", t("mcpTab.reconnected", { id }));
       setReview(null);
@@ -518,7 +526,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
         result.connected ? "success" : "error",
         result.connected
           ? t("mcpTab.apiKeySavedConnected", { id: credentialTargetId })
-          : t("mcpTab.apiKeySavedNotConnected", { id: credentialTargetId, warning: result.warning === "mcp-trust-required"
+          : savedRestartPending(result.warning) ?? t("mcpTab.apiKeySavedNotConnected", { id: credentialTargetId, warning: result.warning === "mcp-trust-required"
             ? t("mcpTab.trustRequired") : result.warning === "mcp-owner-required" ? t("mcpTab.ownerRequired")
               : getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
       );
@@ -610,7 +618,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
             ? t("mcpTab.serverSavedAuthRequired", { id: config.id })
             : result.errorCode
               ? getAuthErrorMessage(result.errorCode)
-              : t("mcpTab.serverAddedNotConnected", { id: config.id, warning: getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
+              : savedRestartPending(result.warning) ?? t("mcpTab.serverAddedNotConnected", { id: config.id, warning: getMcpConfigError(result.warning) ?? result.warning ?? t("mcpTab.unknownCause") }),
       );
       notifySaved();
       void fetchAll();
@@ -625,10 +633,14 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
   const handleClearApiKey = useCallback(async (id: string): Promise<void> => {
     try {
       await window.ave.mcp.clearApiKey(id);
+    } catch (error) {
+      const pending = savedRestartPending(error);
+      if (!pending) throw error;
+      showBanner("error", pending);
     } finally {
       await fetchAll();
     }
-  }, [fetchAll]);
+  }, [fetchAll, showBanner]);
 
   const controls: SettingsControlDescriptor[] = [{ id: "mcp.management", section: "mcp-servers", label: t("mcpTab.pageTitle"),
     modified: false, loading, loadError: error ?? undefined, disabledReason: t("settingsEditor.noDefault") }];

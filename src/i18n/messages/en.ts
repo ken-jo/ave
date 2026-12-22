@@ -8248,6 +8248,8 @@ export const en = {
   "mcpTab.isolationForced": "A local setting requires extension isolation.",
   "mcpTab.confinedAncestor": "The parent process requires isolation.",
   "mcpTab.homeInterlock": "Check the privacy and trust settings for the Ave folder before turning off isolation.",
+  "mcpTab.savedRestartPending": "Saved, restart pending. {reason}",
+  "mcpTab.startPending": "A server start or shutdown is in progress. Try again when it finishes.",
   "mcpTab.stopTimeout": "Ave could not confirm that the server stopped in time. Try stopping it again.",
   "mcpTab.stopUnverified": "Ave could not verify that the server stopped. Restart Ave before trying again.",
   "mcpTab.ancestorUnknown": "Ave could not verify parent process isolation. Restart Ave before turning off isolation.",
