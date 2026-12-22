@@ -22,6 +22,11 @@ function draw(text: string, query = "") {
   </TooltipProvider>;
 }
 
+function Transcript({ entries, round }: { entries: ChatEntry[]; round: number }) {
+  const view = useTranscriptView({ tile: "tile", scope: "main", lineage: "s" });
+  return <TooltipProvider><TranscriptRenderer key={round} entries={entries} currentSessionId="s" streaming={false} view={view} /></TooltipProvider>;
+}
+
 // The test page has no layout: 20px lines, and as many of them as the text holds.
 function layOut() {
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function(this: HTMLElement) {
@@ -107,15 +112,11 @@ describe("sent message", () => {
 
   it("keeps an opened card open when its row is drawn again", () => {
     const entries: ChatEntry[] = [{ kind: "user", text: sent("[Pasted text #1] [Pasted text #2]", paste(1, "one"), paste(2, "two")), messageId: "u" }];
-    function Transcript({ round }: { round: number }) {
-      const view = useTranscriptView({ tile: "tile", scope: "main", lineage: "s" });
-      return <TooltipProvider><TranscriptRenderer key={round} entries={entries} currentSessionId="s" streaming={false} view={view} /></TooltipProvider>;
-    }
-    const view = render(<Transcript round={1} />);
+    const view = render(<Transcript entries={entries} round={1} />);
     const card = (n: number) => view.getByRole("button", { name: new RegExp(t("attachmentChip.pasteLabel", { n })) });
     fireEvent.click(card(2));
     const before = card(2);
-    view.rerender(<Transcript round={2} />);
+    view.rerender(<Transcript entries={entries} round={2} />);
     expect(card(2)).not.toBe(before);
     expect(card(2)).toHaveAttribute("aria-expanded", "true");
     expect(card(1)).toHaveAttribute("aria-expanded", "false");
