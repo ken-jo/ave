@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSy
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { SurfaceGuideId } from "../../../src/shared/tour-contract.js";
 import { LLM_VENDOR_DEFAULTS, type LLMVendor,
 } from "../../../src/shared/llm-vendor-defaults.js";
 import { DEFAULT_APPEARANCE } from "../../../src/shared/appearance-settings.js";
@@ -280,6 +281,16 @@ function toPersistedHistoryRow(row: JsonObject): JsonObject {
   return Object.keys(nextMeta).length > 0
     ? { ...message, meta: nextMeta }
     : message;
+}
+
+/** Record first-use surface guides as already closed, for a spec whose subject is the surface under them: a guide opens by itself the first
+ * time a surface shows and covers its controls. */
+export function settleSurfaceGuides(aveHome: string, ...lessons: readonly SurfaceGuideId[]): void {
+  const dir = resolve(aveHome, "onboarding");
+  mkdirSync(dir, { recursive: true });
+  const dismissedAt = new Date().toISOString();
+  const scenarios = Object.fromEntries(lessons.map((lesson) => [lesson, { dismissedAt }]));
+  writeFileSync(resolve(dir, "tour-state.v2.json"), JSON.stringify({ schemaVersion: 2, scenarios }), { flag: "wx" });
 }
 
 export async function launchSeededElectron(opts: {

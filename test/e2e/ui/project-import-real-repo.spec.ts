@@ -60,6 +60,9 @@ test.describe("importing a real git repository", () => {
     await expect(warning).toHaveCount(0);
     await expect(page.getByTestId("chat-side-panel-op-error")).toHaveCount(0);
 
+    // The add switches to the new project, as the sidebar's does; its empty chat offers the selector.
+    await expect(page.getByTestId("sidebar-project-header")).toContainText(project.name, { timeout: 15_000 });
+    await page.getByTestId("sidebar-new-chat").click();
     await expectProjectListed(page, project);
   });
 });
