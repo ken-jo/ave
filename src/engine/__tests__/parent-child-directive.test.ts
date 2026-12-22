@@ -321,13 +321,13 @@ describe("SubAgentRunner.queueHostDirectiveToWorkBoardChild — authorization", 
     expect(permissionEvents()).toContainEqual(expect.objectContaining({ event: "work_board_steer_delivery", disposition: "dropped:unknown-recipient" }));
   });
 
-  it("keeps the host work item number but scans an invalid origin as caller text", () => {
+  it("scans both migrated work item numbers and invalid origins", () => {
     const { runner } = stubbedRunner({});
     const item = "701650484113";
     runner.queueHostDirectiveToWorkBoardChild(`work-board:${item}`, OWNED_CHILD, "change direction");
     runner.queueHostDirectiveToWorkBoardChild(item, OWNED_CHILD, "change direction");
     expect(permissionEvents().filter(row => row.event === "work_board_steer_delivery").map(row => row.sessionId))
-      .toEqual([item, "unknown"]);
+      .toEqual(["unknown", "unknown"]);
   });
 
   it("refuses a child with no live turn and stores nothing for a later resume", async () => {
@@ -578,7 +578,8 @@ describe("parent directive delivery into a live sub-agent run", () => {
     expect(await mailbox.peek(spawned.childSessionId, ROOT_SESSION)).toHaveLength(0);
   });
   describe("work-board steer into a live execute child", () => {
-    const WORK_BOARD_ORIGIN = "work-board:5";
+    // A migrated item can have a plugin-chosen number even when its live child belongs to the host.
+    const WORK_BOARD_ORIGIN = "work-board:701650484113";
     const STEER = "also list the open questions at the end";
 
     async function runSteeredChild(options: { control?: boolean } = {}) {
@@ -651,6 +652,11 @@ describe("parent directive delivery into a live sub-agent run", () => {
       const secondRound = JSON.stringify(provider.roundMessages[1]);
       expect(secondRound).toContain(STEER);
       expect(secondRound).toContain(`<${PARENT_DIRECTIVE_FENCE_TAG}>`);
+      for (const disposition of ["queued", "injected"]) {
+        expect(permissionEvents()).toContainEqual(expect.objectContaining({
+          event: "work_board_steer_delivery", disposition, sessionId: "unknown",
+        }));
+      }
     });
 
     it("injects the steer as non-principal guidance: no user-keyboard row, no user quote evidence", async () => {

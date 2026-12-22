@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isStructuralUuid } from "../shared/dlp-safe-id.js";
 import { maskSensitiveData } from "../shared/dlp.js";
-import { isPositiveSafeInteger } from "../shared/safe-integer.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { SHA256_HEX } from "./hex-digest-equal.js";
 import { createLogger } from "./logger.js";
@@ -62,14 +61,10 @@ function matchesLogIdFormat(value: string, format: PermissionLogIdFormat): boole
   }
 }
 
-/** Use a structural format only for an ID minted by the host or resolved against its record. */
-export function permissionLogId(value: unknown, format: PermissionLogIdFormat | "work-item" = "token"): string | undefined {
-  if (format === "work-item") {
-    if (!isPositiveSafeInteger(value)) return undefined;
-    value = String(value);
-  }
+/** Structural formats require host-created IDs. A record can also hold imported or plugin-chosen keys. */
+export function permissionLogId(value: unknown, format: PermissionLogIdFormat = "token"): string | undefined {
   if (typeof value !== "string" || value.length > LOG_ID_MAX_LENGTH || /\s/.test(value)) return undefined;
-  const structural = format === "work-item" || matchesLogIdFormat(value, format);
+  const structural = matchesLogIdFormat(value, format);
   if (!structural && !LOG_ID_TOKEN_PATTERN.test(value)) return undefined;
   // Bound identifiers can contain incidental PII matches. Credentials still require scanning.
   return maskSensitiveData(value, { pii: !structural }).detections.length === 0 ? value : undefined;

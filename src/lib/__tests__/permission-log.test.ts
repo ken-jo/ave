@@ -43,7 +43,7 @@ it.each([
 });
 
 it.each([
-  ["unparsed work item", "work-item", "4111111111111111"],
+  ["work item", "token", "4111111111111111"],
   ["phone", "uuid", "010-8123-4567"],
   ["card", "uuid", "4111-1111-1111-1111"],
   ["email", "session", "person@example.invalid"],
