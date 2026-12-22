@@ -7,6 +7,7 @@ import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import { buildProvider, generateTextForRoute, providerMatchesActiveChatRuntime } from "./provider.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
+import type { SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import type { GenericMessage, LLMVendor, MessageMeta } from "../llm/types.js";
 import type {
@@ -294,6 +295,8 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
 
 export interface PreviousCompactionTurn {
   llmSettings: LLMSettings;
+  /** Where the turn's API route sent the chat; a subscription checks its own account. */
+  route: SystemSubagentRouteIdentity | null;
   modelOverride: string | undefined;
   budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute">;
   vendor: LLMVendor;
@@ -319,7 +322,7 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
         recapCaller: async (text, generation) => {
           if (previous) {
             const { llmSettings, modelOverride } = previous;
-            const built = await buildProvider({ ...self.deps, modelOverride }, { fallbackEnabled: false, llmSettings });
+            const built = await buildProvider({ ...self.deps, modelOverride }, { fallbackEnabled: false, previous });
             const provider = built instanceof FallbackProvider ? built.primaryRoute() : built;
             return generateTextForRoute(provider, llmSettings, text, generation.systemPrompt, generation.signal, {
               functionId: MODEL_CALL_FUNCTION_IDS.compaction,
@@ -413,9 +416,8 @@ async function compactAfterModelSwitch(
   if (selection.model || selection.unavailableLabel) return compactWithBoundary(args);
   const memoryReviewer = compactionReviewer(self, previous);
   if (!memoryReviewer) return compactWithBoundary(args);
-  self.lastCompactionTurn = undefined;
   try {
-    return await compactWithBoundary({
+    const result = await compactWithBoundary({
       ...args,
       memoryReviewer,
       cachedPrefix: undefined,
@@ -423,8 +425,12 @@ async function compactAfterModelSwitch(
       summaryWireRoute: { vendor: previous.vendor, imageRoute: previous.budget.imageTokenRoute },
       requireStructuredSummary: true,
     });
+    self.lastCompactionTurn = undefined;
+    return result;
   } catch {
+    // A stopped summary keeps the route for the next send.
     args.abortSignal?.throwIfAborted();
+    self.lastCompactionTurn = undefined;
     log.debug("Previous model compaction was unavailable; using the active compaction route");
   }
   return compactWithBoundary(args);

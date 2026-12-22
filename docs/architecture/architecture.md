@@ -1103,7 +1103,9 @@ Important rules:
   input budget, over-limit history can use the previous primary model for
   one recap before the new model runs. Manual compaction uses the same route
   for over-limit history. The recap reads history before the new prompt and
-  uses current credentials. Recent-history preservation uses the chat budget.
+  uses current credentials, and only while the previous turn's address or
+  project is still the configured one. Recent-history preservation uses the
+  chat budget.
   An unavailable selection fails
   compaction visibly and retains the original history. Legacy route-bound
   choices retain their historical endpoint and credential identity during
