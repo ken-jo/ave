@@ -786,6 +786,11 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it("runs the sealed native worker read-only and refuses a changed image at the gate", async () => {
+    const { checkSealedWorkerLaunch } = await import("../../__tests__/support/sealed-worker-launch.js");
+    await checkSealedWorkerLaunch(root);
+  });
+
   /** A holder's own staging tree under the runtime root, issued as the bundled-holder adapter issues it. */
   function staging() {
     const parent = join(requireMxcContainerStartRoot(), "staging");

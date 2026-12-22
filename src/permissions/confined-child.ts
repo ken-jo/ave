@@ -124,6 +124,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
   readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
   readonly assertDirectoryReadAuthorityCurrent?: () => void;
+  readonly posixDependency?: import("./sealed-dependency-worker.js").PosixDependencyWorker;
   readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
   readonly allowRead?: readonly string[];
@@ -346,6 +347,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   }
   const managedPython = spec.managedPython;
   const dependency = spec.dependency;
+  const sealed = spec.posixDependency;
+  if (sealed) {
+    if ((process.platform !== "linux" && process.platform !== "darwin") || spec.egressOwner.role !== "worker"
+      || !spec.parent || managedPython || dependency || spec.interpretedFiles?.length || !spec.allowRead?.includes(sealed.pin.root)) {
+      throw new MxcProcessContractError("Expected a confined dependency worker");
+    }
+    sealed.assertBound(spec.egressOwner.pluginId, spec.command);
+  }
   if (dependency) {
     if (process.platform !== "win32" || spec.egressOwner.role !== "worker" || !spec.parent || managedPython
       || approvedDirectoryReads.length > 0) throw new MxcImagePathUnverifiedError();
@@ -621,9 +630,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
     const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
     // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
-    const measureIdentity = interpreted.length === 0 ? measurePosixExecutableIdentity
-        : (command: string): string => createHash("sha256")
-          .update([command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
+    const measureIdentity = (expected?: string): string => {
+      if (sealed) {
+        sealed.assertBound(spec.egressOwner.pluginId, spec.command);
+        return sealed.measureIdentity(expected);
+      }
+      const identity = interpreted.length === 0 ? measurePosixExecutableIdentity(spec.command)
+        : createHash("sha256").update([spec.command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
+      if (expected !== undefined && identity !== expected) throw new MxcProcessContractError("Container executable changed after admission");
+      return identity;
+    };
     const assertNesting = (): void => assertNoCoHolderNesting(ownRoots);
     assertNesting();
     const assertHolderIdentity = (): void => {
@@ -867,18 +883,19 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const identity = withLocalityDecision(() => {
           assertHolder();
           assertNesting();
-          return measureIdentity(spec.command);
+          return measureIdentity();
         });
         const staging = linuxStaging;
         starting = linuxAdmission.startLinuxContainerHolder({
           label: spec.label, route: linuxRoute, rows: linuxRows, staging,
+          ...(sealed ? { sealed: { worker: sealed, identity } } : {}),
           argv: [spec.command, ...spec.args], cwd: spec.cwd,
           env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
           proxySocket: "staging", commandId: egress.token,
           assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
           recheck: () => withLocalityDecision(() => {
             recheck("before native creation");
-            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+            measureIdentity(identity);
           }),
           signal: parentAdmission === undefined ? signal : AbortSignal.any([signal, parentAdmission]),
         }).then((holder) => { child = linuxAdmission.linuxHolderProcess(holder); native = child; }, (error: unknown) => {
@@ -894,7 +911,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
           const launch = composeSeatbeltHolderLaunch(seatbeltInput({ proxyUrl }, labels), seatbeltFloors);
           assertNesting();
-          return { launch, identity: measureIdentity(spec.command) };
+          return { launch, identity: measureIdentity() };
         });
         // Between the gate and the ready byte, a revocation stops the holder at once instead of at the post-start recheck.
         const revokeStart = new AbortController();
@@ -903,7 +920,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           try {
             withLocalityDecision(() => {
               recheck("during native start");
-              if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+              measureIdentity(identity);
             });
           } catch { revoke(); }
         };
@@ -912,9 +929,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // The launch gate holds the holder until this recheck passed; the gate then compares the launch record with this digest.
         starting = startSeatbeltHolder(launch, {
           label: spec.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
+          ...(sealed ? { verifyBeforeLaunch: sealed.verifyBeforeLaunch } : {}),
           assertStillValid: () => withLocalityDecision(() => {
             recheck("before native creation");
-            if (measureIdentity(spec.command) !== identity) throw new MxcProcessContractError("Container executable changed after admission");
+            measureIdentity(identity);
           }),
           egress: { release: egress.release, lease },
           revoked: revokeStart.signal,
