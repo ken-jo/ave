@@ -914,6 +914,9 @@ function addGitControlPaths(
   return addGitDirectoryControls(commonDir, paths, routingPins, budget, discovery);
 }
 
+/** An MCP server's private HOME, whose Git is never used by the host, and the write folders approved for it in Settings. */
+export interface McpWriteScope { readonly home: string; readonly folders: readonly string[] }
+
 // Every entry is proven local before it is resolved or listed; an entry no local route proves revokes the write root.
 function addNestedGitControlPaths(
   root: string,
@@ -935,6 +938,7 @@ function* nestedGitControlSteps(
   routingPins: Set<string>,
   budget: GitDiscoveryBudget,
   discovery?: GitControlDiscovery,
+  bounded = discovery !== undefined || process.platform !== "darwin",
 ): Generator<undefined, boolean> {
   if (budget.entries <= 0 || !provenLocal(root)) return false;
   let canonicalRoot: string;
@@ -1011,8 +1015,8 @@ function* nestedGitControlSteps(
     }
     if ((paths.size !== beforePathCount || routingPins.size !== beforeRoutingPinCount)
       && [...paths, ...routingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0) > MAX_GIT_ROOT_POLICY_BYTES) return false;
-    // Glob rules cover controls named beneath.git, but an existing pointer can route them to an arbitrary directory name. Discover every macOS indirection, including dependency and metadata trees, or revoke the incomplete grant when the shared entry/path budgets are exhausted.
-    if ((discovery || process.platform !== "darwin") && current.depth === SANDBOX_GIT_SCAN_DEPTH) continue;
+    // Glob rules cover controls named beneath.git, but an existing pointer can route them to an arbitrary directory name. Outside approved MCP folders, discover every macOS indirection, including dependency and metadata trees, or revoke the incomplete grant when the shared entry/path budgets are exhausted.
+    if (bounded && current.depth === SANDBOX_GIT_SCAN_DEPTH) continue;
     let directory;
     try { directory = opendirSync(discovery ? canonical : current.path); }
     catch (error) { if (isMissingPath(error)) continue; return false; }
@@ -1022,7 +1026,7 @@ function* nestedGitControlSteps(
           return false;
         }
         if (budget.entries % GIT_SCAN_ENTRY_CHUNK === 0) yield;
-        if ((discovery || process.platform !== "darwin") && gitScanIgnoredDirectories.has(entry.name.toLowerCase())) continue;
+        if (bounded && gitScanIgnoredDirectories.has(entry.name.toLowerCase())) continue;
         const child = join(discovery ? canonical : current.path, entry.name);
         if (discovery && isPhysicalPathWithin(discovery.quarantineRoot, child)) continue;
         let descend = entry.isDirectory() || entry.isSymbolicLink();
@@ -1070,6 +1074,7 @@ function* mandatoryWritePolicySteps(
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
   target?: "seatbelt",
+  mcp?: McpWriteScope,
 ): Generator<undefined, {
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
@@ -1164,14 +1169,14 @@ function* mandatoryWritePolicySteps(
   const separatorPattern = sep === "\\" ? /[\\/]/u : /\//u;
   // Scan narrow grants first so a broad ambient tree cannot spend the budget required by an independently admitted workspace or private temp root.
   for (const root of [...roots].sort((left, right) => right.split(separatorPattern).length - left.split(separatorPattern).length)) {
-    if (revoked.has(root)) continue;
+    if (revoked.has(root) || root === mcp?.home) continue;
     const local = new Set<string>();
     const localRoutingPins = new Set<string>();
     const marker = join(root, ".git");
     if (!addGitControlPaths(marker, local, localRoutingPins, budget, gitDiscovery, process.platform === "win32" ? windowsVacantGitMarkers : undefined)
       || !(process.platform === "win32"
         ? addNestedGitControlPaths(root, local, localRoutingPins, budget, gitDiscovery)
-        : yield* nestedGitControlSteps(root, local, localRoutingPins, budget, gitDiscovery))) {
+        : yield* nestedGitControlSteps(root, local, localRoutingPins, budget, gitDiscovery, mcp?.folders.includes(root) || undefined))) {
       const pathBytes = [...local, ...localRoutingPins].reduce((bytes, path) => bytes + Buffer.byteLength(path), 0);
       revoke(root, budget.entries <= 0 ? "entry-budget" : pathBytes > MAX_GIT_ROOT_POLICY_BYTES ? "path-budget" : "filesystem-access");
     }
@@ -1263,10 +1268,11 @@ export async function buildSeatbeltSandboxWritePolicy(
   userDataDir?: string,
   protectedRoutingPaths: readonly string[] = [],
   inheritedWriteDenies: readonly string[] = [],
+  mcp?: McpWriteScope,
 ) {
   if (process.platform !== "darwin") throw new Error("Seatbelt write policy requires macOS");
   const { allowWrite, denyWrite, narrowedWriteRoots, routingPins } = await buildMandatorySandboxWritePolicyAsync(
-    writeRoots, userDataDir, protectedRoutingPaths, inheritedWriteDenies, "seatbelt",
+    writeRoots, userDataDir, protectedRoutingPaths, inheritedWriteDenies, "seatbelt", mcp,
   );
   return {
     allowWrite,

@@ -24,7 +24,8 @@ const EGRESS_SOCKET_DIRECTORY_FILTER = '(regex #"/srt-sock-[^/]*(/|$)")';
 export const GIT_METADATA_RULES = [
   // Match the entry itself: an existing directory's children remain writable.
   `(deny file-write-create file-write-unlink ${GIT_MARKER_FILTER})`,
-  `(deny file-write* (require-all ${GIT_MARKER_FILTER} (vnode-type REGULAR-FILE)))`,
+  // uv opens the marker in its cache for writing at every start and continues only when the file system reads as read-only.
+  `(deny file-write* (with errno EROFS) (require-all ${GIT_MARKER_FILTER} (vnode-type REGULAR-FILE)))`,
   `(deny file-write* file-write-create file-write-unlink ${EGRESS_SOCKET_DIRECTORY_FILTER})`,
 ].join("\n");
 

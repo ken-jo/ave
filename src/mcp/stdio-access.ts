@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { isIP } from "node:net";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
@@ -85,6 +85,19 @@ export function readMcpAccess(stored: string | null): McpAccessReceipt | undefin
 export function mcpTrustValue(stored: string | null): string | null {
   return readMcpAccess(stored)?.trust ?? stored;
 }
+// uv keeps an empty `.git` in its source cache. The sandbox refuses every process that creates that name, so the host creates it.
+// The server can write its HOME between starts, so a link on the way is left alone.
+function seedUvCacheMarker(home: string): void {
+  let directory = home;
+  for (const name of [".cache", "uv", "sdists-v11"]) {
+    directory = join(directory, name);
+    if (!lstatSync(directory, { throwIfNoEntry: false })) mkdirSync(directory, { mode: 0o700 });
+    if (!lstatSync(directory).isDirectory()) return;
+  }
+  const marker = join(directory, ".git");
+  if (!lstatSync(marker, { throwIfNoEntry: false })) writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+}
+
 
 export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host: string) => void) {
   const root = realpathSync.native(aveHome());
@@ -103,6 +116,7 @@ export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host:
     if (directoryPin(home) !== pin || receipt.scope.folders.some((path, index) =>
       folderPath(path) !== path || directoryPin(path) !== receipt.pins[index])) throw invalid();
     if (process.platform !== "win32") return;
+  if (process.platform === "darwin") seedUvCacheMarker(home);
     const entries = readWindowsDacls([profiles.dir, dirname(home), home]);
     for (const entry of entries) {
       const owner = entry.dacl?.owner;
