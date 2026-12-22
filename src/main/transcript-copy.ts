@@ -12,6 +12,7 @@ const runtime = openFeatureNamespace(AVE_HOME_RUNTIME_DIRECTORY, undefined, { ro
 const LIFETIME = 24 * 60 * 60 * 1000;
 const NAME = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.txt$/;
 const receipts = new WeakMap<AbortSignal, Map<string, { session: string; created: number }>>();
+let sweep: NodeJS.Timeout | undefined;
 const refused = { ok: false, error: "transfer-failed" } as const;
 
 function copyFolder() {
@@ -39,7 +40,9 @@ export async function expireTranscriptCopies() {
     else next = Math.min(next, left);
   }
   if (Number.isFinite(next)) {
-    setTimeout(() => { void expireTranscriptCopies().catch(() => {}); }, Math.min(next, LIFETIME)).unref();
+    clearTimeout(sweep);
+    sweep = setTimeout(() => { void expireTranscriptCopies().catch(() => {}); }, Math.min(next, LIFETIME));
+    sweep.unref();
   }
 }
 
@@ -86,10 +89,7 @@ export async function transferTranscript(
       sent = true;
       files.set(receipt, { session: request.sessionId, created: Date.now() });
       receipts.set(document, files);
-      setTimeout(() => {
-        files.delete(receipt);
-        void unlink(path).catch(() => {});
-      }, LIFETIME).unref();
+      void expireTranscriptCopies().catch(() => {});
       return { ok: true, receipt };
     } finally { if (!sent) await unlink(path).catch(() => {}); }
   } catch { return refused; }

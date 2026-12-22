@@ -49,6 +49,20 @@ describe("transcript file publication", () => {
     expect(await readdir(dirname(path))).toEqual([]);
   });
 
+  it("removes a copy after a day while the app keeps running", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const publish = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
+      await transferTranscript({ ...selection, text: `${text}a` }, new AbortController().signal, window, () => true, publish);
+      const root = dirname(publish.mock.calls[0][0]);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      await vi.advanceTimersByTimeAsync(23 * 60 * 60 * 1000);
+      expect(await readdir(root)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+      await vi.waitFor(async () => expect(await readdir(root)).toEqual([]));
+    } finally { vi.useRealTimers(); }
+  });
+
   it("drops an incomplete file on publication failure and rechecks authority after writing", async () => {
     const document = new AbortController();
     const publish = vi.fn<(path: string) => Promise<void>>().mockRejectedValue(new Error("Clipboard write failed"));
