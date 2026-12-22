@@ -1,3 +1,4 @@
+import { resolveMessage, type TranscriptView } from "../state/transcript-view.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
@@ -130,6 +131,13 @@ export function useChatState(
   const assistantRoundRef = useRef<AssistantRoundView | null>(null);
 
   const [editBusy, setEditBusy] = useState(false);
+  const pendingEdit = useRef<number | null>(null);
+  const retireEdit = useCallback(() => {
+    if (pendingEdit.current === null) return;
+    if (streamingRequestRef.current === pendingEdit.current) setStreaming(false);
+    pendingEdit.current = null;
+    setEditBusy(false);
+  }, [setStreaming]);
 
 
   // Guard against setState after unmount.
@@ -489,16 +497,22 @@ export function useChatState(
   }, []);
 
   const handleEditSave = useCallback(
-    async (entryIdx: number, newText: string, onSaved: () => void) => {
+    async (entryIdx: number, newText: string, view: TranscriptView) => {
+      const draft = view.editing;
+      if (!view.active || !draft || draft.text !== newText || pendingEdit.current !== null
+        || resolveMessage(entries, draft.target) !== entryIdx) return;
       // Captured synchronously inside the save gesture; main runs the replay as the user's turn only with it.
       const userIntent = api.captureUserKeyboardIntent();
       const target = entries[entryIdx];
       const messageId = target?.kind === "user" ? target.messageId : undefined;
-      if (messageId === undefined) return;
+      if (messageId === undefined || draft.target.messageId !== messageId
+        || entries.some((row, index) => index !== entryIdx && row.kind === "user" && row.messageId === messageId)) return;
       setEditBusy(true);
       const prevEntries = entries;
       let failed = false;
       const requestId = beginStreamingRequest();
+      pendingEdit.current = requestId;
+      const current = () => view.active && pendingEdit.current === requestId;
       try {
         setEntries((p) => [...p.slice(0, entryIdx), { kind: "user", text: newText, createdAt: Date.now() }]);
         streamRef.current = "";
@@ -506,6 +520,7 @@ export function useChatState(
         releaseActiveStream();
         assistantRoundRef.current = null;
         const res = await api.chatEditResend(messageId, newText, userIntent);
+        if (!current()) return;
         if (!res?.ok) {
           failed = true;
           setEntries(
@@ -517,6 +532,7 @@ export function useChatState(
           );
         }
       } catch (err) {
+        if (!current()) return;
         failed = true;
         const error = errorMessage(err);
         const stagedEnvelopeFailure = isMissingStagedEnvelopeIpcError(err);
@@ -528,9 +544,12 @@ export function useChatState(
           ),
         );
       } finally {
-        setEditBusy(false);
-        finishStreamingRequest(requestId);
-        if (!failed) onSaved();
+        if (current()) {
+          pendingEdit.current = null;
+          setEditBusy(false);
+          finishStreamingRequest(requestId);
+          if (!failed && view.editing === draft) view.edit();
+        }
       }
     },
     [api, entries, beginStreamingRequest, finishStreamingRequest, releaseActiveStream],
@@ -612,6 +631,7 @@ export function useChatState(
   }, [flushStreamingText, releaseActiveStream]);
 
   const seedRoutineEntries = useCallback((seeded: ChatEntry[]) => {
+    retireEdit();
     assistantRoundRef.current = null;
     // Same class as applyLoadedSession: the transcript on screen is replaced, so the previous conversation's suggestions no
     // longer follow from it.
@@ -621,9 +641,10 @@ export function useChatState(
     assistantRoundRef.current = null;
     releaseActiveStream();
     setEntries(seeded);
-  }, [releaseActiveStream, suggestions]);
+  }, [releaseActiveStream, retireEdit, suggestions]);
 
   const clearForNewChat = useCallback(() => {
+    retireEdit();
     setEntries([]);
     streamRef.current = "";
     thoughtRef.current = "";
@@ -639,7 +660,7 @@ export function useChatState(
     setIsCompacting(false);
     setCompactTriggerSource(null);
     setIsRecoveryExhausted(false);
-  }, [releaseActiveStream, suggestions]);
+  }, [releaseActiveStream, retireEdit, suggestions]);
 
   const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
     flushStreamingText();
@@ -709,6 +730,7 @@ export function useChatState(
   }, [flushStreamingText]);
 
   const applyLoadedSession = useCallback((loaded: ChatEntry[]) => {
+    retireEdit();
     // Session switch: clear any in-flight compact indicator. If a compact was running in the previous session, its
     // compact_notice may never arrive for this hook instance — the StatusBar hint would stick.
     streamRef.current = "";
@@ -720,7 +742,7 @@ export function useChatState(
     // transcript.
     suggestions.reset();
     setEntries(loaded);
-  }, [releaseActiveStream, suggestions]);
+  }, [releaseActiveStream, retireEdit, suggestions]);
 
   const applyInitialSession = useCallback((loaded: ChatEntry[]) => {
     assistantRoundRef.current = null;
@@ -790,6 +812,7 @@ export function useChatState(
     unmarkLastAssistantInterrupted,
     editBusy,
     handleEditSave,
+    retireEdit,
     handleRetryEffort,
     handleContinueFromLastUser,
     resetStreamAccumulators,

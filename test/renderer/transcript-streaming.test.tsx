@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../src/components/ui/tooltip.js";
 import type { ChatEntry } from "../../src/lib/chat-stream-state.js";
 import { TranscriptWithView as TranscriptRenderer } from "../../src/__tests__/support/transcript-renderer.js";
+import { TranscriptRenderer as BoundTranscript } from "../../src/ui/renderer/components/TranscriptRenderer.js";
+import { TranscriptView } from "../../src/ui/renderer/state/transcript-view.js";
 import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
 import { useSearch } from "../../src/ui/renderer/hooks/use-search.js";
 import type { AveApi } from "../../src/ui/renderer/types.js";
@@ -40,6 +42,23 @@ function Conversation({ api, count, fork }: {
 
 describe("native message menu", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(["message.edit", "message.fork"])("rejects %s after a storage scope change with the same session", command => {
+    const { ns, chooseNativeMenuCommand } = makeMockAveNamespace({ nativeContextMenu: true });
+    vi.stubGlobal("ave", ns);
+    const fork = vi.fn();
+    const show = (scope: string) => <TooltipProvider>
+      <BoundTranscript view={new TranscriptView(document, { tile: "tile", scope, lineage: "s" })}
+        entries={history} currentSessionId="s" streaming={false} actions={{ onFork: fork }}
+        edit={{ editBusy: false, onEditSave: vi.fn() }} />
+    </TooltipProvider>;
+    const rendered = render(show("first"));
+    fireEvent.contextMenu(rendered.getAllByTestId("user-message-bubble")[0]);
+    rendered.rerender(show("second"));
+    act(() => chooseNativeMenuCommand(command));
+    expect(fork).not.toHaveBeenCalled();
+    expect(rendered.queryByTestId("user-message-editor")).toBeNull();
+  });
 
   it.each(["message.returnHere", "message.fork", "message.edit"])("revalidates the original session and message for %s", (command) => {
     const { ns, chooseNativeMenuCommand } = makeMockAveNamespace({ nativeContextMenu: true });

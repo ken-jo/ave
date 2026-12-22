@@ -17,7 +17,43 @@ export interface TranscriptControl {
 
 type Pin = "composition" | "drag" | "modal";
 type ScheduleState = { pending: boolean; error?: string };
+type UserRow = Extract<ChatEntry, { kind: "user" }>;
+
+export function messageTarget(entries: ChatEntry[], row: UserRow) {
+  return {
+    reference: new WeakRef(row),
+    original: row.text,
+    messageId: row.messageId,
+    createdAt: row.createdAt,
+    pending: row.awaitingHostId === true,
+    duplicate: entries.some(candidate => candidate !== row && candidate.kind === "user"
+      && candidate.messageId === row.messageId),
+  };
+}
+
+type MessageTarget = ReturnType<typeof messageTarget>;
+
+// Duplicate ids have no durable occurrence number. Only the original object
+// can identify one across a removal. A pending echo acquires its id once.
+export function resolveMessage(entries: ChatEntry[], target: MessageTarget) {
+  const original = target.reference.deref();
+  let match = -1;
+  for (const [index, row] of entries.entries()) {
+    if (row.kind !== "user") continue;
+    if (row === original) return row.text === target.original ? index : -1;
+    if (target.duplicate && !target.pending) continue;
+    const acknowledgement = target.pending && row.messageId !== undefined
+      && row.createdAt === target.createdAt && !row.awaitingHostId;
+    if (!acknowledgement && (target.messageId === undefined || row.messageId !== target.messageId)) continue;
+    if (row.text !== target.original || row.injectHint === "sub-agent") continue;
+    if (match !== -1) return -1;
+    match = index;
+  }
+  return match;
+}
+
 type Draft = {
+  target: MessageTarget;
   key: string;
   text: string;
   focus: boolean;
@@ -175,7 +211,7 @@ export class TranscriptView {
     if (this.closed) return false;
     const previous = this.draft;
     this.draft = next;
-    if (previous?.key !== next?.key) this.notify("editor");
+    if (previous?.target !== next?.target) this.notify("editor");
     if (next) this.notify(next.key);
     return true;
   }

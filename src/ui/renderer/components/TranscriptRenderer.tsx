@@ -3,7 +3,7 @@ import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
-import { childControl, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
+import { childControl, messageTarget, resolveMessage, type TranscriptControl, type TranscriptView, useControlValue, useExpansion } from "../state/transcript-view.js";
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import type React from "react";
 import { useTranslation } from "../../../i18n/react.js";
@@ -243,7 +243,20 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // Cluster fields with explicit inert defaults. These defaults ARE the no-regression contract: forgetting one produces
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const turns = useTranscriptTurns(entries, streaming);
-  const editor = useControlValue({ view, key: "editor" }, owner => owner.editing?.key);
+  const target = useControlValue({ view, key: "editor" }, owner => owner.editing?.target);
+  const editor = useMemo(() => target ? resolveMessage(entries, target) : -1, [entries, target]);
+  useLayoutEffect(() => {
+    const row = entries[editor];
+    const draft = view.editing;
+    if (!draft || draft.target !== target || row?.kind !== "user") return;
+    if (target.pending && row.messageId !== undefined) {
+      view.edit({ ...draft, target: messageTarget(entries, row) });
+    } else if (!target.duplicate && entries.some(other =>
+      other !== row && other.kind === "user" && other.messageId === row.messageId)) {
+      // Once ambiguous, keep the exact occurrence even if its sibling later disappears.
+      view.edit({ ...draft, target: messageTarget(entries, row) });
+    }
+  }, [editor, entries, target, view]);
   const activeTurn = streaming && entries.length ? turns.at(-1)?.identity : undefined;
   useLayoutEffect(() => {
     if (!streaming || activeTurn) view.settle(activeTurn);
@@ -252,9 +265,18 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const handleEdit = useTranscriptHandler(edit && ((index: number) => {
     const entry = entries[index];
     const turn = turns.find(candidate => candidate.start === index);
-    if (turn && entry?.kind === "user") view.edit({ key: turn.identity, text: entry.text, focus: true });
+    if (turn && entry?.kind === "user") {
+      view.edit({ key: turn.identity, text: entry.text, focus: true, target: messageTarget(entries, entry) });
+    }
   }));
-  const onEditSave = useTranscriptHandler(edit?.onEditSave);
+  const onEditSave = useTranscriptHandler(edit && ((origin: TranscriptView, index: number, text: string) => {
+    const draft = view.editing;
+    const row = entries[index];
+    if (origin !== view || !view.active || viewMode || !draft || draft.text !== text
+      || row?.kind !== "user" || row.messageId === undefined || row.messageId !== draft.target.messageId
+      || resolveMessage(entries, draft.target) !== index) return;
+    void edit.onEditSave(index, text);
+  }));
 
   const searchOpen = search?.searchOpen ?? false;
   const searchMatches = search?.searchMatches;
@@ -280,15 +302,16 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const handleEnterView = useTranscriptHandler(actions?.handleEnterView);
   const handleBranchFrom = useTranscriptHandler(actions?.handleBranchFrom);
 
+  const captureMessage = useTranscriptHandler((row: Extract<ChatEntry, { kind: "user" }>) => messageTarget(entries, row));
   // A native menu can outlive the row's position, its session, or the ability to mutate it.
   const selectMessage = useTranscriptHandler((
-    sessionId: string, target: Extract<ChatEntry, { kind: "user" }>, command: "copy" | "edit" | "fork" | "returnHere",
-    identity: string,
+    origin: TranscriptView, sessionId: string, message: ReturnType<typeof messageTarget>,
+    command: "copy" | "edit" | "fork" | "returnHere",
   ) => {
-    if (sessionId !== currentSessionId) return;
-    const index = turns.find(turn => turn.identity === identity)?.start ?? -1;
+    if (origin !== view || !origin.active || sessionId !== currentSessionId) return;
+    const index = resolveMessage(entries, message);
     if (index < 0) return;
-    if (command === "copy") return void navigator.clipboard?.writeText(target.text);
+    if (command === "copy") return void navigator.clipboard?.writeText(message.original);
     if (viewMode) return;
     if (command === "edit") handleEdit?.(index);
     if (command === "fork") void actions?.onFork?.(index);
@@ -472,15 +495,16 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             </div>
           </div>,
         );
-      } else if (editor === identity && onEditSave) {
+      } else if (editor === idx && onEditSave && view.editing) {
+        const draftKey = view.editing.key;
         rendered.push(
-          <div key={idx} className={userGapCls} data-transcript-row={identity}>
+          <div key={`editor-${draftKey}`} className={userGapCls} data-transcript-row={draftKey}>
             <UserMessageEditor
-              control={{ view, key: identity }}
+              control={{ view, key: draftKey }}
               initialText={entry.text}
               busy={editBusy}
               onCancel={() => view.edit()}
-              onSave={(next) => void onEditSave(idx, next)}
+              onSave={(next) => onEditSave(view, idx, next)}
             />
           </div>
         );
@@ -502,20 +526,22 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             data-chat-entry-index={idx}
             data-transcript-row={identity}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
-            onContextMenu={(event) =>
+            onContextMenu={(event) => {
+              const message = captureMessage?.(entry);
+              if (!message) return;
               openNativeContextMenu(event, "message", {
-                "message.copy": () => selectMessage?.(currentSessionId, entry, "copy", identity),
+                "message.copy": () => selectMessage?.(view, currentSessionId, message, "copy"),
                 ...(!viewMode && handleEdit
-                  ? { "message.edit": () => selectMessage?.(currentSessionId, entry, "edit", identity) }
+                  ? { "message.edit": () => selectMessage?.(view, currentSessionId, message, "edit") }
                   : {}),
                 ...(!viewMode && onFork
-                  ? { "message.fork": () => selectMessage?.(currentSessionId, entry, "fork", identity) }
+                  ? { "message.fork": () => selectMessage?.(view, currentSessionId, message, "fork") }
                   : {}),
                 ...(!viewMode && onReturnHere && !streaming
-                  ? { "message.returnHere": () => selectMessage?.(currentSessionId, entry, "returnHere", identity) }
+                  ? { "message.returnHere": () => selectMessage?.(view, currentSessionId, message, "returnHere") }
                   : {}),
-              })
-            }
+              });
+            }}
           >
             <div
               data-testid="user-message-bubble"
@@ -982,6 +1008,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     scheduleRunRecords,
     openNativeContextMenu,
     selectMessage,
+    captureMessage,
     renderAfterUserMessage,
     searchHighlight,
     handleEdit,

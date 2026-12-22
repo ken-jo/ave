@@ -2,13 +2,13 @@
 import "../../../../../test/renderer/setup.ts";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { TranscriptView } from "../../state/transcript-view.js";
+import { messageTarget, TranscriptView } from "../../state/transcript-view.js";
 import { UserMessageEditor } from "../UserMessageEditor.js";
 
 function renderEditor() {
   const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "s" });
   const initialText = "포털 세션 유지 시간 확인할 수 있나?";
-  view.edit({ key: "prompt", text: initialText, focus: false });
+  view.edit({ target: messageTarget([], { kind: "user", text: initialText }), key: "prompt", text: initialText, focus: false });
   const onCancel = vi.fn();
   const onSave = vi.fn();
   const { container } = render(

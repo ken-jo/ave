@@ -375,7 +375,7 @@ export function ChatGroupSession({
     entries, streaming, isStreaming, ownStreamId, isCompacting, compactTriggerSource, isRecoveryExhausted,
     beginStreamingRequest, finishStreamingRequest, captureHostStreamOwnership, markLastAssistantInterrupted, unmarkLastAssistantInterrupted,
     editBusy,
-    handleEditSave, handleRetryEffort, handleContinueFromLastUser,
+    handleEditSave, retireEdit, handleRetryEffort, handleContinueFromLastUser,
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
@@ -1279,8 +1279,9 @@ export function ChatGroupSession({
   useLayoutEffect(() => {
     if (!streaming) transcriptView.settle();
   }, [transcriptView, streaming]);
+  useLayoutEffect(() => () => retireEdit(), [retireEdit, transcriptView]);
   const handleSave = useCallback((index: number, text: string) =>
-    handleEditSave(index, text, () => transcriptView.edit()), [handleEditSave, transcriptView]);
+    handleEditSave(index, text, transcriptView), [handleEditSave, transcriptView]);
 
   const content = (
     <ChatContextProvider value={chatContextValue}>

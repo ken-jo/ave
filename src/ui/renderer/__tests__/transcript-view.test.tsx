@@ -4,10 +4,10 @@ import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
-import { applyToolEnd, applyToolStart, type ChatEntry } from "../../../lib/chat-stream-state.js";
+import { appendUserEntry, applyToolEnd, applyToolStart, applyUserMessageFrame, type ChatEntry } from "../../../lib/chat-stream-state.js";
 import { TranscriptRenderer } from "../components/TranscriptRenderer.js";
 import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
-import { TranscriptView } from "../state/transcript-view.js";
+import { messageTarget, TranscriptView } from "../state/transcript-view.js";
 
 const identity = { tile: "a", scope: "main", lineage: "s" };
 const prompt: ChatEntry = { kind: "user", messageId: "u", text: "Read", createdAt: 10 };
@@ -164,6 +164,42 @@ describe("transcript view ownership", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(2, "new text");
   });
 
+  it("keeps the composing textarea through acknowledgement and a prepend, then saves the acknowledged row", () => {
+    const view = new TranscriptView(document, identity);
+    const save = vi.fn();
+    const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
+    const pending = appendUserEntry([], "Original");
+    const { container, rerender } = render(tree(pending));
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    const editor = element(container, "textarea");
+    fireEvent.compositionStart(editor);
+    fireEvent.change(editor, { target: { value: "Revised" } });
+    const saved = applyUserMessageFrame(pending, { text: "Original", messageId: "ack" });
+    rerender(tree(saved));
+    expect(element(container, "textarea")).toBe(editor);
+    rerender(tree([prompt, answer, ...structuredClone(saved)]));
+    expect(element(container, "textarea")).toBe(editor);
+    fireEvent.compositionEnd(editor);
+    expect(editor).toHaveValue("Revised");
+    fireEvent.click(element(container, '[data-testid="user-message-editor-save"]'));
+    expect(save).toHaveBeenCalledExactlyOnceWith(2, "Revised");
+  });
+
+  it.each(["collision", "duplicate"])("does not transfer an edit on replacement by a %s", replacement => {
+    const view = new TranscriptView(document, identity);
+    const save = vi.fn();
+    const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
+    const first = { ...prompt, text: "02z777m" };
+    const other = { ...first, text: replacement === "collision" ? "0muarvc" : first.text };
+    const { container, rerender } = render(tree(replacement === "collision" ? [first] : [first, answer, other]));
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    fireEvent.change(element(container, "textarea"), { target: { value: "private" } });
+    rerender(tree([other]));
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container).toHaveTextContent(other.text);
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("keeps a backward UTF-16 selection across an append and rejects a changed prefix", async () => {
     const view = new TranscriptView(document, identity);
     const tree = (text?: string) => <Timeline view={view} entries={text ? [prompt, { ...answer, text }] : []} />;
@@ -258,7 +294,7 @@ describe("transcript view ownership", () => {
   it("keeps a large draft and independent flags until its tile closes", () => {
     const view = new TranscriptView(document, identity);
     const sibling = new TranscriptView(document, { ...identity, tile: "b" });
-    const draft = { key: "k", text: "a".repeat(2 * 1024 * 1024), focus: false };
+    const draft = { target: messageTarget([prompt], prompt), key: "k", text: "a".repeat(2 * 1024 * 1024), focus: false };
     view.edit(draft);
     const finish = view.start("run");
     for (let i = 0; i < 50000; i++) view.toggle(String(i));
