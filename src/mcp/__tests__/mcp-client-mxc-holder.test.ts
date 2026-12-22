@@ -474,6 +474,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
   const fingerprint = userServerFingerprint(config);
   const key = `mcp.server.apiKey.${id}`;
   const secrets = new Map([[userServerTrustSecretId(id), route === "Off" ? "host:fixture" : fingerprint], [key, "initial"]]);
+  setProcessPlatform(platform);
   const restart = () => makeMcpTrustManager(join(root, "policy.json"), path, {
     getSecret: async name => secrets.get(name) ?? null,
     setSecret: async (name, value) => { secrets.set(name, value); },
@@ -504,11 +505,11 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
     pid: 12345, exitCode: null as number | null, signalCode: null,
     kill: vi.fn((_signal: string) => { stopping.resolve(); return true; }),
   });
-  setProcessPlatform(platform);
   vi.spyOn(home, "assertAveHomePrivacyForConfinement").mockImplementation(() => {});
   state.selected = route === "On" || route === "Holder";
-  vi.spyOn(programs, "resolveHostProgram").mockReturnValue(platform === "win32" ? "C:/fixture/server.exe" : process.execPath);
-  vi.spyOn(routes, "reviewedHostImage").mockReturnValue({ path: process.execPath, identity: "fixture" });
+  const executable = platform === "win32" ? "C:/fixture/server.exe" : "/fixture/server";
+  vi.spyOn(programs, "resolveHostProgram").mockReturnValue(executable);
+  vi.spyOn(routes, "reviewedHostImage").mockReturnValue({ path: executable, identity: "fixture" });
   vi.spyOn(routes, "stdioRoute").mockReturnValue("contained");
   state.legacyTarget = () => {
     const server = created();
@@ -664,6 +665,8 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
       if (caller === "key") expect(secrets.get(credential)).toBe("replacement");
       if (caller === "delete-key") expect(secrets.has(credential)).toBe(false);
       if (caller === "delete-key" || caller === "hidden-key") secrets.set(credential, "new");
+      const switchToHost = platform === "win32" && route === "Holder" && caller === "unload";
+      if (switchToHost) state.selected = false;
       await expect(prepare("three")).rejects.toThrow(/mcp-(stop-timeout|start-pending)/);
       if (outcome === "late") {
         await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.mcpStdioStopMs);
@@ -675,7 +678,11 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
       if (outcome === "lost") {
         expect(await result).toContain("mcp-stop-unverified");
         await expect(prepare("three")).rejects.toThrow("mcp-stop-unverified");
-      } else if (outcome === "in time") expect(await result).toBe("ok");
+      } else {
+        if (outcome === "in time") expect(await result).toBe("ok");
+        if (switchToHost) await publish("three");
+      }
+      if (switchToHost) expect(state.startTrusted).toHaveBeenCalledTimes(outcome === "lost" ? 0 : 1);
       await observed(manager.disconnectAll());
       expect(count - exits).toBe(outcome === "lost" ? 1 : 0);
       expect(peak).toBe(staged || caller === "pair" || caller === "lease" ? 2 : 1);

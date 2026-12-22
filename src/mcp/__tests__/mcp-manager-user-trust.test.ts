@@ -1,3 +1,4 @@
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as selection from "../windows-mcp-selection.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../permissions/sandbox-capability.js";
@@ -506,17 +507,31 @@ describe("local route review", () => {
     } finally { windows.mockRestore(); }
   });
 
-  it("rechecks an inherited definition inside the ordinary create callback", async () => {
-    const owner = manager();
-    await owner.addConfig(local);
-    const spawn = vi.fn();
-    connect.mockImplementationOnce(async function (this: { admit(): void }) {
-      await writeFile(configPath, JSON.stringify({ servers: [{ ...local, sandboxEnabled: true }] }));
-      this.admit();
-      spawn();
-    });
-    await expect(owner.startServer(local.id, userServerFingerprint(local))).rejects.toThrow("mcp-trust-stale");
-    expect(spawn).not.toHaveBeenCalled();
+  it.each(["darwin", "linux", "win32"] as const)("rechecks an inherited definition inside the ordinary create callback on %s", async platform => {
+    const host = process.platform;
+    // Only the boot configuration path selects the versioned credential store on Windows.
+    vi.stubEnv("AVE_HOME", root);
+    const path = selection.mcpSelectionPath(root);
+    setProcessPlatform(platform);
+    try {
+      const owner = makeMcpTrustManager(policyPath, path, secrets);
+      await owner.addConfig(config);
+      const spawn = vi.fn();
+      connect.mockImplementationOnce(async function (this: { admit(): void }) {
+        const saved = JSON.parse(await readFile(path, "utf8"));
+        saved.servers[0].sandboxEnabled = true;
+        await writeFile(path, JSON.stringify(saved));
+        this.admit();
+        spawn();
+      });
+      const reason = platform === "win32" ? "MCP configuration is no longer selected" : "mcp-trust-stale";
+      await expect(owner.startServer(config.id, userServerFingerprint(config))).rejects.toThrow(reason);
+      expect(connect).toHaveBeenCalledOnce();
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      setProcessPlatform(host);
+    }
   });
 
   it("holds an Off predecessor across Stop until verified exit before a route edit", async () => {

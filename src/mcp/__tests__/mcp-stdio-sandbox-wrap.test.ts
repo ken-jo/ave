@@ -163,14 +163,17 @@ describe("StdioTransport ordinary route", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-stop-")));
     vi.stubEnv("AVE_HOME", root);
     const path = join(root, "servers.json");
-    const config = { id: "notes", transport: "stdio" as const, command: process.execPath };
+    const config = { id: "notes", transport: "stdio" as const, command: "notes" };
     writeFileSync(path, JSON.stringify({ servers: [config] }));
     const stored = new Map<string, string>();
     const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
       getSecret: async key => stored.get(key) ?? null,
       setSecret: async (key, value) => { stored.set(key, value); }, deleteSecret: vi.fn(),
     });
-    const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(process.execPath);
+    // Keep the host's path syntax out of the simulated command. Image review still stats a real file.
+    const executable = join(root, "notes");
+    writeFileSync(executable, "fixture");
+    const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(executable);
     const child = Object.assign(new FakeChildProcess(), { pid: 12345 });
     child.responses = handshakeResponses("notes");
     let present = true;
@@ -192,6 +195,7 @@ describe("StdioTransport ordinary route", () => {
       const start = manager.startServer(config.id, fingerprint, { mode: "off", image: image.identity }, () => present);
       if (["definition", "policy", "cancel"].includes(scenario)) {
         await expect(start).rejects.toThrow();
+        expect(spawnMock).toHaveBeenCalledOnce();
         expect(child.exitCode).toBe(0);
         expect(manager.listServers()).toHaveLength(0);
         return;
