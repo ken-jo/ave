@@ -1046,13 +1046,15 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
-    if (typeof body.id !== "string" || !/^[a-f0-9-]{36}$/.test(body.id)) {
+    const id = body.id;
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) {
       return { ok: false, error: "invalid-id" };
     }
     const history = conversationLoop.permissionManager?.getRecentlyDenied();
     if (!history) return { ok: false, error: "rerun-unavailable" };
-    const result = await history.rerun(body.id);
-    logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(body.id, "uuid") });
+    const result = await history.rerun(id);
+    const matched = result.ok || result.error === "rerun-in-progress" || result.error === "rerun-failed";
+    logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(id, matched ? "uuid" : "token") });
     return result;
   });
 

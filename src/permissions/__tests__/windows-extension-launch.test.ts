@@ -2228,6 +2228,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const policyPath = join(cwd, "policy.json");
     writeFileSync(policyPath, JSON.stringify(buildPolicy([])));
     const config = { id: "runtime-unavailable", transport: "stdio", command, cwd } as const;
+    writeFileSync(join(cwd, "servers.json"), JSON.stringify({ servers: [config] }));
     const manager = new McpManager(new McpGovernance(policyPath), new ToolRegistry(), unusedNetworkFetch,
       join(cwd, "servers.json"), undefined, undefined, {
         getSecret: async () => userServerFingerprint(config), setSecret: async () => {}, deleteSecret: async () => {},

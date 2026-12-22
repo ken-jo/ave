@@ -1552,8 +1552,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (shellId === undefined) stopAllShellTasks(target.sessionId);
       else {
         if (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128) return { ok: false, error: "invalid-shell-action" };
-        const result = controlShellTask(target.sessionId, "stop", shellId);
-        logPermissionEvent("shell_task_control", { sessionId: permissionLogId(target.sessionId, "session"), action: "stop", ok: result.ok });
+        const sessionId = target.sessionId;
+        const result = controlShellTask(sessionId, "stop", shellId);
+        logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, result.ok ? "session" : "token"), action: "stop", ok: result.ok });
         return result;
       }
     } else return { ok: false, error: "invalid-shell-action" };

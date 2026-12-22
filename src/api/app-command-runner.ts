@@ -72,10 +72,15 @@ export type AppCommandResult<E extends string = string> = { ok: true; data: unkn
  * What a route answers inside the runner. A refused approval card also says how it ended; that goes to the audit row only,
  * and `run` hands every transport the bare result, so no caller can tell a denial from a timeout or an absent user.
  */
-type RouteResult = { ok: true; data: unknown } | (AppCommandFailure & { approvalOutcome?: AgentActionApprovalFailure });
+type RouteResult =
+  | { ok: true; data: unknown; decisionId?: string; target?: AuditTarget }
+  | (AppCommandFailure & { approvalOutcome?: AgentActionApprovalFailure });
 
 function publicResult(result: RouteResult): AppCommandResult {
-  if (result.ok) return result;
+  if (result.ok) {
+    const { data, decisionId } = result;
+    return { ok: true, data: decisionId === undefined ? data : { ...(data as Record<string, unknown>), decisionId } };
+  }
   const { approvalOutcome: _auditOnly, ...bare } = result;
   return bare;
 }
@@ -198,18 +203,22 @@ async function editConversationRow(
   id: string,
   edit: { title?: string; archived?: boolean; unread?: boolean },
   data: Record<string, unknown>,
-): Promise<AppCommandResult> {
+): Promise<RouteResult> {
   const refused = sidebarConversation(ipc, id);
   if (refused) return refused;
   const fields = conversationRowFields(id, edit, new Date().toISOString());
   if (!fields.ok) return fields;
   await ipc.memoryManager.sessions.updateSessionRowFields(id, fields.fields);
   sessionsChanged(ipc);
-  return { ok: true, data: { id, ...data, ...(fields.fields.title === undefined ? {} : { title: fields.fields.title }) } };
+  return {
+    ok: true,
+    target: { sessionId: permissionLogId(id, "session") },
+    data: { id, ...data, ...(fields.fields.title === undefined ? {} : { title: fields.fields.title }) },
+  };
 }
 
 /** A pinned conversation is a session-level star (`messageIndex: -1`), the same record the sidebar's Pin writes. */
-function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): AppCommandResult {
+function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): RouteResult {
   const refused = sidebarConversation(ipc, id);
   if (refused) return refused;
   const store = ipc.starredStore;
@@ -220,7 +229,7 @@ function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): AppCommandR
     store.removeBySessionAndIndex(id, -1);
   }
   sessionsChanged(ipc);
-  return { ok: true, data: { id, pinned } };
+  return { ok: true, target: { sessionId: permissionLogId(id, "session") }, data: { id, pinned } };
 }
 
 type ProjectPreference = { pinned: boolean } | { archived: boolean } | { label: string };
@@ -409,7 +418,7 @@ async function underCard<Plan>(
   if (signal?.aborted) return cardRefusal("cancelled");
   if (!live.ok || live.target.fingerprint !== shown.target.fingerprint) return { ok: false, error: "target-changed" };
   const result = await apply(live.target.plan, mutations);
-  return result.ok ? { ok: true, data: { ...(result.data as Record<string, unknown>), decisionId: decision.decisionId } } : result;
+  return result.ok ? { ...result, decisionId: decision.decisionId } : result;
 }
 
 function deleteConversationsUnderCard(context: RouteContext, ids: readonly string[], deleteSchedules: boolean): Promise<RouteResult> {
@@ -426,6 +435,7 @@ function deleteConversationsUnderCard(context: RouteContext, ids: readonly strin
     sessionsChanged(context.ipc);
     return {
       ok: true,
+      target: deletionTarget([...linked.keys()], "session"),
       data: { results: results.map((result) => ({ id: result.sessionId, ok: result.ok, ...(result.ok ? {} : { error: result.error ?? "session-delete-failed" }) })) },
     };
   });
@@ -527,7 +537,7 @@ const ROUTES: Record<RoutedId, Route> = {
 };
 
 function fromChannelResult(result: LocalApiResult): RouteResult {
-  if (result.ok) return result;
+  if (result.ok) return { ok: true, data: result.data };
   return { ok: false, error: result.error, ...(result.approvalOutcome ? { approvalOutcome: result.approvalOutcome } : {}) };
 }
 
@@ -540,6 +550,11 @@ type AuditTarget =
   | { pluginId: string | undefined }
   | Record<string, never>;
 
+function deletionTarget(ids: readonly unknown[], format: "token" | "session"): AuditTarget {
+  return { sessionIds: ids.map((id) => permissionLogId(id, format) ?? "unlisted").join(","), sessionCount: ids.length };
+}
+
+// Only a route that resolved a host record can replace these fully scanned caller fields.
 function auditTarget(spec: AppCommandSpec, args: unknown): AuditTarget {
   const record = typeof args === "object" && args !== null && !Array.isArray(args) ? args as Record<string, unknown> : {};
   if (spec.id === "settings.set") {
@@ -551,9 +566,9 @@ function auditTarget(spec: AppCommandSpec, args: unknown): AuditTarget {
     const ids = record.ids as unknown[];
     // A list too long for one card is counted, not listed.
     if (ids.length > MAX_DELETE_CONVERSATIONS) return { sessionCount: ids.length };
-    return { sessionIds: ids.map((id) => permissionLogId(id, "session") ?? "unlisted").join(","), sessionCount: ids.length };
+    return deletionTarget(ids, "token");
   }
-  if (spec.domain === "conversation" && typeof record.id === "string") return { sessionId: permissionLogId(record.id, "session") };
+  if (spec.domain === "conversation" && typeof record.id === "string") return { sessionId: permissionLogId(record.id, "token") };
   if (spec.domain === "plugin" && typeof record.id === "string") return { pluginId: permissionLogId(record.id) };
   if (spec.domain === "project" && typeof record.root === "string") {
     const key = projectRootKey(record.root);
@@ -580,9 +595,9 @@ function audit(
     origin,
     via: caller?.via,
     claimedAgent: permissionLogId(caller?.claimedAgent),
-    ...target,
+    ...(ok ? outcome.target ?? target : target),
     outcome: outcome === "internal-error" ? outcome : outcome.ok ? "ok" : outcome.error,
-    ...(ok ? { decisionId: permissionLogId((outcome.data as { decisionId?: unknown } | undefined)?.decisionId) } : {}),
+    ...(ok ? { decisionId: permissionLogId(outcome.decisionId, "uuid") } : {}),
     ...(outcome === "internal-error" || outcome.ok || !outcome.approvalOutcome ? {} : { approvalOutcome: outcome.approvalOutcome }),
   }, ok ? "info" : "warn");
 }
