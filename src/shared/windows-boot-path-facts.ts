@@ -295,8 +295,11 @@ class WindowsBootPathFactsSession {
     oneShot: (deadline: number) => T, decodeInvalidFrameAsOneShot: boolean, identify?: () => string,
     onSpawnTiming?: (step: string, durationMs: number) => void): T {
     this.assertCurrent?.();
-    const deadline = performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const budget = TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const deadline = performance.now() + budget;
     if (this.pendingBootRead) return oneShot(deadline);
+    // Reserve half the original request for a verified one-shot read if the home session stalls.
+    const sessionDeadline = this.runtime && isHomeRootRead(args) ? deadline - budget / 2 : deadline;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
       if (this.runtime) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
@@ -336,7 +339,7 @@ class WindowsBootPathFactsSession {
           this.executable = executable;
           this.identity = desktopImageIdentity(identify);
         }
-        connection = this.connection ?? this.start(executable, deadline, onSpawnTiming);
+        connection = this.connection ?? this.start(executable, sessionDeadline, onSpawnTiming);
       } catch (error) {
         transportFault = error;
         throw error;
@@ -355,7 +358,7 @@ class WindowsBootPathFactsSession {
       }
       const bound = bindWindowsRootRequest(connection, args);
       const { id, frame } = this.frame(bound);
-      const reply = this.exchange(connection, { id, frame, maxBytes, deadline }, failTransport);
+      const reply = this.exchange(connection, { id, frame, maxBytes, deadline: sessionDeadline }, failTransport);
       const { state } = connection;
       const { replied } = WindowsBootPathFactsState;
       if (!this.runtime && reply.kind === "startup" && this.stop(deadline)) return recover();
@@ -385,6 +388,12 @@ class WindowsBootPathFactsSession {
       if (replay) return recover();
       throw error;
     }
+  }
+
+  retireRuntime(): void {
+    // Keep ownership until the worker drains. Reads meanwhile take the verified one-shot path.
+    this.refused = true;
+    this.stop(0, false);
   }
 
   // End boot-scope admission while keeping this connection alive for the desktop.
@@ -684,6 +693,11 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
   return result;
 }
 
+export function retireWindowsHomePathFacts(): void {
+  retireWindowsDesktopPathFacts();
+  runtimePathFacts?.retireRuntime();
+}
+
 function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
     runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);
@@ -814,6 +828,11 @@ export async function readWindowsBootDaclBytes(executable: string, identify: (()
   return bootPathFacts.getStore()?.readBootDacls(executable, identify, args, maxBytes, deadline, signal, onSpawnTiming);
 }
 
+function isHomeRootRead(args: readonly string[]): boolean {
+  return desktopRead !== undefined && (isRootObservation(args)
+    || (args.length === 3 && args[0] === "--dacl" && args[1] === "--access"));
+}
+
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
   oneShot: (deadline: number) => T, identify?: () => string, onSpawnTiming?: (step: string, durationMs: number) => void): T | undefined {
   const [verb, ...operands] = args;
@@ -832,9 +851,7 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
   if (!session?.active) {
-    if (!desktopRead || runtimePathFactsClosed || process.platform !== "win32") return undefined;
-    const access = verb === "--dacl" && operands[0] === "--access" && operands.length === 2;
-    if (!conditional && !access) return undefined;
+    if (!isHomeRootRead(args) || runtimePathFactsClosed || process.platform !== "win32") return undefined;
     const target = conditional ? operands[2] : operands[1];
     // The handoff already knows the worker entry even when discovery is unavailable.
     // Use a separate runtime connection until the desktop can lend its boot connection.

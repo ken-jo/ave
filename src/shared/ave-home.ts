@@ -1,5 +1,5 @@
 import { carryWindowsHomeProof, invalidateWindowsHomeProof, replaceWindowsHomeProof, windowsHomeSealGeneration, WindowsHomeObservation } from "./windows-home-proof.js";
-import { retireWindowsDesktopPathFacts, withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
+import { retireWindowsDesktopPathFacts, retireWindowsHomePathFacts, withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
 import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
@@ -1122,7 +1122,7 @@ export function setAveHomePrivacyRefusalReporter(reporter: (message: string) => 
 
 /** Boot publishes this once before confinement starts; folder permission repairs require a restart. */
 export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
-  retireWindowsDesktopPathFacts();
+  retireWindowsHomePathFacts();
   replaceWindowsHomeProof(privacy, privacy.enforcement === "win32-dacl" ? resolve(privacy.home) : undefined);
   bootHomePrivacy = Object.freeze(structuredClone(privacy));
   homePrivacyWriteFailure = undefined;
@@ -1185,6 +1185,7 @@ export function assertAveHomePrivacyForConfinement(): void {
 
 /** Test teardown only; production seals the result during boot. */
 export function _resetAveHomePrivacyForTest(): void {
+  retireWindowsHomePathFacts();
   refusedConfigurationHome = undefined;
   refusalReason = "permissions";
   refusedConfigurationCommitted = undefined;
