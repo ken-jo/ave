@@ -1,13 +1,12 @@
-import { surfaceForContents } from "../main/approval-surfaces.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { MainWindow } from "../main/main-window-host.js";
-import type { BaseWindow, Session, WebContents } from "electron";
+import type { WebContents } from "electron";
 import type { SecretEncryption } from "../data/secret-document-store.js";
-import type { AudioCaptureSurface } from "../main/audio-capture.js";
-import type { FloatingDockSurface } from "../main/floating-dock.js";
+import type { desktopAudioCapture } from "./desktop-audio-capture.js";
+import type { desktopFloatingDock } from "./desktop-loopback.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 import type { NotificationServiceOptions } from "../main/notification-service.js";
-import type { InitPluginRuntimeInput } from "./steps/plugin-runtime.js";
+import type { DesktopPluginWindows } from "./desktop-plugin-windows.js";
 import type { ReleasePrepInput, ReleasePrepOutput } from "./steps/post-boot.js";
 import type { HostFetchTransport } from "../main/host-fetch-guard.js";
 import type { BrowserUploadPickerRequest } from "../main/browser/browser-upload.js";
@@ -27,24 +26,21 @@ import type { OpenOAuthLogin } from "../main/oauth-login.js";
  * - native power observations → current listeners before shutdown can detach them
  * - shutdown and gesture authority → quit, document close and relaunch
  */
-interface LiveDesktopEffects extends Pick<InitPluginRuntimeInput,
-  "openAuthWindowService" | "openLinkWindowService" | "openAuthPartitionViewerService"
-  | "clearAuthPartitionService" | "shellOpenExternal"> {
+interface LiveDesktopEffects {
+  pluginWindows: DesktopPluginWindows;
+  shellOpenExternal(url: string): Promise<void>;
   powerMonitor: PowerMonitorLike;
   serverDisconnected(serverId: string): void;
-  clearRetiredPartition(partition: string): Promise<void>;
   hasSingleInstanceLock(): boolean;
   getAppWindows(): MainWindow[];
   openOAuthLogin: OpenOAuthLogin;
   deviceCodePresentation: DeviceCodePresentation;
-  getFocusedWindow(): BaseWindow | null;
   /** The live renderer hosting this exact session, or null when it is unhosted. */
   findSessionSurface(sessionId: string | undefined): WebContents | null;
-  getAuthPartition(partition: string): Session;
   onBootShutdown(run: () => Promise<void>, needed: () => boolean): void;
-  createAudioCaptureSurface(): AudioCaptureSurface;
-  createFloatingDockSurface(settings: import("../data/settings-store.js").SettingsService): FloatingDockSurface;
-  pickFolders(pluginId: string, parent: () => BaseWindow | null): Promise<{ canceled: boolean; folders: readonly string[] }>;
+  audioCapture: ReturnType<typeof desktopAudioCapture>;
+  resolveQuestionSurface(sessionId: string): SurfaceRef | null;
+  dock: ReturnType<typeof desktopFloatingDock>["port"];
   pickBrowserUploadFiles(request: BrowserUploadPickerRequest): Promise<readonly string[] | null>;
   browserGuestContentOrigin(guest: WebContents): { x: number; y: number; windowId: number } | null;
   browserCapturePixelRatio(guest: WebContents): number;
@@ -83,15 +79,4 @@ export interface BootHost {
 export function requireDesktopHost(host: Pick<BootHost, "desktop">): DesktopHostCapabilities {
   if (!host.desktop) throw new Error("desktop-surface-unavailable");
   return host.desktop;
-}
-
-/** Resolve each prompt against live windows: session owner, then active main window, or null when headless. */
-export function promptSurfaceResolver(
-  host: Pick<BootHost, "desktop">,
-  getMainWindow: () => Pick<MainWindow, "webContents"> | null,
-): (sessionId: string | undefined) => SurfaceRef | null {
-  return (sessionId) => {
-    const holder = host.desktop?.findSessionSurface(sessionId) ?? null;
-    return surfaceForContents(holder ?? getMainWindow()?.webContents);
-  };
 }

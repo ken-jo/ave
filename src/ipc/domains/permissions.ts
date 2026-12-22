@@ -1,4 +1,4 @@
-import type { ApprovalPort } from "../../permissions/approval-gate.js";
+import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -836,6 +836,23 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
   });
 
+  const answerApproval = desktopCalls.request("main", "approval/answer", async ({ decision: wireDecision, answerer }, signal) => {
+    const decision = wireDecision as unknown as ApprovalDecision;
+    const { requestId } = decision;
+    const { surface } = answerer;
+    const snapshot = approvalGate?.getRequestSnapshot?.(requestId);
+    const honoredDecision = await approvalGate?.resolveWithFreshIdentity(decision.requestId, decision, { surface, frame: "main" }, signal);
+    if (honoredDecision && snapshot) {
+      try {
+        const answer = admitApprovalAnswer(honoredDecision, { requestId: decision.requestId, toolName: snapshot.toolName, toolUseId: snapshot.toolUseId });
+        if (answer) reviewSuggestionTracker.record(deps, answer);
+      } catch {
+        // Unbound answers cannot supply review feedback.
+      }
+    }
+    return !!honoredDecision || !approvalGate?.hasRecentRequestedOutputResolution(requestId);
+  });
+
   // ave:approval:request direction is main→renderer (webContents.send); no ipcMain.handle needed
   ipcMain.handle(PERMISSIONS.approvalRespond, async (e, payload: unknown) => {
     if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) { auditUnauthorized(PERMISSIONS.approvalRespond); return UNAUTHORIZED_FRAME; }
@@ -851,23 +868,13 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       return { ok: false, error: "invalid-payload", message: "Invalid approval response" };
     }
     const decision = body as unknown as ApprovalDecision;
-    const snapshot = approvalGate?.getRequestSnapshot?.(decision.requestId);
     const surface = surfaceForContents(e.sender);
     if (!surface) { auditUnauthorized(PERMISSIONS.approvalRespond); return UNAUTHORIZED_FRAME; }
-    const approvalPort: Pick<ApprovalPort, "resolveWithFreshIdentity"> | undefined = approvalGate;
-    const honoredDecision = await approvalPort?.resolveWithFreshIdentity(decision.requestId, decision, { surface, frame: "main" });
-    if (!honoredDecision && approvalGate?.hasRecentRequestedOutputResolution(decision.requestId)) {
-      return { ok: false, error: "approval-already-resolved" };
-    }
-    if (honoredDecision && snapshot) {
-      try {
-        const answer = admitApprovalAnswer(honoredDecision, { requestId: decision.requestId, toolName: snapshot.toolName, toolUseId: snapshot.toolUseId });
-        if (answer) reviewSuggestionTracker.record(deps, answer);
-      } catch {
-        // Unbound answers cannot supply review feedback.
-      }
-    }
-    return { ok: true };
+    const accepted = await answerApproval({
+      deadlineMs: Number.MAX_SAFE_INTEGER,
+      decision: wireObject(decision), answerer: { surface },
+    });
+    return accepted ? { ok: true } : { ok: false, error: "approval-already-resolved" };
   });
 
   // Reloads and conversation moves recover only the live owner's signed cards.

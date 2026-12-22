@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createBootHostFixture, createDesktopHostFixture, createPluginWindowsFixture } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +49,11 @@ function context() {
   const touchSessionTranscript = vi.fn();
   const config: Record<string, Record<string, unknown>> = {};
   const listeners = new Map<string, Set<() => void>>();
+  const getMainWindow = () => ({ isDestroyed: () => false, webContents: { send } });
   const ctx = {
+    host: createBootHostFixture({ desktop: createDesktopHostFixture({
+      pluginWindows: createPluginWindowsFixture({ mainWindow: getMainWindow as never }),
+    }) }),
     settingsService: {
       get: vi.fn((key: string) => structuredClone(key === "alerts" ? settings : records)),
       set: vi.fn(async (key: string, next: never) => {
@@ -66,7 +71,7 @@ function context() {
     pluginMarketplace: { listInstalledPackages: vi.fn(async () => installed) },
     pluginRuntime: { listPluginIds: vi.fn(() => loaded), setConfigOverride: vi.fn(), restartPlugin: vi.fn(async () => "started") },
     notificationService: { isFocusGateActive: () => false, fire: vi.fn() },
-    getMainWindow: () => ({ isDestroyed: () => false, webContents: { send } }),
+    getMainWindow,
     memoryManager: { sessions: { touchSessionTranscript } },
   } as unknown as BootContext;
   return { ctx, send, touchSessionTranscript };

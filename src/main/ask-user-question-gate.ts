@@ -70,12 +70,14 @@ export const IPC_ASK_USER_QUESTION_RESPOND = ASK_USER_QUESTION_RESPOND_CHANNEL;
 interface PendingEntry {
   request: AskUserQuestionRequest;
   recipient: SurfaceRef | null;
+  delivery?: AbortController;
   resolve: (response: AskUserQuestionResponse) => void;
   // Every terminal path clears timer, abort listener, and pending state to prevent leaks on reused controllers.
   cleanup: () => void;
 }
 
 function retireQuestion(entry: PendingEntry): void {
+  entry.delivery?.abort();
   const previous = entry.recipient;
   if (!previous) return;
   entry.recipient = null;
@@ -305,11 +307,10 @@ export class AskUserQuestionGate {
       if (abortListener) {
         input.abortSignal?.addEventListener("abort", abortListener, { once: true });
       }
-      const entry = { request: req, recipient, resolve, cleanup };
+      const entry: PendingEntry = { request: req, recipient, resolve, cleanup };
       this.pending.set(req.id, entry);
-      try {
-        requireApprovalCardPresenters().presentQuestionCard(recipient, req);
-      } catch (err) {
+      const failed = (err: unknown) => {
+        if (settled || entry.recipient !== recipient) return;
         cleanup();
         log.warn(
           "ask-user-question send failed: %s",
@@ -320,7 +321,8 @@ export class AskUserQuestionGate {
           dismissed: true,
           ...(err instanceof UnattendedApprovalPresentationError ? { reasonCode: err.reasonCode } : {}),
         });
-      }
+      };
+      this.deliver(entry, recipient, failed);
     });
   }
 
@@ -352,8 +354,8 @@ export class AskUserQuestionGate {
         if (next === entry.recipient) continue;
         retireQuestion(entry);
         if (!next) continue;
-        requireApprovalCardPresenters().presentQuestionCard(next, entry.request);
         entry.recipient = next;
+        this.deliver(entry, next, err => log.warn("ask-user-question hand-off failed: %s", String(err)));
       } catch (err) {
         // Leave the question pending for replay or the next route change.
         log.warn("ask-user-question hand-off failed: %s", String(err));
@@ -374,6 +376,15 @@ export class AskUserQuestionGate {
       requests.push(entry.request);
     }
     return requests;
+  }
+
+  private deliver(entry: PendingEntry, target: SurfaceRef, failed: (error: unknown) => void): void {
+    const delivery = new AbortController();
+    entry.delivery = delivery;
+    try {
+      void Promise.resolve(requireApprovalCardPresenters().presentQuestionCard(target, entry.request, delivery.signal))
+        .catch(error => { if (!delivery.signal.aborted) failed(error); });
+    } catch (error) { failed(error); }
   }
 
   private recipientFor(request: AskUserQuestionRequest): SurfaceRef | null {

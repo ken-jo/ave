@@ -1,3 +1,4 @@
+import { desktopPluginWindows } from "../../boot/desktop-plugin-windows.js";
 import type { BootHost, DesktopHostCapabilities } from "../../boot/host-runtime.js";
 import type { SecretEncryption } from "../../data/secret-document-store.js";
 import { directHostFetchTransport } from "./host-fetch-transport.js";
@@ -36,6 +37,15 @@ export function createBootHostFixture(overrides: Partial<BootHost> = {}): BootHo
   };
 }
 
+export function createPluginWindowsFixture(overrides: Partial<Parameters<typeof desktopPluginWindows>[0]> = {}) {
+  const unused = (): never => { throw new Error("test-desktop-capability-unused"); };
+  return desktopPluginWindows({
+    mainWindow: () => null, focusedWindow: () => null, auth: unused, link: unused,
+    viewer: unused, clear: unused, partition: unused, external: unused, pick: unused,
+    ...overrides,
+  });
+}
+
 export function createDesktopHostFixture(overrides: Partial<DesktopHostCapabilities> = {}): DesktopHostCapabilities {
   const unavailable = (): never => { throw new Error("test-desktop-capability-unused"); };
   return {
@@ -43,23 +53,17 @@ export function createDesktopHostFixture(overrides: Partial<DesktopHostCapabilit
     getAppWindows: () => [],
     openOAuthLogin: unavailable,
     deviceCodePresentation: { available: () => false, show: unavailable },
-    getFocusedWindow: () => null,
     findSessionSurface: () => null,
-    getAuthPartition: unavailable,
-    openAuthWindowService: unavailable,
-    openLinkWindowService: unavailable,
-    openAuthPartitionViewerService: unavailable,
-    clearAuthPartitionService: unavailable,
+    pluginWindows: createPluginWindowsFixture(),
     shellOpenExternal: unavailable,
     onBootShutdown: () => {},
     initializeNotificationPresenter: async () => false,
     notificationOptions: { isReady: () => false, isAnyWindowFocused: () => false, notificationActivationRegistration: null },
     powerMonitor: { getSystemIdleTime: async () => 0, on: () => {}, removeAllListeners: () => {} },
-    createAudioCaptureSurface: unavailable,
-    createFloatingDockSurface: unavailable,
+    audioCapture: { list: unavailable, start: unavailable },
+    resolveQuestionSurface: () => null,
+    dock: { attach: unavailable, retitle: unavailable, appearance: unavailable },
     serverDisconnected: unavailable,
-    clearRetiredPartition: unavailable,
-    pickFolders: unavailable,
     pickBrowserUploadFiles: unavailable,
     browserGuestContentOrigin: unavailable,
     browserCapturePixelRatio: unavailable,

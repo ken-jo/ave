@@ -193,6 +193,7 @@ describe("registered approval surface resolution", () => {
       const countsBeforeRecovery = listenerCounts();
       first.contents.emit("responsive");
       first.contents.emit("responsive");
+      await vi.advanceTimersByTimeAsync(0);
       if (processGone || reloaded || loadFailure === "main-frame") {
         expect(first.contents.send).not.toHaveBeenCalled();
         expect(countsBeforeRecovery).toEqual(countsBeforeDeferral);

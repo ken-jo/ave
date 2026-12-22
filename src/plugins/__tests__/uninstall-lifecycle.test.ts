@@ -55,7 +55,7 @@ function makeDeps(pluginId: string, cacheRoot: string, uninstallError?: Error) {
       deletePluginSecrets: vi.fn(async () => 0),
     },
     pluginPaths: { cacheRoot },
-    clearAuthPartitionService: vi.fn(async () => undefined),
+    pluginWindows: { clear: vi.fn(async () => undefined) },
     listPluginAuthPartitionsService: vi.fn(() => [
       `persist:plugin-auth:${encodeURIComponent(pluginId)}`,
       `persist:plugin-auth:${encodeURIComponent(pluginId)}:tenant`,
@@ -199,8 +199,8 @@ describe("uninstallPluginWithLifecycle", () => {
         "com.example",
         new Set(["token"]),
       );
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledWith("persist:plugin-auth:com.example");
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledWith("persist:plugin-auth:com.example:tenant");
+      expect(deps.pluginWindows.clear).toHaveBeenCalledWith("persist:plugin-auth:com.example", undefined, expect.any(Function));
+      expect(deps.pluginWindows.clear).toHaveBeenCalledWith("persist:plugin-auth:com.example:tenant", undefined, expect.any(Function));
       expect(deps.forgetPluginAuthPartitionsService).toHaveBeenCalledWith("com.example");
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -380,7 +380,7 @@ describe("uninstallPluginWithLifecycle", () => {
 
       expect(deps.settingsService.deletePluginConfig).not.toHaveBeenCalled();
       expect(deps.settingsService.deletePluginSecrets).not.toHaveBeenCalled();
-      expect(deps.clearAuthPartitionService).not.toHaveBeenCalled();
+      expect(deps.pluginWindows.clear).not.toHaveBeenCalled();
       expect(deps.forgetPluginAuthPartitionsService).not.toHaveBeenCalled();
       expect(deps.emitHostEvent).not.toHaveBeenCalled();
       const pending = JSON.parse(
@@ -402,7 +402,7 @@ describe("uninstallPluginWithLifecycle", () => {
         "samplehub",
       );
       expect(deps.settingsService.deletePluginSecrets).toHaveBeenCalled();
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledTimes(2);
+      expect(deps.pluginWindows.clear).toHaveBeenCalledTimes(2);
       expect(deps.forgetPluginAuthPartitionsService).toHaveBeenCalledWith(
         "samplehub",
       );
@@ -433,7 +433,7 @@ describe("uninstallPluginWithLifecycle", () => {
       ).rejects.toBe(precommitFailure);
 
       expect(deps.settingsService.deletePluginConfig).not.toHaveBeenCalled();
-      expect(deps.clearAuthPartitionService).not.toHaveBeenCalled();
+      expect(deps.pluginWindows.clear).not.toHaveBeenCalled();
       expect(deps.emitHostEvent).not.toHaveBeenCalled();
       const journal = JSON.parse(
         await readFile(
@@ -454,7 +454,7 @@ describe("uninstallPluginWithLifecycle", () => {
       deps.pluginMarketplace.getInstalledVersion
         .mockResolvedValueOnce("1.0.0")
         .mockResolvedValue(null);
-      deps.clearAuthPartitionService.mockImplementation(
+      deps.pluginWindows.clear.mockImplementation(
         async (partition: string) => {
           if (partition === "persist:plugin-auth:samplehub") {
             throw new Error("partition locked");
@@ -466,15 +466,15 @@ describe("uninstallPluginWithLifecycle", () => {
         uninstallPluginWithLifecycle("samplehub", deps),
       ).rejects.toThrow(/incomplete post-commit cleanup/);
 
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledWith(
-        "persist:plugin-auth:samplehub:tenant",
+      expect(deps.pluginWindows.clear).toHaveBeenCalledWith(
+        "persist:plugin-auth:samplehub:tenant", undefined, expect.any(Function),
       );
       expect(deps.forgetPluginAuthPartitionsService).not.toHaveBeenCalled();
       expect(deps.settingsService.deletePluginConfig).toHaveBeenCalledTimes(1);
       expect(deps.settingsService.deletePluginSecrets).toHaveBeenCalledTimes(1);
       expect(deps.emitHostEvent).not.toHaveBeenCalled();
 
-      deps.clearAuthPartitionService.mockResolvedValue(undefined);
+      deps.pluginWindows.clear.mockResolvedValue(undefined);
       await expect(
         uninstallPluginWithLifecycle("samplehub", deps),
       ).resolves.toEqual({
@@ -483,7 +483,7 @@ describe("uninstallPluginWithLifecycle", () => {
       });
 
       expect(deps.pluginRuntime.removePluginWithCommit).toHaveBeenCalledTimes(1);
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledTimes(3);
+      expect(deps.pluginWindows.clear).toHaveBeenCalledTimes(3);
       expect(deps.settingsService.deletePluginConfig).toHaveBeenCalledTimes(1);
       expect(deps.settingsService.deletePluginSecrets).toHaveBeenCalledTimes(1);
       expect(deps.forgetPluginAuthPartitionsService).toHaveBeenCalledTimes(1);
@@ -516,8 +516,8 @@ describe("uninstallPluginWithLifecycle", () => {
 
       await uninstallPluginWithLifecycle("samplehub", deps);
 
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledWith(base);
-      expect(deps.clearAuthPartitionService).toHaveBeenCalledWith(late);
+      expect(deps.pluginWindows.clear).toHaveBeenCalledWith(base, undefined, expect.any(Function));
+      expect(deps.pluginWindows.clear).toHaveBeenCalledWith(late, undefined, expect.any(Function));
       expect(deps.forgetPluginAuthPartitionsService).toHaveBeenCalledOnce();
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -570,21 +570,21 @@ describe("uninstallPluginWithLifecycle", () => {
       deps.pluginMarketplace.getInstalledVersion
         .mockResolvedValueOnce("1.0.0")
         .mockResolvedValue(null);
-      deps.clearAuthPartitionService.mockRejectedValueOnce(
+      deps.pluginWindows.clear.mockRejectedValueOnce(
         new Error("partition still busy"),
       );
       await expect(
         uninstallPluginWithLifecycle("samplehub", deps),
       ).rejects.toThrow(/incomplete post-commit cleanup/);
 
-      deps.clearAuthPartitionService.mockRejectedValueOnce(
+      deps.pluginWindows.clear.mockRejectedValueOnce(
         new Error("partition still busy"),
       );
       await expect(
         ensurePluginStateReadyForInstall("samplehub", deps),
       ).rejects.toThrow(/cleanup pending/);
 
-      deps.clearAuthPartitionService.mockResolvedValue(undefined);
+      deps.pluginWindows.clear.mockResolvedValue(undefined);
       await expect(
         ensurePluginStateReadyForInstall("samplehub", deps),
       ).resolves.toBeUndefined();

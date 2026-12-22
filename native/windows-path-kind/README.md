@@ -292,7 +292,7 @@ missing components have null identity/canonical fields and zero attributes
 and tag. Only `exists:true` carries observed metadata. Policy belongs to
 `admitWindowsReparse` in `src/shared/windows-path-facts.ts`.
 
-`ave-path-kind.exe --dacl [--parent] [--content] [--access] <absolute-path>...` adds
+`ave-path-kind.exe --dacl [--parent] [--content] [--access|--access-no-account] <absolute-path>...` adds
 descriptor fields directly to each row (or `identity:null` for an
 unopened/missing target), token context
 `currentUserSid` and `elevated`. A descriptor contains
@@ -309,6 +309,7 @@ pin before returning them.
 objects are pinned. `--access` queries the mandatory label and dynamic access
 control entries on those same handles and adds `sacl` to each descriptor.
 It checks that change time stayed stable and refuses multiply linked files.
+`--access-no-account` reads the same facts and skips the optional account labels.
 `--content` adds `contentHex`, read from the same target
 handle with a one-MiB limit; this preserves the policy reader's protection
 against concurrent replacement and writes. It reads files only and leaves

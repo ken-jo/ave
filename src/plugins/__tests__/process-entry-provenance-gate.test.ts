@@ -257,7 +257,7 @@ it("installs a folder marketplace extension after stopping a linked build with t
     pluginPaths,
     pluginMarketplace: new PluginMarketplaceService(pluginPaths),
     settingsService: { deletePluginConfig: vi.fn(), deletePluginSecrets: vi.fn() },
-    clearAuthPartitionService: vi.fn(),
+    pluginWindows: { clear: vi.fn() },
     listPluginAuthPartitionsService: vi.fn(),
     forgetPluginAuthPartitionsService: vi.fn(),
   } as never, whileRunning(new AbortController().signal));

@@ -111,7 +111,7 @@ describe("Legacy local installation", () => {
           deletePluginConfig: vi.fn(async () => undefined),
           deletePluginSecrets: vi.fn(async () => 0),
         },
-        clearAuthPartitionService: vi.fn(async () => undefined),
+        pluginWindows: { clear: vi.fn(async () => undefined) },
         listPluginAuthPartitionsService: () => [],
         forgetPluginAuthPartitionsService: vi.fn(async () => undefined),
         drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,
