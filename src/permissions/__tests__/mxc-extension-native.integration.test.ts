@@ -2,7 +2,7 @@
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
@@ -404,11 +404,11 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         mkdirSync(approved);
         await expect(startNode()).rejects.toThrow("plugin-read-root-changed");
         expect(start).toHaveBeenCalledTimes(2);
-        rmSync(approved);
+        rmdirSync(approved);
         symlinkSync(moved, approved, "junction");
         await expect(startNode()).rejects.toThrow("plugin-read-root-reparse");
         expect(start).toHaveBeenCalledTimes(2);
-        rmSync(approved);
+        unlinkSync(approved);
         renameSync(moved, approved);
         start.mockImplementationOnce(async (request, options) => {
           const owned = await native.spawnMxcExtensionProcess(request, options);

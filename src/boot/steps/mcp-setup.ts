@@ -11,7 +11,7 @@ import type { BootContext } from "../context.js";
 
 const log = createLogger("ave");
 
-export async function setupMcp(ctx: BootContext): Promise<void> {
+export async function setupMcp(ctx: BootContext, registerDisconnect: (disconnect: () => Promise<void>) => void): Promise<void> {
   const { approvalGate, toolRegistry } = ctx;
 
   const mcpGovernance = new McpGovernance();
@@ -47,16 +47,22 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
       },
     },
   );
+  // An interrupted boot can own a process before discovery publishes any tools.
+  let stopped = false;
+  registerDisconnect(() => {
+    stopped = true;
+    return mcpManager.disconnectAll();
+  });
   try {
     const configs = await mcpManager.loadFromConfig(process.platform === "win32" ? { boot: true } : undefined);
-    if (configs.length > 0 || process.platform === "win32") {
+    if (!stopped && (configs.length > 0 || process.platform === "win32")) {
       await mcpManager.connectAll();
       log.info("boot: MCP servers connected");
     }
   } catch (err) {
     log.warn("boot: MCP initialization failed (non-fatal): %s", (err as Error).message);
   }
-  mcpGovernance.startPolicyRefresh((revokedIds) => {
+  if (!stopped) mcpGovernance.startPolicyRefresh((revokedIds) => {
     void mcpManager.handlePolicyWithdrawal(revokedIds).catch((err) => {
       log.error({ err }, "boot: MCP policy withdrawal failed");
     });

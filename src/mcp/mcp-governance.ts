@@ -24,7 +24,7 @@ import {
   RESERVED_HEADERS,
 } from "./safe-names.js";
 import { t } from "../i18n/index.js";
-import { userServerApproval } from "./user-server-trust.js";
+import { userServerApproval, validMcpRoute } from "./user-server-trust.js";
 import { isUsableMcpServerId } from "../shared/mcp-app-partition.js";
 import { isLoopbackUrlHostname } from "../shared/loopback-url.js";
 const log = createLogger("mcp-governance");
@@ -158,6 +158,13 @@ export class McpGovernance {
     return [...new Set([...revokedManaged, ...this.inadmissibleRuntimeServerIds()])];
   }
 
+  bindLaunchPolicy(): () => void {
+    const policy = this.policy;
+    return () => {
+      if (this.policy !== policy) throw new Error("mcp-policy-refused: Server policy changed");
+    };
+  }
+
   stopPolicyRefresh(): void {
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
@@ -167,6 +174,7 @@ export class McpGovernance {
 
   /** Return the specific policy layer refusing a server configuration. */
   validateServer(config: McpServerConfig): ValidationResult {
+    if (!validMcpRoute(config)) return { valid: false, layer: 1, reason: t("be_mcpGovernance.invalidUserConfig") };
     if (config.id.startsWith("host:")) return { valid: false, reason: t("be_mcpGovernance.reservedHostOwner"), layer: 1 };
     if (config.transport !== "stdio" && config.transport !== "http") {
       return { valid: false, reason: t("be_mcpClient.unsupportedTransport", { transport: (config as { transport: string }).transport }), layer: 1 };
@@ -344,7 +352,7 @@ export class McpGovernance {
   validateUserConfig(config: McpServerConfig): ValidationResult {
     const isStringRecord = (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value)
       && Object.values(value).every((entry) => typeof entry === "string");
-    if (!isUsableMcpServerId(config.id) || config.auth !== undefined && !["none", "api-key", "oauth", "sso"].includes(config.auth)
+    if (!validMcpRoute(config) || !isUsableMcpServerId(config.id) || config.auth !== undefined && !["none", "api-key", "oauth", "sso"].includes(config.auth)
       || config.transport === "stdio" && (typeof config.command !== "string" || config.args !== undefined
         && (!Array.isArray(config.args) || !config.args.every((argument) => typeof argument === "string"))
         || config.env !== undefined && !isStringRecord(config.env))

@@ -1652,12 +1652,38 @@ describe("Windows desktop facts lease", () => {
       expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
       expect(startProcess).toHaveBeenCalledOnce();
       expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
-        .toEqual(Array(5).fill(["--dacl", "--access", root]));
+        .toEqual(Array(5).fill(["--dacl", "--access-no-account", root]));
       expect(execute).not.toHaveBeenCalled();
     } finally {
       await close();
     }
     expect(child.closed).toBe(true);
+  });
+
+  it.each(["named", "unavailable", "unresolved", "missing"])("keeps the first home refusal when the label is %s", async outcome => {
+    const { home, child, allowed, root, close } = await setupHomeWrite();
+    const sid = "S-1-1-0";
+    const account = "Example";
+    const extra = { ...allowed.aces[0], sid };
+    const refused = { ...allowed, aces: [...allowed.aces, extra] };
+    try {
+      setReply(child, JSON.stringify([refused]));
+      if (outcome === "unavailable") {
+        execute.mockImplementationOnce(() => { throw Object.assign(new Error("unavailable"), { status: 4 }); });
+      } else {
+        const named = outcome === "named" ? { ...refused, aces: [...allowed.aces, { ...extra, account }] }
+          : outcome === "unresolved" ? refused : allowed;
+        execute.mockReturnValueOnce(Buffer.from(JSON.stringify([named])));
+      }
+      expect(() => home.assertAveHomeRootWritable(root)).toThrow(home.WindowsAveHomeDaclRefusedError);
+      expect(home.getAveHomePrivacyDiagnostic()).toMatchObject({ category: "extra-principals", failedPath: root });
+      expect(home.getAveHomePrivacyDiagnostic()?.extraPrincipals)
+        .toEqual([{ sid, explicit: true, ...(outcome === "named" ? { account } : {}) }]);
+      expect(child.write).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--dacl", "--access", root], expect.anything());
+    } finally {
+      await close();
+    }
   });
 
   it.each(["healthy", "unverified"])("uses the remaining home write budget for a %s one-shot reply after a stall", async outcome => {
@@ -1688,7 +1714,7 @@ describe("Windows desktop facts lease", () => {
       }
       expect(child.killed).toBe(true);
       expect(verifyHelper).toHaveBeenCalledOnce();
-      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--dacl", "--access", root], expect.objectContaining({
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--dacl", "--access-no-account", root], expect.objectContaining({
         timeout: budget - (now - 1_000),
       }));
       expect(now).toBeGreaterThan(1_000);

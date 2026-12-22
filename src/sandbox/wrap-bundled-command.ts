@@ -32,7 +32,7 @@ import { newHolderLabels } from "../permissions/holder-label-sweep.js";
 import { provenSeatbeltHolderRoute } from "../permissions/seatbelt-holder-boot.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { classifyWindowsSpelling, isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js";
-import { getExtensionBackendPlan, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
+import { getExtensionBackendPlan, getMcpHolderReadiness, getMacHolderCapability, getWindowsHolderBackendPlan, isPluginWorkerConfinementRequestedAtBoot, onSandboxStatusChanged } from "../permissions/sandbox-capability.js";
 import { listAuthorizedWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
 import { createSandboxProcessHome, resolvedHostProcessOwner } from "../permissions/sandbox-process-home.js";
@@ -144,7 +144,8 @@ function isUserHookHolderRouteReady(): boolean {
 }
 
 /** Whether this holder start is routed to a container: the extension plan, or for a user hook the holder route. */
-function isHolderStartRouted(owner: WorkerEgressOwner): boolean {
+function isHolderStartRouted(owner: WorkerEgressOwner, requiresMcpHolder?: true): boolean {
+  if (requiresMcpHolder && owner.role === "mcp-server" && !isPluginWorkerConfinementRequestedAtBoot()) return getMcpHolderReadiness() === "ready";
   const userHook = owner.role === "hook" && owner.pluginId === undefined;
   if (process.platform === "linux") return userHook || isPluginWorkerConfinementRequestedAtBoot();
   if (windowsHost() && (userHook || (owner.pluginId === undefined && owner.network === "offline"))) {
@@ -653,6 +654,7 @@ function sweepHolderStaging(parent: string, probe: ProcessRunStateProbe = readWi
 }
 
 export interface MxcBundledHolderInput {
+  readonly requiresMcpHolder?: true;
   readonly approvedDirectoryReads?: MxcConfinedChildSpec["approvedDirectoryReads"];
   readonly assertDirectoryReadAuthorityCurrent?: MxcConfinedChildSpec["assertDirectoryReadAuthorityCurrent"];
   readonly posixDependency?: import("../permissions/sealed-dependency-worker.js").PosixDependencyWorker;
@@ -736,7 +738,7 @@ export function prepareMxcHolderStart(input: {
 
 /** One holder incarnation per call: its own sibling roots and staging, never the caller's plan passed through. */
 export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promise<MxcBundledHolder> {
-  if (!isHolderStartRouted(input.egressOwner)) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
+  if (!isHolderStartRouted(input.egressOwner, input.requiresMcpHolder)) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
   // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
   if (windowsHost()) assertMxcHolderNotBashForm(input.command);
   assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
@@ -793,6 +795,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       throw new MxcProcessContractError(`${input.label}: the working directory is outside this process's admitted folders`);
     }
     spawned = await spawnMxcConfinedChild({
+      ...(input.requiresMcpHolder ? { requiresMcpHolder: true } : {}),
       label: input.label,
       command: executable,
       args: [...(posixLaunch?.prefix ?? []), ...input.args],

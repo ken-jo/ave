@@ -137,7 +137,7 @@ it("blocks a host successor after a lost MXC exit and preserves ordinary MXC adm
   expect(() => create(openWindowsExtensionAttempt(key), "mxc")).not.toThrow();
 });
 
-it("quarantines a predecessor whose exit evidence misses the handoff deadline", async () => {
+it("refuses a timed out handoff until a late receipt releases the same id", async () => {
   vi.useFakeTimers();
   const key = componentKey("user MCP");
   const prior = openWindowsExtensionAttempt(key, { retire: async () => {} });
@@ -148,9 +148,13 @@ it("quarantines a predecessor whose exit evidence misses the handoff deadline", 
   const refused = expect(candidate.handoff("mxc")).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsHoldStopMs);
   await refused;
+  candidate.abandon();
+  expect(isWindowsExtensionQuarantined(key)).toBe(false);
+  const retry = openWindowsExtensionAttempt(key);
+  expect(() => create(retry, "mxc")).toThrow();
   termination.report("verified");
   await termination.exit;
-  expect(isWindowsExtensionQuarantined(key)).toBe(true);
+  create(retry, "mxc");
 });
 
 it("admits parallel MXC hooks and keeps linked and installed ownership separate", () => {

@@ -24,6 +24,12 @@ it.each([[true, false], [false, true], [true, true]] as const)("starts the relay
   expect(windowsProxyOnlyCapability(plan.substrate).confines).toEqual({ filesystem: false, process: false, network: false });
 });
 
+it("prepares a relay for MCP alone without selecting shell or worker confinement", () => {
+  const plan = planWindowsSandbox({ shellRequested: false, workerRequested: false, mcpRequested: true,
+    mxc: AVAILABLE, extensionMxc: AVAILABLE, windowsBuild: BUILD });
+  expect(plan).toMatchObject({ start: "proxy-only", substrate: { shells: "none", extensions: "none", extensionPlan: { readiness: "off" } } });
+});
+
 describe("Windows relay and shell selection", () => {
   it("leaves the relay off when both scopes are off and no container is available", () => {
     const plan = planWindowsSandbox({ shellRequested: false, workerRequested: false, mxc: UNAVAILABLE, windowsBuild: null });

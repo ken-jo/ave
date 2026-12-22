@@ -1,5 +1,5 @@
 import { createAlertMigrationPorts } from "../../__tests__/support/alert-migration.js";
-import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
+import { createBootHostFixture, createDesktopHostFixture, createPluginWindowsFixture } from "../../__tests__/support/host-runtime.js";
 // Effect and serialization gates must enumerate the same real host API; share construction and traversal. Keep hoisted module mocks in each test file.
 import { expect, vi } from "vitest";
 
@@ -70,7 +70,11 @@ export async function buildRealHostApi(
   }));
   await alertsService.load();
   await initPluginRuntime({
-    host: createBootHostFixture(),
+    host: createBootHostFixture({ desktop: createDesktopHostFixture({
+      pluginWindows: createPluginWindowsFixture({
+        mainWindow: () => ({ isDestroyed: () => false }) as never, link: async () => {}, external: async () => {},
+      }),
+    }) }),
     projectRoot: "/tmp/ave-test/project",
     settingsService: {
       getProviderConfigRevision: () => 0,
