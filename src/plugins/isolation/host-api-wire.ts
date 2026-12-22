@@ -531,6 +531,7 @@ export const HOST_API_WIRE_ERROR_CODES = [
   "lease-audience-denied",
   "credential-conflict",
   "worker-transport-unsupported",
+  "dependency-launch-unsupported",
   "dependency-seal-mismatch",
   "managed-python-unverified",
   "plugin-directory-read-refused",
@@ -1068,7 +1069,7 @@ export const HOSTAPI_PATH_CONTRACTS = {
     arguments: "plain-json",
     result: "handle",
     lifetime: "child-disposable",
-    errors: ["effect-boundary-denied", "worker-transport-unsupported", "dependency-seal-mismatch",
+    errors: ["effect-boundary-denied", "worker-transport-unsupported", "dependency-launch-unsupported", "dependency-seal-mismatch",
       "managed-python-unverified", "plugin-directory-read-refused", "worker-control-failed", "worker-already-running"],
   },
   openExternalUrl: {

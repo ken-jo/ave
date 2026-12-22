@@ -38,7 +38,7 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
 import { assertMxcDescendantOutsideParent, type MxcConfinedChildSpawn } from "./confined-child.js";
 import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
-import { ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { PluginManifestFields, PluginWorkerSpec } from "../plugins/public-contract.js";
 import type { PosixDependencyWorker, WindowsDependencyWorker } from "./sealed-dependency-worker.js";
 import { selectManagedPythonWorker, type ManagedPythonBinding } from "./managed-python-worker.js";
@@ -455,8 +455,7 @@ async function spawnContainedWorker(
       while (refusal instanceof MxcProcessCleanupError) {
         refusal = refusal.cause instanceof AggregateError ? refusal.cause.errors[0] : refusal.cause;
       }
-      const { HostApiBoundaryError } = await import("../plugins/isolation/host-api-wire.js");
-      if (refusal instanceof HostApiBoundaryError && refusal.code === "dependency-seal-mismatch") throw refusal;
+      if (refusal instanceof DependencySealMismatchError) throw refusal;
     }
     throw error;
   }

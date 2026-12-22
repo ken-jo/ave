@@ -1180,7 +1180,7 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     expect(publishWorkerOutput).toHaveBeenCalledWith("out/one", "segments", "one");
   });
 
-  it.each(["linux", "darwin"] as const)("reports a missing seal with recovery guidance to the isolated caller on %s", async platform => {
+  it.each(["linux", "darwin"] as const)("reports a missing seal without a host path to the isolated caller on %s", async platform => {
     const original = process.platform;
     const artifact = {
       archive: "zip" as const, url: "https://example.org/encoder.zip", size: 4,
@@ -1204,7 +1204,7 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
         command: { dependency: "encoder", executable: "encode" }, workerId: "encode", control: "output-only-v1",
       })).rejects.toMatchObject({
         code: "dependency-seal-mismatch",
-        message: expect.stringMatching(/reinstall|다시 설치/i),
+        message: "The installed worker dependency does not match its seal.",
       });
       expect(start).not.toHaveBeenCalled();
     } finally {

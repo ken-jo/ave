@@ -6,7 +6,7 @@
  * - Each plugin's dependency receipt (`receipt.json` beside its roots) names the committed seals and the seal keys an install or
  *   update has announced but not yet activated. A root is live while either names it; retirement deletes only a root that, under
  *   its own lock, no receipt row names, so an older generation's cleanup can never delete a root a newer one still uses.
- * - No file bytes change after the hash check; the tree digest is recorded at seal and recomputed for every executable resolution.
+ * - The host records the tree digest at seal, reviews metadata only and rehashes the tree at the launch gate.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
@@ -535,33 +535,37 @@ export class PluginDependencyStore {
     return treeDigest(lines);
   }
 
-  /** Review only the receipt and its mirror. Execution still requires resolveExecutable at the gate. */
-  async reviewSeal(pluginId: string, dependencyId: string, sealKey: string): Promise<DependencySealRecord> {
-    const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
-    if (!record) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}"`);
-    const root = this.rootOf(pluginId, dependencyId, sealKey);
-    await this.mutex.run([this.rootKey(pluginId, dependencyId, sealKey)], () => this.checkSealMirror(root, record));
-    return record;
-  }
-
   private async checkSealMirror(root: string, record: DependencySealRecord): Promise<void> {
     if (this.mismatched.has(root)) throw new PluginDependencyError("dependency-seal-mismatch", `the sealed root of "${record.dependencyId}" failed verification this session`);
     const mirror = await this.readSealMirror(root);
     if (mirror === undefined) throw new PluginDependencyError("dependency-not-ready", `the sealed root of "${record.dependencyId}" is missing`);
-    if (mirror?.sealKey !== record.sealKey || (process.platform !== "win32" && !isDeepStrictEqual(mirror, record))) {
+    if (!isDeepStrictEqual(mirror, record)) {
       this.mismatched.add(root);
       throw new PluginDependencyError("dependency-seal-mismatch", `the seal of "${record.dependencyId}" differs from its receipt`);
     }
   }
 
-  /** Rehash the complete tree, including each executable's full SHA-256, on every resolution. */
-  async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string): Promise<{ root: string; path: string; record: DependencySealRecord }> {
-    const record = await this.sealedRecord(pluginId, dependencyId, sealKey);
+  /** Review only committed metadata. The launch gate must still verify the installed tree. */
+  async reviewExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string) {
+    const selected = await this.committedExecutable(pluginId, dependencyId, sealKey, executable);
+    await this.mutex.run([this.rootKey(pluginId, dependencyId, sealKey)], () => this.checkSealMirror(selected.root, selected.record));
+    return selected;
+  }
+
+  /** Reopen the committed generation and rehash the complete tree at the local launch gate. */
+  async resolveExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string) {
+    const selected = await this.committedExecutable(pluginId, dependencyId, sealKey, executable);
+    await this.verifyRoot(pluginId, selected.record, selected.root);
+    return selected;
+  }
+
+  private async committedExecutable(pluginId: string, dependencyId: string, sealKey: string, executable: string) {
+    const receipt = await this.readReceipt(pluginId);
+    const record = receipt.committed.find(row => row.dependencyId === dependencyId && row.sealKey === sealKey);
     if (record === undefined) throw new PluginDependencyError("dependency-not-ready", `plugin "${pluginId}" has no sealed dependency "${dependencyId}" for its current declaration`);
     const relPath = Object.hasOwn(record.executables, executable) ? record.executables[executable] : undefined;
     if (relPath === undefined) throw new PluginDependencyError("dependency-executable-unknown", `dependency "${dependencyId}" declares no executable "${executable}"`);
     const root = this.rootOf(pluginId, dependencyId, record.sealKey);
-    await this.verifyRoot(pluginId, record, root);
     const path = resolve(root, ...relPath.split(posix.sep));
     if (!path.startsWith(root + sep)) throw new PluginDependencyError("dependency-seal-mismatch", `executable "${executable}" escapes its sealed root`);
     return { root, path, record };

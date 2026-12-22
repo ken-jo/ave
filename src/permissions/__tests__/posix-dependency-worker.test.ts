@@ -180,7 +180,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("s
     writer.chmod(image, 0o700);
     writer.write(image, changed);
     writer.chmod(image, 0o555);
-    await expect(binding.verifyBeforeLaunch()).rejects.toMatchObject({ code: "dependency-seal-mismatch", message: expect.stringMatching(/reinstall|다시 설치/i) });
+    await expect(binding.verifyBeforeLaunch()).rejects.toMatchObject({ code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal." });
     await expect(resolveDependencyCommand("sample", manifest, command)).rejects.toMatchObject({ code: "dependency-seal-mismatch" });
   });
 

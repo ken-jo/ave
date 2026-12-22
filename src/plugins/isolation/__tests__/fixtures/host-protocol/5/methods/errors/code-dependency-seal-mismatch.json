@@ -22,12 +22,12 @@
       "code": -32000,
       "data": {
         "code": "dependency-seal-mismatch",
-        "name": "HostApiBoundaryError"
+        "name": "DependencySealMismatchError"
       },
-      "message": "The sealed dependency could not be verified. Reinstall the plugin."
+      "message": "The installed worker dependency does not match its seal."
     },
     "id": 1,
     "jsonrpc": "2.0"
   },
-  "trigger": "the installed dependency no longer matches its seal"
+  "trigger": "the installed worker dependency differs from its committed seal"
 }

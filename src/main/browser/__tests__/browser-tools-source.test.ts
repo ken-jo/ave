@@ -213,6 +213,7 @@ describe("browser tool CDP surface", () => {
       'session.send("Runtime.callFunctionOn", restoreCaptureStickyParameters(executionContextId)',
       'session.send("Runtime.callFunctionOn", clearSomOverlayParameters(executionContextId)',
       'session.send("DOM.getDocument", { depth: -1, pierce: true })',
+      'session.send("Runtime.releaseObject", { objectId })',
       'session.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] })',
       'session.send("Input.dispatchDragEvent", { type: "dragCancel", ...destination })',
       'session.send("Input.cancelDragging")',

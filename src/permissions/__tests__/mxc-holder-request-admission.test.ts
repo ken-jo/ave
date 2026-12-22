@@ -8,7 +8,7 @@ const driveFixture = vi.hoisted(() => ({
 }));
 
 const resolveDependency = vi.hoisted(() => vi.fn());
-vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ resolveExecutable: resolveDependency }) }));
+vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: () => ({ reviewExecutable: resolveDependency }) }));
 
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),

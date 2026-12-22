@@ -1,0 +1,33 @@
+{
+  "request": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "ai.agent-connector.ave/host/spawnWorker",
+    "params": {
+      "_meta": {
+        "ai.agent-connector.ave/invocation": "<uuid-1>"
+      },
+      "spec": {
+        "args": [
+          "--version"
+        ],
+        "command": "true",
+        "control": "stdio-control-v1",
+        "workerId": "golden"
+      }
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32000,
+      "data": {
+        "code": "dependency-launch-unsupported",
+        "name": "DependencyLaunchUnsupportedError"
+      },
+      "message": "This host cannot launch sealed dependency workers on this platform."
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  },
+  "trigger": "this platform does not support declared dependency commands"
+}
