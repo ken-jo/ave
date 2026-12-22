@@ -250,6 +250,8 @@ test.describe("chat stream bottom-follow jitter", () => {
         longChunks("restore-position-line", 44).map((text) => ({ type: "text_delta", text })),
         { waitForBottom: true },
       )).toBe(true);
+      // The last text can still be on its way: measured before it, the position would move with it.
+      await expect(ctx.page.getByText("restore-position-line-43")).toBeVisible();
       await ctx.page.waitForFunction((selector) => {
         const viewport = document.querySelector<HTMLElement>(selector);
         if (!viewport) return false;
