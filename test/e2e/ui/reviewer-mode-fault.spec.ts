@@ -21,6 +21,8 @@ for (const [storedMode, locale] of [['strict', 'ko'], ['turbo', 'en']] as const)
       const section = settingsPage.locator('[data-settings-section="permissions-judge"]');
       await expect(section).toContainText(t('permissionJudge.modeHelp'));
       await section.screenshot({ path: testInfo.outputPath('reviewer-fault-selector.png') });
+      // Save is offered only for a changed chain; saving one must not choose a reviewer mode for the user.
+      await section.getByRole('button', { name: t('permissionJudge.addStage') }).click();
       await section.getByRole('button', { name: t('permissionJudge.save') }).click();
       await expect(section.getByText(t('permissionJudge.saved'), { exact: true })).toBeVisible();
       const saved = JSON.parse(fs.readFileSync(path.join(aveHome, 'config', 'settings.json'), 'utf8'));
@@ -29,7 +31,8 @@ for (const [storedMode, locale] of [['strict', 'ko'], ['turbo', 'en']] as const)
       await settingsPage.getByTestId('reviewer-mode-repair-llm').click();
       await expect(settingsPage.getByTestId('reviewer-mode-fault')).toHaveCount(0);
       await expect(mode).toBeEnabled();
-      await expect(mode).toHaveValue('off');
+      // The chain's own mode, observing only; the repair changes the reviewer mode alone.
+      await expect(mode).toHaveValue('shadow');
       expect(JSON.parse(fs.readFileSync(path.join(aveHome, 'config', 'settings.json'), 'utf8')).permissions.reviewer.mode).toBe('llm');
       await closeInlineSettings(app, settingsPage);
     });
