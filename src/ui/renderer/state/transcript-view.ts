@@ -33,7 +33,7 @@ export function messageTarget(entries: ChatEntry[], row: UserRow) {
   };
 }
 
-type MessageTarget = ReturnType<typeof messageTarget>;
+type MessageTarget = ReturnType<typeof messageTarget> & { suspended?: true };
 
 // Duplicate ids have no durable occurrence number. Only the original object
 // can identify one across a removal. A pending echo acquires its id once.
@@ -43,7 +43,7 @@ export function resolveMessage(entries: ChatEntry[], target: MessageTarget) {
   for (const [index, row] of entries.entries()) {
     if (row.kind !== "user") continue;
     if (row === original) return row.text === target.original ? index : -1;
-    if (target.duplicate && !target.pending) continue;
+    if (target.suspended || (target.duplicate && !target.pending)) continue;
     const acknowledgement = target.pending && row.messageId !== undefined
       && row.createdAt === target.createdAt && !row.awaitingHostId;
     if (!acknowledgement && (target.messageId === undefined || row.messageId !== target.messageId)) continue;
@@ -55,7 +55,7 @@ export function resolveMessage(entries: ChatEntry[], target: MessageTarget) {
 }
 
 type Draft = {
-  target: MessageTarget;
+  target: MessageTarget | null;
   key: string;
   text: string;
   focus: boolean;

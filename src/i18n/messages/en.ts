@@ -7463,6 +7463,7 @@ export const en = {
 
   // userMessageEditor
   "userMessageEditor.cancelButton": "Cancel",
+  "userMessageEditor.detached": "The original message changed or was removed. Copy your draft or cancel to discard it.",
   "userMessageEditor.saveAndResendButton": "Save and Resend",
 
   // viewModeBanner

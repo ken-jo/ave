@@ -7465,6 +7465,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // userMessageEditor
   "userMessageEditor.cancelButton": "취소",
+  "userMessageEditor.detached": "원본 메시지가 변경되었거나 삭제되었습니다. 초안을 복사하거나 취소를 눌러 버리세요.",
   "userMessageEditor.saveAndResendButton": "저장 후 재전송",
 
   // viewModeBanner

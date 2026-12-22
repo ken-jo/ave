@@ -62,8 +62,12 @@ opens at the latest message, even when another tile shows the same session.
 The view keeps up to 4 MiB of display state in memory. Retiring rows frees
 their expansion flags and errors. Under pressure the oldest flags and errors
 expire first. The single active edit is kept in full outside that limit.
-Live work collapses once when it settles. A forced
-display leaves the user's expansion choice intact. Run requests remain
+If its message changes or disappears, the draft stays at the end of the
+transcript for copying or discarding. It cannot be resent or replaced while
+detached. After an empty timeline, only the original row object can resume
+the edit. A replay with the same ID and text cannot take its place.
+Live work collapses once when it settles. A forced display leaves the user's
+expansion choice intact. Run requests remain
 pending by routine and target conversation until they settle, even across
 closing and reopening a view. Only the initiating row shows its error.
 Live approvals and questions take focus priority.

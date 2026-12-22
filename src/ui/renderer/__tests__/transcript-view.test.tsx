@@ -178,19 +178,55 @@ describe("transcript view ownership", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(2, "Revised");
   });
 
-  it.each(["collision", "duplicate"])("does not transfer an edit on replacement by a %s", replacement => {
+  it("keeps the editor mounted across an empty timeline without attaching to a replay", () => {
+    const view = new TranscriptView(document, identity);
+    const save = vi.fn();
+    const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
+    const { container, rerender } = render(tree([prompt]));
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    const input = element(container, "textarea");
+    fireEvent.change(input, { target: { value: "unfinished" } });
+    rerender(tree([]));
+    expect(element(container, "textarea")).toBe(input);
+    expect(element(container, '[data-testid="user-message-editor-save"]')).toBeDisabled();
+    rerender(tree([{ ...prompt }]));
+    expect(element(container, "textarea")).toBe(input);
+    expect(input).toHaveValue("unfinished");
+    const submit = element(container, '[data-testid="user-message-editor-save"]');
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each(["collision", "duplicate", "removal"])("keeps the draft for recovery after a %s", replacement => {
     const view = new TranscriptView(document, identity);
     const save = vi.fn();
     const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
     const first = { ...prompt, text: "02z777m" };
-    const other = { ...first, text: replacement === "collision" ? "0muarvc" : first.text };
-    const { container, rerender } = render(tree(replacement === "collision" ? [first] : [first, answer, other]));
+    const other = replacement === "removal" ? { ...prompt, messageId: "other" }
+      : { ...first, text: replacement === "collision" ? "0muarvc" : first.text };
+    const { container, rerender } = render(tree(replacement === "duplicate" ? [first, answer, other] : [first]));
     fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
     fireEvent.change(element(container, "textarea"), { target: { value: "private" } });
     rerender(tree([other]));
-    expect(container.querySelector("textarea")).toBeNull();
-    expect(container).toHaveTextContent(other.text);
+    const input = element(container, "textarea") as HTMLTextAreaElement;
+    expect(input).toHaveValue("private");
+    expect(element(container, '[role="status"]')).toBeVisible();
+    expect(element(container, '[data-testid="user-message-bubble"]').compareDocumentPosition(input)
+      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const submit = element(container, '[data-testid="user-message-editor-save"]');
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    expect(input).toHaveFocus();
+    input.select();
+    expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("private");
+    rerender(tree([{ ...first }]));
+    expect(element(container, '[data-testid="user-message-editor-save"]')).toBeDisabled();
     expect(save).not.toHaveBeenCalled();
+    fireEvent.click(element(container, '[data-testid="user-message-editor"] button'));
+    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
+    expect(element(container, "textarea")).toHaveValue(first.text);
   });
 
   it("keeps a backward UTF-16 selection across an append and rejects a changed prefix", async () => {

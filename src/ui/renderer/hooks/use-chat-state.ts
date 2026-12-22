@@ -499,7 +499,7 @@ export function useChatState(
   const handleEditSave = useCallback(
     async (entryIdx: number, newText: string, view: TranscriptView) => {
       const draft = view.editing;
-      if (!view.active || !draft || draft.text !== newText || pendingEdit.current !== null
+      if (!view.active || !draft?.target || draft.text !== newText || pendingEdit.current !== null
         || resolveMessage(entries, draft.target) !== entryIdx) return;
       // Captured synchronously inside the save gesture; main runs the replay as the user's turn only with it.
       const userIntent = api.captureUserKeyboardIntent();
