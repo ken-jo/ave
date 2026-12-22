@@ -12,6 +12,7 @@ import { appendUserEntry, applyReasoningDelta, applyToolStart, applyUserMessageF
 import * as browserControl from "../preview/agent-browser-bridge.js";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
+import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
 import { historyToEntries } from "../utils/history.js";
@@ -100,6 +101,23 @@ describe("transcript file locations", () => {
       kind: "file", path: reference.path, startLine: 3, endLine: 5, sourceTurnId: "source-turn",
     }));
     expect(view.getByTestId("user-message-bubble").textContent).toContain("Please inspect src/example.ts:3-5 next.");
+  });
+
+  it("opens a file mention revealed in a later block of a long prompt", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const onPreviewTarget = vi.fn();
+    try {
+      const longText = `${"x".repeat(BLOCK_UNITS + 10)}\n${text}`;
+      const view = renderCore(<TranscriptRenderer entries={[userEntry(longText)]} streaming={false}
+        currentSessionId="s1" onPreviewTarget={onPreviewTarget} />);
+      const openMention = () => view.queryByRole("button", { name: "src/example.ts:3-5" });
+      expect(openMention()).toBeNull();
+      fireEvent.click(view.getByRole("button", { name: /show more/i }));
+      fireEvent.click(view.getByRole("button", { name: "src/example.ts:3-5" }));
+      expect(onPreviewTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: "file", path: reference.path }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("retains search highlights around locations and on their visible labels", () => {

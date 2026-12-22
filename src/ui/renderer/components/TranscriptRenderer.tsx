@@ -622,7 +622,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               {failedTurnMark}
               <div className="cursor-text select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {entry.text.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
-                  ? <ProgressiveContent source={entry} text={entry.text} /> : renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
+                  ? <ProgressiveContent source={entry} text={entry.text}
+                    renderSlice={onPreviewTarget && ((start, end, match) =>
+                      renderUserMessageText(entry.text, "", onPreviewTarget, start, end, match))} />
+                  : renderUserMessageText(entry.text, searchHighlight, onPreviewTarget)}
               </div>
             </div>
             {/* Keep a fixed footer slot outside the bubble. The send time holds
@@ -1173,32 +1176,43 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   );
 });
 
-function renderUserMessageText(text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void): React.ReactNode {
-  const plain = (value: string) => searchHighlight ? highlightText(value, searchHighlight) : value;
-  if (!onPreviewTarget) return plain(text);
+function renderUserMessageText(
+  text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void,
+  from = 0, to = text.length, match?: { start: number; end: number },
+): React.ReactNode {
+  const labelText = (value: string) => searchHighlight ? highlightText(value, searchHighlight) : value;
+  const plain = (start: number, end: number) => {
+    if (!match || match.start >= end || match.end <= start) return labelText(text.slice(start, end));
+    const hitStart = Math.max(start, match.start);
+    const hitEnd = Math.min(end, match.end);
+    return <>{text.slice(start, hitStart)}<mark data-transcript-hit="">{text.slice(hitStart, hitEnd)}</mark>{text.slice(hitEnd, end)}</>;
+  };
+  if (!onPreviewTarget) return plain(from, to);
   let references: ReturnType<typeof parseFileMentionReferences>;
   try {
     references = parseFileMentionReferences(text);
   } catch {
-    return plain(text);
+    return plain(from, to);
   }
-  if (references.length === 0) return plain(text);
+  if (references.length === 0) return plain(from, to);
   const parts: React.ReactNode[] = [];
-  let position = 0;
+  let position = from;
   for (const { start, end, reference } of references) {
-    parts.push(<span key={`text-${position}`}>{plain(text.slice(position, start))}</span>);
+    if (end <= from || start >= to) continue;
+    if (position < start) parts.push(<span key={`text-${position}`}>{plain(position, start)}</span>);
     const label = fileMentionReferenceLabel(reference);
     parts.push(
       <button key={`reference-${start}`} type="button"
         className="inline rounded bg-message-user-muted/(--opacity-soft) px-1.5 py-0.5 align-baseline font-mono text-micro hover:bg-message-user-muted/(--opacity-muted) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         title={reference.turnId}
         onClick={() => onPreviewTarget(fileMentionPreviewTarget(reference))}>
-        {plain(label)}
+        {match && match.start < end && match.end > start
+          ? <mark data-transcript-hit="">{label}</mark> : labelText(label)}
       </button>,
     );
     position = end;
   }
-  parts.push(<span key={`text-${position}`}>{plain(text.slice(position))}</span>);
+  if (position < to) parts.push(<span key={`text-${position}`}>{plain(position, to)}</span>);
   return parts;
 }
 

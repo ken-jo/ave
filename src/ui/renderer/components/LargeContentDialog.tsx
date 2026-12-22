@@ -67,7 +67,17 @@ function LargeContentDialog({ text, close }: { text: string; close: () => void }
 
 // Render source as source. Independent Markdown parsers cannot share a list,
 // footnote definition or fence across arbitrary block boundaries.
-export function ProgressiveContent({ text, source, searchable = true }: { text: string; source?: object; searchable?: boolean }) {
+export function ProgressiveContent({
+  text, source, searchable = true,
+  renderSlice = (start, end, match) => match
+    ? <>{text.slice(start, match.start)}<mark data-transcript-hit="">{text.slice(match.start, match.end)}</mark>{text.slice(match.end, end)}</>
+    : text.slice(start, end),
+}: {
+  text: string;
+  source?: object;
+  searchable?: boolean;
+  renderSlice?: (start: number, end: number, match?: { start: number; end: number }) => React.ReactNode;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const match = useContentMatch(text, searchable);
@@ -85,13 +95,11 @@ export function ProgressiveContent({ text, source, searchable = true }: { text: 
   }, [text, blocks]);
   return <>
     <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-      {match && match.end <= end
-        ? <>{text.slice(0, match.start)}<mark data-transcript-hit="">{text.slice(match.start, match.end)}</mark>{text.slice(match.end, end)}</>
-        : text.slice(0, end)}
+      {renderSlice(0, end, match && match.end <= end ? match : undefined)}
     </span>
     {match && match.end > end && (
       <span data-transcript-excerpt="" className="block whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-        … <mark data-transcript-hit="">{text.slice(match.start, match.end)}</mark>{text.slice(match.end, blockEnd(text, match.end))}
+        {"\u2026"}{renderSlice(match.start, blockEnd(text, match.end), match)}
       </span>
     )}
     <span className="flex gap-2">
