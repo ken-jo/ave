@@ -177,7 +177,14 @@ export function wireObject<T extends object>(value: T): JsonObject {
   const omitAbsent = (member: unknown): unknown => {
     if (Array.isArray(member)) return member.map(omitAbsent);
     if (!member || typeof member !== "object" || Object.getPrototypeOf(member) !== Object.prototype) return member;
-    return Object.fromEntries(Object.entries(member).flatMap(([key, next]) => next === undefined ? [] : [[key, omitAbsent(next)]]));
+    const present: Record<string, unknown> = {};
+    for (const [key, next] of Object.entries(member)) {
+      if (next === undefined) continue;
+      // Plain assignment would set the prototype.
+      if (key === "__proto__") Object.defineProperty(present, key, { value: omitAbsent(next), enumerable: true, writable: true, configurable: true });
+      else present[key] = omitAbsent(next);
+    }
+    return present;
   };
   return omitAbsent(value) as JsonObject;
 }
