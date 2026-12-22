@@ -78,7 +78,7 @@ it("returns notification acceptance and the exact surface generation from the de
   cue.body = "after";
   expect(deliver).not.toHaveBeenCalled();
   const result = await pending;
-  expect(deliver).toHaveBeenCalledWith({ ...cue, body: "before" }, "preview");
+  expect(deliver).toHaveBeenCalledWith({ ...cue, body: "before" });
   expect(result).toEqual({ accepted: true, toast });
   expect(result.toast).not.toBe(toast);
 });
@@ -151,12 +151,37 @@ it("preserves observed power events across immediate disposal without notifying 
   power.removeAllListeners();
 });
 
-it("caps a completion preview before framing, preserving visible characters", async () => {
+it("leaves even a fragmented completion intact for the presenter", async () => {
   const { deliverNotice } = await import("../desktop-loopback.js");
   const deliver = vi.fn((_cue: import("../../main/notification-service.js").FireOptions) => ({ accepted: true }));
   const body = `**answer**\n${"😀".repeat(CORE_FRAME_BYTES_MAX / 4)}`;
   await deliverNotice({ deliver }, { kind: "turn-end", title: "done", body });
-  expect(deliver.mock.calls[0]?.[0]?.body === `answer ${"😀".repeat(73)}…`).toBe(true);
+  expect(deliver.mock.calls[0]?.[0]?.body === body).toBe(true);
+});
+
+it("presents fragmented and short notices in send order with their original context", async () => {
+  const { deliverNotice, postNotice } = await import("../desktop-loopback.js");
+  const seen: string[] = [];
+  const service = { deliver: (cue: import("../../main/notification-service.js").FireOptions) => {
+    seen.push(cue.contextRef?.sessionId ?? cue.kind);
+    return { accepted: true };
+  } };
+  const first = deliverNotice(service, { kind: "routine", title: "First", body: "x".repeat(CORE_FRAME_BYTES_MAX) });
+  const contextRef = { sessionId: "second" };
+  const second = postNotice(service, { kind: "system", title: "Next", body: "short", contextRef });
+  contextRef.sessionId = "changed";
+  await Promise.all([first, second]);
+  expect(seen).toEqual(["routine", "second"]);
+});
+
+it("continues the notice stream after a presenter error", async () => {
+  const { deliverNotice } = await import("../desktop-loopback.js");
+  const deliver = vi.fn(() => ({ accepted: true })).mockImplementationOnce(() => { throw new Error("offline"); });
+  const cue = { kind: "system" as const, title: "Title", body: "Body" };
+  const first = deliverNotice({ deliver }, cue);
+  const next = deliverNotice({ deliver }, cue);
+  await expect(first).rejects.toThrow("offline");
+  await expect(next).resolves.toEqual({ accepted: true });
 });
 
 it("rejects an oversized desktop error with bounded detail", async () => {

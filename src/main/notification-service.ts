@@ -184,11 +184,11 @@ export class NotificationService {
     return this.deliver(opts).toast ?? null;
   }
 
-  deliver(opts: FireOptions, bodyFormat: "markdown" | "preview" = "markdown"): { accepted: boolean; toast?: SurfaceRef } {
+  deliver(opts: FireOptions): { accepted: boolean; toast?: SurfaceRef } {
     // Captured outside the try: a toast already on screen stays retractable even if a later step (the audit) throws.
     let toast: SurfaceRef | undefined;
     try {
-      const accepted = this.fireUnguarded(opts, bodyFormat, (target) => { toast = surfaceForContents(target) ?? undefined; });
+      const accepted = this.fireUnguarded(opts, (target) => { toast = surfaceForContents(target) ?? undefined; });
       return { accepted, ...(toast !== undefined ? { toast } : {}) };
     } catch (err) {
       // Delivery failure must never propagate into the calling flow. The inner OS/toast paths already degrade individually; this catch is the structural
@@ -198,7 +198,7 @@ export class NotificationService {
     }
   }
 
-  private fireUnguarded(opts: FireOptions, bodyFormat: "markdown" | "preview", onToast: (target: WebContents) => void): boolean {
+  private fireUnguarded(opts: FireOptions, onToast: (target: WebContents) => void): boolean {
     // Test-mode + pre-ready hard guard — never pop a notification before the app is ready or inside a vitest run.
     if (this.isTestEnv() || !this.isReady()) return false;
 
@@ -225,7 +225,7 @@ export class NotificationService {
 
     // Every surface shows the body as a one-line plain preview: strip markup and fold line breaks before the visible-text cap.
     const cleanTitle = capTitle(opts.title);
-    const truncatedPlainBody = bodyFormat === "preview" ? truncateBody(opts.body) : notificationBodyPreview(opts.body);
+    const truncatedPlainBody = notificationBodyPreview(opts.body);
     // Critical bypass implies urgency unless the caller explicitly sets urgent:false.
     const urgent =
       opts.urgent ??

@@ -1,4 +1,6 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { deliverNotice } from "../../boot/desktop-loopback.js";
+import * as markdown from "../../shared/strip-markdown.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Audit notification metadata, never the body, which may contain PII.
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
@@ -461,6 +463,22 @@ describe("NotificationService — click handler", () => {
 });
 
 describe("NotificationService — per-kind rate limit (M4)", () => {
+  it("parses only completions admitted by readiness and cooldown", async () => {
+    let ready = false;
+    const { factory, calls } = makeNotificationFactoryStub();
+    const service = createService(null, factory, { isReady: () => ready });
+    const parse = vi.spyOn(markdown, "stripMarkdown");
+    onTestFinished(() => parse.mockRestore());
+    const cue = { kind: "turn-end" as const, title: "Done", body: `**answer**\n${"😀".repeat(90)}` };
+    expect(await deliverNotice(service, cue)).toEqual({ accepted: false });
+    expect(parse).not.toHaveBeenCalled();
+    ready = true;
+    expect(await deliverNotice(service, cue)).toEqual({ accepted: true });
+    expect(calls[0]?.body).toBe(`answer ${"😀".repeat(73)}…`);
+    expect(await deliverNotice(service, cue)).toEqual({ accepted: false });
+    expect(parse).toHaveBeenCalledExactlyOnceWith(cue.body);
+  });
+
   it("turn-end: 3 rapid fires within cooldown → only 1 fires; suppressions audited", () => {
     const win = makeMockWindow({ focused: false, minimized: false });
     const factoryStub = makeNotificationFactoryStub();

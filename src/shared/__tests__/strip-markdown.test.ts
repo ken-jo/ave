@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { notificationBodyPreview } from "../notification-preview.js";
 import { stripMarkdown } from "../strip-markdown.js";
 
 describe("stripMarkdown", () => {
@@ -26,6 +27,22 @@ describe("stripMarkdown", () => {
 
   it("collapses links to their visible text", () => {
     expect(stripMarkdown("see [docs](https://example.com/x)")).toBe("see docs");
+    expect(stripMarkdown("[plain] [[nested]] [a[b](url) [](empty) [broken](")).toBe("[plain] [[nested]] a[b [](empty) [broken](");
+  });
+
+  it("consumes an unterminated label in one match as the input grows", () => {
+    for (const size of [500, 50_000]) {
+      const text = "[".repeat(size);
+      const scan = vi.spyOn(RegExp.prototype, "exec");
+      try {
+        const preview = notificationBodyPreview(text);
+        const spans = scan.mock.results.flatMap(({ value }) => value?.input === text ? [value[0].length] : []);
+        expect(spans).toEqual([size]);
+        expect(preview).toBe(`${"[".repeat(80)}…`);
+      } finally {
+        scan.mockRestore();
+      }
+    }
   });
 
   it("strips inline code", () => {

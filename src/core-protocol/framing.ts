@@ -250,7 +250,10 @@ function parseMessage(text: string, from: CoreSender): DecodedCoreFrame {
 // Reserve ample room for the envelope even if every UTF-16 unit expands to a six-byte JSON escape.
 const CHUNK_UNITS = Math.floor(CORE_FRAME_BYTES_MAX / 8);
 
-/** A private loopback pair knows the exact size before delivery. Never allocate from a peer-supplied length. */
+/**
+ * A private loopback pair knows the exact size before delivery. Never allocate from a peer-supplied length.
+ * In-process delivery assumes no lost or corrupted fragments, so a process transport must revisit deadlines and integrity checks.
+ */
 export function prepareLoopbackMessage(frame: CoreOutboundFrame, from: CoreSender) {
   const text = serializeMessage(frame, from);
   if (utf8ByteLength(text) <= CORE_FRAME_BYTES_MAX) {
