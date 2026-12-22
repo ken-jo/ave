@@ -442,6 +442,8 @@ describe("ave:chat:* with chat groups", () => {
         : invoke(CHANNELS.chat.send, { input, inputOrigin: "user-keyboard", userActivation: true }, MAIN_CHAT_GROUP_ID));
       await expansionEntered;
       const stopping = Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID));
+      // Stop reaches the core before the paused preparation goes on.
+      await Promise.resolve();
       const cancelledDuringPreparation = observedSignal?.aborted;
       resume();
       await sending.catch(() => {});
@@ -455,6 +457,79 @@ describe("ave:chat:* with chat groups", () => {
       await expect(sending).resolves.toMatchObject(operation === "edit" ? { ok: true, result: { stopReason: "interrupted" } } : { stopReason: "interrupted" });
       expect(main.getHistory().getMessages()).toEqual(original);
     } finally { resume(); releasePause(); restorePause(); expansion.mockRestore(); }
+  });
+
+  describe("turns over the core protocol", () => {
+    const answer = { text: "", toolCalls: [], route: "default", stopReason: "end_turn" };
+    type Callbacks = import("../../../engine/conversation-loop.js").TurnCallbacks;
+
+    async function streaming() {
+      const { window } = fakeRenderer();
+      const send = vi.fn();
+      const fixture = await registerWithGroups({ ...window, webContents: Object.assign(window.webContents, { send, isDestroyed: () => false }) });
+      await fixture.invoke(CHANNELS.chat.getHistory, "group-2");
+      const run = (loop: FakeLoop, turn: (callbacks: Callbacks, signal: AbortSignal) => Promise<unknown>) => Object.assign(loop, {
+        runTurn: vi.fn((_input: string, callbacks: Callbacks, signal: AbortSignal) => turn(callbacks, signal)),
+      });
+      const tile = fixture.groups.get("group-2");
+      if (!tile) throw new Error("Missing chat tile");
+      const frames = (group: string) => send.mock.calls.filter(([channel, frame]) => channel === CHANNELS.chat.stream && frame.chatGroupId === group)
+        .map(([, frame]) => frame as { type: string; text?: string; streamId?: number });
+      const start = (group: string) => Promise.resolve(fixture.invoke(CHANNELS.chat.send, { input: `ask ${group}`, inputOrigin: "queue-auto" }, group));
+      const text = (group: string) => frames(group).filter(frame => frame.type === "text_delta").map(frame => frame.text).join("");
+      return { ...fixture, tile, run, frames, start, text };
+    }
+
+    it("streams two conversations at once, each complete and in order", async () => {
+      const { main, tile, run, frames, start, text } = await streaming();
+      const parts = Array.from({ length: 200 }, (_, index) => `${index},`);
+      for (const [loop, name] of [[main, "m"], [tile, "t"]] as const) {
+        run(loop, async (callbacks) => {
+          for (const part of parts) { callbacks.onTextDelta?.(name + part); await Promise.resolve(); }
+          return { ...answer, text: name };
+        });
+      }
+      await expect(Promise.all([start(MAIN_CHAT_GROUP_ID), start("group-2")])).resolves.toMatchObject([{ text: "m" }, { text: "t" }]);
+      for (const [group, name] of [[MAIN_CHAT_GROUP_ID, "m"], ["group-2", "t"]] as const) {
+        await vi.waitFor(() => expect(frames(group).at(-1)).toMatchObject({ type: "done" }));
+        expect(text(group)).toBe(parts.map(part => name + part).join(""));
+        expect(new Set(frames(group).map(frame => frame.streamId)).size).toBe(1);
+      }
+    });
+
+    it("stops one conversation while it streams and leaves the other running", async () => {
+      const { main, tile, run, frames, start, text, invoke } = await streaming();
+      run(main, async (callbacks, signal) => {
+        callbacks.onTextDelta?.("before stop");
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        return { ...answer, stopReason: "interrupted" };
+      });
+      const release = deferred<void>();
+      run(tile, async (callbacks) => { callbacks.onTextDelta?.("first "); await release.promise; callbacks.onTextDelta?.("second"); return answer; });
+      const sending = [start(MAIN_CHAT_GROUP_ID), start("group-2")];
+      await vi.waitFor(() => expect([text(MAIN_CHAT_GROUP_ID), text("group-2")]).toEqual(["before stop", "first "]));
+      await expect(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID)).resolves.toEqual({ ok: true });
+      await expect(sending[0]).resolves.toMatchObject({ stopReason: "interrupted" });
+      await vi.waitFor(() => expect(frames(MAIN_CHAT_GROUP_ID).at(-1)).toMatchObject({ type: "done" }));
+      expect(frames("group-2").some(frame => frame.type === "done")).toBe(false);
+      release.resolve();
+      await sending[1];
+      await vi.waitFor(() => expect(frames("group-2").at(-1)).toMatchObject({ type: "done" }));
+      expect(text("group-2")).toBe("first second");
+    });
+
+    it("shows an error in a turn, rejects the send with its message, and takes the next one", async () => {
+      const { main, run, frames, start } = await streaming();
+      run(main, async (callbacks) => {
+        callbacks.onTextDelta?.("partial");
+        callbacks.onError?.("the model went away");
+        throw new Error("the model went away");
+      });
+      await expect(start(MAIN_CHAT_GROUP_ID)).rejects.toThrow("the model went away");
+      await vi.waitFor(() => expect(frames(MAIN_CHAT_GROUP_ID).map(frame => frame.type)).toEqual(expect.arrayContaining(["text_delta", "error"])));
+      run(main, async () => ({ ...answer, text: "recovered" }));
+      await expect(start(MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ text: "recovered" });
+    });
   });
 
   it("lists commands concurrently from the project of each requesting tile", async () => {
@@ -867,11 +942,11 @@ describe("ave:chat:* with chat groups", () => {
     let epoch = 0;
     vi.spyOn(main, "getSessionEpoch").mockImplementation(() => epoch);
     main.newConversation.mockImplementationOnce(async () => { epoch++; });
-    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
-    const initial = snapshot();
+    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Promise<ConversationInputReply>;
+    const initial = await snapshot();
     if (!initial.ok) throw new Error("Missing queue snapshot");
     const text = "Accepted before renderer feedback";
-    const queued = invoke(CHANNELS.chat.queueInput, {
+    const queued = await invoke(CHANNELS.chat.queueInput, {
       kind: "add", mode: "queue", generation: initial.snapshot.generation, text,
     }, id);
     expect(queued).toMatchObject({ ok: true, snapshot: { rows: [{ text }] } });
@@ -880,12 +955,12 @@ describe("ave:chat:* with chat groups", () => {
       const running = vi.spyOn(main, "hasActiveTurn").mockReturnValue(true);
       await invoke(CHANNELS.chat.abort, id);
       running.mockReturnValue(false);
-      expect(snapshot()).toMatchObject({ ok: true, snapshot: { paused: true } });
+      expect(await snapshot()).toMatchObject({ ok: true, snapshot: { paused: true } });
     }
 
     const result = await invoke(CHANNELS.chat.new, undefined, id);
 
-    expect(snapshot()).toMatchObject({ ok: true, snapshot: { paused, rows: [{ text }] } });
+    expect(await snapshot()).toMatchObject({ ok: true, snapshot: { paused, rows: [{ text }] } });
     expect(result).toEqual({ ok: false, error: "queue-not-empty" });
     expect(main.newConversation).not.toHaveBeenCalled();
   });
@@ -893,10 +968,10 @@ describe("ave:chat:* with chat groups", () => {
   it("retires the deleted conversation queue before repairing the tile", async () => {
     const { invoke, main, memoryManager } = await registerWithGroups();
     const id = MAIN_CHAT_GROUP_ID;
-    const snapshot = invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    const snapshot = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
     if (!snapshot.ok) throw new Error("Missing queue snapshot");
     const add = { kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Draft in the deleted conversation" };
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({ ok: true, snapshot: { rows: [{ text: add.text }] } });
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({ ok: true, snapshot: { rows: [{ text: add.text }] } });
     memoryManager.sessions.deleteSession.mockRejectedValueOnce(new Error("Unable to delete"));
     const deleted = main.getSessionId();
     const remove = () => invoke(CHANNELS.chat.sessionDelete, { sessionId: deleted });
@@ -909,14 +984,14 @@ describe("ave:chat:* with chat groups", () => {
     await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: true });
     // Nothing of the deleted conversation is left to save when the tile moves on.
     expect(main.discardDeletedSession).toHaveBeenCalledExactlyOnceWith(deleted);
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
     await expect(invoke(CHANNELS.chat.new, undefined, id)).resolves.toEqual({ ok: true });
   });
 
   it("refuses queued drafts while a New Chat reset owns admission", async () => {
     const { invoke, main } = await registerWithGroups();
     const id = MAIN_CHAT_GROUP_ID;
-    const snapshot = invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
+    const snapshot = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
     if (!snapshot.ok) throw new Error("Missing queue snapshot");
     const reset = deferred<void>();
     const entered = deferred<void>();
@@ -925,7 +1000,7 @@ describe("ave:chat:* with chat groups", () => {
     const launch = invoke(CHANNELS.chat.new, undefined, id);
     await entered.promise;
     try {
-      expect(invoke(CHANNELS.chat.queueInput, {
+      expect(await invoke(CHANNELS.chat.queueInput, {
         kind: "add", mode: "queue", generation: snapshot.snapshot.generation, text: "Keep this draft recoverable",
       }, id)).toEqual({ ok: false, error: "session-changed" });
     } finally {
@@ -941,18 +1016,18 @@ describe("ave:chat:* with chat groups", () => {
     const loop = id === MAIN_CHAT_GROUP_ID ? main : groups.get(id);
     if (!loop) throw new Error("Missing queue owner");
     vi.spyOn(loop, "hasActiveTurn").mockReturnValue(true);
-    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as ConversationInputReply;
-    const original = snapshot();
+    const snapshot = () => invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Promise<ConversationInputReply>;
+    const original = await snapshot();
     if (!original.ok) throw new Error("Missing queue snapshot");
     const add = { kind: "add", mode: "queue", generation: original.snapshot.generation, text: "Held by the old document" };
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toMatchObject({
       ok: true, snapshot: { rows: [{ text: add.text }] },
     });
 
     for (const handler of events["did-navigate"] ?? []) handler();
     await invoke(CHANNELS.chat.getHistory, id);
-    expect(snapshot()).toMatchObject({ ok: true, snapshot: { rows: [] } });
-    expect(invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
+    expect(await snapshot()).toMatchObject({ ok: true, snapshot: { rows: [] } });
+    expect(await invoke(CHANNELS.chat.queueInput, add, id)).toEqual({ ok: false, error: "session-changed" });
   });
 
   it("seals a closing tile until Stop releases admission and runs one cleanup", async () => {

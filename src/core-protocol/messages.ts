@@ -147,33 +147,51 @@ export interface CoreKeyboardIntent {
   readonly textDigest: string;
 }
 
+/**
+ * A turn the window asks for. Main has checked the sender and the gesture; `keyboard` in the params names the surface it
+ * came from. The core binds that surface to the redacted input itself.
+ */
+export type CoreTurnRequest =
+  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt: boolean; readonly ownerInput: boolean }
+  | { readonly kind: "routine"; readonly input: string }
+  | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
+  | { readonly kind: "continue"; readonly threadId: string; readonly branchContinuation?: string }
+  | { readonly kind: "retry"; readonly enableThinking?: boolean; readonly thinkingBudgetTokens?: number };
+
 export interface TurnStartParams extends CoreRequestParams {
-  readonly threadId: string;
   readonly loop: CoreTurnLoop;
-  readonly input: string;
-  readonly attachments?: CoreArtifactRef[];
-  readonly origin: string;
-  readonly intent?: CoreKeyboardIntent;
-  readonly rolePrompt?: string;
-  readonly thinkingOverride?: string;
-  readonly queueDelivery?: string;
-  readonly clientRequestId: string;
+  readonly request: CoreTurnRequest;
+  readonly keyboard?: CoreSurfaceRef;
 }
 
+/** Sent when the turn settles; its events arrive on the way as `turn/event`. A refusal is an outcome, not an error. */
 export interface TurnStartResult {
-  readonly turnId: string;
-  readonly userMessageId: string;
+  readonly outcome: JsonObject;
 }
 
 export interface TurnSteerParams extends CoreRequestParams {
-  readonly turnId: string;
+  readonly loop: CoreTurnLoop;
   readonly guidance: string;
-  readonly intent?: CoreKeyboardIntent;
+  /** Main consumed the composer gesture for this text: it is the user's own words. */
+  readonly keyboard: boolean;
+}
+
+export interface TurnSteerResult {
+  readonly outcome: string;
 }
 
 export interface TurnCancelParams extends CoreRequestParams {
-  readonly turnId: string;
-  readonly reason: string;
+  readonly loop: CoreTurnLoop;
+}
+
+export interface TurnInputParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
+  readonly command: JsonValue;
+  readonly keyboard?: CoreSurfaceRef;
+}
+
+export interface TurnInputResult {
+  readonly reply: JsonObject;
 }
 
 /**
@@ -234,10 +252,9 @@ export interface TurnQueueParams {
   readonly state: JsonObject;
 }
 
+/** The engine turn ended, before its last frames reach the window. Main stops typing for it. */
 export interface TurnCompletedParams {
   readonly turnId: string;
-  readonly result: "completed" | "failed" | "cancelled" | "interrupted";
-  readonly summary: JsonObject;
 }
 
 export interface ThreadReplayParams extends CoreRequestParams {

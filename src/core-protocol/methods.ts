@@ -29,9 +29,11 @@ export interface MainToCoreRequests {
   /** Starts a turn. */
   "turn/start": { params: M.TurnStartParams; result: M.TurnStartResult };
   /** Steers a running turn with guidance. */
-  "turn/steer": { params: M.TurnSteerParams; result: null };
+  "turn/steer": { params: M.TurnSteerParams; result: M.TurnSteerResult };
   /** Cancels a turn the caller owns. */
   "turn/cancel": { params: M.TurnCancelParams; result: null };
+  /** One command to the host-owned input queue, which starts, steers and stops turns by itself. */
+  "turn/input": { params: M.TurnInputParams; result: M.TurnInputResult };
   /** Answers a presented approval card; the decision is made in the core. */
   "approval/answer": { params: M.ApprovalAnswerParams; result: boolean };
   /** Rechecks the core authority of a pending private presentation. */
@@ -208,6 +210,7 @@ const MAIN_TO_CORE_REQUESTS = {
   "turn/start": true,
   "turn/steer": true,
   "turn/cancel": true,
+  "turn/input": true,
   "approval/answer": true,
   "effect/check": true,
   "question/answer": true,
