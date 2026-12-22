@@ -4,7 +4,7 @@ import type { MainWindow } from "./main/main-window-host.js";
 import { readPluginRegistry, vouchedInstalledPluginIds } from "./plugins/registry.js";
 import { requireDesktopHost, type BootHost } from "./boot/host-runtime.js";
 import { approvalSurfaceResolver } from "./boot/approval-surface.js";
-import { configureHostResources, getConfiguredHostResources } from "./main/host-resources.js";
+import { configureHostExecutable, configureHostResources, getConfiguredHostResources } from "./main/host-resources.js";
 /**
  * Boot Sequence — §4.2 (thin orchestrator).
  *
@@ -182,6 +182,7 @@ export async function bootstrap(
   } else if (resources.resourcePath !== host.resourcePath || resources.isPackaged !== host.isPackaged) {
     throw new Error("host-resources-mismatch");
   }
+  configureHostExecutable(host.execPath);
   configureAppShutdownHost(host);
   markPreBoot("boot-starting");
   log.info("boot: starting...");

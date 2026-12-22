@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { accessSync, constants, existsSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
@@ -53,7 +54,7 @@ export function supportsVerifiedHostGit(): boolean {
 
 export function installerGitRoot(
   packaged: boolean,
-  execPath: string = process.execPath,
+  execPath: string = hostExecutable(),
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   return packaged && platform === "win32" ? join(dirname(execPath), "git") : null;

@@ -20,6 +20,7 @@ export const stationaryLeaseState = {
 export function createBootHostFixture(overrides: Partial<BootHost> = {}): BootHost {
   const fetchUnavailable: typeof fetch = async () => { throw new Error("test-network-unavailable"); };
   return {
+    execPath: process.execPath,
     userDataPath: join(tmpdir(), "ave-host-fixture"),
     resourcePath: join(tmpdir(), "ave-host-fixture-resources"),
     systemLocale: "en",

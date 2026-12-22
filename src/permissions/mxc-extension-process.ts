@@ -9,7 +9,7 @@ import type { ChildProcess } from "node:child_process";
 import { lstatSync, mkdirSync, statSync } from "node:fs";
 import { join, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
-import { getHostResources } from "../main/host-resources.js";
+import { hostExecutable, getHostResources } from "../main/host-resources.js";
 import { spawnManaged } from "../main/managed-child-processes.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { mxcStagingParent, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
@@ -488,12 +488,12 @@ export async function assertMxcHolderRuntime(): Promise<void> {
     return;
   }
   const ffi = createRequire(import.meta.url)("koffi") as typeof Ffi;
-  const installRoot = findMachineInstallRoot(ffi, process.execPath);
+  const installRoot = findMachineInstallRoot(ffi, hostExecutable());
   if (installRoot === undefined) throw new MxcCapabilityUnavailableError("Protected extension host is unavailable");
   assertMxcExtensionSupervisorArtifacts();
   const { resourcePath } = resolveMxcExtensionSupervisor();
   if (winPath.relative(winPath.join(installRoot, "resources"), resourcePath) !== "") throw new MxcImagePathUnverifiedError();
-  assertMxcInstallAcl(process.execPath, resourcePath);
+  assertMxcInstallAcl(hostExecutable(), resourcePath);
   resolveMxcHolderBootstrap();
   assertMxcSupervisorPayloadStatic();
 }

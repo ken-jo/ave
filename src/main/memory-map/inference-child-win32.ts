@@ -1,3 +1,4 @@
+import { hostExecutable } from "../host-resources.js";
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
@@ -111,7 +112,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     const exit = beginWorker?.('container');
     const holder = await spawnMxcBundledHolder({
       label: INFERENCE_CHILD_LABEL,
-      command: process.execPath,
+      command: hostExecutable(),
       args: [mxcHolderAppEntry(entry)],
       baseEnv,
       holderEnv: TELEMETRY_OPT_OUT,
@@ -150,7 +151,7 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     const cwd = win32SystemBinary('');
     if (!isAbsolute(entry)) throw new Error('Inference child entry must be absolute');
     assertStillValid();
-    const running = commitWindowsExtensionStart(() => spawnManaged(process.execPath, [entry], {
+    const running = commitWindowsExtensionStart(() => spawnManaged(hostExecutable(), [entry], {
       cwd, env: { ...baseEnv, ...home.env, ...TELEMETRY_OPT_OUT }, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
     }, { label: INFERENCE_CHILD_LABEL }, home.onSpawn), 'ordinary-host');
     running.stderr?.resume();

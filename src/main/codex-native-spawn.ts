@@ -1,3 +1,4 @@
+import { hostExecutable } from "./host-resources.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { posix } from "node:path";
 import { spawnManaged } from "./managed-child-processes.js";
@@ -34,7 +35,7 @@ export function spawnCodexNative(
     return spawnManaged(command, args, { ...options, shell: false, env: options.env ?? {} }, { label });
   }
   // A new bootstrap process uses the trusted application host installation. Replacement retains the managed PID, process group and standard streams.
-  return spawnManaged(process.execPath, [
+  return spawnManaged(hostExecutable(), [
     "--no-warnings", "--eval", NATIVE_EXEC_BOOTSTRAP, "--",
     command, JSON.stringify(options.env ?? {}), ...args,
   ], {

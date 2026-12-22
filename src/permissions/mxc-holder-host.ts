@@ -1,3 +1,4 @@
+import { hostExecutable } from "../main/host-resources.js";
 import { win32 as winPath } from "node:path";
 
 /** The Electron image and resources a Windows holder runs from. An installed build uses its own; a development build uses
@@ -28,7 +29,7 @@ export function getMxcDevHolderHost(): MxcDevHolderHost | undefined {
 
 /** The Electron image a Windows holder starts in place of this process's own image. */
 export function mxcHolderExecutable(): string {
-  return devHost?.executable ?? process.execPath;
+  return devHost?.executable ?? hostExecutable();
 }
 
 /** A Windows container child of Ave's own code runs the staged entry when a development copy is staged: the checkout is not
@@ -43,7 +44,7 @@ export function mxcHolderAppEntry(entry: string): string {
 
 /** A Windows holder workload naming this process's own image runs the holder image instead. */
 export function mxcHolderWorkloadCommand(command: string): string {
-  return process.platform === "win32" && command === process.execPath ? mxcHolderExecutable() : command;
+  return process.platform === "win32" && command === hostExecutable() ? mxcHolderExecutable() : command;
 }
 
 export function _resetMxcDevHolderHostForTest(): void {

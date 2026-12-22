@@ -1,5 +1,5 @@
 import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
-import { getConfiguredHostResources } from "../../main/host-resources.js";
+import { hostExecutable, getConfiguredHostResources } from "../../main/host-resources.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 import { startWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionManagedStart } from "../../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
@@ -481,7 +481,7 @@ export async function spawnConfinedPluginChild(
     for (const directory of [...spec.envelope.read, ...spec.envelope.write]) {
       bindAveHomeFilesSync(directory).mkdir(directory, { recursive: true, mode: 0o700 });
     }
-    const command = processLaunch ? launch.command : process.execPath;
+    const command = processLaunch ? launch.command : hostExecutable();
     const args = processLaunch ? launch.args : [launch.childEntryPath];
     const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
     const extraEnv = { ...(processLaunch ? launch.env : undefined), ...sandboxHome.env };
@@ -827,7 +827,7 @@ export function createOutOfProcessPluginFactory(
         const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
         const posix = processLaunch && process.platform !== "win32" ? resolvePosixHolderLaunch(processLaunch.command, baseEnv) : undefined;
         const managedEntry = mxcHolderAppEntry(childEntryPath);
-        const intent = { pluginId, command: posix?.command ?? processLaunch?.command ?? process.execPath,
+        const intent = { pluginId, command: posix?.command ?? processLaunch?.command ?? hostExecutable(),
           args: processLaunch ? [...(posix?.prefix ?? []), ...processLaunch.args] : [managedEntry],
           cwd: context.pluginRoot, baseEnv,
           ...(posix ? { interpretedFiles: posix.files.filter((file) => file !== posix.command) } : {}),

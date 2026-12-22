@@ -37,6 +37,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     return openOAuthInAuthWindow(parent, url, options);
   };
   const host: BootHost = {
+    execPath: process.execPath,
     userDataPath: app.getPath("userData"),
     ...(process.platform === "win32" ? { queryWindowsDocumentsPath: queryWindowsDocumentsDirectory } : {}),
     resourcePath: desktopResourcePath(projectRoot),
