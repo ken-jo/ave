@@ -561,7 +561,7 @@ function ContentTabView({
       <GuideShownMark milestone="tool-tab" shown={visible} />
       <BrowserAddressRow api={api} tabId={tab.id} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
         fallbackUrl={browserTarget.url} visible={visible} onNavigate={(url) => onBrowserUrlChange(tab.id, url)} />
-      <BrowserSurfaceTools api={api} tabId={tab.id} composerGroupId={composerGroupId} visible={visible} onOpenUrl={(url) => {
+      <BrowserSurfaceTools api={api} tabId={tab.id} agentOpened={tab.agentRequestId !== undefined} composerGroupId={composerGroupId} visible={visible} onOpenUrl={(url) => {
         void navigateBrowserTabAsUser(api, tab.id, () => onBrowserUrlChange(tab.id, url));
       }} />
       <UrlDocumentViewer

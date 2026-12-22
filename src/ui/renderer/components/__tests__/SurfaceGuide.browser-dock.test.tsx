@@ -36,6 +36,12 @@ function stubLayout() {
   });
 }
 
+/** The host lists the tabs as the user's own: no owner and no action. */
+function userTabs(tabIds: string[], revision: number): BrowserTabControlState {
+  const state = browserControlFixture(tabIds, "human", revision);
+  return { ...state, tabs: state.tabs.map((tab) => ({ ...tab, lease: null, owner: null })) };
+}
+
 let emitControl: (state: BrowserTabControlState) => void = () => undefined;
 let unregister: (() => void) | undefined;
 
@@ -71,8 +77,8 @@ function makeApi({ workspace = true }: { workspace?: boolean } = {}): AveApi {
 }
 
 /** A browser pane as the main pane lays it out: address row, tools, then the page. */
-function BrowserPane({ api, tabId = "tab-0", backgroundTab = false, dock = true }: {
-  api: AveApi; tabId?: string; backgroundTab?: boolean; dock?: boolean;
+function BrowserPane({ api, tabId = "tab-0", backgroundTab = false, dock = true, agentOpened = false }: {
+  api: AveApi; tabId?: string; backgroundTab?: boolean; dock?: boolean; agentOpened?: boolean;
 }) {
   return (
     <div className="flex flex-col" data-testid="pane">
@@ -84,7 +90,7 @@ function BrowserPane({ api, tabId = "tab-0", backgroundTab = false, dock = true 
       ) : null}
       <form {...guideAnchor("browser-address")} />
       {dock
-        ? <BrowserSurfaceTools api={api} tabId={tabId} onOpenUrl={vi.fn()} />
+        ? <BrowserSurfaceTools api={api} tabId={tabId} agentOpened={agentOpened} onOpenUrl={vi.fn()} />
         : <div data-testid="browser-control-toolbar" {...guideAnchor("browser-tools")} />}
       <div data-testid="page" />
     </div>
@@ -120,10 +126,7 @@ const settle = async () => { await flush(); await flush(); };
 /** An agent borrows tab-0 and holds it for an action. */
 const leaseTab = () => act(() => emitControl(browserControlFixture(["tab-0"], "human")));
 /** The action ends and the agent gives the tab back. */
-const releaseTab = () => {
-  const released = browserControlFixture(["tab-0"], "human", 2);
-  act(() => emitControl({ ...released, tabs: released.tabs.map((tab) => ({ ...tab, lease: null, owner: null })) }));
-};
+const releaseTab = () => act(() => emitControl(userTabs(["tab-0"], 2)));
 
 /** The ways a drawn card leaves the screen for a while without closing. */
 const hideWays: Array<[string, () => () => void]> = [
@@ -206,6 +209,12 @@ describe("Browser surface guide dock", () => {
       setup(<SidePanel api={api} onStore={(next) => { store = next; }} />);
       await act(async () => { (store as WorkspaceTabsStore | null)?.openAgentBrowserTab("https://a.example/", "browser-op-dock", true, "s1"); });
       await settle();
+      // An agent opened it, so the guide waits for the host to say who owns it.
+      expect(card()).toBeNull();
+      const tabId = document.querySelector("[data-guide-dock]")?.getAttribute("data-tab-id");
+      if (!tabId) throw new Error("The panel tab has no dock");
+      act(() => emitControl(userTabs([tabId], 1)));
+      await settle();
       expectDockedBefore(screen.getByTestId("web-surface-slot"));
     } finally {
       (window as unknown as { ave: unknown }).ave = previousAve;
@@ -240,6 +249,20 @@ describe("Browser surface guide dock", () => {
     await settle();
     expect(card()).toBeNull();
     expect(props.autoTip.claim).not.toHaveBeenCalled();
+  });
+
+  it("waits on a tab an agent opened until the host lists it without an owner", async () => {
+    const props = setup(<BrowserPane api={makeApi()} agentOpened />);
+    await settle();
+    expect(card()).toBeNull();
+    expect(props.autoTip.claim).not.toHaveBeenCalled();
+    const owned = browserControlFixture(["tab-0"], "human");
+    act(() => emitControl({ ...owned, tabs: owned.tabs.map((tab) => ({ ...tab, lease: null })) }));
+    await settle();
+    expect(card()).toBeNull();
+    act(() => emitControl(userTabs(["tab-0"], 2)));
+    await settle();
+    expect(card()).not.toBeNull();
   });
 
   it("pins its dock while an action holds the tab, through a step change and a close, and lets go after", async () => {
