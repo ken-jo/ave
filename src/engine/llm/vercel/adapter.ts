@@ -53,6 +53,7 @@ import {
   cachedSystemPrompt,
   withCachedConversationPrefix,
   withCachedToolList,
+  withOpenRouterCacheBreakpoints,
 } from "./prompt-cache.js";
 import {
   classifyProviderError,
@@ -481,9 +482,9 @@ export class VercelUnifiedProvider implements LLMProvider {
       // Tool-result images become a text marker on a text-only route, so one image tool call cannot end the conversation.
       const requestMessages = acceptsImages ? params.messages : withholdToolResultImages(params.messages);
       const useOpenAIResponsesAliases = this.usesResponsesWire(params.model, capabilities.reasoning, baseUrl);
-      // Only this slot's provider caches up to explicit breakpoints; the
-      // `openai` / `azure-foundry` slots cache automatically, keyed by
-      // `promptCacheKey` below.
+      // Only this slot's provider caches up to explicit breakpoints (Claude
+      // models on OpenRouter get theirs in resolveModel); the `openai` /
+      // `azure-foundry` slots cache automatically, keyed by `promptCacheKey` below.
       const markCacheBreakpoints = slot === "claude";
       // The one-hour lifetime goes only to Anthropic's own endpoint. A custom base URL (a gateway or proxy) may reject the
       // ttl field, failing every request, or drop it silently; it keeps the default five minutes.
@@ -984,6 +985,10 @@ export class VercelUnifiedProvider implements LLMProvider {
         // fields below): `stream_options` is part of the OpenAI Chat
         // Completions schema itself, not a server extension.
         includeUsage: true,
+        // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
+        transformRequestBody: modelId.startsWith("anthropic/") && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
+          ? (body) => body.stream === true ? withOpenRouterCacheBreakpoints(body) : body
+          : undefined,
         fetch: observedFetch,
       });
       return compat(modelId);
