@@ -131,6 +131,7 @@ function applyFreshSessionState(
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
   self.rememberCachedChatRequest(undefined);
+  self.lastCompactionTurn = undefined;
   self.promptCacheWarmUntil = undefined;
   self.lastSentSystemPromptSha256 = undefined;
   self.rateLimitRecoveryAttempted = false;
@@ -437,6 +438,7 @@ async function loadHeldSession(
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
     self.rememberCachedChatRequest(undefined);
+    self.lastCompactionTurn = undefined;
     self.promptCacheWarmUntil = undefined;
     // A resident change while the session was closed (AGENTS.md, locale) still withholds replayed thinking on its first turn.
     self.lastSentSystemPromptSha256 = latestSystemPromptSha256(self.history.getMessages());

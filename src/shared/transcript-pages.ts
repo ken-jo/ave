@@ -87,6 +87,7 @@ const message = z.strictObject({
     cumulativeToolMs: z.number(), tokensIn: count, freshInputTokens: count, tokensOut: count,
   }).optional(),
   checkpointMeta: z.strictObject({ removedMessages: count, freedTokens: z.number(), compactNum: count.optional(),
+    summaryCounts: z.strictObject({ summarized: count, dropped: count }).optional(),
     contextTokensAfter: z.number().optional(), trigger: z.enum(["auto-compact", "manual"]).optional(),
     compactStatus: z.enum(["summarized", "content_truncated", "noop", "reduced_insufficient_forced"]).optional() }).optional(),
   subAgentReport: z.strictObject({ title: z.string().optional() }).optional(),

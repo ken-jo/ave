@@ -2081,6 +2081,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "checkpointDivider.triggerManual": "수동 정리",
   "checkpointDivider.checkpoint": "체크포인트",
   "checkpointDivider.messageCount": "메시지 {count}개",
+  "checkpointDivider.summarizedMessages": "메시지 {count}개 요약",
+  "checkpointDivider.droppedMessages": "요약에서 빠진 메시지 {count}개",
   "checkpointDivider.originalPreserved": "원본 보존: {dir}",
   "checkpointDivider.viewAriaLabel": "체크포인트 #{num} 시점 보기",
   "checkpointDivider.viewButton": "이 시점 보기",
