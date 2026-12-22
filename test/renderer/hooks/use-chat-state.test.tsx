@@ -119,6 +119,49 @@ describe("useChatState", () => {
     }
   });
 
+  it.each(["edit", "retry", "continue"].flatMap(action =>
+    ["Stop", "startup failure", "project revocation", "admitted Stop"].map(exit => ({ action, exit })),
+  ))("keeps the right transcript for $action through $exit", async ({ action, exit }) => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const previous: ChatEntry[] = [{ kind: "user", text: "question", messageId: "original" }];
+    if (action !== "continue") previous.push({ kind: "assistant", text: "old answer", streaming: false });
+    act(() => result.current.applyLoadedSession(previous));
+    const replay = async () => {
+      if (exit === "startup failure") throw new Error("provider unavailable");
+      if (exit === "Stop" && action === "retry") throw new Error("turn-cancelled-before-start");
+      if (exit === "Stop" && action === "continue") {
+        throw new Error("Error invoking remote method 'ave:chat:continue-last-user': Error: turn-cancelled-before-start");
+      }
+      if (exit === "admitted Stop") {
+        emitChatStream({ type: "user_message", streamId: 1, messageId: "new", origin: "user-keyboard", text: "question" });
+        emitChatStream({ type: "text_delta", streamId: 1, text: "partial" });
+      }
+      const projectWorkRevoked = exit === "project revocation" ? true : undefined;
+      emitChatStream({ type: "done", streamId: 1, interrupted: true, projectWorkRevoked });
+      return { ok: true, result: { stopReason: "interrupted", projectWorkRevoked } };
+    };
+    api.chatEditResend.mockImplementationOnce(replay);
+    api.chatRetryEffort.mockImplementationOnce(replay);
+    api.chatContinueLastUser.mockImplementationOnce(replay);
+    await act(async () => {
+      if (action === "edit") await result.current.handleEditSave(0, "replacement");
+      else if (action === "retry") await result.current.handleRetryEffort();
+      else await result.current.handleContinueFromLastUser("session");
+    });
+    expect(result.current.streaming).toBe(false);
+    if (exit === "admitted Stop") {
+      expect(result.current.entries.at(-1)).toMatchObject({ text: "partial", interrupted: true });
+      expect(result.current.entries[0]).toMatchObject({ text: action === "edit" ? "replacement" : "question" });
+      expect(result.current.entries).toHaveLength(2);
+    } else if (exit === "startup failure") {
+      expect(result.current.entries.slice(0, -1)).toEqual(previous);
+      expect(result.current.entries.at(-1)).toMatchObject({ terminalError: true });
+    } else {
+      expect(result.current.entries).toEqual(previous);
+    }
+  });
+
   it("shows the Continue bubble while resuming an interrupted turn", async () => {
     const { api } = makeMockAveApi();
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));

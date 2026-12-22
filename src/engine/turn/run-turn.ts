@@ -346,6 +346,10 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
+        if (options.onReplayAccepted) {
+          if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+          options.onReplayAccepted();
+        }
         if (routeResult.command === "compact") {
           return await self.handleCommand(routeResult.command, routeResult.args, inputOrigin, callbacks, options.userMessageId);
         }
@@ -585,6 +589,11 @@ async function runTurnInSpan(
     // Stamp exactly the row holding a child report, whether turn input or guidance.
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
       userMeta.subAgentReport = options.subAgentReport;
+    }
+    // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
+    if (options.onReplayAccepted) {
+      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      options.onReplayAccepted();
     }
     const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({

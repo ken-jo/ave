@@ -43,7 +43,7 @@ import {
   normalizeLocalUserContentParts,
 } from "../../main/subscription-attachment-input.js";
 import { formatAppMessageEnvelope, isAppMessageOrigin } from "../../shared/mcp-app-message-source.js";
-import { parseStagedEnvelope, isMissingStagedEnvelopeErrorMessage } from "../../shared/staged-origins.js";
+import { parseStagedEnvelope } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
@@ -132,11 +132,6 @@ const log = createLogger("chat");
 const MAX_MEMORY_PROJECT_ROOT_CHARS = 2_048;
 const MAX_MEMORY_PROJECT_NAME_CHARS = 120;
 const PROJECT_NOT_ALLOWED = { ok: false, error: "project-not-allowed" } as const;
-
-function isMissingStagedEnvelopeError(error: unknown): boolean {
-  return error instanceof Error
-    && isMissingStagedEnvelopeErrorMessage(error.message);
-}
 
 // Imports accept the export envelope and always create a new session, never overwrite an existing one.
 const MAX_IMPORTED_MESSAGES = 100_000;
@@ -606,13 +601,26 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       sanitized: PreparedOutgoingTurn & { replayStagedInputOrigin?: StagedChatInputOrigin },
       rolePrompt: ActiveRolePrompt | undefined,
       displayText: string | undefined,
-      resumesInterruptedTurn: true | undefined,
+      replayFrom: number | "resume",
       thinkingOverride?: RunTurnOptions["thinkingOverride"],
     ) => {
-      reportRedaction(sink, sanitized);
+      // A replay publishes privacy notices after truncation, before its input. A refusal
+      // still reports redaction, but cannot change the transcript or the next-launch session.
+      const notices: Parameters<ConversationStreamEventSink>[0][] = [];
+      const noticeSink: ConversationStreamEventSink = replayFrom === "resume" ? sink : event => notices.push(event);
+      const publishNotices = () => {
+        for (const notice of notices.splice(0)) sink(notice);
+      };
+      let accepted = replayFrom === "resume";
+      const onReplayAccepted = replayFrom === "resume" ? undefined : () => {
+        loop.getHistory().truncate(replayFrom);
+        accepted = true;
+        publishNotices();
+      };
+      reportRedaction(noticeSink, sanitized);
       const { replayStagedInputOrigin } = sanitized;
       const safeDisplayText = displayText === undefined ? undefined
-        : sanitizeOutgoingInput(settingsService, sink, displayText);
+        : sanitizeOutgoingInput(settingsService, noticeSink, displayText);
       const result = await runStreamedTurn(
         loop,
         sanitized.input,
@@ -629,10 +637,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           ...(thinkingOverride ? { thinkingOverride } : {}),
           ...(safeDisplayText !== undefined ? { displayText: safeDisplayText } : {}),
           ...(!replayStagedInputOrigin ? { suggestionInput: safeDisplayText ?? sanitized.input, afterCompletion } : {}),
-          ...(resumesInterruptedTurn ? { resumesInterruptedTurn } : {}),
+          ...(onReplayAccepted ? { onReplayAccepted } : { resumesInterruptedTurn: true }),
         },
-      );
-      await markMainActiveAfterTurn(groupDeps, sanitized.input, replayStagedInputOrigin ?? "user-keyboard");
+      ).finally(publishNotices);
+      if (accepted) await markMainActiveAfterTurn(groupDeps, sanitized.input, replayStagedInputOrigin ?? "user-keyboard");
       return result;
     };
     const tryStreamTurn = <T>(
@@ -648,10 +656,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     };
 
     const continueFromLastUserTurnWithinLease = async (
-      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       transport: StreamTurnTransport,
     ) => {
-      const messages = [...(loop.getHistory().getMessages() as GenericMessage[])];
+      const messages = loop.getHistory().getMessages();
       if (messages.length === 0) return { ok: false, error: "no-user-message" };
       let lastUserIdx = messages.length - 1;
       let retriedGuidance: { text: string; display: string }[] = [];
@@ -709,7 +717,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           prepared,
           personaPrompt.rolePrompt,
           t("be_conversationLoop.resumeInterruptedTurnDisplay"),
-          true,
+          "resume",
           opts.thinkingOverride,
         );
         return { ok: true, result };
@@ -722,28 +730,19 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       const replayInput = replayed === undefined ? lastUserText : replayed.map((part) => part.text).join("\n\n");
       const prepared = prepareReplay(transport, opts.userKeyboardIntent, replayInput, lastUserAttachments);
       if ("error" in prepared) return prepared;
-      loop.getHistory().truncate(lastUserIdx);
-      try {
-        const result = await runStreamTurn(
-          transport,
-          prepared,
-          personaPrompt.rolePrompt,
-          replayed === undefined ? priorDisplayText : formatQueueDisplay(replayed.map((part) => ({ text: part.display }))),
-          undefined,
-          opts.thinkingOverride,
-        );
-        return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
-      } catch (err) {
-        // Restore truncated history when staged-header rejection happens before provider work.
-        if (opts.restoreOnFailure || isMissingStagedEnvelopeError(err)) {
-          loop.getHistory().restore(messages);
-        }
-        throw err;
-      }
+      const result = await runStreamTurn(
+        transport,
+        prepared,
+        personaPrompt.rolePrompt,
+        replayed === undefined ? priorDisplayText : formatQueueDisplay(replayed.map((part) => ({ text: part.display }))),
+        lastUserIdx,
+        opts.thinkingOverride,
+      );
+      return { ok: true, result, ...(unsentSteering ? { notice: RETRY_STEERING_NOT_RESENT } : {}) };
     };
     const continueFromLastUserTurn = async (
       keyboardSurface: SurfaceRef,
-      opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
+      opts: { requireTerminalUser: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       expectedSessionId?: string,
     ) => {
       const turn = tryStreamTurn(keyboardSurface, async (transport) => {
@@ -1403,7 +1402,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
     const admitted = parseChatSendPayload(payload);
     if (!admitted.ok) return admitted;
-    const keyboardSurface = hasUserKeyboardIntent(admitted.payload) ? captureKeyboardSurface(e.sender) : undefined;
+    const interrupt = isInterruptSend(payload);
+    const keyboard = hasUserKeyboardIntent(admitted.payload);
+    const appInterrupt = interrupt && admitted.payload.inputOrigin === "app-emitted" && admitted.payload.userActivation === true;
+    const keyboardSurface = keyboard || appInterrupt ? captureKeyboardSurface(e.sender) : undefined;
     if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.send);
     const { activity } = group.surfaceRuntime;
@@ -1411,13 +1413,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     let admission: ReturnType<typeof activity.beginTurnHandoff> = null;
     let interrupted = false;
     try {
-      if (isInterruptSend(payload)) {
+      if (interrupt) {
         if (admitted.payload.expectedSessionId !== undefined
           && admitted.payload.expectedSessionId !== group.loop.getSessionId()) {
           return { ok: false, error: "session-mismatch" };
         }
-        if (admitted.payload.userActivation === true
-          && (admitted.payload.inputOrigin === "user-keyboard" || admitted.payload.inputOrigin === "app-emitted")) {
+        if (keyboard || appInterrupt) {
           admission = activity.beginTurnHandoff();
           if (!admission) return { error: STREAMING_ACTIVE };
           await interruptActiveTurn(group);
@@ -1730,7 +1731,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (historyIndex < 0) return { ok: false, error: "message-not-found" };
       const personaPromptId = personaPromptIdFromUserMessage(history[historyIndex]);
       if (!personaPromptId.ok) return { ok: false, error: personaPromptId.error };
-      const messages = [...history];
       let replayEntered = false;
       try {
         transport.abortSignal?.throwIfAborted();
@@ -1741,18 +1741,13 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         transport.abortSignal?.throwIfAborted();
         const prepared = group.turns.prepareReplay(transport, userKeyboardIntent, expanded.input);
         if ("error" in prepared) return prepared;
-        conversationLoop.getHistory().truncate(historyIndex);
         replayEntered = true;
-        const result = await group.turns.runStreamTurn(transport, prepared, personaPrompt.rolePrompt, expanded.displayText, undefined);
+        const result = await group.turns.runStreamTurn(transport, prepared, personaPrompt.rolePrompt, expanded.displayText, historyIndex);
         return { ok: true, result };
       } catch (err) {
         if (!replayEntered && transport.abortSignal?.aborted) {
-          transport.sink({ kind: "turn.completed" });
+          transport.sink({ kind: "turn.completed", interrupted: true });
           return { ok: true, result: { text: "", toolCalls: [], route: "default", stopReason: "interrupted" } };
-        }
-        // Restore history if provider-bound replay is refused before runTurn.
-        if (isMissingStagedEnvelopeError(err)) {
-          conversationLoop.getHistory().restore(messages);
         }
         throw err;
       }
@@ -1938,7 +1933,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!keyboardSurface) return INPUT_ATTESTATION_REFUSED;
     if (p.sessionId !== group.loop.getSessionId()) return { ok: false, error: "session-mismatch" };
     if (!userKeyboardIntent) return BRANCH_CONTINUATION_REFUSED;
-    return group.turns.continueFromLastUserTurn(keyboardSurface, { requireTerminalUser: true, restoreOnFailure: true, userKeyboardIntent }, p.sessionId);
+    return group.turns.continueFromLastUserTurn(keyboardSurface, { requireTerminalUser: true, userKeyboardIntent }, p.sessionId);
   });
 
   ipcMain.handle(CHANNELS.chat.retryEffort, async (
@@ -1967,7 +1962,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         ),
       };
       return group.turns.continueFromLastUserTurnWithinLease(
-        { requireTerminalUser: false, restoreOnFailure: false, userKeyboardIntent, thinkingOverride: retryThinking },
+        { requireTerminalUser: false, userKeyboardIntent, thinkingOverride: retryThinking },
         transport,
       );
     });

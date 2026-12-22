@@ -25,10 +25,9 @@ import {
 } from "../../../lib/chat-stream-state.js";
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
-import { isMissingStagedEnvelopeErrorMessage } from "../../../shared/staged-origins.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import type { AveApi } from "../types.js";
-import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
+import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, isExternalSurfaceInputOrigin, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
@@ -37,31 +36,8 @@ function formatReplayError(error?: string): string {
   return error === INPUT_ATTESTATION_REFUSED.error ? formatIpcError(error, undefined) : error ?? t("useChatState.unknownError");
 }
 
-function isMissingStagedEnvelopeIpcError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (isMissingStagedEnvelopeErrorMessage(error.message)) return true;
-  // Electron serializes a rejected `ipcRenderer.invoke` handler into this
-  // message form. Restrict the unwrap to the two optimistic replay endpoints
-  // so an unrelated provider error cannot trigger a history rollback merely by
-  // mentioning a fail-closed code.
-  const remote = error.message.match(
-    /^Error invoking remote method 'ave:chat:(?:edit-resend|retry-effort)': Error: (.+)$/u,
-  );
-  return remote !== null && isMissingStagedEnvelopeErrorMessage(remote[1]);
-}
-
-/**
- * A fail-closed staged-envelope rejection rolls main history back to the
- * snapshot from before its optimistic edit/retry. DLP may already have sent
- * its out-of-band `redact_notice` while that IPC call was pending, though.
- * Keep only newly-arrived system entries so rollback cannot erase that notice
- * while still dropping the optimistic user/streaming entries.
- */
-function restoreStagedEnvelopeFailureEntries(previous: ChatEntry[], current: ChatEntry[]): ChatEntry[] {
-  const newSystemEntries = current.filter(
-    (entry) => entry.kind === "system" && !previous.includes(entry),
-  );
-  return newSystemEntries.length === 0 ? previous : [...previous, ...newSystemEntries];
+function isCancelledReplay(error: unknown): boolean {
+  return error instanceof Error && /^(?:Error invoking remote method 'ave:chat:(?:continue-last-user|retry-effort)': Error: )?turn-cancelled-before-start$/u.test(error.message);
 }
 
 /**
@@ -118,7 +94,11 @@ export function useChatState(
     createdAt: number;
     lastDeltaAt: number;
   } | undefined>(undefined);
+  // A replay announces its replacement only after the host accepts it. An earlier Stop or
+  // startup error can settle the request without ever replacing the visible tail.
+  const pendingReplay = useRef<((current: ChatEntry[]) => ChatEntry[]) | null>(null);
   const releaseActiveStream = useCallback(() => {
+    pendingReplay.current = null;
     clearTimeout(pendingDelta.current?.timer);
     pendingDelta.current = undefined;
     failedStreamIdRef.current = null;
@@ -270,7 +250,10 @@ export function useChatState(
         // surface submitted (bridge/Tailnet/loopback), and for the origins this
         // renderer already echoed optimistically it binds the host's row
         // identity onto the bubble it echoed.
-        setEntries((p) => applyUserMessageFrame(p, ev));
+        const replay = ev.hostSubmitted || ev.sendRequestId !== undefined || isExternalSurfaceInputOrigin(ev.origin)
+          ? null : pendingReplay.current;
+        pendingReplay.current = null;
+        setEntries((p) => applyUserMessageFrame(replay ? replay(p) : p, ev));
       } else if (ev.type === "llm_status") {
         const message = formatLlmStatusMessage(ev);
         if (!message) return;
@@ -478,6 +461,7 @@ export function useChatState(
       });
     }
     if (match) {
+      pendingReplay.current = null;
       setStreaming(false);
     }
   }, [setStreaming]);
@@ -507,11 +491,15 @@ export function useChatState(
       let failed = false;
       const requestId = beginStreamingRequest();
       try {
-        setEntries((p) => [...p.slice(0, entryIdx), { kind: "user", text: newText, createdAt: Date.now() }]);
         streamRef.current = "";
         thoughtRef.current = "";
         releaseActiveStream();
         assistantRoundRef.current = null;
+        pendingReplay.current = (current) => [
+          ...current.slice(0, entryIdx),
+          { kind: "user", text: newText, createdAt: Date.now(), awaitingHostId: true },
+          ...current.slice(prevEntries.length),
+        ];
         const res = await api.chatEditResend(messageId, newText, userIntent);
         if (!res?.ok) {
           failed = true;
@@ -526,14 +514,7 @@ export function useChatState(
       } catch (err) {
         failed = true;
         const error = errorMessage(err);
-        const stagedEnvelopeFailure = isMissingStagedEnvelopeIpcError(err);
-        setEntries((p) =>
-          setAssistantError(
-            stagedEnvelopeFailure ? restoreStagedEnvelopeFailureEntries(prevEntries, p) : p,
-            t("useChatState.errorPrefix", { error }),
-            thoughtRef.current,
-          ),
-        );
+        setEntries((p) => setAssistantError(p, t("useChatState.errorPrefix", { error }), thoughtRef.current));
       } finally {
         setEditBusy(false);
         finishStreamingRequest(requestId);
@@ -548,8 +529,12 @@ export function useChatState(
     flushStreamingText();
     const prevEntries = entries;
     const requestId = beginStreamingRequest();
-    setEntries((p) => {
-      const next = [...p];
+    streamRef.current = "";
+    thoughtRef.current = "";
+    releaseActiveStream();
+    assistantRoundRef.current = null;
+    pendingReplay.current = (current) => {
+      const next = current.slice(0, prevEntries.length);
       while (
         next.length > 0 &&
         (next[next.length - 1].kind === "assistant" ||
@@ -558,12 +543,8 @@ export function useChatState(
       ) {
         next.pop();
       }
-      return next;
-    });
-    streamRef.current = "";
-    thoughtRef.current = "";
-    releaseActiveStream();
-    assistantRoundRef.current = null;
+      return [...next, ...current.slice(prevEntries.length)];
+    };
     try {
       const res = await api.chatRetryEffort({
         enableThinking: true,
@@ -582,15 +563,9 @@ export function useChatState(
         );
       }
     } catch (err) {
+      if (isCancelledReplay(err)) return;
       const error = errorMessage(err);
-      const stagedEnvelopeFailure = isMissingStagedEnvelopeIpcError(err);
-      setEntries((p) =>
-        setAssistantError(
-          stagedEnvelopeFailure ? restoreStagedEnvelopeFailureEntries(prevEntries, p) : p,
-          t("useChatState.errorPrefix", { error }),
-          thoughtRef.current,
-        ),
-      );
+      setEntries((p) => setAssistantError(p, t("useChatState.errorPrefix", { error }), thoughtRef.current));
     } finally {
       finishStreamingRequest(requestId);
     }
@@ -691,7 +666,8 @@ export function useChatState(
     // own turn instead of folding it into the interrupted one.
     const resumeBubble = opts?.userBubble;
     if (resumeBubble) setEntries((p) => appendUserEntry(p, resumeBubble, undefined, true));
-    appendAssistantStatus(t("useChatState.continueFromLastUserStatus"));
+    const status: ChatEntry = { kind: "assistant", text: t("useChatState.continueFromLastUserStatus"), streaming: true };
+    setEntries((current) => [...current, status]);
     try {
       const res = await api.chatContinueLastUser(sessionId, authority);
       if (!res?.ok) {
@@ -702,12 +678,16 @@ export function useChatState(
       return true;
     } catch (err) {
       if (opts?.userBubble) dropUnannouncedUserBubble(opts.userBubble);
+      if (isCancelledReplay(err)) {
+        setEntries((current) => current.filter(entry => entry !== status));
+        return false;
+      }
       setErrorWithThought(t("useChatState.errorPrefix", { error: errorMessage(err) }));
       return false;
     } finally {
       finishStreamingRequest(requestId);
     }
-  }, [api, beginStreamingRequest, finishStreamingRequest, appendAssistantStatus, dropUnannouncedUserBubble, flushStreamingText, setErrorWithThought, releaseActiveStream]);
+  }, [api, beginStreamingRequest, finishStreamingRequest, dropUnannouncedUserBubble, flushStreamingText, setErrorWithThought, releaseActiveStream]);
 
   const appendSystemEntry = useCallback((text: string): void => {
     if (text.length === 0) return;

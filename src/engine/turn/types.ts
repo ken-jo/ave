@@ -209,6 +209,8 @@ export interface RunTurnOptions {
   turnScopedPluginIds?: ReadonlySet<string>;
   // Preserve user display text when replay folds server attachment bodies into durable input.
   displayText?: string;
+  /** Replace the old tail only when dispatching a command or accepting its replacement input. */
+  onReplayAccepted?: () => void;
   // Host-exit continuation is a host instruction; retain the original user request as the title source.
   resumesInterruptedTurn?: true;
   // Use the caller-announced ID for the same appended user row.

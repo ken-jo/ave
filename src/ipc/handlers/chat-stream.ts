@@ -112,6 +112,7 @@ export async function runStreamedTurn(
     routineScope?: RunTurnOptions["routineScope"];
     displayText?: string;
     resumesInterruptedTurn?: true;
+    onReplayAccepted?: RunTurnOptions["onReplayAccepted"];
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
     queueDelivery?: QueueDelivery;
@@ -151,18 +152,22 @@ export async function runStreamedTurn(
   let turnFailed = false;
   // Whether a tool of the latest tool batch failed; a new tool-calling round starts a new batch.
   let endedOnToolError = false;
-  send({ kind: "turn.started" });
-  // Announce input once after turn.started with host-resolved origin for every surface.
-  send({
-    kind: "user.message",
-    origin: inputOrigin,
-    ownerDetail: {
-      text: options.displayText ?? input,
-      messageId: userMessageId,
-      ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
-      ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
-    },
-  });
+  // The replay's input frame tells the owner when to replace its visible tail.
+  const announce = () => {
+    options.onReplayAccepted?.();
+    send({ kind: "turn.started" });
+    send({
+      kind: "user.message",
+      origin: inputOrigin,
+      ownerDetail: {
+        text: options.displayText ?? input,
+        messageId: userMessageId,
+        ...(options.hostSubmitted ? { hostSubmitted: options.hostSubmitted } : {}),
+        ...(options.queueDelivery ? { queueDelivery: options.queueDelivery } : {}),
+      },
+    });
+  };
+  if (!options.onReplayAccepted) announce();
   const result = await conversationLoop.runTurn(
     input,
     {
@@ -393,6 +398,7 @@ export async function runStreamedTurn(
         ? { unattendedAuthority: options.unattendedAuthority }
         : {}),
       ...(options.displayText !== undefined ? { displayText: options.displayText } : {}),
+      ...(options.onReplayAccepted ? { onReplayAccepted: announce } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       userMessageId,
     },
