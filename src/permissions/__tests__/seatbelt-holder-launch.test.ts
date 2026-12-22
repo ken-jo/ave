@@ -65,8 +65,7 @@ const LABEL_LINES = /\(deny mach-lookup \(global-name-prefix "dev\.ave\.holder\.
 
 describe.runIf(process.platform === "darwin")("macOS holder launch gate cleanup", () => {
   const refusal = new Error("holder route revoked at the launch gate");
-  const start = () => {
-    const launch = composeSeatbeltHolderLaunch(input({ network: "offline" }), host());
+  const start = (launch = composeSeatbeltHolderLaunch(input({ network: "offline" }), host())) => {
     return startSeatbeltHolderNow(launch, {
       label: "offline",
       helper: { path: "/fixture/holder-sweep", identity: { sha256: "fixture", dev: 0n, ino: 0n, size: 0n, mtimeNs: 0n, ctimeNs: 0n } },
@@ -99,6 +98,15 @@ describe.runIf(process.platform === "darwin")("macOS holder launch gate cleanup"
       expect(gate.spawn.mock.calls[index]?.[1][1]).toContain(label);
       expect(gate.census.mock.invocationCallOrder[index]).toBeLessThan(gate.spawn.mock.invocationCallOrder[index] as number);
     }
+  });
+
+  it("never recaptures the census for a reused label, even when the first census was empty", async () => {
+    gate.confirmExit.mockResolvedValue({});
+    const launch = composeSeatbeltHolderLaunch(input({ network: "offline" }), host());
+    await expect(start(launch)).rejects.toBe(refusal);
+    await expect(start(launch)).rejects.toBe(refusal);
+    await expect(start({ ...launch, labels: { ...launch.labels } })).rejects.toBe(refusal);
+    expect(gate.census).toHaveBeenCalledExactlyOnceWith(launch.labels.holder);
   });
 
   it("reports unverified cleanup when a post-spawn refusal has no stop receipt", async () => {

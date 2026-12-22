@@ -107,6 +107,13 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     await expect(proveSeatbeltHolderRoute({ resourcePath: writable, home })).resolves.toMatchObject({ state: "unproven", reason: "integrity" });
   });
 
+  it("preserves a mismatched receipt as a distinct boot sweep failure", async () => {
+    const helper = verifyHolderSweepHelper(resourcesWith('echo "result clean signalled=1"; exit 3'));
+    await expect(runHolderBootSweep(helper, home)).resolves.toEqual({
+      verified: false, reason: expect.stringContaining("last line and exit code disagree"),
+    });
+  });
+
   it("runs the boot sweep once, only with the instance lock, and holds every holder start until the sequence ends", async () => {
     const helper = verifyHolderSweepHelper(RESOURCES);
     lock.held = false;

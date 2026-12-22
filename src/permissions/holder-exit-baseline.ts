@@ -6,6 +6,8 @@ const P_WEXIT = 0x2000;
 const SZOMB = 5;
 const PROC_PIDUNIQIDENTIFIERINFO = 17;
 const PROC_PIDT_SHORTBSDINFO = 13;
+const UNIQUE_ID_SIZE = 56;
+const SHORT_BSD_SIZE = 64;
 const MAX_BASELINE_BYTES = 16 * 1024;
 
 function loadProcessQueries() {
@@ -36,14 +38,18 @@ export function captureHolderExitBaseline(label: string): string | undefined {
     if (sysctl(mib, mib.length, list, size, null, 0) !== 0) return undefined;
     const used = Number(size[0]);
     if (used > bytes || used % KINFO_SIZE !== 0) return undefined;
-    const info = Buffer.alloc(64); // Both token components have this size.
+    const info = Buffer.alloc(Math.max(UNIQUE_ID_SIZE, SHORT_BSD_SIZE));
     const rows = [label];
     for (let offset = 0; offset < used; offset += KINFO_SIZE) {
       if ((list.readUInt32LE(offset + 32) & P_WEXIT) === 0 || list[offset + 36] === SZOMB) continue;
       const pid = list.readInt32LE(offset + 40);
       if (pid <= 1 || pid === process.pid) continue;
-      if (pidInfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 0, info, info.length) === info.length
-        && pidInfo(pid, PROC_PIDT_SHORTBSDINFO, 0, info, info.length) === info.length) continue;
+      const unique = pidInfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 0, info, UNIQUE_ID_SIZE);
+      const short = pidInfo(pid, PROC_PIDT_SHORTBSDINFO, 0, info, SHORT_BSD_SIZE);
+      // Mirror check_token_sizes in the sweep helper. Only zero means unreadable.
+      if (unique !== 0 && unique !== UNIQUE_ID_SIZE) continue;
+      if (short !== 0 && short !== SHORT_BSD_SIZE) continue;
+      if (unique !== 0 && short !== 0) continue;
       const seconds = list.readBigInt64LE(offset);
       const micros = list.readInt32LE(offset + 8);
       const parent = list.readInt32LE(offset + 560);

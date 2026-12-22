@@ -91,6 +91,17 @@ describe.runIf(NATIVE)("macOS holder start and stop", () => {
     await expect(holder.dispose()).resolves.toBeDefined();
   });
 
+  it("keeps a second start of the same admitted launch strict", async () => {
+    const launch = launchOf("true");
+    const receipt = scriptedHelper('echo "result clean signalled=0"');
+    for (const attempt of [1, 2]) {
+      const holder = await start(launch, { helper: receipt });
+      await holder.process.completion;
+      await holder.dispose();
+      if (attempt === 2) expect(holder.exitBaseline).toBeUndefined();
+    }
+  });
+
   it("refuses at the recheck a launch record changed after admission, releasing nothing through the gate", async () => {
     const launch = launchOf("echo ran > ran.txt");
     await expect(start(launch, { admittedDigest: "0".repeat(64) })).rejects.toBeInstanceOf(MxcProcessContractError);

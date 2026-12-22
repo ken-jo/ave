@@ -755,9 +755,12 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       const aPid = (await a.result()).pid as number;
       pids.push(aPid);
       // Another home's boot sweep: A's holder is untouched.
-      const swept = await strictHolderSweepVerified(RESOURCES, root);
+      const expectedSweep = async (signalled: number) => (await strictHolderSweepVerified(RESOURCES, root))
+        ? { verified: true, signalled }
+        : { verified: false, reason: "the sweep was unclean (exit 3)" };
+      const empty = await expectedSweep(0);
       const b = host(homes.b, "sweep"); hosts.push(b);
-      expect(await b.result()).toEqual({ swept });
+      expect(await b.result()).toEqual({ swept: empty });
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // Same home while A runs: no lock, so no sweep; A's holder is untouched.
       const same = host(homes.a, "sweep"); hosts.push(same);
@@ -772,8 +775,9 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       await new Promise(done => setTimeout(done, 250));
       expect(() => process.kill(aPid, 0)).not.toThrow();
       // The next run of home A sweeps what A left.
+      const orphan = await expectedSweep(1);
       const later = host(homes.a, "sweep"); hosts.push(later);
-      expect(await later.result()).toEqual({ swept });
+      expect(await later.result()).toEqual({ swept: orphan });
       await vi.waitFor(() => expect(() => process.kill(aPid, 0)).toThrow(), { timeout: 5_000, interval: 50 });
       // Control: with its watcher running, a host's death ends its holder without any sweep.
       const c = host(homes.b, "holder"); hosts.push(c);

@@ -332,13 +332,19 @@ export function __resetSeatbeltHolderBootGateForTest(): void {
   holderBootSequence = undefined;
 }
 
+// Once a label could have been inherited, no later census can prove an exit predates it.
+const usedHolderLabels = new Set<string>();
+
 /** The boot check's own canaries start here: they are part of the sequence the gate waits on. */
 export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, options: StartSeatbeltHolderOptions): Promise<SeatbeltHolder> {
   assertSeatbeltHolderLaunchersUnchanged(options.launchers);
   assertHolderSweepHelperUnchanged(options.helper);
   let observed: ReturnType<typeof observeManagedProcessGroup> | undefined;
   let spawned: ChildProcess | undefined;
-  const exitBaseline = captureHolderExitBaseline(launch.labels.holder);
+  const label = launch.labels.holder;
+  const firstUse = !usedHolderLabels.has(label);
+  usedHolderLabels.add(label);
+  const exitBaseline = firstUse ? captureHolderExitBaseline(label) : undefined;
   const child = await spawnGatedManagedProcess(SANDBOX_EXEC, launch.argv, {
     cwd: launch.cwd, env: { ...launch.env }, stdio: ["pipe", "pipe", "pipe", "ignore", "pipe"],
   }, {

@@ -36,8 +36,11 @@ ave-holder-sweep prove <label> <control>   a stale identity of one member must b
   child it forked existed before the current pass's process list and is enumerated and checked on its own merits. The
   first sighting still makes the pass incomplete, closing the parent-forks-child-then-exits hand-off; a chain that
   produces a new zombie each pass can never form a clean streak.
-- **Pre-launch exits.** Immediately before the gated spawn, including for boot canaries, the host records
-  non-zombie processes with `P_WEXIT` and an unreadable audit token. Only the sweep of that fresh holder label
+- **Pre-launch exits.** Before the first gated spawn for a label, including for boot canaries, the host records
+  non-zombie processes with `P_WEXIT` and an unreadable audit token. The census and helper expect 56 bytes
+  for the unique identity and 64 for the short process info. At least one read must return zero and the other
+  must return zero or its exact size. Unexpected lengths never qualify. Reusing a label skips the census and
+  keeps that sweep strict. Only the sweep of the fresh holder label
   receives the record via `AVE_HOLDER_BASELINE` (label followed by pipe-separated rows of decimal
   `pid,start_seconds,start_microseconds,ppid,uid`). A missing, malformed or mismatched record grants no exceptions.
   On a failed first token read, `sysctl(KERN_PROC_PID)` must still show a non-zombie exit with all five fields

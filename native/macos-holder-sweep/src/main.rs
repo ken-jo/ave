@@ -240,19 +240,33 @@ fn pids() -> Option<Vec<c_int>> {
     None // the list kept outgrowing the buffer
 }
 
-// None includes processes that have begun exiting but are still listed.
-fn token(pid: c_int) -> Option<AuditToken> {
+const UNIQUE_ID_SIZE: c_int = size_of::<ProcUniqIdentifierInfo>() as c_int;
+const SHORT_BSD_SIZE: c_int = size_of::<ProcBsdShortInfo>() as c_int;
+
+#[derive(Debug, PartialEq, Eq)]
+enum TokenReadError {
+    Unreadable,
+    UnexpectedSize,
+}
+
+fn check_token_sizes(unique: c_int, short: c_int) -> Result<(), TokenReadError> {
+    match (unique, short) {
+        (UNIQUE_ID_SIZE, SHORT_BSD_SIZE) => Ok(()),
+        (0, SHORT_BSD_SIZE) | (UNIQUE_ID_SIZE, 0) | (0, 0) => Err(TokenReadError::Unreadable),
+        _ => Err(TokenReadError::UnexpectedSize),
+    }
+}
+
+fn token(pid: c_int) -> Result<AuditToken, TokenReadError> {
     let mut uniq = std::mem::MaybeUninit::<ProcUniqIdentifierInfo>::zeroed();
     let mut short = std::mem::MaybeUninit::<ProcBsdShortInfo>::zeroed();
-    let uniq_size = size_of::<ProcUniqIdentifierInfo>() as c_int;
-    let short_size = size_of::<ProcBsdShortInfo>() as c_int;
     let a = unsafe {
         proc_pidinfo(
             pid,
             PROC_PIDUNIQIDENTIFIERINFO,
             0,
             uniq.as_mut_ptr().cast(),
-            uniq_size,
+            UNIQUE_ID_SIZE,
         )
     };
     let b = unsafe {
@@ -261,14 +275,12 @@ fn token(pid: c_int) -> Option<AuditToken> {
             PROC_PIDT_SHORTBSDINFO,
             0,
             short.as_mut_ptr().cast(),
-            short_size,
+            SHORT_BSD_SIZE,
         )
     };
-    if a != uniq_size || b != short_size {
-        return None;
-    }
+    check_token_sizes(a, b)?;
     let (uniq, short) = unsafe { (uniq.assume_init(), short.assume_init()) };
-    Some(AuditToken {
+    Ok(AuditToken {
         val: [
             0,
             short.uid,
@@ -390,7 +402,7 @@ fn advance_sweep(clean: usize, member_count: usize, incomplete: bool) -> SweepSt
 fn membership(pid: c_int, first: &AuditToken, label: &CString, control: &CString) -> Membership {
     let label_check = check(first, label);
     let control_check = check(first, control);
-    let token_unchanged = token(pid).is_some_and(|again| again.val == first.val);
+    let token_unchanged = token(pid).is_ok_and(|again| again.val == first.val);
     classify_membership(label_check, control_check, token_unchanged)
 }
 
@@ -409,18 +421,22 @@ fn members(
         if pid <= 1 || pid == me {
             continue;
         }
-        let Some(token) = token(pid) else {
-            let state = process_state(pid);
-            if matches!(
-                classify_missing_token(state, previous_zombies, baseline),
-                Membership::Retry
-            ) {
+        let token = match token(pid) {
+            Ok(token) => token,
+            Err(TokenReadError::UnexpectedSize) => {
                 incomplete = true;
+                continue;
             }
-            if let ProcessState::Zombie(identity) = state {
-                zombies.insert(identity);
+            Err(TokenReadError::Unreadable) => {
+                let state = process_state(pid);
+                if classify_missing_token(state, previous_zombies, baseline) == Membership::Retry {
+                    incomplete = true;
+                }
+                if let ProcessState::Zombie(identity) = state {
+                    zombies.insert(identity);
+                }
+                continue;
             }
-            continue;
         };
         match membership(pid, &token, label, control) {
             Membership::Member => found.push((pid, token)),
@@ -511,7 +527,7 @@ fn prove(label: &CString, control: &CString) -> i32 {
     let check_refused = check(&stale, label) != 0;
     let signal_refused = unsafe { proc_signal_with_audittoken(&stale, SIGKILL) } != 0
         && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH);
-    let still_member = token(*pid).is_some_and(|again| {
+    let still_member = token(*pid).is_ok_and(|again| {
         again.val == member.val
             && matches!(membership(*pid, &again, label, control), Membership::Member)
     });
@@ -779,6 +795,17 @@ mod baseline_tests {
         parent: 42,
         uid: 501,
     };
+
+    #[test]
+    fn only_zero_with_an_expected_or_missing_peer_is_unreadable() {
+        assert_eq!(check_token_sizes(56, 64), Ok(()));
+        for (a, b) in [(0, 64), (56, 0), (0, 0)] {
+            assert_eq!(check_token_sizes(a, b), Err(TokenReadError::Unreadable));
+        }
+        for (a, b) in [(55, 64), (56, 63), (64, 0), (0, 65), (-1, 0), (0, -1)] {
+            assert_eq!(check_token_sizes(a, b), Err(TokenReadError::UnexpectedSize));
+        }
+    }
 
     fn missing(process: ExitingProcess, rows: &str) -> Membership {
         let baseline = parse_baseline(LABEL, &format!("{LABEL}|{rows}")).unwrap_or_default();
