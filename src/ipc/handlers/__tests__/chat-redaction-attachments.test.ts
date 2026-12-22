@@ -1,3 +1,4 @@
+import { keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { IpcDeps } from "../../types.js";
 import {
@@ -32,6 +33,7 @@ function makeFixture(piiRedactEnabled: boolean) {
   } as unknown as IpcDeps;
   const activity = createConversationActivityCoordinator();
   const context: ChatSendContext = {
+    keyboardSurface,
     createStreamEventSink: () => sink,
     allocateStreamId: () => 43,
     trackStreamTurn: activity.trackTurn,

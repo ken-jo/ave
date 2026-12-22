@@ -736,7 +736,7 @@ it("redeems ordinary decisions locally and forwards an attestation for requested
     await expect(decide(WORK_BOARD.decideStage, event, 7, approval)).resolves.toMatchObject({ ok: true });
     expect(attest).toHaveBeenCalledOnce();
     expect(engine.decideStageGate).toHaveBeenLastCalledWith(7, approval,
-      { kind: "local-desktop", receipt: { epoch: expect.any(String), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
+      { kind: "local-desktop", receipt: { epoch: expect.any(String), surface: testSurface(event.sender), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
   } finally { redeem.mockRestore(); attest.mockRestore(); }
 });
 

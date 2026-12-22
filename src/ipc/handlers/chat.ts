@@ -438,6 +438,8 @@ export async function markMainActiveAfterTurn(
 }
 
 export interface ChatSendContext {
+  /** Validated desktop sender, never read from the message body. */
+  keyboardSurface?: import("../../permissions/approval-surface-registry.js").SurfaceRef | null;
   createStreamEventSink: (streamId: number, sendRequestId?: string) => ConversationStreamEventSink;
   allocateStreamId: () => number;
   trackStreamTurn: (factory: (signal?: AbortSignal) => Promise<ChatSendResult>) => Promise<ChatSendResult>;
@@ -546,7 +548,10 @@ export async function handleChatSend(
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
           // Desktop sends only: the payload's userActivation is preload's report of a consumed gesture token (parse refuses a
           // user-keyboard payload without it); main mints the turn's one verified intent from it.
-          ...(inputOrigin === "user-keyboard" ? { userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }, expectedSessionId, sanitized.input) } : {}),
+          ...(inputOrigin === "user-keyboard" ? {
+            keyboardSurface: ctx.keyboardSurface,
+            userKeyboardIntent: mintUserKeyboardIntent({ inputOrigin, userActivation }, expectedSessionId, sanitized.input, ctx.keyboardSurface),
+          } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
             ? { requestAnchorRawIntent: input }

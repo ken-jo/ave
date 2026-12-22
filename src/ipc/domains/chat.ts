@@ -54,7 +54,7 @@ import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, C
 import type { IpcDeps } from "../types.js";
 import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
 import { sendToWebContents } from "../safe-send.js";
-import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
+import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
   getMainWindows,
   getPrimaryMainWindow,
@@ -558,6 +558,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   // Production transports share one host-owned runtime; registrar tests use a private instance.
   const STREAMING_ACTIVE = "streaming-active" as const;
   type StreamTurnTransport = {
+    readonly keyboardSurface: SurfaceRef | null;
     readonly sink: ConversationStreamEventSink;
     readonly abortSignal?: AbortSignal;
     readonly afterCompletion?: (callback: () => void) => void;
@@ -579,12 +580,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         return factory();
       });
     const allocateStreamId = () => surfaceRuntime.activity.allocateStreamId();
-    const createStreamTurnTransport = (): StreamTurnTransport => {
+    const createStreamTurnTransport = (sender: WebContents): StreamTurnTransport => {
       const streamId = allocateStreamId();
-      return { sink: buildSink(streamId) };
+      return { sink: buildSink(streamId), keyboardSurface: surfaceForContents(sender) };
     };
     const runStreamTurn = async (
-      { sink, abortSignal, afterCompletion }: StreamTurnTransport,
+      { sink, abortSignal, afterCompletion, keyboardSurface }: StreamTurnTransport,
       input: string,
       attachments: import("../../engine/llm/types.js").UserContentPart[] | undefined,
       rolePrompt: ActiveRolePrompt | undefined,
@@ -606,7 +607,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         {
           ...(abortSignal ? { abortSignal } : {}),
           ...(replayStagedInputOrigin ? { inputOrigin: replayStagedInputOrigin } : {
-            inputOrigin: "user-keyboard" as const, userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, loop.getSessionId(), sanitized.input),
+            inputOrigin: "user-keyboard" as const, keyboardSurface,
+            userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, loop.getSessionId(), sanitized.input, keyboardSurface),
           }),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
@@ -622,9 +624,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return result;
     };
     const tryStreamTurn = <T>(
+      sender: WebContents,
       factory: (transport: StreamTurnTransport) => Promise<T>,
     ): Promise<T> | null => {
-      const transport = createStreamTurnTransport();
+      const transport = createStreamTurnTransport(sender);
       return tryTrackStreamTurn((abortSignal) => {
         const completion = deferTurnCompletion(transport.sink);
         completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
@@ -726,10 +729,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       }
     };
     const continueFromLastUserTurn = async (
+      sender: WebContents,
       opts: { requireTerminalUser: boolean; restoreOnFailure: boolean; userKeyboardIntent: UserKeyboardIntent; thinkingOverride?: RunTurnOptions["thinkingOverride"] },
       expectedSessionId?: string,
     ) => {
-      const turn = tryStreamTurn(async (transport) => {
+      const turn = tryStreamTurn(sender, async (transport) => {
         if (expectedSessionId !== undefined && expectedSessionId !== loop.getSessionId()) {
           return { ok: false, error: "session-mismatch" };
         }
@@ -1119,6 +1123,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           expectedSessionId: loop.getSessionId(),
           sendRequestId: claim.requestId,
         }, {
+          keyboardSurface: surfaceForContents(contents),
           createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
             conversationId: loop.getSessionId(),
             turnId: createPlatformTurnId(streamId),
@@ -1381,6 +1386,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   ipcMain.handle(CHANNELS.chat.send, async (e, payload: unknown, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.send);
+    const keyboardSurface = surfaceForContents(e.sender);
     const { activity } = group.surfaceRuntime;
     // Abort inside the interrupt send so a separate round-trip cannot expire keyboard activation.
     let admission: ReturnType<typeof activity.beginTurnHandoff> = null;
@@ -1401,7 +1407,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           interrupted = true;
         }
       }
-      const send = () => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload });
+      const send = () => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload, keyboardSurface });
       const claimed = (payload as { skillMemoryOwnerInput?: unknown } | null)?.skillMemoryOwnerInput === true;
       const admitted = claimed ? parseChatSendPayload(payload) : undefined;
       const verifiedInput = admitted?.ok && admitted.payload.inputOrigin === "user-keyboard"
@@ -1429,6 +1435,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const group = groupOf(e, chatGroupId, CHANNELS.chat.sendRoutineRequest);
     return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
       kind: "message.send",
+      keyboardSurface: surfaceForContents(e.sender),
       payload: {
         input: t("routinePanel.naturalRoutinePrompt", { input }),
         inputOrigin: "user-keyboard",
@@ -1694,7 +1701,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const conversationLoop = group.loop;
     if (typeof messageId !== "string" || messageId.length === 0) return { ok: false, error: "invalid-message-id" };
     if (typeof newText !== "string" || newText.trim().length === 0) return { ok: false, error: "empty-text" };
-    const turn = group.turns.tryStreamTurn(async (transport) => {
+    const turn = group.turns.tryStreamTurn(e.sender, async (transport) => {
       // Publish the exclusive lease before reading or truncating replay history.
       const history = conversationLoop.getHistory().getMessages() as GenericMessage[];
       const historyIndex = historyIndexOfMessageId(history, messageId);
@@ -1907,7 +1914,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (userKeyboardIntent === undefined) {
       return p.branchContinuation !== undefined ? BRANCH_CONTINUATION_REFUSED : USER_KEYBOARD_REQUIRED;
     }
-    return group.turns.continueFromLastUserTurn({ requireTerminalUser: true, restoreOnFailure: true, userKeyboardIntent }, p.sessionId);
+    return group.turns.continueFromLastUserTurn(e.sender, { requireTerminalUser: true, restoreOnFailure: true, userKeyboardIntent }, p.sessionId);
   });
 
   ipcMain.handle(CHANNELS.chat.retryEffort, async (
@@ -1922,7 +1929,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
     if (opts?.enableThinking !== undefined && typeof opts.enableThinking !== "boolean") return { ok: false, error: "invalid-args" };
     const group = groupOf(e, chatGroupId, CHANNELS.chat.retryEffort);
-    const turn = group.turns.tryStreamTurn(async (transport) => {
+    const turn = group.turns.tryStreamTurn(e.sender, async (transport) => {
       const prevLlm = settingsService.get("llm");
       const provider = prevLlm.provider;
       const prevBlock = getLlmVendorSettings(prevLlm.vendors, provider);

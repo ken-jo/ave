@@ -149,6 +149,7 @@ const { createWindowlessHost } = await import("../../src/main/windowless-host.js
 const { approvalSurfaceResolver } = await import("../../src/boot/approval-surface.js");
 const { desktopApprovalCardPresenters } = await import("../../src/main/desktop-approval-presentation.js");
 const { installApprovalCardPresenters } = await import("../../src/permissions/approval-presentation.js");
+const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
 const { updateApprovalSurface } = await import("../../src/permissions/approval-surface-registry.js");
 const { IPC_APPROVAL_REQUEST } = await import("../../src/permissions/approval-gate.js");
 const { runStreamedTurn } = await import("../../src/ipc/handlers/chat-stream.js");
@@ -206,7 +207,7 @@ const renderer = {
     cardsThisTurn += 1;
     if (card.toolName === "bash") bashRoutes.add(card.commandRoute ? `${card.commandRoute.kind}:${card.commandRoute.reason ?? ""}` : "none");
     queueMicrotask(() => {
-      gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, renderer).then(
+      gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, keyboardSurface).then(
         (decision) => { if (decision === null) rendererFailures.push(`${card.toolName}: the gate refused the stand-in renderer's answer`); },
         (error: unknown) => { rendererFailures.push(`${card.toolName}: ${String(error)}`); },
       );
@@ -218,7 +219,8 @@ gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
 loopInternals.deps.approvalSurface = "interactive";
 loopInternals.sessionProjectRoot = project;
-updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: renderer as never });
+const keyboardSurface = attachApprovalSurface(renderer as unknown as import("electron").WebContents, renderer.id).surface;
+updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: keyboardSurface });
 
 // The scripted model: one tool call per round, then text. Round gaps (model asks -> next request) are timed per tool.
 let callIndex = 0;
@@ -254,7 +256,7 @@ async function runOneTurn() {
   cardsThisTurn = 0;
   rendererFailures.length = 0;
   for (const kind of TOOL_CYCLE) gaps[kind].length = 0;
-  const userKeyboardIntent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.");
+  const userKeyboardIntent = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
   if (userKeyboardIntent === undefined) throw new Error("bench-main-blocking: keyboard intent was refused");
   let frames = 0;
   const trace = createEventLoopTrace("main");
@@ -262,7 +264,7 @@ async function runOneTurn() {
   const started = performance.now();
   const result = await runStreamedTurn(loop, "Run the scripted steps.", createLegacyChatStreamEventSink(() => { frames += 1; }, {}), {
     inputOrigin: "user-keyboard",
-    userKeyboardIntent,
+    userKeyboardIntent, keyboardSurface,
   });
   const wallMs = performance.now() - started;
   const delay = trace.finish("scripted-turn");

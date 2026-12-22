@@ -2344,14 +2344,15 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
     const surface = securitySettingsGestures.redeemSurface(decider, {
       channel: WORK_BOARD.retryOutput, payload: workBoardDecisionKey(WORK_BOARD.retryOutput, itemId, input),
     });
-    return surface ? outputEffects.retry(itemId, input, { desktop: surface }) : { ok: false, reason: "user-gesture-required" };
+    return surface instanceof Error ? { ok: false, reason: "user-gesture-required" } : outputEffects.retry(itemId, input, { desktop: surface });
   }
 
   async function decideGate(itemId: number, i: StageGateDecideInput, decider?: StageGateDecider): Promise<StageGateDecideResult> {
     const event: RunEvent = { type: "gate_decided", stageId: i.stageId, attempt: i.attempt, decision: i.decision, ...(i.note !== undefined && i.note.length > 0 ? { note: i.note } : {}) };
-    const surface = decider?.kind === "local-desktop" && i.decision === "approve" && i.outputHash !== undefined ? securitySettingsGestures.redeemSurface(decider.receipt, {
+    const receipt = decider?.kind === "local-desktop" && i.decision === "approve" && i.outputHash !== undefined ? securitySettingsGestures.redeemSurface(decider.receipt, {
       channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, itemId, i),
     }) : null;
+    const surface = receipt instanceof Error ? null : receipt;
     let outputSurfaces: Map<string, import("./requested-outputs.js").OutputApprovalSurface> | undefined;
     const reason = await decide(itemId, i.runId, event, (record) => {
       const run = record.stageRuns.find(candidate => candidate.stageId === i.stageId);

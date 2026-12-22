@@ -9,6 +9,7 @@ import * as ts from "typescript/unstable/ast";
 import { describe, expect, it } from "vitest";
 
 import { parseSourceFiles, parseSourceTexts } from "../../../../scripts/lib/ts7-ast.mjs";
+import { keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
 import { mintUserKeyboardIntent, receiveUserKeyboardIntent, spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
 import type { ConversationLoop } from "../../conversation-loop.js";
 
@@ -525,12 +526,12 @@ describe("keyboard intent minting", () => {
     ["an agent message", { inputOrigin: "agent-message", userActivation: true }, false],
     ["no payload", undefined, false],
   ])("for %s mints %s", (_label, payload, mints) => {
-    expect(mintUserKeyboardIntent(payload, "session", "text") !== undefined).toBe(mints);
+    expect(mintUserKeyboardIntent(payload, "session", "text", keyboardSurface) !== undefined).toBe(mints);
   });
 
   it("spends a minted intent once and never a lookalike", () => {
-    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, "session", "text");
-    const intent = receiveUserKeyboardIntent(record, "session", "text");
+    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, "session", "text", keyboardSurface);
+    const intent = receiveUserKeyboardIntent(record, "session", "text", keyboardSurface);
     expect(spendUserKeyboardIntent(intent)).toBe(true);
     expect(spendUserKeyboardIntent(intent)).toBe(false);
     expect(spendUserKeyboardIntent({ kind: "verified-user-keyboard-intent" })).toBe(false);

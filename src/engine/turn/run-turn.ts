@@ -36,7 +36,7 @@ import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.j
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
 import { approveSkillMemoryEvidence } from "../../memory/skill-memory-policy.js";
 import { claimScheduledSkillEvidence, isDirectSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
-import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
+import { InputAttestationError, isUntaintedToolTrustOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import { spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { consumeUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
@@ -171,10 +171,10 @@ async function runTurnInSpan(
     // spent unattended authority just above; an origin string alone never makes one (fail clearly, never downgrade).
     const userKeyboardVerified = options.userKeyboardIntent !== undefined && spendUserKeyboardIntent(options.userKeyboardIntent);
     if (options.userKeyboardIntent !== undefined && !userKeyboardVerified) {
-      throw new Error("ConversationLoop.runTurn received a keyboard intent this host did not mint for this turn");
+      throw new InputAttestationError("keyboard-intent-unavailable", "ConversationLoop.runTurn received a keyboard intent this host did not mint for this turn");
     }
     if (userKeyboardVerified && !isUserKeyboardOrigin(inputOrigin)) {
-      throw new Error("ConversationLoop.runTurn: a verified keyboard intent was passed with a non-keyboard inputOrigin");
+      throw new InputAttestationError("keyboard-intent-mismatch", "ConversationLoop.runTurn: a verified keyboard intent was passed with a non-keyboard inputOrigin");
     }
     if (isUserKeyboardOrigin(inputOrigin) && !userKeyboardVerified && options.unattendedAuthority === undefined) {
       throw new Error("ConversationLoop.runTurn: inputOrigin user-keyboard requires a verified keyboard intent");

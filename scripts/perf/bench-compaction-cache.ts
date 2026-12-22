@@ -37,6 +37,8 @@ const { PermissionManager } = await import("../../src/permissions/permission-man
 const { SessionRepository } = await import("../../src/memory/session-repository.js");
 const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-builder.js");
 const { freshAllVendorBlocks } = await import("../../src/shared/llm-vendor-defaults.js");
+const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
+const keyboardSurface = attachApprovalSurface({ isDestroyed: () => false } as import("electron").WebContents, 1).surface;
 const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
 const { estimateTokens } = await import("../../src/shared/token-estimate.js");
 const { SUMMARY_TEMPLATE_HEADERS_V1 } = await import("../../src/engine/structured-compact.js");
@@ -228,8 +230,8 @@ async function runOnce(shape: Shape, cache: Cache): Promise<Sample> {
     }]);
     const text = shape === "tool-heavy" ? `Check the workspace probe, pass ${turn}.` : chatTurnText(turn, "user");
     const sessionId = loop.getSessionId();
-    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text);
-    const intent = receiveUserKeyboardIntent(record, sessionId, text);
+    const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, sessionId, text, keyboardSurface);
+    const intent = receiveUserKeyboardIntent(record, sessionId, text, keyboardSurface);
     await loop.runTurn(text, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
   }
   provider.compacting = true;

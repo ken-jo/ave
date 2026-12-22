@@ -1,8 +1,9 @@
 import { contentsForSurface, surfaceForContents } from "../main/approval-surfaces.js";
-import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
+import type { CoreNativeInputAttestation } from "../core-protocol/messages.js";
+import { sameSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { WebContents } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
+import { InputAttestationError, USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
 
 /** The one security operation a native input may authorize: the IPC channel and the exact request it carries. */
 interface SecuritySettingsOperation {
@@ -22,11 +23,8 @@ export interface SecuritySettingsGestureProof {
 /** The desktop keeps the surface and the receipt. Only this record crosses into the workflow. */
 export interface SecuritySettingsDecision {
   readonly epoch: string;
-  readonly attestation: {
-    readonly kind: "native-input";
-    readonly inputSeq: number;
-    readonly receivedAt: number;
-  };
+  readonly surface: SurfaceRef;
+  readonly attestation: CoreNativeInputAttestation;
 }
 
 interface NativeInputDecision {
@@ -55,11 +53,16 @@ function payloadDigest(payload: unknown): string {
  * spends it, and a receipt older than the preload gesture token's lifetime authorizes nothing.
  */
 function createSecuritySettingsGestureTracker() {
-  const now = () => Date.now();
+  const isFresh = (receivedAt: number) => {
+    const age = Date.now() - receivedAt;
+    return age >= 0 && age <= USER_GESTURE_LIFETIME_MS;
+  };
   let observed: WeakSet<WebContents> | undefined;
   let latest: WeakMap<WebContents, NativeInputReceipt> | undefined;
   let epoch: string | undefined;
-  let pending: Map<number, NativeInputDecision & { recipient: SurfaceRef | null }> | undefined;
+  let pending: Map<number, { recipient: SurfaceRef; proof: SecuritySettingsGestureProof }> | undefined;
+  const matchesOperation = (contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation) =>
+    latest?.get(contents)?.proof === proof && proof.channel === operation.channel && proof.payloadDigest === payloadDigest(operation.payload);
   const invalidate = (contents: WebContents) => {
     const receipt = latest?.get(contents);
     if (receipt) pending?.delete(receipt.sequence);
@@ -69,7 +72,7 @@ function createSecuritySettingsGestureTracker() {
   const record = (contents: WebContents, kind: NativeInputKind) => {
     invalidate(contents);
     latest ??= new WeakMap();
-    latest.set(contents, { kind, sequence: ++sequence, receivedAt: now(), spent: false });
+    latest.set(contents, { kind, sequence: ++sequence, receivedAt: Date.now(), spent: false });
   };
   return {
     observe(contents: WebContents): void {
@@ -91,16 +94,13 @@ function createSecuritySettingsGestureTracker() {
       const receipt = latest?.get(contents);
       if (!receipt || receipt.spent || (requiredKind !== undefined && receipt.kind !== requiredKind)) return null;
       receipt.spent = true;
-      const age = now() - receipt.receivedAt;
-      if (age < 0 || age > USER_GESTURE_LIFETIME_MS) return null;
+      if (!isFresh(receipt.receivedAt)) return null;
       receipt.proof = Object.freeze({ sequence: receipt.sequence, receivedAt: receipt.receivedAt,
         channel: operation.channel, payloadDigest: payloadDigest(operation.payload), kind: receipt.kind });
       return receipt.proof;
     },
     matches(contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation): boolean {
-      const age = now() - proof.receivedAt;
-      return latest?.get(contents)?.proof === proof && age >= 0 && age <= USER_GESTURE_LIFETIME_MS
-        && proof.channel === operation.channel && proof.payloadDigest === payloadDigest(operation.payload);
+      return isFresh(proof.receivedAt) && matchesOperation(contents, proof, operation);
     },
     redeem(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation, requiredKind?: NativeInputKind): WebContents | null {
       if (!decision) return null;
@@ -114,27 +114,32 @@ function createSecuritySettingsGestureTracker() {
     attest(decision: NativeInputDecision | undefined, operation: SecuritySettingsOperation): SecuritySettingsDecision | undefined {
       if (!decision || !this.redeem(decision, operation)) return undefined;
       const { surface, proof } = decision;
+      const recipient = surfaceForContents(surface);
+      if (!recipient) return undefined;
       epoch ??= randomUUID();
       pending ??= new Map();
-      pending.set(proof.sequence, { surface, proof, recipient: surfaceForContents(surface) });
-      return { epoch, attestation: { kind: "native-input", inputSeq: proof.sequence, receivedAt: proof.receivedAt } };
+      pending.set(proof.sequence, { recipient, proof });
+      return { epoch, surface: recipient, attestation: { kind: "native-input", inputSeq: proof.sequence, receivedAt: proof.receivedAt } };
     },
-    /** Bind an output approval to the generation registered when the desktop attested it. */
-    redeemSurface(record: SecuritySettingsDecision, operation: SecuritySettingsOperation): SurfaceRef | null {
-      const recipient = pending?.get(record?.attestation?.inputSeq)?.recipient;
-      const contents = this.redeemAttestation(record, operation);
-      return recipient && contents && contentsForSurface(recipient) === contents ? recipient : null;
-    },
-    /** The core spends an outstanding (epoch, inputSeq) once. Recovery can outlast the receipt
-     * or its surface, so keep the original live operation check at the point of use. */
-    redeemAttestation(record: SecuritySettingsDecision | undefined, operation: SecuritySettingsOperation): WebContents | null {
-      if (!pending || !epoch || record?.epoch !== epoch || record.attestation?.kind !== "native-input") return null;
+    /** Recovery can outlast the native receipt or its window. Recheck both before spending the sequence. */
+    redeemSurface(record: SecuritySettingsDecision | undefined, operation: SecuritySettingsOperation): SurfaceRef | InputAttestationError {
+      if (!pending || !epoch || record?.epoch !== epoch || record.attestation?.kind !== "native-input") {
+        return new InputAttestationError("native-input-unavailable");
+      }
       const { inputSeq, receivedAt } = record.attestation;
       const decision = pending.get(inputSeq);
-      if (!decision || decision.proof.receivedAt !== receivedAt) return null;
-      const { surface, proof } = decision;
-      if (!this.matches(surface, proof, operation) || !pending.delete(inputSeq)) return null;
-      return surface;
+      if (!decision) return new InputAttestationError("native-input-unavailable");
+      const { recipient, proof } = decision;
+      const contents = contentsForSurface(recipient);
+      if (!contents || !sameSurface(recipient, record.surface)) return new InputAttestationError("attestation-surface-mismatch");
+      if (!isFresh(proof.receivedAt)) {
+        pending.delete(inputSeq);
+        return new InputAttestationError("native-input-expired");
+      }
+      if (proof.receivedAt !== receivedAt || !matchesOperation(contents, proof, operation) || !pending.delete(inputSeq)) {
+        return new InputAttestationError("native-input-mismatch");
+      }
+      return recipient;
     },
   };
 }

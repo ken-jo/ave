@@ -378,6 +378,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       return { ok: false as const, error: "invalid-input" };
     }
     const inputOrigin = p.inputOrigin === "user-keyboard" ? "user-keyboard" as const : "queue-auto" as const;
+    const keyboardSurface = surfaceForContents(sender);
     const userKeyboardIntent = inputOrigin === "user-keyboard" ? captureKeyboardGesture(p) : undefined;
     if (inputOrigin === "user-keyboard" && userKeyboardIntent === undefined) return USER_KEYBOARD_REQUIRED;
     if (p.sessionId !== undefined && !isValidSessionId(p.sessionId)) {
@@ -491,7 +492,10 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
           ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
           ...(displayText === undefined ? {} : { displayText }),
-          ...(userKeyboardIntent ? { userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, turnSideChatSessionId, sanitized.input) } : {}),
+          ...(userKeyboardIntent ? {
+            keyboardSurface,
+            userKeyboardIntent: mintUserKeyboardIntent(userKeyboardIntent, turnSideChatSessionId, sanitized.input, keyboardSurface),
+          } : {}),
           ...(sanitized.attachments && sanitized.attachments.length > 0
             ? { attachments: sanitized.attachments }
             : {}),

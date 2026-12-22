@@ -166,6 +166,15 @@ it("an approve with the right resultHash and a stale outputHash is refused", () 
   expect(invoke).not.toHaveBeenCalled();
 }));
 
+it("preserves output binding refusal before requiring the deciding surface", () => parked(async (h, id, binding, invoke) => {
+  const { receipt, surface } = gesture(WORK_BOARD.decideStage, id, binding);
+  const decider = { kind: "local-desktop", receipt: { ...receipt, surface: { ...surface, generation: surface.generation + 1 } } } as const;
+  await expect(h.engine.decideStageGate(id, { ...binding, outputHash: "0".repeat(64) }, decider))
+    .resolves.toEqual({ ok: false, reason: "output_mismatch" });
+  await expect(h.engine.decideStageGate(id, binding, decider)).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
+  expect(invoke).not.toHaveBeenCalled();
+}));
+
 it("approve executes each output once through the permission check", () => parked(async (h, id, binding, invoke) => {
   const { receipt, surface } = gesture(WORK_BOARD.decideStage, id, binding);
   await expect(h.engine.decideStageGate(id, binding)).resolves.toEqual({ ok: false, reason: "user-gesture-required" });
