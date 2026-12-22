@@ -386,6 +386,32 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
     }
   });
 
+  it.each([
+    "worktrees", "modules", "worktrees\\w", "modules\\sub", "modules\\group\\sub",
+    "modules\\real\\worktrees", "modules\\real\\modules", "modules\\real\\worktrees\\w",
+  ])("refuses a link to a share at .git\\%s without looking behind it", name => {
+    const real = join(root, ".git", "modules", "real");
+    if (name.startsWith("modules\\real")) {
+      mkdirSync(real, { recursive: true });
+      writeFileSync(join(real, "HEAD"), "ref: refs/heads/main\n");
+    }
+    for (const target of [`${MAPPED}repo`, `${UNC}\\repo`]) {
+      const link = linkTo(join(".git", name), target);
+      probes.calls.length = 0;
+      expect(() => buildMandatorySandboxWritePolicy([root])).toThrow();
+      // The control is the link itself, which the policy does look at.
+      expect(probes.calls.map(linkKey)).toContain(linkKey(link));
+      expect(probes.calls.filter(call => linkKey(call).startsWith(`${linkKey(link)}/`))).toEqual([]);
+      expect(fsOnUnproven()).toEqual([]);
+      expect(nativeOnUnproven()).toEqual([]);
+    }
+    // A control: once the drive is local, pinning the link resolves its target.
+    linkTo(join(".git", name), `${MAPPED}repo`);
+    mapped = false;
+    try { buildMandatorySandboxWritePolicy([root]); } catch { /* The fixture drive has no such folder. */ }
+    expect(fsOnUnproven()).not.toEqual([]);
+  });
+
   it("refuses a file behind a link below the workspace without looking up its target", () => {
     const nested = linkTo("nested", `${MAPPED}repo`);
     const share = linkTo("share", `${UNC}\\repo`);

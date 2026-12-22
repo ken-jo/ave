@@ -284,6 +284,29 @@ describe("mandatory sandbox control-file writes", () => {
     expect(nativeDenyRows(policy.denyWrite)).toEqual(expect.arrayContaining([link, target]));
   });
 
+  it.each(["linux", "win32"] as const)("holds a link among the submodule and worktree stores without reading behind it on %s", platform => {
+    const project = join(root, "project");
+    const marker = join(project, ".git");
+    const store = join(marker, "modules", "real");
+    const target = join(root, "elsewhere");
+    for (const link of [
+      join(marker, "worktrees"), join(marker, "modules"), join(marker, "worktrees", "w"), join(marker, "modules", "sub"),
+      join(marker, "modules", "group", "sub"), join(store, "worktrees"), join(store, "modules"), join(store, "worktrees", "w"),
+    ]) for (const populated of [false, true]) {
+      mkdirSync(target);
+      if (populated) for (const name of ["ave.id", "HEAD"]) writeFileSync(join(target, name), "");
+      mkdirSync(dirname(link), { recursive: true });
+      if (link.startsWith(`${store}${sep}`)) writeFileSync(join(store, "HEAD"), "ref: refs/heads/main\n");
+      symlinkSync(target, link, "junction");
+      const policy = withPlatform(platform, () => buildMandatorySandboxWritePolicy([project]));
+      // Linux cannot hold a link in place, so the root is withheld. Windows denies writes to the link and its target.
+      if (platform === "linux") expect(policy.narrowedWriteRoots, link).toEqual([{ root: project, reason: "routing-link", link }]);
+      else expect(nativeDenyRows(policy.denyWrite), link).toEqual(expect.arrayContaining([link, target]));
+      unlinkSync(link);
+      for (const path of [project, target]) rmSync(path, { recursive: true });
+    }
+  });
+
   it.each([false, true])("refuses an unprotected regular ancestor when native missing-child reporting is %s", async reportsMissingChild => {
     const project = join(root, "project");
     mkdirSync(project);

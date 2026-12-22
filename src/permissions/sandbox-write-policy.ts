@@ -579,14 +579,23 @@ function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: 
   });
 }
 
-// The stores of a repository's submodules, by HEAD. Submodule names may contain slashes, so folders without one are searched.
-function* moduleStores(container: string): Generator<string> {
-  for (const entry of readdirSync(container, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const child = join(container, entry.name);
-    if (hasGitHead(child)) yield child;
-    else yield* moduleStores(child);
+// The stores of a repository's submodules, by HEAD, and links among them. Submodule names may contain slashes, so folders without
+// a HEAD are searched. Nothing is looked up behind a link: it can lead to a share.
+function* moduleStores(container: string): Generator<{ path: string; link: boolean }> {
+  for (const name of readdirSync(container)) {
+    const path = join(container, name);
+    const kind = gitEntryIdentity(path)?.kind;
+    if (kind === "link") yield { path, link: true };
+    else if (kind === "directory") {
+      if (hasGitHead(path)) yield { path, link: false };
+      else yield* moduleStores(path);
+    }
   }
+}
+
+function addLinkedGitEntry(path: string, { paths, routingPins }: GitControls): void {
+  addProtectedRoutingPins(path, routingPins);
+  paths.add(path);
 }
 
 // One metadata directory and the submodule stores it holds. Of its linked worktrees only the run anchors are held: their
@@ -603,15 +612,17 @@ function addGitStoreControls(directory: string, controls: GitControls): void {
     const container = join(directory, name);
     const kind = gitEntryIdentity(container)?.kind;
     if (kind !== "directory") {
-      if (kind === "link") addProtectedRoutingPins(container, routingPins);
-      paths.add(container);
+      if (kind === "link") addLinkedGitEntry(container, controls);
+      else paths.add(container);
       continue;
     }
     // The macOS patterns name both folders' controls below any folder called .git.
     if (process.platform === "darwin" && /\/\.git\//iu.test(container)) continue;
     if (name === "worktrees") {
       for (const entry of readdirSync(container)) {
-        const anchor = join(container, entry, "ave.id");
+        const admin = join(container, entry);
+        if (gitEntryIdentity(admin)?.kind === "link") { addLinkedGitEntry(admin, controls); continue; }
+        const anchor = join(admin, "ave.id");
         if (gitEntryIdentity(anchor) !== undefined) paths.add(anchor);
       }
       continue;
@@ -619,7 +630,8 @@ function addGitStoreControls(directory: string, controls: GitControls): void {
     const modules = { ...controls, paths: new Set<string>() };
     let tooMany = false;
     for (const store of moduleStores(container)) {
-      addGitStoreControls(store, modules);
+      if (store.link) addLinkedGitEntry(store.path, modules);
+      else addGitStoreControls(store.path, modules);
       tooMany = [...modules.paths].reduce((total, path) => total + Buffer.byteLength(path), 0) > MAX_GIT_MODULE_POLICY_BYTES;
       if (tooMany) break;
     }
