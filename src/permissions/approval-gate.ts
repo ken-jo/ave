@@ -1143,7 +1143,7 @@ const MAX_REQUESTED_OUTPUT_PAGES = 256;
 const MAX_REQUESTED_OUTPUT_RESOLUTIONS = 256;
 const REQUESTED_OUTPUT_OFFER_TTL_MS = 30_000;
 
-type DesktopAnswerer = Pick<import("../core-protocol/messages.js").ApprovalAnswerParams["answerer"], "surface" | "frame">;
+type DesktopAnswerer = { surface: SurfaceRef; frame: "main" };
 
 type OutputAnswerResult = "accepted" | "approval-already-resolved" | "requested-output-card-unavailable";
 type OutputAnswer = [handle: string, choice: RequestedOutputCardChoice, page: RequestedOutputPage];

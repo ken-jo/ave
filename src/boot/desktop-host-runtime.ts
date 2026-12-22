@@ -11,7 +11,7 @@ import { prepareDesktopRelease } from "./steps/desktop-release.js";
 import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopFloatingDock, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
-import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
+import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindow, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
 import { isAppUpdateInstallRequested } from "../main/app-update-install-intent.js";
 import { unregisterAllGlobalShortcuts } from "../main/global-shortcuts.js";
 import { openAuthWindow, clearAuthPartition, openOAuthInAuthWindow } from "../main/auth-window-service.js";
@@ -40,7 +40,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     return openOAuthInAuthWindow(parent, url, options);
   });
   const pluginWindows = desktopPluginWindows({
-    mainWindow: getPrimaryMainWindow,
+    mainWindow: getMainWindow,
     focusedWindow: () => BaseWindow.getFocusedWindow(),
     auth: openAuthWindow,
     link: openLinkWindow,

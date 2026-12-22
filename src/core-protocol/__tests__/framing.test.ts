@@ -18,7 +18,7 @@ const ping = (id: number | string = 1) => JSON.stringify({ jsonrpc: "2.0", id, m
 describe("core protocol framing", () => {
   it("round-trips every frame kind with the direction checked", () => {
     const request = coreRequest("main", 7, "turn/cancel", { deadlineMs: 1000, turnId: "t1", reason: "user" });
-    const notification = coreNotification("core", "approval/retire", { requestId: "r1", reason: "settled" });
+    const notification = coreNotification("core", "core/bootStatus", { bootStatus: { phase: "loading" } });
     const result: CoreOutboundFrame = { jsonrpc: "2.0", id: 7, result: null };
     const error: CoreOutboundFrame = { jsonrpc: "2.0", id: "a", error: toCoreRpcError("no-surface", "no live window") };
 
@@ -114,8 +114,8 @@ describe("core protocol framing", () => {
   });
 
   it("refuses a method the sending direction does not carry, or carries as the other kind", () => {
-    // approval/present is a core → main request.
-    const present = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "approval/present", params: { deadlineMs: 1 } });
+    // card/show is a core → main request.
+    const present = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "card/show", params: { deadlineMs: 1 } });
     expect(thrownCoreCode(() => decodeFrame(present, "main"))).toBe("method-unknown");
     expect(decodeFrame(present, "core").kind).toBe("request");
     // initialized is a notification; sent with an id it is not a request anyone serves.
@@ -126,7 +126,7 @@ describe("core protocol framing", () => {
   });
 
   it("refuses on the writer what the reader would refuse", () => {
-    const wrongDirection = { jsonrpc: "2.0", id: 1, method: "approval/present", params: { deadlineMs: 1 } } as const;
+    const wrongDirection = { jsonrpc: "2.0", id: 1, method: "card/show", params: { deadlineMs: 1 } } as const;
     expect(thrownCoreCode(() => encodeFrame(wrongDirection, "main"))).toBe("method-unknown");
     const nullId = { jsonrpc: "2.0", id: null, result: null } as unknown as CoreOutboundFrame;
     expect(thrownCoreCode(() => encodeFrame(nullId, "core"))).toBe("frame-malformed");

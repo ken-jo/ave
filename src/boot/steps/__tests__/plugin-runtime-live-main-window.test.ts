@@ -1,6 +1,7 @@
 import { createAlertMigrationPorts } from "../../../__tests__/support/alert-migration.js";
 import { createPluginWindowsFixture, createBootHostFixture, createDesktopHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 /** Resolve the live main window for every send; the boot-captured window can be destroyed and reopened. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -145,6 +146,7 @@ async function overlayHostApi(input: {
   alertsService?: AlertsService;
   incarnation?: PluginHostApiIncarnation;
   isActive?: () => boolean;
+  permissionManager?: Parameters<typeof initPluginRuntime>[0]["permissionManager"];
 }): Promise<OverlayHostApi> {
   runtimeTestState.capturedRuntimeOptions = null;
   await initPluginRuntime({
@@ -177,6 +179,7 @@ async function overlayHostApi(input: {
     mainWindow: input.bootWindow as never,
     ...(input.getMainWindow ? { getMainWindow: input.getMainWindow as never } : {}),
     networkFetch: directHostFetchTransport(vi.fn() as unknown as typeof fetch),
+    permissionManager: input.permissionManager,
     approvalGate: { requestAndWait: vi.fn() } as never,
     routinesStore: { list: () => [] } as never,
     getAlertsService: () => input.alertsService,
@@ -341,6 +344,32 @@ describe("hostApi.triggerConversation for a plugin that declares alerts", () => 
     vi.restoreAllMocks();
     if (previousHome === undefined) delete process.env.AVE_HOME;
     else process.env.AVE_HOME = previousHome;
+  });
+
+  it("cancels an authorized suggestion waiting behind a ledger write when permission is revoked", async () => {
+    const window = makeWindow();
+    let authority = new AbortController();
+    const api = await overlayHostApi({
+      bootWindow: window, pluginId: "queued-suggestion", manifest: {
+        ...manifest, alerts: { ...manifest.alerts, suggestions: [source, "overlay:fixturemail-rescan"] },
+      },
+      permissionManager: { getPluginRevokeSignal: () => authority.signal } as never,
+    });
+    const flush = suggestionLedger.flush.bind(suggestionLedger);
+    const { promise, resolve } = deferred<void>();
+    const flushing = vi.spyOn(suggestionLedger, "flush").mockImplementationOnce(async () => {
+      await promise;
+      await flush();
+    });
+    const first = api.triggerConversation({ source, prompt: "Review this." });
+    await vi.waitFor(() => expect(flushing).toHaveBeenCalledOnce());
+    const second = api.triggerConversation({ source: "overlay:fixturemail-rescan", prompt: "Scan this." });
+    const queued = Promise.allSettled([first, second]);
+    authority.abort();
+    authority = new AbortController();
+    resolve();
+    expect((await queued).map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(window.webContents.send).toHaveBeenCalledOnce();
   });
 
   it("stages before a window closes while acceptance persistence is pending", async () => {

@@ -252,25 +252,6 @@ export interface SurfaceNoticeParams {
   readonly projectRoot?: string;
 }
 
-export interface ApprovalPresentParams extends CoreRequestParams {
-  readonly requestId: string;
-  readonly epoch: number;
-  readonly target: CoreSurfaceRef | "focused-main";
-  /** The card as the approval gate renders it. */
-  readonly card: JsonObject;
-  /** Epoch milliseconds by which the card must be on screen. */
-  readonly deliverBy: number;
-}
-
-export interface ApprovalPresentResult {
-  readonly delivered: CoreSurfaceRef;
-}
-
-export interface ApprovalRetireParams {
-  readonly requestId: string;
-  readonly reason: "settled" | "rerouted" | "shutdown";
-}
-
 /** Main's proof that a human produced the answer; single use per `(epoch, inputSeq)`. */
 export interface CoreNativeInputAttestation {
   readonly kind: "native-input";
@@ -279,11 +260,9 @@ export interface CoreNativeInputAttestation {
 }
 
 export interface ApprovalAnswerParams extends CoreRequestParams {
-  readonly requestId: string;
   readonly decision: JsonObject;
   readonly answerer: {
     readonly surface: CoreSurfaceRef;
-    readonly frame: "main";
     readonly attestation?: CoreNativeInputAttestation;
   };
 }
@@ -447,10 +426,6 @@ export type DockCommandResult = { panelId: string; height: number } | { error: s
 export type DockSlotUpdate =
   | { panelId: string; height: number }
   | { panelId: string; reason: "requested" | "user-closed" | "renderer-gone" | "plugin-stopped" | "host-shutdown" };
-
-export interface UiOverlaySendParams {
-  readonly message: JsonObject;
-}
 
 export interface UiOpenExternalParams extends CoreRequestParams {
   readonly url: string;

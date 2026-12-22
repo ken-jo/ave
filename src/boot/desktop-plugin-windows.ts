@@ -71,7 +71,7 @@ export function desktopPluginWindows(native: NativePluginWindows) {
   const pickFolders = bind("core", "dialog/pickFolders", async ({ pluginId }, _signal, check) => {
     if (!pluginId) throw new Error("Folder picker requires a plugin");
     const result = await native.pick(pluginId, () => native.focusedWindow() ?? native.mainWindow(), check);
-    return { canceled: result.canceled, paths: [...result.folders] };
+    return { paths: [...result.folders] };
   });
   const overlay = bind("core", "ui/overlay.deliver", ({ options }) => {
     mainWindow().webContents.send(OVERLAY_V1.show, options);
@@ -101,8 +101,8 @@ export function desktopPluginWindows(native: NativePluginWindows) {
       cookies({ deadlineMs, partition, url: url.href, format: "cookies" }, signal) as unknown as ReturnType<typeof partitionCookiesForUrl>,
     external: (url: string, signal?: AbortSignal) => openExternal({ deadlineMs, url }, signal).then(() => {}),
     async pick(pluginId: string, signal: AbortSignal, admit: () => Promise<void>) {
-      const { canceled, paths } = await pickFolders({ deadlineMs, pluginId }, signal, admit);
-      return { canceled, folders: paths };
+      const { paths } = await pickFolders({ deadlineMs, pluginId }, signal, admit);
+      return { canceled: paths.length === 0, folders: paths };
     },
     alert: (options: { card: object } | { dismiss: string } | { kindsChanged: true }) => alert({ deadlineMs, options: wireObject(options) }),
     overlay: (item: object, signal: AbortSignal) => overlay({ deadlineMs, options: wireObject(item) }, signal),

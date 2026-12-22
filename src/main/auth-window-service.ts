@@ -87,11 +87,11 @@ export function filterCookiesByHost(cookies: Cookie[], allowedHosts: string[]): 
   return selectCookiesByHost(cookies, allowedHosts).map((c) => ({
     name: c.name,
     value: c.value,
-    domain: c.domain,
-    path: c.path,
-    secure: c.secure,
-    httpOnly: c.httpOnly,
-    expirationDate: c.expirationDate,
+    ...(c.domain !== undefined && { domain: c.domain }),
+    ...(c.path !== undefined && { path: c.path }),
+    ...(c.secure !== undefined && { secure: c.secure }),
+    ...(c.httpOnly !== undefined && { httpOnly: c.httpOnly }),
+    ...(c.expirationDate !== undefined && { expirationDate: c.expirationDate }),
   }));
 }
 

@@ -81,7 +81,7 @@ export interface MainToCoreNotifications {
   /** Reports a slot height or retirement from the desktop owner. */
   "ui/dock.changed": M.DockSlotUpdate;
   /** The local device-code prompt is visible. */
-  "ui/deviceCode.ready": { readonly id: string };
+  "ui/deviceCode.ready": Record<string, never>;
   /** One fragment on a dedicated loopback call. */
   "$/chunk": M.LoopbackChunkParams;
 }
@@ -91,7 +91,6 @@ export interface CoreToMainRequests {
   /** Liveness probe; three missed probes mean the peer is lost. */
   "core/ping": { params: M.CorePingParams; result: null };
   /** Puts an approval card on a surface; fails `no-surface` when none is live. */
-  "approval/present": { params: M.ApprovalPresentParams; result: M.ApprovalPresentResult };
   /** Delivers a card to its current renderer generation. */
   "card/show": { params: M.CardPresentationParams; result: null };
   /** Retires a copy of a settled or rerouted card. */
@@ -123,7 +122,7 @@ export interface CoreToMainRequests {
   /** Calls back into a browser code-mode script. */
   "browser/code.call": { params: M.BrowserCodeCallParams; result: JsonValue };
   /** Shows a folder picker; fails `presentation-unavailable` when unattended or windowless. */
-  "dialog/pickFolders": { params: M.DialogPickParams; result: M.DialogPickResult & { canceled: boolean } };
+  "dialog/pickFolders": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a file picker; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/pickFiles": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a message box; fails `presentation-unavailable` when unattended or windowless. */
@@ -178,12 +177,8 @@ export interface CoreToMainNotifications {
   "turn/event": M.TurnEventParams;
   /** A turn settled. */
   "turn/completed": M.TurnCompletedParams;
-  /** A presented card is no longer pending on its surface. */
-  "approval/retire": M.ApprovalRetireParams;
   /** The settings the core owns changed. */
   "settings/changed": M.SettingsChangedParams;
-  /** A message for a plugin overlay window. */
-  "ui/overlay.send": M.UiOverlaySendParams;
   /** An MCP server disconnected. */
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
   /** Cancels a request the core sent earlier. */
@@ -244,7 +239,6 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
 
 const CORE_TO_MAIN_REQUESTS = {
   "core/ping": true,
-  "approval/present": true,
   "card/show": true,
   "card/retire": true,
   "surface/waitResponsive": true,
@@ -289,9 +283,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "core/bootStatus": true,
   "turn/event": true,
   "turn/completed": true,
-  "approval/retire": true,
   "settings/changed": true,
-  "ui/overlay.send": true,
   "mcp/serverDisconnected": true,
   "$/cancelRequest": true,
   "$/chunk": true,

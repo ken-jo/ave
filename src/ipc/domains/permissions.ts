@@ -836,9 +836,9 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
   });
 
-  const answerApproval = desktopCalls.request("main", "approval/answer", async ({ requestId, decision: wireDecision, answerer }, signal) => {
+  const answerApproval = desktopCalls.request("main", "approval/answer", async ({ decision: wireDecision, answerer }, signal) => {
     const decision = wireDecision as unknown as ApprovalDecision;
-    if (decision.requestId !== requestId || answerer.frame !== "main") return false;
+    const { requestId } = decision;
     const { surface } = answerer;
     const snapshot = approvalGate?.getRequestSnapshot?.(requestId);
     const honoredDecision = await approvalGate?.resolveWithFreshIdentity(decision.requestId, decision, { surface, frame: "main" }, signal);
@@ -871,8 +871,8 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const surface = surfaceForContents(e.sender);
     if (!surface) { auditUnauthorized(PERMISSIONS.approvalRespond); return UNAUTHORIZED_FRAME; }
     const accepted = await answerApproval({
-      deadlineMs: Number.MAX_SAFE_INTEGER, requestId: decision.requestId,
-      decision: wireObject(decision), answerer: { surface, frame: "main" },
+      deadlineMs: Number.MAX_SAFE_INTEGER,
+      decision: wireObject(decision), answerer: { surface },
     });
     return accepted ? { ok: true } : { ok: false, error: "approval-already-resolved" };
   });

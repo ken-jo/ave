@@ -1,48 +1,42 @@
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { AuthWindowEndedError, type OAuthLoginEndReason, type OpenOAuthLogin } from "../main/oauth-login.js";
-import { randomUUID } from "node:crypto";
 import type { DeviceCodePresentation, DeviceCodePrompt } from "../auth/oauth-device-code.js";
 import { loopbackNotice } from "../core-protocol/loopback-method.js";
 import { desktopCalls, wireObject } from "./desktop-loopback.js";
 
 export function desktopDeviceCode(native: DeviceCodePresentation): DeviceCodePresentation {
-  const ready = new Map<string, () => void>();
-  const notify = loopbackNotice("main", "ui/deviceCode.ready", ({ id }) => ready.get(id)?.());
   const available = desktopCalls.request("core", "ui/deviceCode.available", () => native.available());
-  const show = desktopCalls.request("core", "ui/deviceCode.show", async ({ options }, signal, check) => {
-    const { id, prompt } = options as unknown as { id: string; prompt: DeviceCodePrompt };
-    const local = new AbortController();
-    const cancel = () => local.abort(signal.reason);
-    signal.addEventListener("abort", cancel, { once: true });
-    let dismiss: (() => void) | undefined;
-    try {
-      dismiss = await native.show(prompt, local, undefined, check);
-      local.signal.throwIfAborted();
-      notify({ id });
-      await new Promise<void>(resolve => {
-        local.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      return null;
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      dismiss?.();
-    }
-  });
   return {
     available: () => available({ deadlineMs: Number.MAX_SAFE_INTEGER }),
     show(prompt, controller, admit) {
       const dismissed = new AbortController();
       const signal = AbortSignal.any([controller.signal, dismissed.signal]);
       return new Promise<() => void>((resolve, reject) => {
-        const id = randomUUID();
         let delivered = false;
-        ready.set(id, () => {
+        const notify = loopbackNotice("main", "ui/deviceCode.ready", () => {
           if (signal.aborted) return;
           delivered = true;
-          ready.delete(id);
           resolve(() => dismissed.abort());
         });
-        void show({ deadlineMs: prompt.expiresAt - Date.now(), options: wireObject({ id, prompt }) }, signal, () => {
+        const show = desktopCalls.request("core", "ui/deviceCode.show", async ({ options }, active, check) => {
+          const local = new AbortController();
+          const cancel = () => local.abort(active.reason);
+          active.addEventListener("abort", cancel, { once: true });
+          let dismiss: (() => void) | undefined;
+          try {
+            dismiss = await native.show(options as unknown as DeviceCodePrompt, local, undefined, check);
+            local.signal.throwIfAborted();
+            notify({});
+            await new Promise<void>(resolve => {
+              local.signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+            return null;
+          } finally {
+            active.removeEventListener("abort", cancel);
+            dismiss?.();
+          }
+        });
+        void show({ deadlineMs: prompt.expiresAt - Date.now(), options: wireObject(prompt) }, signal, () => {
           signal.throwIfAborted();
           try { admit?.(); } catch (error) { controller.abort(error); throw error; }
         }).then(() => {
@@ -51,7 +45,7 @@ export function desktopDeviceCode(native: DeviceCodePresentation): DeviceCodePre
         }, error => {
           if (delivered && !signal.aborted) controller.abort(error);
           reject(error);
-        }).finally(() => ready.delete(id));
+        });
       });
     },
   };

@@ -77,6 +77,33 @@ describe("core protocol schema", () => {
     }
   });
 
+  it("uses one wire field for each piece of presentation state", () => {
+    const main = SCHEMA.$defs.mainToCore;
+    const core = SCHEMA.$defs.coreToMain;
+    const answer = compile(entryOf(main.requests, "approval/answer").params);
+    const ready = compile(entryOf(main.notifications, "ui/deviceCode.ready").params);
+    const folderResult = entryOf(core.requests, "dialog/pickFolders").result;
+    if (!folderResult) throw new Error("Missing folder picker result");
+    const folders = compile(folderResult);
+    const decision = { requestId: "r1", choice: "allow-once", nonce: "n", hmac: "fixture" };
+    const answerer = { surface: { surfaceId: "window", generation: 2 } };
+    const params = { deadlineMs: 1000, decision, answerer };
+    expect({
+      requests: Object.keys(core.requests).filter(name => name === "approval/present"),
+      notifications: Object.keys(core.notifications).filter(name => name === "approval/retire" || name === "ui/overlay.send"),
+      answer: answer(params),
+      duplicateId: answer({ ...params, requestId: decision.requestId }),
+      duplicateFrame: answer({ ...params, answerer: { ...answerer, frame: "main" } }),
+      ready: ready({}),
+      duplicatePromptId: ready({ id: "fixture" }),
+      folders: folders({ paths: [] }),
+      duplicateDismissal: folders({ paths: [], canceled: true }),
+    }).toEqual({
+      requests: [], notifications: [], answer: true, duplicateId: false, duplicateFrame: false,
+      ready: true, duplicatePromptId: false, folders: true, duplicateDismissal: false,
+    });
+  });
+
   it("validates real params and refuses unknown members", () => {
     const turnStart = compile(entryOf(SCHEMA.$defs.mainToCore.requests, "turn/start").params);
     const params = {

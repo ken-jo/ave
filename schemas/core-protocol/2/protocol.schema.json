@@ -39,30 +39,6 @@
             "type": "object"
           }
         },
-        "approval/retire": {
-          "description": "A presented card is no longer pending on its surface.",
-          "params": {
-            "additionalProperties": false,
-            "properties": {
-              "reason": {
-                "enum": [
-                  "settled",
-                  "rerouted",
-                  "shutdown"
-                ],
-                "type": "string"
-              },
-              "requestId": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "requestId",
-              "reason"
-            ],
-            "type": "object"
-          }
-        },
         "core/bootStatus": {
           "description": "Boot progress.",
           "params": {
@@ -194,21 +170,6 @@
             ],
             "type": "object"
           }
-        },
-        "ui/overlay.send": {
-          "description": "A message for a plugin overlay window.",
-          "params": {
-            "additionalProperties": false,
-            "properties": {
-              "message": {
-                "$ref": "#/$defs/types/JsonObject"
-              }
-            },
-            "required": [
-              "message"
-            ],
-            "type": "object"
-          }
         }
       },
       "requests": {
@@ -228,61 +189,6 @@
           },
           "result": {
             "type": "null"
-          }
-        },
-        "approval/present": {
-          "description": "Puts an approval card on a surface; fails `no-surface` when none is live.",
-          "params": {
-            "additionalProperties": false,
-            "properties": {
-              "card": {
-                "$ref": "#/$defs/types/JsonObject"
-              },
-              "deadlineMs": {
-                "type": "number"
-              },
-              "deliverBy": {
-                "type": "number"
-              },
-              "epoch": {
-                "type": "number"
-              },
-              "requestId": {
-                "type": "string"
-              },
-              "target": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/types/CoreSurfaceRef"
-                  },
-                  {
-                    "const": "focused-main",
-                    "type": "string"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "card",
-              "deadlineMs",
-              "deliverBy",
-              "epoch",
-              "requestId",
-              "target"
-            ],
-            "type": "object"
-          },
-          "result": {
-            "additionalProperties": false,
-            "properties": {
-              "delivered": {
-                "$ref": "#/$defs/types/CoreSurfaceRef"
-              }
-            },
-            "required": [
-              "delivered"
-            ],
-            "type": "object"
           }
         },
         "browser/action": {
@@ -684,9 +590,6 @@
           "result": {
             "additionalProperties": false,
             "properties": {
-              "canceled": {
-                "type": "boolean"
-              },
               "paths": {
                 "items": {
                   "type": "string"
@@ -695,7 +598,6 @@
               }
             },
             "required": [
-              "canceled",
               "paths"
             ],
             "type": "object"
@@ -1976,15 +1878,9 @@
         "ui/deviceCode.ready": {
           "description": "The local device-code prompt is visible.",
           "params": {
-            "additionalProperties": false,
-            "properties": {
-              "id": {
-                "type": "string"
-              }
+            "additionalProperties": {
+              "not": {}
             },
-            "required": [
-              "id"
-            ],
             "type": "object"
           }
         },
@@ -2095,17 +1991,12 @@
                   "attestation": {
                     "$ref": "#/$defs/types/CoreNativeInputAttestation"
                   },
-                  "frame": {
-                    "const": "main",
-                    "type": "string"
-                  },
                   "surface": {
                     "$ref": "#/$defs/types/CoreSurfaceRef"
                   }
                 },
                 "required": [
-                  "surface",
-                  "frame"
+                  "surface"
                 ],
                 "type": "object"
               },
@@ -2114,16 +2005,12 @@
               },
               "decision": {
                 "$ref": "#/$defs/types/JsonObject"
-              },
-              "requestId": {
-                "type": "string"
               }
             },
             "required": [
               "answerer",
               "deadlineMs",
-              "decision",
-              "requestId"
+              "decision"
             ],
             "type": "object"
           },

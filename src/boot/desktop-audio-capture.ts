@@ -33,7 +33,7 @@ export function desktopAudioCapture(service: () => AudioCaptureService) {
         return null;
       });
       const start = desktopCalls.request("core", "ui/audioCapture.start", async ({ options }, active) => {
-        const capture = await service().start(options as unknown as AudioCaptureRequest);
+        const capture = await service().start(options as unknown as AudioCaptureRequest, active);
         if (active.aborted) {
           await capture.stop();
           active.throwIfAborted();

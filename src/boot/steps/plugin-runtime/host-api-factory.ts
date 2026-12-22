@@ -299,13 +299,16 @@ export function createHostApiFactory(
     const hostEffects = hostIncarnation.generationScope;
     const presentationLifetime = new AbortController();
     const pluginWindows = () => requireDesktopHost(deps.host).pluginWindows;
-    const sendWindow = async <T,>(send: (signal: AbortSignal, admit: () => Promise<void>) => Promise<T>): Promise<T> => {
+    const sendWindow = async <T,>(
+      send: (signal: AbortSignal, admit: () => Promise<void>) => Promise<T>,
+      permissionSignal = permissionManager?.getPluginRevokeSignal(pluginId),
+    ): Promise<T> => {
       const context = currentEffectGateContext();
       const controller = context?.permissionContext?.remoteControllerAuthority;
       const signal = AbortSignal.any([
         presentationLifetime.signal,
         ...(context?.abortSignal ? [context.abortSignal] : []),
-        ...(permissionManager ? [permissionManager.getPluginRevokeSignal(pluginId)] : []),
+        ...(permissionSignal ? [permissionSignal] : []),
       ]);
       const admit = async () => {
         if (controller && !await refreshRemoteControllerBoundToSession(controller, context?.sessionId)) {
@@ -1193,47 +1196,52 @@ export function createHostApiFactory(
 
       // Stage suggestions in their dedicated conversation; confirmation imports the prompt without starting a new loop.
       // Declared suggestion sources are accepted once per 30 days; stage before charging and persist before resolving.
-      triggerConversation: (spec: ConversationTriggerSpec) => triggerDelivery.run([pluginId], async () => {
-        const declaredSuggestions = getDeclaredSuggestionSources(manifest, pluginId);
-        if (declaredSuggestions !== null) await suggestionLedger.load();
-        const eventId = randomUUID();
-        const decision = await evaluateTriggerSpec({
-          stageDelivery: async source => {
-            const overlayId = `plugin:${pluginId}:${eventId}`;
-            const derivedSummary = deriveOverlaySummaryForDisplay(spec);
-            const overlayItem = {
-              id: overlayId,
-              source: { kind: "plugin" as const, pluginId, eventId },
-              pluginDisplayName: resolvePluginDisplayName(pluginId, manifest.name),
-              title: spec.title ?? spec.source.replace(/^overlay:/, ""),
-              summary: derivedSummary,
-              running: false,
-              primaryActionLabel: spec.primaryActionLabel ?? t("be_pluginRuntime.overlayPrimaryActionLabel"),
-              pendingPrompt: formatPluginPendingPrompt(spec.prompt, source),
-              createdAt: new Date().toISOString(),
-              originSessionId: SUGGESTIONS_SESSION_ID,
-            };
-            stageInSuggestionsSession();
-            await sendWindow(signal => pluginWindows().overlay(overlayItem, signal));
-          },
-          spec,
-          pluginId,
-          capabilities: manifest.capabilities ?? [],
-          dedupe: triggerConversationDedupe,
-          rateLimiter: triggerConversationRateLimiter,
-          denyAuditThrottle: triggerDenyAuditThrottle,
-          suggestions: declaredSuggestions === null
-            ? undefined
-            : { declared: declaredSuggestions, ledger: suggestionLedger },
+      triggerConversation: (spec: ConversationTriggerSpec) => {
+        const permissionSignal = permissionManager?.getPluginRevokeSignal(pluginId);
+        return triggerDelivery.run([pluginId], async () => {
+          const declaredSuggestions = getDeclaredSuggestionSources(manifest, pluginId);
+          if (declaredSuggestions !== null) await suggestionLedger.load();
+          const eventId = randomUUID();
+          const decision = await evaluateTriggerSpec({
+            stageDelivery: async source => {
+              const overlayId = `plugin:${pluginId}:${eventId}`;
+              const derivedSummary = deriveOverlaySummaryForDisplay(spec);
+              const overlayItem = {
+                id: overlayId,
+                source: { kind: "plugin" as const, pluginId, eventId },
+                pluginDisplayName: resolvePluginDisplayName(pluginId, manifest.name),
+                title: spec.title ?? spec.source.replace(/^overlay:/, ""),
+                summary: derivedSummary,
+                running: false,
+                primaryActionLabel: spec.primaryActionLabel ?? t("be_pluginRuntime.overlayPrimaryActionLabel"),
+                pendingPrompt: formatPluginPendingPrompt(spec.prompt, source),
+                createdAt: new Date().toISOString(),
+                originSessionId: SUGGESTIONS_SESSION_ID,
+              };
+              await sendWindow(signal => {
+                stageInSuggestionsSession();
+                return pluginWindows().overlay(overlayItem, signal);
+              }, permissionSignal);
+            },
+            spec,
+            pluginId,
+            capabilities: manifest.capabilities ?? [],
+            dedupe: triggerConversationDedupe,
+            rateLimiter: triggerConversationRateLimiter,
+            denyAuditThrottle: triggerDenyAuditThrottle,
+            suggestions: declaredSuggestions === null
+              ? undefined
+              : { declared: declaredSuggestions, ledger: suggestionLedger },
+          });
+
+          if (decision.kind === "deny") {
+            return decision.result;
+          }
+          if (declaredSuggestions !== null) await suggestionLedger.flush();
+
+          return { accepted: true, source: decision.source, eventId };
         });
-
-        if (decision.kind === "deny") {
-          return decision.result;
-        }
-        if (declaredSuggestions !== null) await suggestionLedger.flush();
-
-        return { accepted: true, source: decision.source, eventId };
-      }),
+      },
 
       // Routine probes enumerate only the caller’s suggestion prefix; out-of-prefix requests return false.
       hasRoutineBySource: async (source: string): Promise<boolean> => {
