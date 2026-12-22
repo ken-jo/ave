@@ -279,14 +279,6 @@ export async function replaceNamespaceFile(namespace: FeatureNamespaceHandle, na
   return replaceNamespaceFileInternal(namespace, name, body);
 }
 
-/** Replace a file through a registered authority namespace on Windows. @authorityBoundary */
-export async function replaceAuthorityNamespaceFile(namespace: FeatureNamespaceHandle, name: string, body: string | Uint8Array): Promise<void> {
-  if (platform === "win32" && !authorityNamespaces.has(namespace)) {
-    throw new Error("Registered authority namespace required");
-  }
-  return replaceNamespaceFile(namespace, name, body);
-}
-
 async function replaceNamespaceFileInternal(namespace: FeatureNamespaceHandle, name: string, body: string | Uint8Array): Promise<void> {
   const staged = stagedName(name);
   const handle = await namespace.createFile(staged);

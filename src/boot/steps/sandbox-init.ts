@@ -857,10 +857,10 @@ export async function sweepStaleWindowsSandboxHomes(
 /** Use the launcher's TokenIsAppContainer test on this process, even when no holder was requested. */
 async function windowsProcessAncestor(): Promise<WindowsSandboxPlanInputs["admittedAncestorBackend"]> {
   try {
-    const { helperPipeApi } = await import("../../main/helper-pipe.js");
+    const { windowsTokenInformation } = await import("../../main/windows-process-token.js");
     const value = Buffer.alloc(4);
     const length = Buffer.alloc(4);
-    if (helperPipeApi().token(-4, 29, value, value.length, length) && length.readUInt32LE() === value.length) {
+    if (windowsTokenInformation()(-4, 29, value, value.length, length) && length.readUInt32LE() === value.length) {
       if (value.readUInt32LE() === 0) return undefined;
       if (value.readUInt32LE() === 1) return "mxc";
     }

@@ -259,6 +259,12 @@ read-attributes/read-control access and read sharing only. Handles remain open
 through descriptor and optional content capture. No mode changes descriptors
 or manages accounts.
 
+One `--pin` request opens each plain parent directory once and keeps it open until
+the request ends. Links, placeholders, missing components and the paths themselves are
+opened for every path. All shared parents are read again after the last path, and any
+change fails the whole request. While they are open, a directory with an open one
+below it cannot be renamed.
+
 `ave-path-kind.exe --pin <absolute-path>...` prints one JSON array row per
 input, in input order. Each row has `exists`, `canonical`, `volumeSerial`,
 `fileId`, `volumeSerialNumber`, `fileIndex`, `changeTime`, `attributes`,

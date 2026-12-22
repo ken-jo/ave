@@ -29,12 +29,10 @@ import { MAIN_BUNDLE_EXTERNALS } from "./lib/main-bundle-externals.mjs";
 import { mxcVerificationBuild, mxcVerificationEntries } from "./lib/mxc-verification-build.mjs";
 import { MXC_DEV_HOLDER_PINS_FILE, mxcDevHolderBuild, writeMxcDevHolderPins } from "./lib/mxc-dev-holder-build.mjs";
 import { buildSkillScripts } from "./build-skill-scripts.mjs";
-import { daemonPolicyPin, daemonSigningPolicy } from "./lib/daemon-signature.mjs";
-import { buildHelperDaemon } from "./build-helper-daemon.mjs";
 import { buildWindowsPathKind } from "./build-windows-path-kind.mjs";
 import {
   WINDOWS_OWNER_CLAIM_BUNDLE_PIN, WINDOWS_PATH_KIND_BUNDLE_PIN,
-  helperDaemonBundlePinDeclaration, windowsOwnerClaimBundlePinDeclaration, windowsPathKindBundlePinDeclaration,
+  windowsOwnerClaimBundlePinDeclaration, windowsPathKindBundlePinDeclaration,
 } from "./lib/windows-path-kind-package.mjs";
 import { pinWindowsJob, WINDOWS_JOB_BUNDLE_PIN, windowsJobBundlePinDeclaration } from "./lib/windows-job-package.mjs";
 import { buildMacosDirOps } from "./build-macos-dir-ops.mjs";
@@ -54,11 +52,6 @@ const pathKind = process.platform === "win32" ? buildWindowsPathKind({ root: rep
 const pathKindSha256 = pathKind?.imageSha256 ?? null;
 const ownerClaimSha256 = pathKind?.ownerClaimImageSha256 ?? null;
 const windowsJob = process.platform === "win32" ? pinWindowsJob(repoRoot) : null;
-const daemonBuild = buildHelperDaemon(repoRoot, process.platform === "linux" ? process.env.AVE_LINUX_PACKAGE_ARCH ?? process.arch : process.arch);
-const daemonSha256 = daemonBuild.imageSha256;
-// A plain source build has no packaged identity. Only the installer supplies one.
-const daemonPolicy = process.platform === "darwin" && process.env.AVE_MAC_DAEMON_PROFILE
-  ? daemonSigningPolicy(process.env.AVE_MAC_DAEMON_PROFILE, process.env.APPLE_TEAM_ID) : null;
 const jobSha256 = windowsJob?.sha256 ?? null;
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
@@ -69,11 +62,9 @@ const MAIN_BUNDLE_PLATFORM_PINS = Object.freeze([
   { platform: "win32", sha256: pathKindSha256, declaration: windowsPathKindBundlePinDeclaration },
   { platform: "win32", sha256: ownerClaimSha256, declaration: windowsOwnerClaimBundlePinDeclaration },
   { platform: "win32", sha256: jobSha256, declaration: windowsJobBundlePinDeclaration },
-  { platform: process.platform, sha256: daemonSha256, inline: "desktop-helper", declaration: helperDaemonBundlePinDeclaration },
   { platform: "darwin", sha256: holderSweepSha256, declaration: macosHolderSweepBundlePinDeclaration },
   { platform: "darwin", sha256: dirOpsSha256, declaration: macosDirOpsBundlePinDeclaration },
 ]);
-const daemonPin = MAIN_BUNDLE_PLATFORM_PINS.find(pin => pin.inline === "desktop-helper");
 const platformPinBanner = mainBundlePlatformPinBanner(MAIN_BUNDLE_PLATFORM_PINS);
 await buildSkillScripts();
 if (!mxcVerificationBuild()) rmSync(resolve(outdir, "mxc-packaged-probe.js"), { force: true });
@@ -109,8 +100,6 @@ const buildOptions = {
   define: {
     __AVE_WINDOWS_PATH_KIND_SHA256__: pathKindSha256 === null ? "null" : WINDOWS_PATH_KIND_BUNDLE_PIN,
     __AVE_WINDOWS_OWNER_CLAIM_SHA256__: ownerClaimSha256 === null ? "null" : WINDOWS_OWNER_CLAIM_BUNDLE_PIN,
-    __AVE_MAC_DAEMON_POLICY__: JSON.stringify(daemonPolicy ? daemonPolicyPin(daemonPolicy) : ""),
-    __AVE_HELPER_DAEMON_SHA256__: daemonPin.declaration(daemonPin.sha256),
     __AVE_WINDOWS_JOB_SHA256__: jobSha256 === null ? "null" : WINDOWS_JOB_BUNDLE_PIN,
     __AVE_MACOS_DIR_OPS_SHA256__: dirOpsSha256 === null ? "null" : MACOS_DIR_OPS_BUNDLE_PIN,
     __AVE_MACOS_HOLDER_SWEEP_SHA256__: holderSweepSha256 === null ? "null" : MACOS_HOLDER_SWEEP_BUNDLE_PIN,
@@ -140,8 +129,8 @@ const buildOptions = {
   banner: {
     js:
       platformPinBanner +
-      `import{createRequire as __aveReq}from"node:module";\n` +
-      `const require=__aveReq(import.meta.url);\n`,
+      `import { createRequire as __aveCreateRequire } from "node:module";\n` +
+      `const require = __aveCreateRequire(import.meta.url);\n`,
   },
 };
 
@@ -225,9 +214,6 @@ if (watchMode) {
     outdir,
     absWorkingDir: repoRoot,
   });
-  if (process.platform !== "win32") {
-    bundleManifest.daemon = { arch: daemonBuild.arch, imageSha256: daemonSha256, binarySha256: daemonBuild.binarySha256 };
-  }
   bundleManifest.mxcVerificationBuild = mxcVerificationBuild();
   bundleManifest.mxcDevHolder = devHolder;
   writeDevHolderPins(result.metafile);
@@ -236,7 +222,7 @@ if (watchMode) {
   if (receipt && pathKindSha256 !== null) {
     writeFileSync(receipt, JSON.stringify({
       arch: process.arch, imageSha256: pathKindSha256, ownerClaimImageSha256: ownerClaimSha256,
-      daemonSha256, jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256,
+      jobSha256, jobSourceSha256: windowsJob.sourceSha256, bundleSha256,
     }), { flag: "wx", mode: 0o600 });
   }
   process.stdout.write(`${formatMainBundleBudget(bundleMeasurement)}\n`);

@@ -140,9 +140,7 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
   };
 });
 
-vi.mock("../../main/helper-pipe.js", () => ({
-  helperPipeApi: () => ({ token: h.token }),
-}));
+vi.mock("../../main/windows-process-token.js", () => ({ windowsTokenInformation: () => h.token }));
 import { stdioRoute } from "../../mcp/stdio-route.js";
 import { initSandboxGate, warmContainedPowerShellParser } from "../steps/sandbox-init.js";
 import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";

@@ -45,7 +45,6 @@ export function analyzeMainBundleMetafile(
   options: { entryPoint: string; requiredAsyncEntryPoint: string },
 ): BundleMeasurement;
 interface MainBundlePlatformPin {
-  readonly inline?: string;
   readonly platform: NodeJS.Platform;
   readonly sha256: string | null;
   readonly declaration: (imageSha256: string) => string;
