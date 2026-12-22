@@ -503,6 +503,7 @@ export function useChatState(
       if (messageId === undefined || pendingEdit.current !== null) return;
       // Captured synchronously inside the save gesture; main runs the replay as the user's turn only with it.
       const userIntent = api.captureUserKeyboardIntent();
+      const [resent] = appendUserEntry([], newText);
       setEditBusy(true);
       const prevEntries = entries;
       let failed = false;
@@ -510,7 +511,7 @@ export function useChatState(
       pendingEdit.current = requestId;
       const current = () => view.active && pendingEdit.current === requestId;
       try {
-        setEntries((p) => [...p.slice(0, entryIdx), { kind: "user", text: newText, createdAt: Date.now() }]);
+        setEntries((p) => [...p.slice(0, entryIdx), resent]);
         streamRef.current = "";
         thoughtRef.current = "";
         releaseActiveStream();
@@ -540,6 +541,14 @@ export function useChatState(
           ),
         );
       } finally {
+        // The host announces the id before the replay settles. Acknowledgement replaces
+        // the row, so only this exact echo can still steal a later send's id.
+        if (aliveRef.current) setEntries((p) => {
+          const index = p.indexOf(resent);
+          if (index < 0 || resent.kind !== "user") return p;
+          const { awaitingHostId: _pending, ...unclaimed } = resent;
+          return p.with(index, unclaimed);
+        });
         if (current()) {
           pendingEdit.current = null;
           setEditBusy(false);
