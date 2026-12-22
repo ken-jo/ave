@@ -125,6 +125,8 @@ export interface CoreToMainRequests {
   "dialog/pickFolders": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a file picker; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/pickFiles": { params: M.DialogPickParams; result: M.DialogPickResult };
+  /** Asks where to save a file. */
+  "dialog/pickSavePath": { params: M.DialogSaveParams; result: M.DialogSaveResult };
   /** Shows a message box; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/message": { params: M.DialogMessageParams; result: M.DialogMessageResult };
   /** Register the native presenter before any cues. */
@@ -266,6 +268,7 @@ const CORE_TO_MAIN_REQUESTS = {
   "browser/code.call": true,
   "dialog/pickFolders": true,
   "dialog/pickFiles": true,
+  "dialog/pickSavePath": true,
   "dialog/message": true,
   "notify/initialize": true,
   "net/resolveProxy": true,

@@ -299,6 +299,16 @@ describe("plugin Studio IPC", () => {
     expect(replay).toMatchObject({ ok: false });
   });
 
+  it("spends one preview on one of two installs that arrive together", async () => {
+    const studio = new PluginStudioStore();
+    const created = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin", files: [] });
+    await studio.reviewDraft("team-kit", created.treeDigest);
+    const { value: { previewId } } = await previewReviewedFolder(studio) as { value: { previewId: string } };
+    const answers = await Promise.all([1, 2].map(() => invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), previewId, [])));
+    expect(answers).toMatchObject([{ ok: true }, { ok: false, code: "invalid-request" }]);
+    expect(content.list()).toHaveLength(1);
+  });
+
   it("keeps the connector value projection in the host renderer and rejects stale confirmations", async () => {
     const manager = { getStudioConnectorSource: vi.fn(async () => ({ spec: { id: "sample", transport: "stdio" as const,
       command: "node", auth: "api-key" as const, apiKeyEnv: "SAMPLE_KEY" }, args: ["--visible-arg"], env: { SAMPLE: "visible-env" } })),
@@ -930,6 +940,8 @@ it("opens the fixed user authoring directory only from the host renderer", async
     expect(await handler(hostFrameEvent(), "/other/path")).toEqual({ ok: true, value: null });
     expect(shell.openPath).toHaveBeenCalledWith(join(userHome, ".agents"));
     expect((await fs.stat(join(userHome, ".agents"))).isDirectory()).toBe(true);
+    vi.mocked(shell.openPath).mockResolvedValueOnce("no application");
+    expect(await handler(hostFrameEvent())).toEqual({ ok: false, code: "unavailable", message: "Could not open the authoring directory" });
   } finally {
     homeDirectory.mockRestore();
   }
