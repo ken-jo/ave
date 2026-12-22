@@ -116,6 +116,13 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     const command = operation === "init" ? "git init --quiet"
       : `git -c protocol.file.allow=always clone --quiet --local ${linuxClone ? "--no-hardlinks " : ""}${shellQuote(source)} ${linuxClone ? shellQuote(target) : "."}`;
     const result = await execute(command, linuxClone ? root : target, linuxClone ? [root] : [target]);
+    if (linuxClone) {
+      // The clone lands below the write root, where a repository is ordinary project content.
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).not.toContain("moved to quarantine");
+      expect(existsSync(join(target, ".git", "HEAD"))).toBe(true);
+      return;
+    }
     if (process.platform === "linux") {
       expect(result.status, result.output).toBe(0);
       expect(result.output).toContain("moved to quarantine (not deleted)");

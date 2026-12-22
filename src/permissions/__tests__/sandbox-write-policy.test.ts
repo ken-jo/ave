@@ -1003,12 +1003,6 @@ describe("mandatory sandbox control-file writes", () => {
     expect(nfdPolicy.allowWrite).toEqual([nfd]);
     expect(nativeDenyRows(nfdPolicy.denyWrite)).not.toContain(join(nfc, ".git"));
     expect(buildMandatorySandboxWritePolicy([nfd, nfc]).allowWrite).toEqual([nfd, nfc]);
-    const openDirectory = vi.mocked(filesystem.opendirSync).getMockImplementation()!;
-    vi.mocked(filesystem.opendirSync).mockImplementation((...args) => {
-      if (String(args[0]) === nfd) throw Object.assign(new Error("unreadable"), { code: "EACCES" });
-      return openDirectory(...args);
-    });
-    expect(buildMandatorySandboxWritePolicy([nfd, nfc]).allowWrite).toEqual([nfc]);
   });
 
   it.runIf(process.platform !== "win32")("keeps a POSIX backslash as a filename character in a grant", () => {

@@ -3773,9 +3773,9 @@ confinement remains visible in the chat header and Settings through a
 persistent reason-bearing status. Workspace terminals, plugin network and
 worker control channels retain their own contracts.
 
-Write-policy preparation removes a root's grant only when its `.git` cannot be
-read, its route is not proven local or, on Linux, a writable link could replace a
-protected path. Narrower roots keep their own grants. The linked policy owns the
+Write-policy preparation removes a root's grant when its route is not proven
+local or, on Linux, when a writable link could replace a protected path. A `.git`
+that cannot be read refuses the command. Narrower roots keep their own grants. The linked policy owns the
 serialized-policy limits. The command result names each withheld root.
 
 Existing repository metadata permits index/ref updates, commits, branches and
