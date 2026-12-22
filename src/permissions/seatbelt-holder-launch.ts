@@ -12,6 +12,7 @@ import {
   observeManagedProcessGroup, spawnGatedManagedProcess, terminateManagedProcessGroup, type ConfirmedExit, type ManagedResources,
 } from "../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { captureHolderExitBaseline } from "./holder-exit-baseline.js";
 import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelper } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./os-sandbox.js";
@@ -248,6 +249,7 @@ export interface SeatbeltHolderProcess {
 
 export interface SeatbeltHolder {
   readonly process: SeatbeltHolderProcess;
+  readonly exitBaseline: string | undefined;
   readonly confinement: "macos-seatbelt";
   readonly labels: SeatbeltHolderLabels;
   /** Group stop, then the label sweep. Resolves with the receipt only when both were verified. */
@@ -330,12 +332,19 @@ export function __resetSeatbeltHolderBootGateForTest(): void {
   holderBootSequence = undefined;
 }
 
+// Once a label could have been inherited, no later census can prove an exit predates it.
+const usedHolderLabels = new Set<string>();
+
 /** The boot check's own canaries start here: they are part of the sequence the gate waits on. */
 export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, options: StartSeatbeltHolderOptions): Promise<SeatbeltHolder> {
   assertSeatbeltHolderLaunchersUnchanged(options.launchers);
   assertHolderSweepHelperUnchanged(options.helper);
   let observed: ReturnType<typeof observeManagedProcessGroup> | undefined;
   let spawned: ChildProcess | undefined;
+  const label = launch.labels.holder;
+  const firstUse = !usedHolderLabels.has(label);
+  usedHolderLabels.add(label);
+  const exitBaseline = firstUse ? captureHolderExitBaseline(label) : undefined;
   const child = await spawnGatedManagedProcess(SANDBOX_EXEC, launch.argv, {
     cwd: launch.cwd, env: { ...launch.env }, stdio: ["pipe", "pipe", "pipe", "ignore", "pipe"],
   }, {
@@ -411,7 +420,7 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
     await Promise.race([streamsClosed, sleep(TOOL_TIMEOUT_POLICY.mxcMacHolderOutputDrainMs, undefined, { ref: false })]);
     for (const stream of [child.stdin, child.stdout, child.stderr, stderr]) stream?.destroy();
     const receipt = await exit.confirmExit(reason);
-    const sweep = await runHolderSweep(options.helper, "sweep", launch.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs);
+    const sweep = await runHolderSweep(options.helper, "sweep", launch.labels.holder, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs, exitBaseline);
     if (receipt !== undefined && sweep.verified) {
       await options.egress?.lease?.close();
       return receipt;
@@ -435,5 +444,5 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
     stderr,
     completion: closed,
   });
-  return Object.freeze({ process: holderProcess, confinement: "macos-seatbelt" as const, labels: launch.labels, dispose });
+  return Object.freeze({ process: holderProcess, confinement: "macos-seatbelt" as const, labels: launch.labels, exitBaseline, dispose });
 }

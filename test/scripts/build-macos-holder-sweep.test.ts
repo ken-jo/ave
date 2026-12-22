@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { captureHolderExitBaseline } from "../../src/permissions/holder-exit-baseline.js";
+import { newHolderLabels } from "../../src/permissions/holder-label-sweep.js";
 import { writeTimedFile } from "./fixtures/timed-file.js";
 import {
   buildMacosHolderSweep, MACOS_HOLDER_SWEEP_NEVER_SIGNALS, macosHolderSweepCargoArgs, macosHolderSweepOutput, macosHolderSweepToolchain,
@@ -131,7 +133,11 @@ describe("macOS holder helper build", () => {
       expect(result.status, args.join(" ")).toBe(64);
       expect(result.stdout).toBe("");
     }
-    const clean = run("sweep", "dev.ave.holder.test.nobody", "dev.ave.holder.ctl");
+    const label = newHolderLabels(fixtureRoot()).holder;
+    const baseline = captureHolderExitBaseline(label);
+    const clean = spawnSync(helper, ["sweep", label, "dev.ave.holder.ctl"], {
+      encoding: "utf8", env: baseline ? { AVE_HOLDER_BASELINE: baseline } : {},
+    });
     expect(clean.status).toBe(0);
     expect(clean.stdout.trim().split("\n").at(-1)).toBe("result clean signalled=0");
     expect(run("prove", "dev.ave.holder.test.nobody", "dev.ave.holder.ctl").status).toBe(5);

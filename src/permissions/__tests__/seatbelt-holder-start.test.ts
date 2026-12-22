@@ -91,6 +91,17 @@ describe.runIf(NATIVE)("macOS holder start and stop", () => {
     await expect(holder.dispose()).resolves.toBeDefined();
   });
 
+  it("keeps a second start of the same admitted launch strict", async () => {
+    const launch = launchOf("true");
+    const receipt = scriptedHelper('echo "result clean signalled=0"');
+    for (const attempt of [1, 2]) {
+      const holder = await start(launch, { helper: receipt });
+      await holder.process.completion;
+      await holder.dispose();
+      if (attempt === 2) expect(holder.exitBaseline).toBeUndefined();
+    }
+  });
+
   it("refuses at the recheck a launch record changed after admission, releasing nothing through the gate", async () => {
     const launch = launchOf("echo ran > ran.txt");
     await expect(start(launch, { admittedDigest: "0".repeat(64) })).rejects.toBeInstanceOf(MxcProcessContractError);
@@ -180,7 +191,7 @@ describe.runIf(NATIVE)("macOS holder start and stop", () => {
     expect(heldUnverifiedHolderLeaseCount()).toBe(before + 1);
     expect(sweeps()).toEqual([`sweep ${launch.labels.holder}`]);
     // The scripted sweep ended nothing; the real one ends what is left of this holder's label.
-    await expect(runHolderSweep(helper, "sweep", launch.labels.holder, 2_000)).resolves.toMatchObject({ verified: true });
+    await expect(runHolderSweep(helper, "sweep", launch.labels.holder, 2_000, holder.exitBaseline)).resolves.toMatchObject({ verified: true });
   }, 15_000);
 
   it("reports cleanup unverified when the helper cannot start", async () => {
