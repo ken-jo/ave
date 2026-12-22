@@ -2262,8 +2262,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   };
 
   type LinkedSchedules = Array<[sessionId: string, scheduleIds: readonly string[]]>;
-  const deleteTargets = sessionCommand("chat.deleteTargets", ({ sessionIds }: { sessionIds: string[] }) => ({
-    title: memoryManager.sessions.getSessionListEntry(sessionIds[0]!)?.title,
+  const deleteTargets = sessionCommand("chat.deleteTargets", ({ sessionIds }: { sessionIds: [string, ...string[]] }) => ({
+    title: memoryManager.sessions.getSessionListEntry(sessionIds[0])?.title,
     linked: sessionIds.map((id) => [id, deps.routinesStore?.listChatScheduleIds(id) ?? []]) as LinkedSchedules,
   }));
   const deleteSessions = sessionCommand("chat.sessionDelete", ({ sessionIds, linked }: { sessionIds: string[]; linked?: LinkedSchedules }) =>
@@ -2277,7 +2277,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!isValidSessionId(firstId) || !requestedIds.every(isValidSessionId)) return { ok: false, error: "invalid-session" };
     const sessionIds = new Set(requestedIds);
     // Name the one conversation being deleted, as the sidebar shows it, so the user can check the target before confirming.
-    const { title, linked } = await deleteTargets({ sessionIds: [...sessionIds] });
+    const { title, linked } = await deleteTargets({ sessionIds: [firstId, ...[...sessionIds].slice(1)] });
     const oneMessage = title ? t("mainDialog.deleteNamedConversationMessage", { title }) : t("mainDialog.deleteConversationMessage");
     const linkedCount = new Set(linked.flatMap(([, schedules]) => schedules)).size;
     // The choice comes from main's confirmation. Only the schedules covered by that confirmation can be removed.
