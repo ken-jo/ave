@@ -28,21 +28,33 @@ ave-holder-sweep prove <label> <control>   a stale identity of one member must b
   so the control removes it. An identity that changes or disappears after the checks is a definite non-member only
   when the checks were `(0,0)`, `(1,0)` or `(1,1)`; `(0,1)` and every query error make the pass incomplete because a
   labelled process may have handed the inherited label to a child before exiting. A listed pid whose first token read
-  fails also makes the pass incomplete for the same reason, unless `sysctl(KERN_PROC_PID)` reports the same zombie
-  pid and start time in the immediately previous pass. If that query fails, the pass remains incomplete. No stale
-  token is signalled. The sweep cannot finish until two consecutive complete passes find no member.
+  fails also makes the pass incomplete for the same reason, unless the zombie or pre-launch rule below applies. A failed
+  `sysctl(KERN_PROC_PID)` keeps the pass incomplete. No stale token is signalled. The sweep cannot finish until
+  two consecutive complete passes find no member.
 - **Zombies.** A zombie cannot fork or exec, and its pid cannot be reused while it remains a zombie. Seeing the same
-  zombie incarnation in two consecutive passes therefore proves it was dead for the whole interval between them. Any
+  PID and start time for a zombie in two consecutive passes therefore proves it was dead for the whole interval between them. Any
   child it forked existed before the current pass's process list and is enumerated and checked on its own merits. The
   first sighting still makes the pass incomplete, closing the parent-forks-child-then-exits hand-off; a chain that
   produces a new zombie each pass can never form a clean streak.
+- **Pre-launch exits.** Before the first gated spawn for a label, including for boot canaries, the host records
+  non-zombie processes with `P_WEXIT` and an unreadable audit token. The census and helper expect 56 bytes
+  for the unique identity and 64 for the short process info. At least one read must return zero and the other
+  must return zero or its exact size. Unexpected lengths never qualify. Reusing a label skips the census and
+  keeps that sweep strict. Only the sweep of the fresh holder label
+  receives the record via `AVE_HOLDER_BASELINE` (label followed by pipe-separated rows of decimal
+  `pid,start_seconds,start_microseconds,ppid,uid`). A missing, malformed or mismatched record grants no exceptions.
+  On a failed first token read, `sysctl(KERN_PROC_PID)` must still show a non-zombie exit with all five fields
+  unchanged. That process predates the label and could not have passed it to a child. Watcher and earlier-run
+  sweeps have no such evidence and remain strict.
+  The accepted residual risk is that after reaping, an exiting member with an unreadable token reuses the PID,
+  parent and UID while a privileged clock rollback reproduces the exact start microsecond.
 - **Churn.** A process-list pass normally takes only a few milliseconds. Unrelated process churn must land in the
   narrow list-to-token window in successive passes to delay a clean result, and must keep doing so across the finite
   50-pass bound to produce `result unclean`. This fail-closed bound prevents a labelled process from evading the sweep
   through repeated parent-to-child hand-offs without allowing ordinary churn to block forever.
 - **Signal.** `proc_signal_with_audittoken` with the same token. The kernel refuses a token whose pid version is stale
   (`ESRCH`), so a recycled pid is never signalled.
-- **Exit.** `0` clean or proven; `3` members remained after 50 passes; `4` a member refused the signal; `5` not
+- **Exit.** `0` clean or proven; `3` no clean streak in 50 passes; `4` a member refused the signal; `5` not
   proven; `64` bad arguments (exactly three; names `^dev\.ave\.holder\.[a-z0-9.]{1,96}$`, label ≠ control), nothing
   done; `70` the process list or a query failed. The last line is `result <clean|unclean|refused|failed>
   signalled=<n>` (sweep) or `result <proven|unproven> …` (prove); Ave requires it to agree with the exit code.
