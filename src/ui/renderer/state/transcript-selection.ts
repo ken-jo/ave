@@ -235,8 +235,14 @@ export function bindTranscriptSelection(
     const { anchor, focus } = state;
     if (event.isComposing || !anchor || !focus || !root.clientHeight) return;
     if (event.key === "Escape") return clear();
-    if (pending) return;
-    if (!event.shiftKey || !["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const arrow = ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key);
+    if (state.retained && !event.shiftKey && (arrow || event.key === "Home" || event.key === "End"
+      || (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)))) {
+      const selection = doc.getSelection();
+      if (root.contains(selection?.anchorNode ?? null)) selection?.removeAllRanges();
+      return clear();
+    }
+    if (pending || !event.shiftKey || !arrow) return;
     if ((event.target as Element | null)?.closest?.("textarea,input,[contenteditable=true]")) return;
     const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
     const text = rows.get(focus.turn)?.text;

@@ -222,6 +222,10 @@ describe("transcript window", () => {
       right(false);
       expect(selection.focus).toEqual({ turn: 1, offset: 2 });
       expect(selectedText(rows, selection.rows, selection.anchor, selection.focus)).toBe("처음\n😀");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      expect(selection.retained).toBe(false);
+      expect(selection.anchor).toBeUndefined();
+      expect(selection.focus).toBeUndefined();
     } finally {
       release?.();
       root.remove();
