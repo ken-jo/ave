@@ -1168,6 +1168,12 @@
             "properties": {
               "event": {
                 "type": "string"
+              },
+              "onBatteryPower": {
+                "type": "boolean"
+              },
+              "thermalState": {
+                "type": "string"
               }
             },
             "required": [

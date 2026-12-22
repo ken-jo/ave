@@ -34,6 +34,7 @@ export interface DesktopHostCapabilities extends Pick<InitPluginRuntimeInput,
   powerMonitor: PowerMonitorLike;
   createAudioCaptureSurface(): AudioCaptureSurface;
   createFloatingDockSurface(settings: import("../data/settings-store.js").SettingsService): FloatingDockSurface;
+  serverDisconnected(serverId: string): void;
   pickFolders(pluginId: string, parent: () => BaseWindow | null): Promise<{ canceled: boolean; folders: readonly string[] }>;
   pickBrowserUploadFiles(request: BrowserUploadPickerRequest): Promise<readonly string[] | null>;
   browserGuestContentOrigin(guest: WebContents): { x: number; y: number; windowId: number } | null;

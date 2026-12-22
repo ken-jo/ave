@@ -397,6 +397,8 @@ export interface SecretDecryptResult {
 }
 
 export interface PowerChangedParams {
+  readonly thermalState?: string;
+  readonly onBatteryPower?: boolean;
   readonly event: string;
 }
 

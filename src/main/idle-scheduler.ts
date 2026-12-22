@@ -11,7 +11,7 @@ export type IdleState =
   | "RESUME_DELAY";
 
 export interface PowerMonitorLike {
-  getSystemIdleTime(): number;
+  getSystemIdleTime(): Promise<number>;
 
   onBatteryPower?: boolean;
 
@@ -22,12 +22,6 @@ export interface PowerMonitorLike {
   off?(event: string, handler: (...args: unknown[]) => void): unknown;
 
   removeAllListeners(event?: string): unknown;
-}
-
-// Boundary adapter — narrows Electron's strongly-typed `powerMonitor` (whose `on` signature constrains event names to a closed union) to the wider
-// `PowerMonitorLike` shape used internally. Centralising the cast here keeps call sites off `as unknown as` and documents the boundary.
-export function adaptPowerMonitor(pm: unknown): PowerMonitorLike {
-  return pm as PowerMonitorLike;
 }
 
 export interface IdleSchedulerOptions {
@@ -64,6 +58,7 @@ export class IdleSchedulerService {
   private resumeTimer: NodeJS.Timeout | null = null;
   private prevCpuTimes: ReturnType<typeof os.cpus> = [];
 
+  private sampleGeneration = 0;
   private powerSubscribed = false;
   private readonly listeners: Array<{ event: string; handler: (...args: unknown[]) => void }> = [];
   private readonly stateChangeListeners = new Set<IdleStateChangeListener>();
@@ -121,6 +116,7 @@ export class IdleSchedulerService {
   }
 
   stop(): void {
+    this.sampleGeneration++;
     this.tickTimer = clearIntervalSafe(this.tickTimer);
     this.resumeTimer = clearTimeoutSafe(this.resumeTimer);
     const pm = this.opts.powerMonitor;
@@ -143,6 +139,7 @@ export class IdleSchedulerService {
 
   // ConversationLoop가 turn 완료 시 호출
   signalConversation(): void {
+    this.sampleGeneration++;
     this.lastConversationAt = Date.now();
     if (this.state === "IDLE_SCAN") {
       this._transition("RUNNING", "conversation");
@@ -151,6 +148,7 @@ export class IdleSchedulerService {
 
   // Renderer/IPC가 keystroke 감지 시 호출
   signalKeystroke(): void {
+    this.sampleGeneration++;
     this.lastKeystrokeAt = Date.now();
     if (this.state === "IDLE_SCAN") {
       this._transition("THROTTLED", "keystroke");
@@ -185,8 +183,8 @@ export class IdleSchedulerService {
   }
 
   // 테스트 전용: 내부 tick을 수동 호출. 실제 setInterval 없이 단위 테스트 가능. 프로덕션 코드는 start()를 사용할 것.
-  _testTick(): void {
-    this._tick();
+  _testTick(): Promise<void> {
+    return this._tick();
   }
 
   // 테스트 전용: 상태 강제 전이.
@@ -205,8 +203,8 @@ export class IdleSchedulerService {
   }
 
   // 테스트 전용: 조건 재평가 트리거.
-  _testReevaluate(reason = "test"): void {
-    this._reevaluate(reason);
+  _testReevaluate(reason = "test"): Promise<void> {
+    return this._reevaluate(reason);
   }
 
   private subscribeListener(
@@ -218,10 +216,9 @@ export class IdleSchedulerService {
     this.listeners.push({ event, handler });
   }
 
-  private _tick(): void {
+  private _tick(): Promise<void> {
     this._updateCpuEma();
-    this._reevaluate("tick");
-
+    return this._reevaluate("tick");
   }
 
   private _updateCpuEma(): void {
@@ -246,6 +243,7 @@ export class IdleSchedulerService {
   }
 
   private _transition(newState: IdleState, reason: string): void {
+    this.sampleGeneration++;
     if (this.state === newState) return;
     const old = this.state;
     this.state = newState;
@@ -270,7 +268,8 @@ export class IdleSchedulerService {
     }
   }
 
-  private _reevaluate(_reason: string): void {
+  private async _reevaluate(_reason: string): Promise<void> {
+    const generation = ++this.sampleGeneration;
     // PAUSED/RESUME_DELAY는 자동 재평가에서 빠지지 않음 — 명시적 transition 필요
     if (this.state === "PAUSED" || this.state === "RESUME_DELAY") return;
 
@@ -292,7 +291,14 @@ export class IdleSchedulerService {
     }
 
     // idle 조건 평가
-    const idleSec = pm ? pm.getSystemIdleTime() : 0;
+    let idleSec = 0;
+    try {
+      if (pm) idleSec = await pm.getSystemIdleTime();
+    } catch (error) {
+      this.logger("Idle sampling failed: " + String(error));
+      return;
+    }
+    if (generation !== this.sampleGeneration) return;
     const conversationOk =
       this.lastConversationAt === 0 ||
       Date.now() - this.lastConversationAt > this.conversationCooldownMs;

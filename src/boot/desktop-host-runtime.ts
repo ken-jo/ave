@@ -8,7 +8,8 @@ import { browserCapturePixelRatio } from "../main/browser/browser-capture-deskto
 import { browserGuestOwnerWindow } from "../main/browser/browser-guest-owner.js";
 import { createDesktopNetworkFetch } from "./steps/desktop-network-fetch.js";
 import { prepareDesktopRelease } from "./steps/desktop-release.js";
-import { adaptPowerMonitor } from "../main/idle-scheduler.js";
+import { createDesktopPower, desktopDisconnect } from "./desktop-loopback.js";
+import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
 import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindows, getPrimaryMainWindow } from "../main/app-state.js";
 import { isAppUpdateInstallRequested } from "../main/app-update-install-intent.js";
@@ -79,7 +80,10 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
         notificationActivationRegistration: process.platform === "win32"
           ? (handler) => Notification.handleActivation(handler) : null,
       },
-      powerMonitor: adaptPowerMonitor(powerMonitor),
+      powerMonitor: createDesktopPower(powerMonitor),
+      serverDisconnected: desktopDisconnect(createMcpServerDisconnectedSink({
+        getAllWindows: getAppWindows, fromPartition: name => session.fromPartition(name),
+      })),
       createAudioCaptureSurface: () => new ElectronAudioCaptureSurface(),
       createFloatingDockSurface: (settings) => new ElectronFloatingDockSurface(hostDockThemeSource, settings),
       pickFolders: (pluginId, parentWindow) => pickFoldersForPlugin(pluginId, { parentWindow }),
@@ -113,6 +117,6 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
   const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
   const releaseOAuthOpener = installOAuthLoginOpener(openLogin);
   const releaseApprovalCardPresenters = installApprovalCardPresenters(desktopApprovalCardPresenters);
-  host.close = async () => { releaseApprovalCardPresenters(); releaseOAuthOpener(); releaseSettingsPath(); };
+  host.close = async () => { host.desktop?.powerMonitor.removeAllListeners(); releaseApprovalCardPresenters(); releaseOAuthOpener(); releaseSettingsPath(); };
   return host;
 }

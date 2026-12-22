@@ -61,7 +61,6 @@ vi.mock("../browser/browser-capture-desktop.js", () => ({ browserCapturePixelRat
 vi.mock("../browser/browser-guest-owner.js", () => ({ browserGuestOwnerWindow: vi.fn() }));
 vi.mock("../../boot/steps/desktop-network-fetch.js", () => ({ createDesktopNetworkFetch: () => ({}) }));
 vi.mock("../../boot/steps/desktop-release.js", () => ({ prepareDesktopRelease: vi.fn() }));
-vi.mock("../idle-scheduler.js", () => ({ adaptPowerMonitor: vi.fn() }));
 vi.mock("../main-window.js", () => ({ getAppWindows: vi.fn() }));
 vi.mock("../global-shortcuts.js", () => ({ unregisterAllGlobalShortcuts: vi.fn() }));
 vi.mock("../auth-window-service.js", () => ({
