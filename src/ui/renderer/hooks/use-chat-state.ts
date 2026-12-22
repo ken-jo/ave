@@ -1,4 +1,4 @@
-import { resolveMessage, type TranscriptView } from "../state/transcript-view.js";
+import type { TranscriptView } from "../state/transcript-view.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
 import {
@@ -499,14 +499,10 @@ export function useChatState(
   const handleEditSave = useCallback(
     async (entryIdx: number, newText: string, view: TranscriptView) => {
       const draft = view.editing;
-      if (!view.active || !draft?.target || draft.text !== newText || pendingEdit.current !== null
-        || resolveMessage(entries, draft.target) !== entryIdx) return;
+      const messageId = view.editMessageId(entries, entryIdx, newText);
+      if (messageId === undefined || pendingEdit.current !== null) return;
       // Captured synchronously inside the save gesture; main runs the replay as the user's turn only with it.
       const userIntent = api.captureUserKeyboardIntent();
-      const target = entries[entryIdx];
-      const messageId = target?.kind === "user" ? target.messageId : undefined;
-      if (messageId === undefined || draft.target.messageId !== messageId
-        || entries.some((row, index) => index !== entryIdx && row.kind === "user" && row.messageId === messageId)) return;
       setEditBusy(true);
       const prevEntries = entries;
       let failed = false;

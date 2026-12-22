@@ -22,40 +22,36 @@ export interface TranscriptControl {
 type UserRow = Extract<ChatEntry, { kind: "user" }>;
 
 export function messageTarget(entries: ChatEntry[], row: UserRow) {
-  return {
-    reference: new WeakRef(row),
-    original: row.text,
-    messageId: row.messageId,
-    createdAt: row.createdAt,
-    pending: row.awaitingHostId === true,
-    duplicate: entries.some(candidate => candidate !== row && candidate.kind === "user"
-      && candidate.messageId === row.messageId),
-  };
+  const { text: original, messageId, awaitingHostId, createdAt } = row;
+  const matches = (candidate: ChatEntry) => candidate.kind === "user" && (awaitingHostId
+    ? createdAt !== undefined && candidate.createdAt === createdAt && candidate.text === original
+    : messageId !== undefined && candidate.messageId === messageId);
+  const index = entries.findIndex(matches);
+  return { reference: new WeakRef(row), original, messageId,
+    matches: entries[index] === row && index === entries.findLastIndex(matches) ? matches : undefined };
 }
 
 type MessageTarget = ReturnType<typeof messageTarget> & { suspended?: true };
 
-// Duplicate ids have no durable occurrence number. Only the original object
-// can identify one across a removal. A pending echo acquires its id once.
+// A replacement must be unique on both sides of the transition. A pending
+// sibling can disprove an acknowledgement even though it has no id yet.
 export function resolveMessage(entries: ChatEntry[], target: MessageTarget) {
   const original = target.reference.deref();
-  let match = -1;
-  for (const [index, row] of entries.entries()) {
-    if (row.kind !== "user") continue;
-    if (row === original) return row.text === target.original ? index : -1;
-    if (target.suspended || (target.duplicate && !target.pending)) continue;
-    const acknowledgement = target.pending && row.messageId !== undefined
-      && row.createdAt === target.createdAt && !row.awaitingHostId;
-    if (!acknowledgement && (target.messageId === undefined || row.messageId !== target.messageId)) continue;
-    if (row.text !== target.original || row.injectHint === "sub-agent") continue;
-    if (match !== -1) return -1;
-    match = index;
+  if (original) {
+    const index = entries.indexOf(original);
+    if (index >= 0) return original.text === target.original && original.messageId === target.messageId
+      && index === entries.lastIndexOf(original) ? index : -1;
   }
-  return match;
+  if (target.suspended || !target.matches) return -1;
+  const index = entries.findIndex(target.matches);
+  const row = entries[index];
+  return row?.kind === "user" && row.messageId !== undefined && !row.awaitingHostId
+    && row.text === target.original && row.injectHint !== "sub-agent"
+    && index === entries.findLastIndex(target.matches) ? index : -1;
 }
 
 type Draft = {
-  target: MessageTarget | null;
+  target: MessageTarget;
   key: string;
   text: string;
   focus: boolean;
@@ -248,6 +244,15 @@ export class TranscriptView {
 
   get editing() {
     return this.draft;
+  }
+
+  editMessageId(entries: ChatEntry[], index: number, text: string) {
+    const draft = this.draft;
+    const id = draft?.target.messageId;
+    if (this.closed || !draft || draft.text !== text || id === undefined || draft.target.suspended
+      || index < 0 || resolveMessage(entries, draft.target) !== index
+      || entries.some((row, i) => i !== index && row.kind === "user" && row.messageId === id)) return;
+    return id;
   }
 
   edit(next?: Draft) {

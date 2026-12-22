@@ -64,8 +64,9 @@ their expansion flags and errors. Under pressure the oldest flags and errors
 expire first. The single active edit is kept in full outside that limit.
 If its message changes or disappears, the draft stays at the end of the
 transcript for copying or discarding. It cannot be resent or replaced while
-detached. After an empty timeline, only the original row object can resume
-the edit. A replay with the same ID and text cannot take its place.
+detached. A pending edit adopts a saved ID only if its text and creation
+time identify one prompt in both timelines. After a gap or ambiguity,
+only the original row object can resume the edit.
 Live work collapses once when it settles. A forced display leaves the user's
 expansion choice intact. Run requests remain
 pending by routine and target conversation until they settle, even across

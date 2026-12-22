@@ -270,17 +270,13 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     const draft = view.editing;
     if (!target || !draft || draft.target !== target || viewMode || editBusy) return;
     if (row?.kind !== "user") {
-      // An empty timeline can precede a move. Only the original object may
-      // reconnect across that gap, since a replay can reuse both id and text.
-      if (entries.length) view.edit({ ...draft, target: null });
-      else if (!target.suspended) view.edit({ ...draft, target: { ...target, suspended: true } });
+      // Across a gap or a tie, only the original object can resume the draft.
+      if (!target.suspended) view.edit({ ...draft, target: { ...target, suspended: true } });
       return;
     }
-    if (target.suspended || (target.pending && row.messageId !== undefined)) {
-      view.edit({ ...draft, target: messageTarget(entries, row) });
-    } else if (!target.duplicate && entries.some(other =>
-      other !== row && other.kind === "user" && other.messageId === row.messageId)) {
-      // Once ambiguous, keep the exact occurrence even if its sibling later disappears.
+    const matches = target.matches;
+    if (target.suspended || target.reference.deref() !== row
+      || (matches && entries.some(other => other !== row && matches(other)))) {
       view.edit({ ...draft, target: messageTarget(entries, row) });
     }
   }, [editor, entries, target, view, viewMode, editBusy]);
@@ -289,7 +285,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     if (!streaming || activeTurn) view.settle(activeTurn);
   }, [view, activeTurn, streaming]);
   const handleEdit = useTranscriptHandler(edit && ((index: number) => {
-    if (view.editing?.target === null) {
+    if (view.editing?.target.suspended) {
       detached.current?.querySelector("textarea")?.focus();
       return;
     }
@@ -300,11 +296,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     }
   }));
   const onEditSave = useTranscriptHandler(edit && ((origin: TranscriptView, index: number, text: string) => {
-    const draft = view.editing;
-    const row = entries[index];
-    if (origin !== view || !view.active || viewMode || !draft?.target || draft.text !== text
-      || row?.kind !== "user" || row.messageId === undefined || row.messageId !== draft.target.messageId
-      || resolveMessage(entries, draft.target) !== index) return;
+    if (origin !== view || viewMode || view.editMessageId(entries, index, text) === undefined) return;
     void edit.onEditSave(index, text);
   }));
 
@@ -1111,7 +1103,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   useLayoutEffect(() => { if (retained) view.retain(retained); });
 
   const draft = view.editing;
-  if (draft && edit && !viewMode && (draft.target === null || (editor < 0 && !editBusy))) {
+  if (draft && edit && !viewMode && editor < 0 && !editBusy) {
     rendered.push(
       <div key={`editor-${draft.key}`} ref={detached} data-transcript-row="detached-editor">
         <UserMessageEditor control={{ view, key: draft.key }} initialText={draft.text}

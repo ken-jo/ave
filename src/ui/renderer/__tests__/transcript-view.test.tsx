@@ -1,11 +1,14 @@
 import "../../../../test/renderer/setup.js";
-import { act, fireEvent, render } from "@testing-library/react";
+import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
+import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { appendUserEntry, applyToolEnd, applyToolStart, applyUserMessageFrame, type ChatEntry } from "../../../lib/chat-stream-state.js";
 import { TranscriptRenderer } from "../components/TranscriptRenderer.js";
+import { useChatState } from "../hooks/use-chat-state.js";
+import type { AveApi } from "../types.js";
 import { useTranscriptInteractions } from "../hooks/use-transcript-interactions.js";
 import { messageTarget, TranscriptView } from "../state/transcript-view.js";
 
@@ -194,55 +197,60 @@ describe("transcript view ownership", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(2, "Revised");
   });
 
-  it("keeps the editor mounted across an empty timeline without attaching to a replay", () => {
-    const view = new TranscriptView(document, identity);
-    const save = vi.fn();
-    const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
-    const { container, rerender } = render(tree([prompt]));
-    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
-    const input = element(container, "textarea");
-    fireEvent.change(input, { target: { value: "unfinished" } });
-    rerender(tree([]));
-    expect(element(container, "textarea")).toBe(input);
-    expect(element(container, '[data-testid="user-message-editor-save"]')).toBeDisabled();
-    rerender(tree([{ ...prompt }]));
-    expect(element(container, "textarea")).toBe(input);
-    expect(input).toHaveValue("unfinished");
-    const submit = element(container, '[data-testid="user-message-editor-save"]');
-    expect(submit).toBeDisabled();
-    fireEvent.click(submit);
-    expect(save).not.toHaveBeenCalled();
-  });
+  const savedRow = { ...prompt, text: "02z777m" };
+  const pendingRow = { kind: "user", text: prompt.text, createdAt: prompt.createdAt, awaitingHostId: true } as const;
+  const twin = { ...pendingRow };
+  const acknowledged = applyUserMessageFrame([twin], { text: twin.text, messageId: "first" });
 
-  it.each(["collision", "duplicate", "removal"])("keeps the draft for recovery after a %s", replacement => {
+  it.each([
+    { reason: "empty timeline", row: prompt, interim: [], after: [{ ...prompt }] },
+    { reason: "text collision", row: savedRow, after: [{ ...savedRow, text: "0muarvc" }] },
+    { reason: "duplicate id", row: savedRow, prefix: [{ ...savedRow }, answer], after: [{ ...savedRow }] },
+    { reason: "retired duplicate", row: savedRow, prefix: [{ ...savedRow }, answer], interim: [savedRow], after: [{ ...savedRow }] },
+    { reason: "removal", row: savedRow, after: [{ ...prompt, messageId: "other" }] },
+    { reason: "pending twin at edit", row: pendingRow, prefix: [twin], after: acknowledged },
+    { reason: "saved twin before acknowledgement", row: pendingRow, interim: [prompt, pendingRow], after: acknowledged },
+    { reason: "pending twin with acknowledgement", row: pendingRow, after: [...acknowledged, twin] },
+  ])("keeps the draft for recovery after a $reason", async ({ row, prefix = [], interim, after }) => {
     const view = new TranscriptView(document, identity);
     const save = vi.fn();
     const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} save={save} />;
-    const first = { ...prompt, text: "02z777m" };
-    const other = replacement === "removal" ? { ...prompt, messageId: "other" }
-      : { ...first, text: replacement === "collision" ? "0muarvc" : first.text };
-    const { container, rerender } = render(tree(replacement === "duplicate" ? [first, answer, other] : [first]));
-    fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
-    fireEvent.change(element(container, "textarea"), { target: { value: "private" } });
-    rerender(tree([other]));
+    const { container, rerender } = render(tree([...prefix, row]));
+    fireEvent.click(element(container, `[data-chat-entry-index="${prefix.length}"] [data-testid="user-message-actions"] button`));
     const input = element(container, "textarea") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "private" } });
+    const submit = () => element(container, '[data-testid="user-message-editor-save"]');
+    if (interim) {
+      rerender(tree(interim));
+      expect(element(container, "textarea")).toBe(input);
+      if (!interim.length) expect(submit()).toBeDisabled();
+    }
+    rerender(tree(after));
+    expect(element(container, "textarea")).toBe(input);
     expect(input).toHaveValue("private");
+    fireEvent.click(submit());
+    const { api } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    act(() => result.current.applyLoadedSession(after));
+    await act(() => result.current.handleEditSave(0, "private", view));
+    expect(save).not.toHaveBeenCalled();
+    expect(api.chatEditResend).not.toHaveBeenCalled();
+    expect(submit()).toBeDisabled();
     expect(element(container, '[role="status"]')).toBeVisible();
     expect(element(container, '[data-testid="user-message-bubble"]').compareDocumentPosition(input)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const submit = element(container, '[data-testid="user-message-editor-save"]');
-    expect(submit).toBeDisabled();
-    fireEvent.click(submit);
     fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
     expect(input).toHaveFocus();
     input.select();
     expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe("private");
-    rerender(tree([{ ...first }]));
-    expect(element(container, '[data-testid="user-message-editor-save"]')).toBeDisabled();
-    expect(save).not.toHaveBeenCalled();
+    rerender(tree([{ ...row }]));
+    expect(submit()).toBeDisabled();
+    rerender(tree([row]));
+    expect(element(container, "textarea")).toBe(input);
+    expect(submit()).toBeEnabled();
     fireEvent.click(element(container, '[data-testid="user-message-editor"] button'));
     fireEvent.click(element(container, '[data-testid="user-message-actions"] button'));
-    expect(element(container, "textarea")).toHaveValue(first.text);
+    expect(element(container, "textarea")).toHaveValue(row.text);
   });
 
   it.each(["unique", "duplicate"])("retains a dragged %s message and its selection through a history prepend", kind => {
