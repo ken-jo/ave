@@ -316,3 +316,80 @@ describe("prompt cache key", () => {
     expect(body).not.toHaveProperty("prompt_cache_key");
   });
 });
+
+describe("Claude through OpenRouter", () => {
+  beforeEach(forbidAmbientFetch);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const OPENROUTER = "https://openrouter.ai/api/v1";
+  const CLAUDE = "anthropic/claude-opus-5.6";
+  const MARK = { type: "ephemeral" };
+  type WireRow = { role: string; content: unknown; tool_calls?: unknown };
+
+  /** Rows of a turn after `rounds` tool rounds, each with one bare tool call. */
+  const turnAfter = (rounds: number): GenericMessage[] => [USER, ...Array.from({ length: rounds }, (_, i): GenericMessage[] => [
+    { role: "assistant", content: "", toolCalls: [{ id: `call_${i}`, name: "read_file", input: { step: i } }] },
+    { role: "tool_result", toolUseId: `call_${i}`, toolName: "read_file", content: `result ${i}` },
+  ]).flat()];
+
+  const markedRows = (body: Record<string, unknown>): number[] =>
+    (body.messages as WireRow[]).flatMap((row, index) => countBreakpoints(row) > 0 ? [index] : []);
+
+  /** The body as the model reads it: no markers, one spelling for text. */
+  const unmarked = (body: Record<string, unknown>) => ({
+    tools: (body.tools as Block[]).map(({ cache_control: _mark, ...rest }) => rest),
+    messages: (body.messages as WireRow[]).map((row) => ({
+      ...row,
+      content: Array.isArray(row.content) ? (row.content as Block[]).map((part) => part.text).join("") : row.content,
+    })),
+  });
+
+  it.each([["openrouter"], ["openai-compatible"]] as const)("marks the last tool, the system text and the two newest results (%s slot)", async (slot) => {
+    const body = await sentBody(slot, CLAUDE, { messages: turnAfter(2), promptCacheTtl: "1h" }, OPENROUTER);
+    expect((body.tools as Block[]).map((entry) => entry.cache_control)).toEqual([undefined, MARK]);
+    const rows = body.messages as WireRow[];
+    expect(rows[0]).toEqual({ role: "system", content: [{ type: "text", text: "Return the result.", cache_control: MARK }] });
+    expect(rows.map((row) => row.role)).toEqual(["system", "user", "assistant", "tool", "assistant", "tool"]);
+    expect(rows[3]?.content).toEqual([{ type: "text", text: "result 0", cache_control: MARK }]);
+    expect(rows[5]?.content).toEqual([{ type: "text", text: "result 1", cache_control: MARK }]);
+    expect(countBreakpoints(body)).toBe(4);
+  });
+
+  it("extends the cached prefix every round of a ten-step turn", async () => {
+    const bodies = await Promise.all(Array.from({ length: 11 }, (_, n) => sentBody("openrouter", CLAUDE, { messages: turnAfter(n) }, OPENROUTER)));
+    for (const [n, body] of bodies.entries()) {
+      expect(countBreakpoints(body)).toBeLessThanOrEqual(4);
+      expect(markedRows(body).at(-1)).toBe((body.messages as WireRow[]).length - 1);
+      const before = bodies[n - 1];
+      if (before === undefined) continue;
+      const [now, then] = [unmarked(body), unmarked(before)];
+      expect(now.tools).toEqual(then.tools);
+      expect(now.messages.slice(0, then.messages.length)).toEqual(then.messages);
+      // The older mark reads exactly what the round before wrote.
+      expect(markedRows(body)).toContain(markedRows(before).at(-1));
+    }
+  });
+
+  it("marks parallel results once and an assistant row by its text", async () => {
+    const body = await sentBody("openrouter", CLAUDE, { messages: [
+      USER,
+      { role: "assistant", content: "Reading both.", toolCalls: [
+        { id: "call_a", name: "read_file", input: {} }, { id: "call_b", name: "list_files", input: {} },
+      ] },
+      { role: "tool_result", toolUseId: "call_a", toolName: "read_file", content: "a" },
+      { role: "tool_result", toolUseId: "call_b", toolName: "list_files", content: "b" },
+    ] }, OPENROUTER);
+    expect(markedRows(body)).toEqual([0, 2, 4]);
+  });
+
+  it.each([
+    ["another model on OpenRouter", "openai/gpt-5.6", OPENROUTER],
+    ["a Claude id on another server", CLAUDE, "https://provider.invalid/v1"],
+  ])("sends no marker to %s", async (_label, model, baseUrl) => {
+    const body = await sentBody("openai-compatible", model, {}, baseUrl);
+    expect(countBreakpoints(body)).toBe(0);
+    expect((body.messages as WireRow[]).every((row) => row.content === null || typeof row.content === "string")).toBe(true);
+  });
+});
