@@ -1,5 +1,5 @@
 import type { ConversationLoop } from "../conversation-loop.js";
-import type { RunTurnOptions, TurnCallbacks, TurnResult } from "./types.js";
+import type { CommandReplay, TurnCallbacks, TurnResult } from "./types.js";
 import type { MemoryCaptureResult } from "../../memory/memory-capture-service.js";
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
@@ -163,7 +163,7 @@ export async function handleCommand(
     inputOrigin: ChatInputOrigin,
     callbacks?: TurnCallbacks,
     userMessageId?: string,
-    replay?: RunTurnOptions["replay"],
+    replay?: CommandReplay,
   ): Promise<TurnResult> {
     if (!isUserKeyboardOrigin(inputOrigin)) {
       const result = t("be_conversationLoop.nonKeyboardSlashCommandBlocked");
@@ -171,13 +171,15 @@ export async function handleCommand(
       callbacks?.onTurnComplete?.(result);
       return { text: result, toolCalls: [], route: "command" };
     }
-    const accept = replay?.accept;
+    const accept = replay && (() => {
+      replay.signal.throwIfAborted();
+      replay.accept();
+    });
     let result: string;
 
     switch (command) {
       case "new":
-        await self.newConversation();
-        accept?.("session-replaced");
+        await self.newConversation("main", undefined, undefined, replay);
         result = t("be_conversationLoop.cmdNewConversation");
         break;
       case "remember": {
@@ -191,6 +193,7 @@ export async function handleCommand(
         let capture: MemoryCaptureResult;
         try {
           capture = await memoryCaptureService.captureExplicit({
+            ...(replay && accept ? { commit: { signal: replay.signal, onCommitted: accept } } : {}),
             title,
             content: args,
             // A slash command is not persisted as a user row, so the origin names the conversation only; the live notice
@@ -202,16 +205,17 @@ export async function handleCommand(
               ?? {}),
           });
         } catch {
+          replay?.signal.throwIfAborted();
           // A reviewer failure must never silently fall back to raw persistence.
           result = t("be_conversationLoop.cmdRememberNotSaved");
           break;
         }
+        replay?.signal.throwIfAborted();
         if (capture.status !== "saved") {
           result = t("be_conversationLoop.cmdRememberNotSaved");
           break;
         }
         result = t("be_conversationLoop.cmdRememberSaved", { title: capture.entry.title });
-        accept?.();
         break;
       }
       case "memory": {
@@ -249,8 +253,7 @@ export async function handleCommand(
         const sessions = self.listSessions();
         const match = findSessionByIdPrefix(sessions, targetId);
         if (!match) { result = t("be_conversationLoop.cmdLoadNotFound", { id: targetId }); break; }
-        const loaded = await self.loadSession(match.id);
-        if (loaded) accept?.("session-replaced");
+        const loaded = await self.loadSession(match.id, undefined, replay);
         result = loaded
           ? t("be_conversationLoop.cmdLoadSuccess", { id: match.id.slice(0, 8), count: self.history.length })
           : t("be_conversationLoop.cmdLoadFailed", { id: match.id });

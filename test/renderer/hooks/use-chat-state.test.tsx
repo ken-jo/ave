@@ -16,6 +16,53 @@ import type { ChatEntry } from "../../../src/lib/chat-stream-state.js";
 
 
 describe("useChatState", () => {
+  it("joins an already accepted replay without losing the fresh row or reopening a closed stream", () => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const loaded: ChatEntry[] = [{ kind: "user", text: "new question", messageId: "fresh" }];
+    act(() => result.current.applyInitialSession(loaded, { state: "accepted", streamId: 5 }));
+    expect(result.current.streaming).toBe(true);
+    act(() => {
+      emitChatStream({ type: "text_delta", streamId: 5, text: "answer" });
+      emitChatStream({ type: "done", streamId: 5 });
+      result.current.applyInitialSession(loaded, { state: "pending", streamId: 5 });
+    });
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.entries).toMatchObject([loaded[0], { kind: "assistant", text: "answer" }]);
+  });
+
+  it.each(["replace", "refuse", "switch"])("joins a pending replay from live history and handles %s", async action => {
+    const { api, emitChatStream } = makeMockAveApi();
+    api.chatGetHistory.mockResolvedValueOnce({
+      sessionId: "old", replay: { streamId: 7, state: "pending" },
+      messages: [{ role: "user", content: "old", messageId: "original" }, { role: "assistant", content: "tail" }],
+    }).mockResolvedValue({ sessionId: "new", messages: [{ role: "user", content: "incoming" }] });
+    const bound = api as unknown as AveApi;
+    const { result } = renderHook(() => {
+      const chat = useChatState(bound, () => {});
+      const session = useCurrentSession(bound, { applyInitialSession: chat.applyInitialSession, applyLoadedSession: chat.applyLoadedSession });
+      return { chat, session };
+    });
+    await waitFor(() => expect(result.current.session.currentSessionId).toBe("old"));
+    expect.soft(result.current.chat.streaming).toBe(true);
+    act(() => {
+      if (action === "replace") {
+        emitChatStream({ type: "user_message", replayState: "accepted", streamId: 7, replacesMessageId: "original",
+          origin: "user-keyboard", text: "edited", messageId: "fresh" });
+        emitChatStream({ type: "text_delta", streamId: 7, text: "answer" });
+        emitChatStream({ type: "done", streamId: 7 });
+      } else if (action === "switch") {
+        emitChatStream({ type: "done", streamId: 7, route: "command", replayState: "accepted" });
+      } else emitChatStream({ type: "done", streamId: 7, replayState: "refused" });
+    });
+    if (action === "switch") await waitFor(() => expect(result.current.session.currentSessionId).toBe("new"));
+    expect(result.current.chat.streaming).toBe(false);
+    expect(result.current.chat.entries.map(entry => "text" in entry ? entry.text : entry.kind)).toEqual(
+      action === "switch" ? ["incoming"] : action === "replace" ? ["edited", "answer"] : ["old", "tail"],
+    );
+    if (action === "replace") expect(result.current.chat.entries[0]).toMatchObject({ messageId: "fresh" });
+  });
+
   it.each(["reasoning_delta", "text_delta"] as const)("publishes 100 %s chunks once at the same deadline", (type) => {
     vi.useFakeTimers();
     try {

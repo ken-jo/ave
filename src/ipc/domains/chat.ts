@@ -580,7 +580,18 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const allocateStreamId = () => surfaceRuntime.activity.allocateStreamId();
     const createStreamTurnTransport = (keyboardSurface: SurfaceRef): StreamTurnTransport => {
       const streamId = allocateStreamId();
-      return { sink: buildSink(streamId), keyboardSurface, sessionId: loop.getSessionId() };
+      const publish = buildSink(streamId);
+      const sink: ConversationStreamEventSink = event => {
+        if (event.kind === "turn.started" && event.replayState === "pending") {
+          surfaceRuntime.replay = { streamId, state: "pending" };
+        } else if (event.kind === "user.message" && event.replayState === "accepted") {
+          surfaceRuntime.replay = { streamId, state: "accepted" };
+        } else if ((event.kind === "turn.completed" || event.kind === "turn.error") && surfaceRuntime.replay?.streamId === streamId) {
+          delete surfaceRuntime.replay;
+        }
+        publish(event);
+      };
+      return { sink, keyboardSurface, sessionId: loop.getSessionId() };
     };
     const prepareReplay = (
       { keyboardSurface, sessionId }: StreamTurnTransport,
@@ -1697,7 +1708,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return { ...UNAUTHORIZED_FRAME, ok: false }; }
     try {
       const { history, isCurrent } = await allocatingGroup(e, chatGroupId, CHANNELS.chat.getHistory,
-        (group, isCurrent) => ({ history: handleChatGetHistory(group.deps), isCurrent }));
+        (group, isCurrent) => ({ history: handleChatGetHistory(group.deps, group.surfaceRuntime), isCurrent }));
       return isCurrent() ? history : { ok: false, error: "chat-group-closed" };
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false, error: error.code };
@@ -1753,7 +1764,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         return { ok: true, result };
       } catch (err) {
         if (!replayEntered && transport.abortSignal?.aborted) {
-          transport.sink({ kind: "turn.completed", interrupted: true });
+          transport.sink({ kind: "turn.completed", replayState: "refused", interrupted: true });
           return { ok: true, result: { text: "", toolCalls: [], route: "default", stopReason: "interrupted" } };
         }
         throw err;

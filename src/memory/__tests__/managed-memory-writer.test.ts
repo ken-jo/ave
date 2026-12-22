@@ -39,6 +39,25 @@ const save = (title: string, content: string, scope: object = {}, pinned = false
 const titles = (scope: object = {}) => store.listMemoryEntries(scope).map((entry) => entry.title).sort();
 
 describe("managed memory writer: fallbacks keep the memory", () => {
+  it.each(["add", "update"])("checks cancellation at the locked %s and commits before returning", async action => {
+    const original = await save("Coffee", "Light roast coffee.");
+    const controller = new AbortController();
+    const onCommitted = vi.fn();
+    const request = { sessionId: "session", commit: { signal: controller.signal, onCommitted } };
+    const write = () => action === "add"
+      ? store.saveMemory("Tea", "Green tea.", { source: "user" }, "user", request)
+      : store.updateMemoryById(original.entry.id ?? "", "Tea", "Green tea.", { source: "user" }, "user", request);
+    const pending = write();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(titles()).toEqual(["Coffee"]);
+    expect(onCommitted).not.toHaveBeenCalled();
+    request.commit.signal = new AbortController().signal;
+    await write();
+    expect(onCommitted).toHaveBeenCalledOnce();
+    expect(titles()).toContain("Tea");
+  });
+
   it("adds without a model call when no related memory exists", async () => {
     const reviewer = reviewerAnswering(decision({ action: "NOOP" }));
     const outcome = await new ManagedMemoryWriter({ store, reviewer }).write({ title: "Coffee", content: "Light roast." }, { source: "user" }, "user");

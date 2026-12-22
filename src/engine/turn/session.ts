@@ -4,7 +4,7 @@ import { posix, win32 } from "node:path";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { type SessionKind } from "../../shared/session-lookup.js";
 import type { GenericMessage } from "../llm/types.js";
-import type { WorkspaceRootRevocationOptions } from "./types.js";
+import type { CommandReplay, WorkspaceRootRevocationOptions } from "./types.js";
 import { normalizeToolPairInvariant } from "../conversation-history.js";
 import { endShellSession } from "../../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
@@ -304,6 +304,7 @@ export async function newConversation(
   kind: SessionKind = "main",
   project?: SessionProjectContext,
   lease?: SessionTransitionLease,
+  replay?: CommandReplay,
 ): Promise<void> {
     if (lease === undefined) throw new Error("conversation-loop:session-transition-lease-required");
     self.assertSessionTransitionLease(lease);
@@ -317,6 +318,7 @@ export async function newConversation(
     }
     // Require terminal resource-zero cleanup proof before mutating session identity or scoped state.
     await settleOutgoingSession(self, lease);
+    replay?.signal.throwIfAborted();
     self.deps.closeRationaleSession?.(outgoingSessionId);
     self.deps.permissionManager?.clearUserOwnedSurfaceChoices?.(outgoingSessionId);
     self.deps.skillOverlay?.clear(outgoingSessionId);
@@ -331,12 +333,14 @@ export async function newConversation(
       );
     }
     applyFreshSessionState(self, kind, project);
+    replay?.accept("session-replaced");
   }
 
 export async function loadSession(
   self: ConversationLoop,
   sessionId: string,
   lease?: SessionTransitionLease,
+  replay?: CommandReplay,
 ): Promise<boolean> {
     if (lease === undefined) throw new Error("conversation-loop:session-transition-lease-required");
     self.assertSessionTransitionLease(lease);
@@ -355,7 +359,7 @@ export async function loadSession(
     // window must already see this one.
     self.sessionLoadTarget = sessionId;
     try {
-      return await loadHeldSession(self, sessionId, outgoingSessionId, leavingStartFiredFor, leavingSessionMeta, lease);
+      return await loadHeldSession(self, sessionId, outgoingSessionId, leavingStartFiredFor, leavingSessionMeta, lease, replay);
     } finally {
       self.sessionLoadTarget = null;
     }
@@ -368,6 +372,7 @@ async function loadHeldSession(
   leavingStartFiredFor: string | null,
   leavingSessionMeta: ReturnType<ConversationLoop["sessionMetaForLifecycle"]>,
   lease: SessionTransitionLease,
+  replay?: CommandReplay,
 ): Promise<boolean> {
     const messages = self.deps.memoryManager.sessions.loadSession(sessionId);
     if (!messages) return false;
@@ -388,6 +393,12 @@ async function loadHeldSession(
       });
     }
     await settleOutgoingSession(self, lease);
+    replay?.signal.throwIfAborted();
+    // A failed provider rebuild must leave the outgoing identity and its transcript together.
+    await self.resetSessionModelOverride();
+    self.assertSessionTransitionLease(lease);
+    replay?.signal.throwIfAborted();
+    const sessionMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId);
     self.deps.closeRationaleSession?.(outgoingSessionId);
     self.deps.permissionManager?.clearUserOwnedSurfaceChoices?.(outgoingSessionId);
 
@@ -403,12 +414,10 @@ async function loadHeldSession(
     self.replaceSessionIdentity(sessionId);
     self.sessionStartFiredFor = null;
     self.sessionSource = "resume";
-    const sessionMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId);
     self.sessionKind = sessionMeta?.sessionKind ?? "main";
     self.sessionRoutineId = sessionMeta?.routineId ?? null;
     self.sessionRoutineTitle = sessionMeta?.routineTitle ?? null;
     self.sessionAdditionalDirectories = [];
-    await self.resetSessionModelOverride();
     self.gitIgnoreVerdicts.clear();
     applyProjectContext(self, sessionMeta?.projectRoot
       ? {
@@ -446,6 +455,7 @@ async function loadHeldSession(
       0,
     ) ?? 0;
     self.rebindTracer();
+    replay?.accept("session-replaced");
     return true;
   }
 

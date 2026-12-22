@@ -1113,12 +1113,13 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredS
     .map((entry) => ({ ...entry, modifiedAt: entry.modifiedAt.toISOString() }));
 }
 
-export function handleChatGetHistory(deps: IpcDeps): LiveChatHistory {
+export function handleChatGetHistory(deps: IpcDeps, runtime = deps.conversationSurfaceRuntime): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
   const messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
   const currentListEntry = memoryManager.sessions.getSessionListEntry(conversationLoop.getSessionId());
   return {
     sessionId: conversationLoop.getSessionId(),
+    ...(runtime?.replay ? { replay: runtime.replay } : {}),
     sessionTitle: currentListEntry?.title,
     sessionKind: conversationLoop.getSessionKind(),
     ...(conversationLoop.getSessionRoutineId() ? { routineId: conversationLoop.getSessionRoutineId() } : {}),

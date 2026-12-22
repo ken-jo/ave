@@ -2591,6 +2591,99 @@ describe("keyboard attestation at chat IPC", () => {
     expect(loop.runTurn).toHaveBeenCalledOnce();
   });
 
+  it.each(["/new", "/load", "/remember note", "stop /new", "stop /load", "reset failure"])(
+    "settles a replay at the command effect for %s", async scenario => {
+      const runtime = createConversationSurfaceRuntime();
+      const target = "7cf4f2ec-8510-49ec-b983-7086352ef400";
+      const sessions = {
+        listSessions: () => [{ id: target, modifiedAt: new Date() }],
+        loadSession: () => [{ role: "user", content: "incoming" }],
+        loadSessionMetadata: () => null,
+        saveSession: vi.fn(async () => {}),
+      };
+      const real = new ConversationLoop(makeBasicConversationLoopDeps({
+        memoryManager: { sessions },
+        memoryCaptureService: { captureExplicit: async () => {
+          runtime.activity.abortActiveTurn();
+          return { status: "saved", entry: { title: "note" } };
+        } },
+      }));
+      real.initializeConversation("main");
+      await real.whenProviderReady();
+      Object.assign(real, { provider: new ScriptedTurnProvider([]) });
+      const outgoing = real.getSessionId();
+      const epoch = real.getSessionEpoch();
+      const rows = real.getHistory();
+      rows.append({ role: "user", content: "prefix" });
+      const question = rows.append({ role: "user", content: "question" });
+      rows.append({ role: "assistant", content: "old answer" });
+      const before = structuredClone(rows.getMessages());
+      const events: string[] = [];
+      runtime.timeline.subscribe(({ event }) => {
+        events.push("replayState" in event ? `${event.kind}/${event.replayState}` : event.kind);
+      });
+      const loop = makeConversationLoop(outgoing, []);
+      Object.assign(loop, { getHistory: () => rows, getSessionId: () => real.getSessionId(), runTurn: real.runTurn.bind(real) });
+      await setupHandlers(loop, {}, { conversationSurfaceRuntime: runtime });
+      if (scenario.startsWith("stop")) {
+        const cleanup = vi.spyOn(shellTasks, "endShellSession").mockImplementationOnce(async () => {
+          runtime.activity.abortActiveTurn();
+          return undefined;
+        });
+        onTestFinished(() => cleanup.mockRestore());
+      }
+      if (scenario === "reset failure") vi.spyOn(real, "resetSessionModelOverride").mockRejectedValueOnce(new Error("reset failed"));
+      const command = scenario.endsWith("/new") ? "/new" : scenario.startsWith("/remember") ? scenario : `/load ${target}`;
+      const turn = invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, question.meta.messageId, command, "main", KEYBOARD_GESTURE);
+      if (scenario === "/new" || scenario === "/load") {
+        await expect(turn).resolves.toMatchObject({ ok: true });
+        expect(real.getSessionId()).not.toBe(outgoing);
+        expect(rows.getMessages().map(row => row.content)).toEqual(scenario === "/new" ? [] : ["incoming"]);
+        expect(events).toEqual(["turn.started/pending", "turn.completed/accepted"]);
+      } else {
+        if (scenario === "reset failure") await expect(turn).rejects.toThrow("reset failed");
+        else await expect(turn).resolves.toMatchObject({ result: { stopReason: "interrupted" } });
+        expect(real.getSessionId()).toBe(outgoing);
+        expect(real.getSessionEpoch()).toBe(epoch);
+        expect(rows.getMessages()).toEqual(before);
+        expect(events).toEqual(["turn.started/pending", "turn.completed/refused"]);
+      }
+    },
+  );
+
+  it("includes the live replay in history for a window or local stream joining mid-turn", async () => {
+    const runtime = createConversationSurfaceRuntime();
+    const loop = makeConversationLoop(SESSION, [{ role: "user", content: "question", meta: { messageId: "question" } }]);
+    Object.assign(loop, { getSessionProjectRoot: () => null, getSessionProjectName: () => null });
+    const deps = await setupHandlers(loop, {}, { conversationSurfaceRuntime: runtime });
+    deps.memoryManager.sessions.getSessionListEntry = () => null;
+    const { handleChatGetHistory } = await import("../../handlers/chat.js");
+    const read = () => invokeRegisteredHandler(handlers, CHANNELS.chat.getHistory, "main");
+    const entered = deferred<void>();
+    const proceed = deferred<void>();
+    const finish = deferred<void>();
+    const admitted = deferred<void>();
+    loop.runTurn.mockImplementation(async (...args: Parameters<ConversationLoop["runTurn"]>) => {
+      entered.resolve();
+      await proceed.promise;
+      args[3]?.replay?.accept();
+      admitted.resolve();
+      await finish.promise;
+      return { text: "ok", toolCalls: [], route: "chat" };
+    });
+    const turn = invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
+    await entered.promise;
+    const pending = { replay: { streamId: expect.any(Number), state: "pending" } };
+    expect.soft(await read()).toMatchObject(pending);
+    expect.soft(handleChatGetHistory(deps as IpcDeps)).toMatchObject(pending);
+    proceed.resolve();
+    await admitted.promise;
+    expect.soft(await read()).toMatchObject({ replay: { streamId: expect.any(Number), state: "accepted" } });
+    finish.resolve();
+    await turn;
+    expect(await read()).not.toHaveProperty("replay");
+  });
+
   const actions = ["send", "continue", "edit", "retry"] as const;
   const exits = ["offline", "wrong recipient", "window loss", "Stop", "startup failure", "project revocation"];
   it.each(["prompt refusal", "dropped guidance", "/compact", "/remember", "/remember text", "/load", "/load missing",
@@ -2774,6 +2867,7 @@ describe("keyboard attestation at chat IPC", () => {
           expect(result).toMatchObject({ stopReason: "interrupted", ...(exit === "project revocation" ? { projectWorkRevoked: true } : {}) });
           expect(events.at(-1)).toBe("turn.completed");
           if (exit === "Stop") expect(events).toEqual(["turn.completed"]);
+          if (exit === "Stop" && action === "edit") expect(decisions).toEqual(["refused"]);
         }
         expect(runTurn).toHaveBeenCalledTimes(refused || exit === "Stop" ? 0 : 1);
         if (action !== "send") {

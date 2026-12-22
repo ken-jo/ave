@@ -482,6 +482,7 @@ async function startLocalApiServerForBoot(
     // SSE is a compatibility adapter over the same Runtime Electron publishes to; it no longer owns a second stream id or turn lease.
     const broadcaster = createPlatformConversationLegacyStreamAdapter(
       conversationSurfaceRuntime.timeline,
+      { getReplay: () => conversationSurfaceRuntime.replay },
     );
     const conversationCommandPort = suppliedConversationCommandPort
       ?? createConversationCommandPort(ipc, conversationSurfaceRuntime);

@@ -27,19 +27,20 @@ describe("BUILTIN_SLASH_COMMANDS", () => {
     "accepts a successful /%s replay once before returning its text", async command => {
       const loop = new ConversationLoop(makeConversationLoopDeps({
         sessionGoalStore: makeSessionGoalStore().store,
-        memoryCaptureService: { captureExplicit: async () => ({
-          status: "saved", op: "created", entry: { filename: "memory.md", title: "note", content: "note" },
-        }) },
+        memoryCaptureService: { captureExplicit: async request => {
+          request.commit?.onCommitted();
+          return { status: "saved", op: "created", entry: { filename: "memory.md", title: "note", content: "note" } };
+        } },
       }));
       loop.initializeConversation("main");
-      const load = vi.spyOn(loop, "loadSession").mockResolvedValue(true);
-      const start = vi.spyOn(loop, "newConversation").mockResolvedValue(undefined);
+      const load = vi.spyOn(loop, "loadSession");
+      const start = vi.spyOn(loop, "newConversation");
       const accept = vi.fn();
       const onTextDelta = vi.fn();
       const [target] = loop.listSessions();
       if (!target) throw new Error("Missing session fixture");
       const args = command === "load" ? target.id : command === "remember" || command === "goal" ? "note" : "";
-      await loop.handleCommand(command, args, "user-keyboard", { onTextDelta }, "fresh", { from: 0, accept });
+      await loop.handleCommand(command, args, "user-keyboard", { onTextDelta }, "fresh", { from: 0, accept, signal: new AbortController().signal });
       expect(accept).toHaveBeenCalledOnce();
       expect(accept).toHaveBeenCalledBefore(onTextDelta);
       if (command === "load" || command === "new") {

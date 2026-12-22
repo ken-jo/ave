@@ -180,7 +180,8 @@ export type PlatformConversationEvent =
   | { readonly kind: "suggestions.updated"; readonly reply: string | null }
   | {
     readonly kind: "turn.completed";
-    readonly replayState?: "refused";
+    // A session switch accepts without a replacement row. Observers reload live history.
+    readonly replayState?: "refused" | "accepted";
     readonly ownerDetail?: { readonly answerMessageId: string };
     readonly route?: "command";
     readonly interrupted?: true;

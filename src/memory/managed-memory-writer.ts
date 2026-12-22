@@ -7,6 +7,7 @@ import type {
   MemoryRetireResult,
   MemorySaveOptions,
   MemorySaveResult,
+  MemoryWriteContext,
   NoteEntry,
   ProjectScopedMemoryOptions,
 } from "./memory-manager.js";
@@ -105,7 +106,7 @@ export class ManagedMemoryWriter {
     candidate: MemoryWriteCandidate,
     options: MemorySaveOptions,
     actor: MemoryHistoryActor,
-    requestedIn?: { sessionId?: string },
+    requestedIn?: MemoryWriteContext,
     signal?: AbortSignal,
   ): Promise<ManagedWriteOutcome> {
     const scope: ProjectScopedMemoryOptions = options.projectRoot
@@ -139,12 +140,14 @@ export class ManagedMemoryWriter {
       });
       usage.estimatedOutputTokens += estimateTokens(raw);
     } catch (error) {
+      requestedIn?.commit?.signal.throwIfAborted();
       // External boundary: an unavailable provider or a failed request is not the candidate's fault.
       log.warn("memory write decision request failed: %s", (error as Error).message);
       // No model at all (none ready, or the Settings choice cannot be resolved) is reported to the user; a single failed request is not.
       const unavailable = error instanceof MemoryReviewerUnavailableError || error instanceof MemoryManagerModelUnavailableError;
       return add({ action: "ADD", reason: "memory manager request failed", fallback: "model-failed", ...(unavailable ? { managerUnavailable: true as const } : {}) });
     }
+    requestedIn?.commit?.signal.throwIfAborted();
     const parsed = parseMemoryWriteDecision(raw, related);
     if (!parsed.ok) {
       return add({ action: "ADD", reason: "invalid memory manager answer", fallback: `invalid-decision:${parsed.code}` });
@@ -200,6 +203,7 @@ export class ManagedMemoryWriter {
         ...(decision.expiresAt ? { expiresAt: decision.expiresAt } : {}),
       }, actor, requestedIn);
     } catch (error) {
+      requestedIn?.commit?.signal.throwIfAborted();
       // A refused rewrite (title taken, memory changed meanwhile) wrote nothing; keep the candidate as its own memory.
       return add({ action: "ADD", reason: decision.reason, fallback: `apply-failed:${(error as Error).message.slice(0, 80)}` });
     }

@@ -26,6 +26,7 @@ import {
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { formatIpcError } from "../format-ipc-error.js";
+import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
 import type { AveApi } from "../types.js";
 import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
@@ -705,10 +706,17 @@ export function useChatState(
     setEntries(loaded);
   }, [releaseActiveStream, suggestions]);
 
-  const applyInitialSession = useCallback((loaded: ChatEntry[]) => {
+  const applyInitialSession = useCallback((loaded: ChatEntry[], replay?: LiveChatHistory["replay"]) => {
+    // A live frame may have arrived while history was in flight. Never reopen a closed stream or rewind an accepted one.
+    if (replay && !activeReplay.current && replay.streamId > (retiredStreamIdRef.current ?? -1)
+      && (activeStreamIdRef.current === null || activeStreamIdRef.current === replay.streamId)) {
+      activeStreamIdRef.current = replay.streamId;
+      activeReplay.current = { ...replay, requestId: streamingRequestRef.current, notices: [] };
+      setStreaming(true);
+    }
     assistantRoundRef.current = null;
     setEntries((current) => (current.length === 0 ? loaded : current));
-  }, []);
+  }, [setStreaming]);
 
   const truncateToEntry = useCallback((entryIndex: number) => {
     // Edit/retry rewind drops history forward of `entryIndex`. If a pre-turn

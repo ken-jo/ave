@@ -169,6 +169,8 @@ export interface TurnCallbacks {
   onTurnSummary?: (summary: TurnSummary) => void;
 }
 
+export type CommandReplay = NonNullable<RunTurnOptions["replay"]> & { signal: AbortSignal };
+
 export interface RunTurnOptions {
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
   routineScope?: import("../../shared/routines-types.js").RoutineScope;

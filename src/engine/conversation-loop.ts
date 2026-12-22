@@ -86,6 +86,7 @@ import { createLogger } from "../lib/logger.js";
 import type { A2AAgentCausalContext } from "./a2a-agent-message-envelope.js";
 import type {
   CachedChatRequest,
+  CommandReplay,
   TurnCallbacks,
   RunTurnOptions,
 
@@ -840,12 +841,13 @@ export class ConversationLoop {
     kind: SessionKind = "main",
     project?: SessionProjectContext,
     lease?: SessionTransitionLease,
+    replay?: CommandReplay,
   ): Promise<void> {
     const targetProject = project ?? (kind === "main" ? this.deps.getDefaultProject?.() : undefined);
-    if (lease !== undefined) return newConversation(this, kind, targetProject, lease);
+    if (lease !== undefined) return newConversation(this, kind, targetProject, lease, replay);
     return this.runSessionTransition(
       "new-conversation",
-      (ownedLease) => newConversation(this, kind, targetProject, ownedLease),
+      (ownedLease) => newConversation(this, kind, targetProject, ownedLease, replay),
     );
   }
 
@@ -1106,11 +1108,11 @@ export class ConversationLoop {
     }));
   }
 
-  loadSession(sessionId: string, lease?: SessionTransitionLease): Promise<boolean> {
-    if (lease !== undefined) return loadSession(this, sessionId, lease);
+  loadSession(sessionId: string, lease?: SessionTransitionLease, replay?: CommandReplay): Promise<boolean> {
+    if (lease !== undefined) return loadSession(this, sessionId, lease, replay);
     return this.runSessionTransition(
       "load-session",
-      (ownedLease) => loadSession(this, sessionId, ownedLease),
+      (ownedLease) => loadSession(this, sessionId, ownedLease, replay),
     );
   }
 
@@ -1265,7 +1267,7 @@ export class ConversationLoop {
     inputOrigin: ChatInputOrigin,
     callbacks?: TurnCallbacks,
     userMessageId?: string,
-    replay?: RunTurnOptions["replay"],
+    replay?: CommandReplay,
   ): Promise<TurnResult> {
     return handleCommand(this, command, args, inputOrigin, callbacks, userMessageId, replay);
   }
