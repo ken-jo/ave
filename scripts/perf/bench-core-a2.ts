@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 const SEED = 0x5eed_c0de;
-const WARMUP = 2;
+const WARMUP = process.argv.includes("--one-warmup") ? 1 : 2;
 const ITERATIONS = 15;
 
 if (process.versions.bun) {

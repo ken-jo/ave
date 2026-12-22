@@ -174,7 +174,7 @@ interface ApprovalCard { id: string; nonce: string; hmac: string; toolName: stri
 const gate = services.approvalGate as unknown as {
   resolveSurface: unknown;
   headlessDenied: unknown;
-  resolveFromDesktopRendererWithFreshIdentity(id: string, answer: Record<string, unknown>, surface: unknown): Promise<unknown>;
+  resolveWithFreshIdentity(id: string, answer: Record<string, unknown>, surface: unknown): Promise<unknown>;
 };
 const loopInternals = loop as unknown as { deps: { approvalSurface?: string }; sessionProjectRoot: string | null };
 // Every private field the bench writes must already exist: a rename must fail here, not quietly add a new property
@@ -182,7 +182,7 @@ const loopInternals = loop as unknown as { deps: { approvalSurface?: string }; s
 const requiredFields: [object, string, string][] = [
   [gate, "resolveSurface", "ApprovalGate"],
   [gate, "headlessDenied", "ApprovalGate"],
-  [gate, "resolveFromDesktopRendererWithFreshIdentity", "ApprovalGate"],
+  [gate, "resolveWithFreshIdentity", "ApprovalGate"],
   [loopInternals, "deps", "ConversationLoop"],
   [loopInternals.deps ?? {}, "approvalSurface", "ConversationLoop.deps"],
   [loopInternals, "sessionProjectRoot", "ConversationLoop"],
@@ -206,19 +206,21 @@ const renderer = {
     cardsThisTurn += 1;
     if (card.toolName === "bash") bashRoutes.add(card.commandRoute ? `${card.commandRoute.kind}:${card.commandRoute.reason ?? ""}` : "none");
     queueMicrotask(() => {
-      gate.resolveFromDesktopRendererWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, renderer).then(
+      gate.resolveWithFreshIdentity(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, { surface, frame: "main" }).then(
         (decision) => { if (decision === null) rendererFailures.push(`${card.toolName}: the gate refused the stand-in renderer's answer`); },
         (error: unknown) => { rendererFailures.push(`${card.toolName}: ${String(error)}`); },
       );
     });
   },
 };
+const { attachApprovalSurface } = await import("../../src/main/approval-surfaces.js");
+const { surface } = attachApprovalSurface(renderer as never, renderer.id);
 installApprovalCardPresenters(desktopApprovalCardPresenters);
 gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
 loopInternals.deps.approvalSurface = "interactive";
 loopInternals.sessionProjectRoot = project;
-updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: renderer as never });
+updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface });
 
 // The scripted model: one tool call per round, then text. Round gaps (model asks -> next request) are timed per tool.
 let callIndex = 0;
