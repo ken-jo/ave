@@ -12,6 +12,7 @@ declare const Bun: {
 
 const home = mkdtempSync(join(tmpdir(), "ave-bench-extensions-"));
 process.env.AVE_HOME = home;
+process.env.LOG_LEVEL ??= "info"; // As in a release build; frame logging is a development aid.
 type Handler = (...args: unknown[]) => unknown;
 const handlers = new Map<string, Handler>();
 class Stub {}

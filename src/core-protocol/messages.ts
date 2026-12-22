@@ -523,6 +523,14 @@ export interface McpServerDisconnectedParams {
   readonly serverId: string;
 }
 
+/** What changed about the installed extensions, for the windows that list them. */
+export type ExtensionChangedParams =
+  | { readonly change: "enabled"; readonly payload: { readonly pluginId: string; readonly enabled: boolean } }
+  | { readonly change: "uninstalled"; readonly payload: { readonly slug: string; readonly success: boolean; readonly error?: string } }
+  | { readonly change: "runtime"; readonly payload: { readonly pluginId: string } }
+  /** Installed content changed; windows read it again. */
+  | { readonly change: "content" };
+
 export interface TerminalTarget {
   readonly windowId: number;
   readonly tabId: string;
