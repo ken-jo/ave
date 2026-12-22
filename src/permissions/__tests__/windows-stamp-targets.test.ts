@@ -3,6 +3,21 @@ import { win32 } from "node:path";
 import * as facts from "../../shared/windows-path-facts.js";
 import { checkedWindowsGrantPaths, expandWindowsGrantRequests, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants } from "../windows-stamp-targets.js";
 
+const execute = vi.hoisted(() => vi.fn<(_file: string, args: string[], options: { maxBuffer: number }) => Buffer>());
+vi.mock("node:child_process", async original => ({
+  ...await original<typeof import("node:child_process")>(), execFileSync: execute,
+}));
+vi.mock("node:path", async original => {
+  const paths = await original<typeof import("node:path")>();
+  return { ...paths, isAbsolute: paths.win32.isAbsolute };
+});
+vi.mock("../../shared/windows-native-host.js", async original => ({
+  ...await original<typeof import("../../shared/windows-native-host.js")>(), runWindowsNative: <T>(read: () => T) => read(),
+}));
+vi.mock("../../main/windows-path-kind-launcher.js", async original => ({
+  ...await original<typeof import("../../main/windows-path-kind-launcher.js")>(),
+  withWindowsPathKindHelper: <T>(launch: (file: string) => T) => launch("C:\\helper.exe"),
+}));
 vi.mock("../../shared/local-path-io.js", async original => ({
   ...await original<typeof import("../../shared/local-path-io.js")>(), routeLocality: () => "local",
 }));
@@ -58,4 +73,72 @@ it("checks the last grant's ancestors again after a wait and rechecks the runtim
   expect(runtime[0]).toBe(paths[0]);
   pin.mockImplementation(batch => batch.map(path => ({ ...directory(path), reparseTag: 0xa0000003 })));
   expect(() => runtime[1]).toThrow("identity changed (reparse point)");
+});
+
+function pinRow(path: string, changed = false) {
+  const serial = "0x0000000000000001";
+  const component = (canonical: string) => ({
+    canonical: `\\\\?\\${canonical}`, exists: true, volumeSerial: serial, fileId: `0x${"1".repeat(32)}`,
+    volumeSerialNumber: serial, fileIndex: serial, fileSystemName: "NTFS", changeTime: serial,
+    attributes: 16, reparseTag: 0, reparseTarget: null, directory: true,
+  });
+  const ancestors = [component(path.slice(0, 3))];
+  for (let i = 3; i < path.length; i++) {
+    if (path[i] === "\\") ancestors.push(component(path.slice(0, i)));
+  }
+  const leaf = component(path);
+  if (changed) leaf.fileId = `0x${"2".repeat(32)}`;
+  return { ...leaf, ancestors };
+}
+
+function servePins(changed?: (batch: number, path: string) => boolean) {
+  execute.mockReset().mockImplementation((_file, [mode, ...paths], { maxBuffer }) => {
+    expect(mode).toBe("--pin");
+    expect(maxBuffer).toBe(8 * 1024 * 1024);
+    const rows = paths.map(path => pinRow(path, changed?.(execute.mock.calls.length, path)));
+    const reply = Buffer.from(`${JSON.stringify(rows)}\n`);
+    if (reply.length > maxBuffer) throw Object.assign(new Error("Reply too large"), { code: "ENOBUFS", syscall: "spawnSync" });
+    return reply;
+  });
+}
+
+function readGrants(paths: readonly string[]) {
+  return pinWindowsGrantRequests(expandWindowsGrantRequests({ allowRead: [...paths] })).allowRead ?? [];
+}
+
+it("shares exact spellings in one ordinary batch while checking each grant's own identity", () => {
+  const paths = ["C:\\grants\\one", "C:\\grants\\One", "C:\\grants\\two"] as const;
+  servePins();
+  const grants = readGrants(paths);
+  const ownership = readGrants([paths[2], paths[0]]);
+  servePins();
+  expect(checkedWindowsGrantPaths([...grants, ...ownership])).toEqual([...paths, paths[2], paths[0]]);
+  expect(execute.mock.calls.map(([, args]) => args)).toEqual([["--pin", ...paths]]);
+  servePins(() => true);
+  const other = readGrants([paths[0]]);
+  servePins();
+  expect(() => checkedWindowsGrantPaths([...grants, ...other])).toThrow("identity changed: C:\\grants\\one");
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it("splits deep grant and ownership reads by reply size and refuses a change in the second batch", () => {
+  const paths = Array.from({ length: 37 }, (_, i) => `C:\\${"a\\".repeat(200)}root${i}`);
+  servePins();
+  const entries = [...readGrants(paths), ...readGrants(paths)];
+  servePins();
+  expect(checkedWindowsGrantPaths(entries)).toEqual([...paths, ...paths]);
+  const batches = execute.mock.calls.map(([, args]) => args.slice(1));
+  expect(batches.length).toBeGreaterThan(1);
+  for (const batch of batches) expect(new Set(batch).size).toBe(batch.length);
+  const target = batches[1]?.[0];
+  if (!target) throw new Error("Missing second pin batch");
+  servePins((batch, path) => batch === 2 && path === target);
+  expect(() => checkedWindowsGrantPaths(entries)).toThrow(`identity changed: ${target}`);
+});
+
+it("preserves the transport refusal for a single oversized pin reply", () => {
+  servePins();
+  const path = `C:\\${"a\\".repeat(2500)}leaf`;
+  expect(() => facts.pinWindowsPaths([path], { batch: true })).toThrow(expect.objectContaining({ code: "ENOBUFS" }));
+  expect(execute).toHaveBeenCalledOnce();
 });

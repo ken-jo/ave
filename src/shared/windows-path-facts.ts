@@ -172,22 +172,54 @@ function helperLaunchFailureCode(error: unknown): string | undefined {
   return typeof code === "string" && /^E[A-Z0-9]{1,31}$/u.test(code) && code !== "ENOBUFS" ? code : undefined;
 }
 
-function windowsPathBatches(helper: string, prefix: readonly string[], paths: readonly string[]): string[][] {
-  const fixed = windowsCommandLineLength(helper, prefix);
-  const batches: string[][] = [];
-  let batch: string[] = [];
+// facts.rs emits one object per prefix, including the root and leaf. Budget the full
+// extended spelling at six JSON bytes per UTF-16 unit for every canonical name,
+// plus the fixed fields, filesystem name and punctuation. The walk stops at the
+// first redirect, so only one 16 KiB reparse buffer can contribute a target.
+function estimatedPinReplyBytes(path: string): number {
+  const components = path.split(/[\\/]/).length;
+  const componentBytes = 1024 + 6 * (path.length + 8);
+  return components * componentBytes + 6 * (16 * 1024 / 2);
+}
+
+interface WindowsPathBatch {
+  operands: readonly string[];
+  positions?: readonly number[];
+}
+
+function windowsPathBatches(helper: string, mode: "--pin" | "--dacl", flags: readonly string[], paths: readonly string[]): WindowsPathBatch[] {
+  const fixed = windowsCommandLineLength(helper, [mode, ...flags]);
+  const batches: WindowsPathBatch[] = [];
+  let operands: string[] = [];
+  let positions: number[] = [];
+  const pins = new Map<string, number>();
   let units = fixed;
+  let bytes = 0;
   for (const path of paths) {
-    const cost = windowsCommandLineLength(path, []);
-    if (batch.length && units + cost > WINDOWS_COMMAND_LINE_LIMIT) {
-      batches.push(batch);
-      batch = [];
-      units = fixed;
+    // Share only exact spellings in this read. Each grant still checks its own history.
+    const previous = pins.get(path);
+    if (previous !== undefined) {
+      positions.push(previous);
+      continue;
     }
-    batch.push(path);
+    const cost = windowsCommandLineLength(path, []);
+    const reply = mode === "--pin" ? estimatedPinReplyBytes(path) : 0;
+    // A single large estimate still gets the normal transport limits and errors.
+    if (operands.length && (units + cost > WINDOWS_COMMAND_LINE_LIMIT || bytes + reply > MAX_PATH_FACTS_OUTPUT_BYTES)) {
+      batches.push({ operands, positions });
+      operands = [];
+      positions = [];
+      pins.clear();
+      units = fixed;
+      bytes = 0;
+    }
+    if (mode === "--pin") pins.set(path, operands.length);
+    positions.push(operands.length);
+    operands.push(path);
     units += cost;
+    bytes += reply;
   }
-  if (batch.length) batches.push(batch);
+  if (operands.length) batches.push({ operands, positions });
   return batches;
 }
 
@@ -258,13 +290,18 @@ function request(paths: readonly string[], mode: "--pin" | "--dacl", flags: read
   const home = windowsDesktopPathFactsHome()?.home;
   try {
     return withPathFactsHelper(flags, (helper, identify) => {
-      const batches = batch && !framed ? windowsPathBatches(helper, [mode, ...flags], paths) : [paths];
-      return batches.flatMap(operands => {
+      const batches: WindowsPathBatch[] = batch && !framed ? windowsPathBatches(helper, mode, flags, paths) : [{ operands: paths }];
+      return batches.flatMap(({ operands, positions }) => {
         const rows = requestNative(helper, mode, flags, operands,
           output => decodeWindowsPathFacts(output, operands.length, mode, flags, framed ? operands : undefined), input, identify, onSpawnTiming);
         const seal = windowsDesktopPathFactsHome();
         if (seal) observeDesktopHome(seal, operands, rows);
-        return rows;
+        if (!positions || positions.length === rows.length) return rows;
+        return positions.map(index => {
+          const row = rows[index];
+          if (!row) throw new Error(INVALID_WINDOWS_PATH_FACTS_RESPONSE);
+          return row;
+        });
       });
     });
   } catch (error) {
