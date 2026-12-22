@@ -1,13 +1,29 @@
-import { randomUUID } from "node:crypto";
-import { readFile, readdir, rmdir, utimes } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdtemp, readFile, readdir, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { BaseWindow } from "electron";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COPY_FILE_BYTES } from "../shared/transcript-blocks.js";
 import { expireTranscriptCopies, transferTranscript } from "../main/transcript-copy.js";
 
 const profile = vi.hoisted(() => ({ path: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => profile.path }, clipboard: {}, ClipboardItem: class {}, shell: {} }));
+vi.mock("../shared/ave-home.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../shared/ave-home.js")>(),
+  assertAveHomeRuntimeBoundary: () => {},
+}));
+vi.mock("../main/storage/feature-namespace.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../main/storage/feature-namespace.js")>();
+  const fixture = () => actual.openFeatureNamespace("runtime", profile.path, { role: "ordinary" });
+  return {
+    ...actual,
+    openFeatureNamespace: () => ({
+      get dir() { return fixture().dir; },
+      childDir: (name: string) => fixture().childDir(name),
+      createFile: (name: string) => fixture().createFile(name),
+    }),
+  };
+});
 vi.mock("../main/desktop-approval-presentation.js", () => ({ pickNativeSavePath: vi.fn() }));
 
 const window = { isFocused: () => true, isDestroyed: () => false } as BaseWindow;
@@ -15,8 +31,10 @@ const text = "😀".repeat(COPY_FILE_BYTES / 4);
 const selection = { action: "copy", sessionId: "session", text } as const;
 
 describe("transcript file publication", () => {
+  beforeEach(async () => { profile.path = await mkdtemp(join(tmpdir(), "ave-transcript-copy-")); });
+  afterEach(async () => { await rm(profile.path, { recursive: true }); });
+
   it("writes the complete UTF-8 selection above the byte threshold and expires only its file", async () => {
-    profile.path = randomUUID();
     const document = new AbortController();
     const publish = vi.fn(async (_path: string) => true);
     expect((await transferTranscript(selection, document.signal, window, () => true, publish)).ok).toBe(false);
@@ -29,11 +47,9 @@ describe("transcript file publication", () => {
     await utimes(path, 0, 0);
     await expireTranscriptCopies();
     expect(await readdir(dirname(path))).toEqual([]);
-    await rmdir(dirname(path));
   });
 
   it("drops an incomplete file on publication failure and rechecks authority after writing", async () => {
-    profile.path = randomUUID();
     const document = new AbortController();
     const publish = vi.fn(async (_path: string) => false);
     const request = { ...selection, text: `${text}a` };
@@ -44,6 +60,5 @@ describe("transcript file publication", () => {
     expect((await copy).ok).toBe(false);
     expect(publish).toHaveBeenCalledOnce();
     expect(await readdir(root)).toEqual([]);
-    await rmdir(root);
   });
 });

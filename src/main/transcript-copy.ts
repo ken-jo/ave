@@ -1,35 +1,35 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readdir, unlink, writeFile } from "node:fs/promises";
+import { lstat, readdir, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, type BaseWindow, clipboard, ClipboardItem, shell } from "electron";
 import type * as Ffi from "koffi";
 import { COPY_FILE_BYTES, type TranscriptTransfer, type TransferResult } from "../shared/transcript-blocks.js";
+import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY } from "../shared/ave-home.js";
+import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { pickNativeSavePath } from "./desktop-approval-presentation.js";
 
+const runtime = openFeatureNamespace(AVE_HOME_RUNTIME_DIRECTORY, undefined, { role: "ordinary" });
 const LIFETIME = 24 * 60 * 60 * 1000;
 const NAME = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.txt$/;
 const receipts = new WeakMap<AbortSignal, Map<string, { session: string; created: number }>>();
 const refused = { ok: false, error: "transfer-failed" } as const;
 
-async function directory(create = true) {
+function copyFolder() {
   const profile = createHash("sha256").update(app.getPath("userData")).digest("hex").slice(0, 16);
-  const root = join(tmpdir(), `ave-selection-${profile}`);
-  if (create) {
-    try { await mkdir(root, { mode: 0o700 }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  }
-  const stat = await lstat(root);
-  if (!stat.isDirectory() || (process.getuid && (process.getuid() !== stat.uid || (stat.mode & 0o077)))) {
-    throw new Error("Invalid transcript copy directory");
-  }
+  return `transcript-copies-${profile}`;
+}
+
+async function directory() {
+  assertAveHomeRuntimeBoundary();
+  const root = join(runtime.dir, copyFolder());
+  if (!(await lstat(root)).isDirectory()) throw new Error("Invalid transcript copy directory");
   return root;
 }
 
 export async function expireTranscriptCopies() {
-  const root = await directory(false);
+  const root = await directory();
   let next = Infinity;
   for (const name of await readdir(root)) {
     if (!NAME.test(name)) continue;
@@ -108,16 +108,19 @@ export async function transferTranscript(
     if (request.action === "show") {
       const file = files.get(request.receipt);
       if (!file || file.session !== request.sessionId || file.created + LIFETIME <= Date.now()) return refused;
-      const path = join(await directory(false), `${request.receipt}.txt`);
+      const path = join(await directory(), `${request.receipt}.txt`);
       if (!(await lstat(path)).isFile() || !active()) return refused;
       shell.showItemInFolder(path);
       return { ok: true };
     }
     if (Buffer.byteLength(request.text) <= COPY_FILE_BYTES) return refused;
-    const root = await directory();
+    assertAveHomeRuntimeBoundary();
+    const folder = copyFolder();
+    const root = await runtime.childDir(folder);
     const receipt = randomUUID();
-    const path = join(root, `${receipt}.txt`);
-    const fd = await open(path, "wx", 0o600);
+    const name = `${receipt}.txt`;
+    const path = join(root, name);
+    const fd = await runtime.createFile(`${folder}/${name}`);
     let sent = false;
     try {
       try { await fd.writeFile(request.text, "utf8"); } finally { await fd.close(); }
