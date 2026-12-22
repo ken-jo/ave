@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
+import type { TranscriptView } from "../state/transcript-view.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
 import { bottomFollowSignature } from "../utils/chat-entry-revision.js";
 import {
   CHAT_BOTTOM_THRESHOLD_PX,
   clampScrollTop,
-  commitScrollSnapshot,
-  getLastSavedScrollPosition,
-  getSavedScrollPosition,
   type SavedChatScrollPosition,
 } from "../state/chat-scroll-store.js";
 
@@ -19,6 +17,7 @@ export interface ChatMessageRevealRequest {
 }
 
 export interface UseChatScrollParams {
+  view: TranscriptView;
   entries: ChatEntry[];
   currentSessionId: string;
   chatEndRef: RefObject<HTMLDivElement | null>;
@@ -39,16 +38,9 @@ export interface UseChatScrollResult {
   handleJumpToEntry: (entryIndex: number) => void;
 }
 
-/**
- * Owns the chat transcript scroll machinery: viewport pinning, jump-to-bottom
- * visibility, cross-navigation scroll restore (via `chat-scroll-store`), auto
- * bottom-follow while streaming, and search-match scroll-into-view.
- *
- * The module-level scroll singletons live in `state/chat-scroll-store.ts`
- * (imported here) — they MUST NOT be duplicated per mount or cross-navigation
- * scroll restore breaks.
- */
+/** Restore this view's bottom gap on return and follow new output while pinned. */
 export function useChatScroll({
+  view,
   entries,
   currentSessionId,
   chatEndRef,
@@ -72,9 +64,9 @@ export function useChatScroll({
 
   // Keep scroll-listener callbacks stable through refs; per-append resubscription can misread grown scrollHeight as a user
   // scroll and unpin the transcript.
-  const scrollSnapshotInputsRef = useRef({ sessionId: currentSessionId, entryCount: entries.length });
+  const scrollSnapshotInputsRef = useRef({ view, sessionId: currentSessionId, entryCount: entries.length });
   useLayoutEffect(() => {
-    scrollSnapshotInputsRef.current = { sessionId: currentSessionId, entryCount: entries.length };
+    scrollSnapshotInputsRef.current = { view, sessionId: currentSessionId, entryCount: entries.length };
   });
 
   const isNearBottom = useCallback(() => {
@@ -87,28 +79,24 @@ export function useChatScroll({
     viewport: HTMLElement | null = scrollViewportRef.current,
     options: { preserveAwayFromBottom?: boolean } = {},
   ) => {
-    if (!viewport) return;
+    if (!viewport || view !== scrollSnapshotInputsRef.current.view) return;
     const { sessionId, entryCount } = scrollSnapshotInputsRef.current;
     const snapshot: SavedChatScrollPosition = {
-      sessionId: sessionId ?? null,
+      sessionId,
       top: viewport.scrollTop,
       bottomGap: Math.max(0, viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight),
       entryCount,
-      updatedAt: Date.now(),
     };
-    commitScrollSnapshot(snapshot, options);
-  }, [scrollViewportRef]);
+    view.saveScroll(snapshot, options.preserveAwayFromBottom);
+  }, [scrollViewportRef, view]);
 
-  const restoredSessionScrollRef = useRef<string | null>(null);
+  const restoredViewRef = useRef<TranscriptView | null>(null);
 
-  // Hiding the tile takes the viewport's layout away: `display:none` zeroes
-  // `scrollTop` and every measurement below it. The restore below runs once per
-  // session per mount, and the tile no longer unmounts when it leaves the view,
-  // so without this the position saved for this conversation is never applied
-  // again and coming back lands at the bottom of the transcript.
+  // A hidden tile stays mounted and loses its viewport geometry. Restore the
+  // same view's saved bottom gap once it becomes visible again.
   useLayoutEffect(() => {
     if (!hidden) return;
-    restoredSessionScrollRef.current = null;
+    restoredViewRef.current = null;
   }, [hidden]);
 
   useLayoutEffect(() => {
@@ -118,11 +106,9 @@ export function useChatScroll({
     // the saved distance from the bottom (`bottomGap`), not `top`, so content
     // appended while the tile was hidden shifts what comes back into view.
     if (hidden || !viewport || !currentSessionId) return;
-    if (restoredSessionScrollRef.current === currentSessionId) return;
+    if (restoredViewRef.current === view) return;
 
-    const lastSaved = getLastSavedScrollPosition();
-    const saved = getSavedScrollPosition(currentSessionId)
-      ?? (lastSaved?.entryCount === entries.length ? lastSaved : undefined);
+    const saved = view.scroll;
     if (saved && entries.length === 0 && viewport.scrollHeight <= viewport.clientHeight) {
       return;
     }
@@ -142,10 +128,10 @@ export function useChatScroll({
     applyRestore();
     previousEntryCountRef.current = entries.length;
     previousSessionIdRef.current = currentSessionId;
-    restoredSessionScrollRef.current = currentSessionId;
+    restoredViewRef.current = view;
     const frame = window.requestAnimationFrame(applyRestore);
     return () => window.cancelAnimationFrame(frame);
-  }, [currentSessionId, entries.length, hidden, saveScrollPosition, scrollViewportRef]);
+  }, [currentSessionId, entries.length, hidden, saveScrollPosition, scrollViewportRef, view]);
 
   const cancelAutoBottomPin = useCallback(() => {
     if (autoBottomPinFrameRef.current === null) return;
@@ -208,7 +194,12 @@ export function useChatScroll({
     setShowJumpToBottom(false);
   }, [cancelAutoBottomPin, chatEndRef, scrollViewportRef]);
 
-  useEffect(() => () => cancelAutoBottomPin(), [cancelAutoBottomPin]);
+  useLayoutEffect(() => {
+    const binding = view;
+    return () => {
+      if (scrollSnapshotInputsRef.current.view === binding) cancelAutoBottomPin();
+    };
+  }, [cancelAutoBottomPin, view]);
 
   useEffect(() => {
     if (!searchOpen || searchMatches.length === 0) return;

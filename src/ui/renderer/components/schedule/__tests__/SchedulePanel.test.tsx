@@ -4,6 +4,7 @@ import { act, fireEvent, render, waitFor, within } from "@testing-library/react"
 import { setLocale, t } from "../../../../../i18n/runtime.js";
 import { formatMediumDateTime } from "../../../../../shared/format-time.js";
 import { userEvent } from "@testing-library/user-event";
+import { ScheduleChatChip } from "../ScheduleChatChip.js";
 import { SchedulePanel } from "../SchedulePanel.js";
 import { ScheduleItemPopover } from "../ScheduleItemPopover.js";
 import type { AveApi } from "../../../types.js";
@@ -156,9 +157,10 @@ describe("SchedulePanel", () => {
     expect(api.updateRoutine).toHaveBeenCalledWith("build", { prePrompt: "check it twice" });
   });
 
-  it("draws a one-shot missed while paused, says it will not run on its own, and still offers 지금 실행", async () => {
+  it("shares Run now for a missed one-shot after the chat is relinked", async () => {
+    const missed = routine({ schedule: { at: at(3, 9) }, resumedAt: at(4, 8), targetSessionId: "old" });
     const api = makeApi({
-      routines: [routine({ schedule: { at: at(3, 9) }, resumedAt: at(4, 8) })],
+      routines: [missed],
       occurrences: [{ routineId: "build", at: at(3, 9), status: "missed" }],
     });
     const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
@@ -167,8 +169,22 @@ describe("SchedulePanel", () => {
     fireEvent.click(chip);
     const popover = await view.findByTestId("schedule-item-popover");
     expect(within(popover).getByTestId("schedule-missed-note").textContent).toContain("저절로 실행되지 않으니");
-    await act(async () => { fireEvent.click(within(popover).getByRole("button", { name: /지금 실행/ })); });
-    expect(api.triggerRoutineNow).toHaveBeenCalledWith("build");
+    const pending = deferred<{ ok: boolean }>();
+    api.triggerRoutineNow.mockImplementationOnce(() => pending.promise);
+    api.listRoutines.mockResolvedValue({ routines: [{ ...missed, targetSessionId: "new" }], invalid: [] });
+    render(<ScheduleChatChip api={api} sessionId="new" onOpenRoutine={vi.fn()} />);
+    const run = within(popover).getByRole("button", { name: t("routinePanel.triggerNowButton") });
+    fireEvent.click(run);
+    expect(run).toBeDisabled();
+    fireEvent.click(run);
+    fireEvent.pointerDown(await view.findByTestId("schedule-chat-chip"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const item = await view.findByRole("menuitem", { name: name => name.startsWith(t("schedulePanel.chipRunNow")) });
+    fireEvent.click(item);
+    await act(async () => pending.resolve({ ok: true }));
+    expect(api.triggerRoutineNow).toHaveBeenCalledExactlyOnceWith("build");
+    expect(run).toBeEnabled();
+    fireEvent.click(item);
+    expect(api.triggerRoutineNow).toHaveBeenLastCalledWith("build", "new");
   });
 
   it("pauses and resumes at once, without confirmation", async () => {

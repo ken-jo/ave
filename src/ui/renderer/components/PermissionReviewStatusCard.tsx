@@ -61,9 +61,11 @@ function StatusIcon({ entry }: { entry: PermissionReviewEntry }) {
  * without one the chip is a plain cell — nothing to hover, nothing to focus.
  */
 export function PermissionReviewStatusCard({
+  rowKey,
   entry,
   variant = "standalone",
 }: {
+  rowKey?: string;
   entry: PermissionReviewEntry;
   variant?: "standalone" | "attached";
 }) {
@@ -100,6 +102,7 @@ export function PermissionReviewStatusCard({
   }
   return (
     <div
+      data-transcript-row={rowKey}
       data-testid="permission-review-status-card"
       data-status={entry.status}
       data-variant="standalone"

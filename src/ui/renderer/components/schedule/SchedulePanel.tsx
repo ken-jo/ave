@@ -1,5 +1,6 @@
 // The schedule panel: one project's schedule items as a day, week or month grid. Chips are projected occurrences and past
 // runs from ROUTINES.listOccurrences; clicking an empty slot adds an item there, clicking a chip opens its popover.
+import { useRunNow } from "./run-now.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { Loader } from "../../../../components/ui/loader.js";
@@ -286,8 +287,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const visibleCount = records.filter((r) => visible(r.id)).length;
   const capReached = records.length >= MAX_PERSISTED_ROUTINES;
 
-  const runAction = async (action: () => Promise<{ ok: boolean; error?: string }>) => {
+  const runNow = useRunNow();
+  const runAction = async (action: () => Promise<{ ok: boolean; error?: string } | undefined>) => {
     const result = await action();
+    if (!result) return;
     if (!result.ok) {
       setNotice(result.error === "paused" ? t("schedulePanel.errorPaused")
         : result.error ? formatIpcError(result.error, undefined) : t("schedulePanel.errorActionFailed"));
@@ -315,6 +318,8 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     { id: "schedule-refresh", label: t("routinePanel.refreshButton"), icon: <RefreshCw className="h-4 w-4" />, onSelect: () => void refresh() },
   ], [narrow, capReached, templates, refresh]));
 
+  const handleRun = (id: string) => void runAction(() => runNow.run(id, () => api.triggerRoutineNow(id)));
+
   const templateScheduleRow = (routine: RoutineRecord) => {
     const { attachmentId } = routine;
     const breakerPaused = routine.pausedBy === "schedule-breaker" ? routine.pausedAt : undefined;
@@ -335,7 +340,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           <Button variant="ghost" size="sm" onClick={() => void runAction(() => api.resumeRoutine(routine.id))}>{t("schedulePanel.resume")}</Button>
         )}
         {attachmentId && !routine.templateAttention && !routine.pausedAt && (
-          <Button variant="ghost" size="sm" onClick={() => void runAction(() => api.triggerRoutineNow(routine.id))}>{t("workflowSchedule.runNow")}</Button>
+          <Button variant="ghost" size="sm" disabled={runNow.pending.has(routine.id)} onClick={() => handleRun(routine.id)}>{t("workflowSchedule.runNow")}</Button>
         )}
         {routine.templateAttention !== "attachment-unavailable" && <Button variant="ghost" size="sm" onClick={() => setAttachment({ routine })}>{t("workflowSchedule.reattach")}</Button>}
         {attachmentId ? (
@@ -358,7 +363,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         routine={routine}
         nextAt={nextAt}
         recentRuns={routineRuns}
-        running={running.has(routine.id)}
+        running={running.has(routine.id) || runNow.pending.has(routine.id)}
         missed={occurrences.some((o) => o.routineId === routine.id && o.status === "missed")}
         {...templateNoteFor(routine, installedTemplateSources)}
         draft={drafts[routine.id] ?? {}}
@@ -375,7 +380,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         }}
         onPause={() => void runAction(() => api.pauseRoutine(routine.id))}
         onResume={() => void runAction(() => api.resumeRoutine(routine.id))}
-        onRunNow={() => void runAction(() => api.triggerRoutineNow(routine.id))}
+        onRunNow={() => handleRun(routine.id)}
         onDelete={() => startDelete(routine.id)}
         {...(onOpenSession ? { onOpenSession } : {})}
         chats={chats}

@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS } from "../../src/data/settings-defaults.js";
 import { DEFAULT_CORP_CA_COMMON_NAME } from "../../src/shared/corp-ca-common-name.js";
 import { DEFAULT_APPEARANCE } from "../../src/shared/appearance-settings.js";
 import type { TurnReviewResult } from "../../src/shared/turn-change-review.js";
-import type { AveApi } from "../../src/ui/renderer/types.js";
+import type { AskUserQuestionRequest, AveApi } from "../../src/ui/renderer/types.js";
 import { ConversationInputQueue } from "../../src/engine/conversation-input-queue.js";
 import type { ConversationInputCommand, ConversationInputState } from "../../src/shared/conversation-input-command.js";
 import type { MemorySummariesResult } from "../../src/shared/memory-detail.js";
@@ -130,6 +130,7 @@ type ApiOverrides = {
   history?: ({ sessionId: string } & HistoryMock) | Promise<{ sessionId: string } & HistoryMock>;
   historyBySession?: Record<string, HistoryMock | Promise<HistoryMock>>;
   hasApiKey?: boolean;
+  pendingQuestions?: Promise<AskUserQuestionRequest[]>;
   /**
    * A host onboarding store that outlives one render, so a test can reload the window over it. Every tour write lands in it,
    * every read answers from it, and `start` sends the start event to this window as the host does for its caller.
@@ -1069,7 +1070,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     }),
     onAskUserQuestionTimeout: vi.fn(() => () => {}),
     respondAskUserQuestion: vi.fn(async () => ({ ok: true })),
-    listPendingAskUserQuestions: vi.fn(async () => []),
+    listPendingAskUserQuestions: vi.fn(async () => overrides.pendingQuestions ?? []),
 
     submitFeedback: vi.fn(async () => ({ ok: true })),
 

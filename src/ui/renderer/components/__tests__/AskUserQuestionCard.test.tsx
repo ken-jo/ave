@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent, act, waitFor } from "@testing-library/react";
 import { AskUserQuestionCard, ConfirmReview } from "../AskUserQuestionCard.js";
 import type { AskUserQuestionRequest } from "../AskUserQuestionCard.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 
 function askUserQuestionApi(opts: { respondDelay?: number } = {}) {
@@ -53,6 +54,28 @@ function makeTwoQuestionRequest() {
     ],
   });
 }
+
+it("keeps a pending response through remount and releases that question on failure", async () => {
+  const api = askUserQuestionApi();
+  const pending = deferred<{ ok: boolean }>();
+  const respond = vi.mocked(api.respondAskUserQuestion);
+  respond.mockImplementationOnce(() => pending.promise);
+  const resolved = vi.fn();
+  const request = makeRequest();
+  const first = renderQuestion(api, request, resolved);
+  fireEvent.click(first.getAllByRole("option")[0]);
+  first.unmount();
+  const next = renderQuestion(api, { ...request }, resolved);
+  const retry = next.getAllByRole("option")[1];
+  expect(retry).toBeDisabled();
+  fireEvent.click(retry);
+  expect(respond).toHaveBeenCalledExactlyOnceWith({ requestId: request.id, answers: [{ choice: "빨강" }] });
+  await act(async () => pending.resolve({ ok: false }));
+  expect(retry).toBeEnabled();
+  await interact(() => fireEvent.click(retry));
+  expect(respond).toHaveBeenLastCalledWith({ requestId: request.id, answers: [{ choice: "파랑" }] });
+  expect(resolved).toHaveBeenCalledExactlyOnceWith(request.id);
+});
 
 describe("AskUserQuestionCard — single question keyboard Enter", () => {
   it("calls respondAndClose exactly once and does NOT call goNext a second time", async () => {
