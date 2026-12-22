@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertInstalledMcpFilesIntact, prepareLegacyMcpPackages, retireLegacyMcpRecords, verifyInstalledMcpFiles } from "../marketplace/app/mcp-installer.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { join } from "node:path";
-import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput } from "../shared/ave-home-trust.js";
+import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput, readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import type {
   McpAuthErrorCode,
   McpAuthStatus,
@@ -823,7 +823,7 @@ export class McpManager {
         if (!selected && (!stageWindows || explicit)) assertServerCurrent(this.configPath, config);
         marketplacePackage?.assertCurrent();
         if (config.sandboxEnabled === false) {
-          requireLocalOwner(owner);
+          // The transport spends owner presence at creation. Discovery still checks policy and identity.
           assertHostRouteAllowed();
           if (image?.identity !== reviewedHostImage(config).identity) throw new Error("mcp-trust-stale: Server executable changed");
         }
@@ -2432,7 +2432,13 @@ export class McpManager {
           const written = configs === undefined ? undefined : Buffer.from(this.serializedConfigs(configs));
           if (!written || currentBytes?.equals(written) !== true) throw new Error("MCP configuration changed during recovery");
           if (previousBytes === undefined) await this.configFiles.unlink(this.configPath);
-          else await writeAuthorityFileAtomicAtPath(this.configPath, previousBytes);
+          else await writeAuthorityFileAtomicAtPath(this.configPath, previousBytes, beforeWrite && {
+            validate: () => {
+              const live = readAveHomeInputSync(this.configPath);
+              if (live.status !== "trusted" || !live.bytes.equals(written)) throw new Error("MCP configuration changed during recovery");
+            },
+            publish() {},
+          });
         }
       } catch (recoveryError) { recoveryErrors.push(recoveryError); }
       // A failed file recovery may leave a different server at this id; never attach its predecessor's credentials.
@@ -2884,10 +2890,20 @@ export class McpManager {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
-    // Retire pending publication immediately; leave a running session intact until disk and secrets commit.
+    // Retire pending publication immediately. A host process must exit before its definition disappears.
     this.oauthRetirements.set(serverId, retirement);
     let committed = false;
-    return this.withConfigLock(async () => {
+    const predecessor = this.clients.get(serverId);
+    const retiring = predecessor && this.hostClients.has(predecessor)
+      ? this.withServerLifecycleLock(serverId, async () => {
+          if (this.clients.get(serverId) === predecessor) await predecessor.disconnect(true);
+        })
+      : undefined;
+    const commitRemoval = () => this.withConfigLock(async () => {
+      const current = this.clients.get(serverId);
+      if (current !== predecessor && (retiring || (current && this.hostClients.has(current)))) {
+        throw new Error("mcp-trust-stale: Server changed during removal");
+      }
       let removedKey: string | undefined;
       const remove = async () => {
         const existing = await this.loadConfigForWrite();
@@ -2928,8 +2944,7 @@ export class McpManager {
       this.oauthSessions.delete(serverId);
       const client = this.clients.get(serverId);
       if (client) {
-        if (this.hostClients.has(client)) await client.disconnect(true);
-        else await client.disconnect().catch((e) => log.warn(`removeConfig disconnect failed (${serverId}): %s`, e));
+        if (client !== predecessor || !retiring) await client.disconnect().catch((e) => log.warn(`removeConfig disconnect failed (${serverId}): %s`, e));
         if (this.clients.get(serverId) === client) this.clients.delete(serverId);
       }
       this.toolRegistry.unregisterByMcp(serverId);
@@ -2950,7 +2965,8 @@ export class McpManager {
       if (usesWindowsMcpSelection(this.configPath)) {
         await retireCredentials().catch((error: unknown) => log.warn({ err: error }, "MCP authorization retirement is pending"));
       } else await retireCredentials();
-    }).catch((error: unknown) => {
+    });
+    return (retiring ? retiring.then(commitRemoval) : commitRemoval()).catch((error: unknown) => {
       if (!committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);
         else this.oauthRetirements.set(serverId, previousRetirement);

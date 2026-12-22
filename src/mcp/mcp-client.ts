@@ -62,7 +62,7 @@ import {
   MCP_PROMPT_NAME_MAX_CHARS,
 } from "../shared/mcp-prompt-bounds.js";
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
-import { raceWithAbort } from "../shared/abortable-deadline.js";
+import { raceWithAbort, raceWithTimeout } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
 import { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
 export { resolveStdioSpawnCommand } from "./stdio-command.js";
@@ -348,6 +348,7 @@ const MCP_APPS_UI_EXTENSION = "io.modelcontextprotocol/ui";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs;
 const MAX_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestMaxMs;
+
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const HEALTH_CHECK_INTERVAL_MS = 30_000;
 const MAX_BUFFERED_RESPONSES = 128;
@@ -1062,7 +1063,14 @@ export class McpClient {
     // ToolRegistry에서 도구 제거 + 디스커버리 산출물 정리
     this.clearDiscoveredSurfaces();
 
-    await this.closeTransport(waitForExit);
+    delete this.state.connectedAt;
+    try {
+      await this.closeTransport(waitForExit);
+    } catch (error) {
+      this.state.status = "error";
+      this.state.lastError = errorMessage(error);
+      throw error;
+    }
 
     this.state.status = "disconnected";
     this.state.lastError = undefined;
@@ -1811,13 +1819,16 @@ export class McpClient {
 const quarantinedContainedMcpServers = new Set<string>();
 /** The pending termination of each server's last contained incarnation; a replacement starts only after it settles. */
 const terminatingContainedMcpServers = new Map<string, Promise<void>>();
+
+function stopTimeout(): Error {
+  return new Error("mcp-stop-timeout: Server exit is not confirmed. Retry Stop.");
+}
+
 class StdioTransport implements McpTransport {
   readonly kind = "stdio" as const;
   /** The contained incarnation (`spawnMxcBundledHolder`) when the extension container backend is selected. */
   private native: MxcBundledHolder | WindowsExtensionJobHolder | null = null;
   private nativeEnded = false;
-  private hostRelease: Promise<void> | undefined;
-  private hostReleaseUnconfirmed = false;
   private process: ChildProcess | null = null;
   private stdoutParts: Buffer[] = [];
   private stdoutBytes = 0;
@@ -2185,14 +2196,12 @@ class StdioTransport implements McpTransport {
 
   private releaseContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
     const id = this.config.id;
-    const pending = this.attempt.stop(holder.release).catch((error: unknown) => {
-      if (holder.confinement === "unconfined") this.hostReleaseUnconfirmed = true;
-      else this.quarantineContained(error);
-    });
     if (holder.confinement === "unconfined") {
-      this.hostRelease = pending;
+      // Request termination once. Only the job's terminal report and matching launcher exit prove it.
+      void this.attempt.stop(holder.release).catch((error: unknown) => log.warn(`${id} job stop unconfirmed: %s`, errorMessage(error)));
       return;
     }
+    const pending = this.attempt.stop(holder.release).catch((error: unknown) => this.quarantineContained(error));
     terminatingContainedMcpServers.set(id, pending);
     void pending.finally(() => {
       if (terminatingContainedMcpServers.get(id) === pending) terminatingContainedMcpServers.delete(id);
@@ -2230,21 +2239,24 @@ class StdioTransport implements McpTransport {
         this.nativeEnded = true;
         this.releaseContained(contained);
       }
-      if (waitForExit || contained.confinement === "unconfined") {
-        await (contained.confinement === "unconfined" ? this.hostRelease : terminatingContainedMcpServers.get(this.config.id));
-        if (waitForExit && (contained.confinement === "unconfined"
-          ? this.hostReleaseUnconfirmed : contained.quarantined)) {
-          this.native = contained;
-          throw new Error("MCP holder teardown could not be verified");
+      try {
+        if (contained.confinement === "unconfined") {
+          const exit = contained.process.completion.catch((cause: unknown) => {
+            throw new Error("mcp-stop-unverified: Cannot verify job termination. Restart Ave.", { cause });
+          });
+          await raceWithTimeout(exit, TOOL_TIMEOUT_POLICY.mcpStdioStopMs, stopTimeout);
+        } else if (waitForExit) {
+          await terminatingContainedMcpServers.get(this.config.id);
+          if (contained.quarantined) throw new Error("MCP holder teardown could not be verified");
         }
+      } catch (error) {
+        this.native = contained;
+        throw error;
       }
       return;
     }
-    // Capture the process reference BEFORE nulling `this.process` so the SIGKILL fallback timer can still reach it. Without this,
-    // `close()` used to null the field synchronously and the 3-second timer would dereference `this.process?.kill("SIGKILL")` as a no-op.
     const proc = this.process;
     const procStdin = this.processStdin;
-    this.process = null;
     this.processStdin = null;
     if (!proc) return;
     try {
@@ -2252,13 +2264,28 @@ class StdioTransport implements McpTransport {
     } catch {
       // A broken stdin must not suppress process termination below.
     }
-    const exited = waitForExit && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
-      ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined;
-    const forceKillTimer = this.attempt.stop(() => terminateChildProcess(proc, 3_000));
-    const clearForceKill = (): void => clearTimeout(forceKillTimer);
-    proc.once("exit", clearForceKill);
-    proc.once("close", clearForceKill);
-    await exited;
+    if (proc.exitCode === null && proc.signalCode === null) {
+      // A descendant can keep the pipes open after the server exits. A signal alone proves nothing.
+      const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
+      if (waitForExit && proc.pid !== undefined) {
+        let onExit!: () => void;
+        const exited = new Promise<void>(resolve => { onExit = resolve; });
+        proc.once("exit", onExit);
+        const timer = this.attempt.stop(stop);
+        try {
+          await raceWithTimeout(exited, TOOL_TIMEOUT_POLICY.mcpStdioStopMs, stopTimeout);
+        } finally {
+          clearTimeout(timer);
+          proc.off("exit", onExit);
+        }
+      } else {
+        const timer = this.attempt.stop(stop);
+        proc.once("exit", () => clearTimeout(timer));
+      }
+    }
+    this.process = null;
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
   }
 
   isAlive(): boolean {

@@ -28,6 +28,27 @@ function install(trusted = false, policy: { policyStatus: string; userServersAll
 }
 
 describe("McpTab server trust", () => {
+  it.each(["mcp-stop-timeout", "mcp-stop-unverified"])("refreshes the badge and explains %s after Stop", async code => {
+    const mcp = install(true);
+    await mcp.startServer();
+    mcp.kill.mockImplementationOnce(async () => {
+      mcp.servers.mockImplementation(async () => [{ id: config.id, status: "error", registeredTools: [], lastError: `${code}: refused` }]);
+      throw new Error(`${code}: refused`);
+    });
+    render(<McpTab />);
+    fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.killButton") }));
+    expect(await screen.findByText(t("mcpTab.statusError"))).toBeVisible();
+    expect(screen.queryByText(t("mcpTab.statusConnected"))).toBeNull();
+    expect(document.body.textContent).not.toContain(code);
+    if (code === "mcp-stop-timeout") {
+      fireEvent.click(screen.getByRole("button", { name: t("mcpTab.killButton") }));
+      await waitFor(() => expect(mcp.kill).toHaveBeenCalledTimes(2));
+    } else {
+      expect(document.body.textContent).toMatch(/restart Ave|Ave.*다시 시작/i);
+      expect(screen.queryByRole("button", { name: t("mcpTab.killButton") })).toBeNull();
+    }
+  });
+
   it("shows policy before editing and reviews exact command and arguments before first start", async () => {
     const mcp = install();
     render(<McpTab />);

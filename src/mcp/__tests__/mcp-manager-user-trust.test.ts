@@ -369,6 +369,48 @@ describe("local route review", () => {
     return { owner, approve: (present = () => true) => owner.startServer(local.id, fingerprint, { mode: "off", image: image.identity }, present) };
   }
 
+  it("preserves a concurrent edit during rollback staging", async () => {
+    const { owner, approve } = await reviewOff();
+    const edited = JSON.stringify({ servers: [{ ...local, args: ["external"] }] });
+    const writer = owner as unknown as { saveConfigs(configs: McpServerConfig[], validate?: () => void): Promise<void> };
+    const save = writer.saveConfigs.bind(owner);
+    vi.spyOn(writer, "saveConfigs").mockImplementationOnce(async (...args) => {
+      await save(...args);
+      throw new Error("Configuration durability failed");
+    });
+    let stages = 0;
+    const open = fileSystem.open;
+    const stage = vi.spyOn(fileSystem, "open").mockImplementation(async (path, flags, mode) => {
+      const handle = await open(path, flags, mode);
+      if (String(path).startsWith(`${configPath}.`) && String(path).endsWith(".tmp") && ++stages === 2) await writeFile(configPath, edited);
+      return handle;
+    });
+    try {
+      await expect(approve()).rejects.toThrow();
+      expect(stages).toBe(2);
+      expect(await readFile(configPath, "utf8")).toBe(edited);
+      await expect(approve()).rejects.toThrow("mcp-config-recovery-required");
+    } finally { stage.mockRestore(); }
+  });
+
+  it("waits for host exit before Remove without locking other config changes", async () => {
+    const { owner, approve } = await reviewOff();
+    await approve();
+    const exit = deferred<void>();
+    const stopping = deferred<void>();
+    disconnect.mockImplementationOnce(async () => { stopping.resolve(); await exit.promise; throw new Error("exit unverified"); });
+    const remove = owner.removeConfig(local.id).then(() => "removed", (error: Error) => error.message);
+    await stopping.promise;
+    try {
+      expect(await owner.getConfigs()).toMatchObject([{ id: local.id }]);
+      await expect(owner.addConfig({ ...local, id: "other" })).resolves.toMatchObject({ requiresTrust: true });
+    } finally { exit.resolve(); }
+    expect(await remove).toBe("exit unverified");
+    expect(owner.listServers()).toHaveLength(1);
+    await owner.removeConfig(local.id);
+    expect(await owner.getConfigs()).toMatchObject([{ id: "other" }]);
+  });
+
   it.each(["edit", "owner", "policy"])("refuses a route change after staging loses the %s check", async (cause) => {
     const { owner, approve } = await reviewOff();
     const original = await readFile(configPath, "utf8");

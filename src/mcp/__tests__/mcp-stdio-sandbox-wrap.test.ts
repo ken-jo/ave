@@ -159,7 +159,7 @@ describe("StdioTransport ordinary route", () => {
     }
   });
 
-  it("keeps a stopped host process registered until the child closes", async () => {
+  it.each(["Stop", "Quit", "timeout", "gesture", "definition", "policy", "cancel"])("tracks host exit independently of inherited pipes during %s", async scenario => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-stop-")));
     vi.stubEnv("AVE_HOME", root);
     const path = join(root, "servers.json");
@@ -173,24 +173,55 @@ describe("StdioTransport ordinary route", () => {
     const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(process.execPath);
     const child = Object.assign(new FakeChildProcess(), { pid: 12345 });
     child.responses = handshakeResponses("notes");
-    const signal = vi.spyOn(child, "kill").mockReturnValue(true);
+    let present = true;
+    child.responses["tools/list"] = () => {
+      if (scenario === "gesture") present = false;
+      if (scenario === "definition") writeFileSync(path, JSON.stringify({ servers: [config] }));
+      if (scenario === "policy") {
+        const policy = buildPolicy([]);
+        writeFileSync(join(root, "policy.json"), JSON.stringify({ ...policy, globalRules: { ...policy.globalRules, allowUserApprovedServers: false } }));
+        (manager as unknown as { governance: { reloadPolicy(): void } }).governance.reloadPolicy();
+      }
+      if (scenario === "cancel") void manager.killSwitch(config.id);
+      return { tools: [] };
+    };
     spawnMock.mockReturnValueOnce(child);
     try {
       const { image, fingerprint } = (await manager.getManagementState()).servers.notes;
       if (!image) throw new Error("Expected a reviewed image");
-      await manager.startServer(config.id, fingerprint, { mode: "off", image: image.identity }, () => true);
-      const stop = manager.killSwitch(config.id);
+      const start = manager.startServer(config.id, fingerprint, { mode: "off", image: image.identity }, () => present);
+      if (["definition", "policy", "cancel"].includes(scenario)) {
+        await expect(start).rejects.toThrow();
+        expect(child.exitCode).toBe(0);
+        expect(manager.listServers()).toHaveLength(0);
+        return;
+      }
+      await expect(start).resolves.toMatchObject({ connected: true });
+      const signal = vi.spyOn(child, "kill").mockReturnValue(true);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const stop = scenario === "Quit" ? manager.disconnectAll() : manager.killSwitch(config.id);
+      const result = stop.then(() => "done", (error: Error) => error.message);
       await vi.waitFor(() => expect(signal).toHaveBeenCalled());
       expect(manager.listServers()).toHaveLength(1);
-      const edit = manager.startServer(config.id, userServerFingerprint({ ...config, sandboxEnabled: false }), { mode: "on" }, () => true);
-      child.exitCode = 0;
-      child.emit("exit", 0, null);
-      child.emit("close", 0, null);
-      await stop;
-      await expect(edit).resolves.toMatchObject({ pending: "restart" });
+      if (scenario === "timeout") {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await Promise.race([result, "pending"])).toContain("mcp-stop-timeout");
+        expect(manager.listServers()).toMatchObject([{ status: "error", registeredTools: [] }]);
+        signal.mockRestore();
+        await manager.killSwitch(config.id);
+      } else {
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await Promise.race([result, "pending"])).toBe("done");
+      }
+      vi.useRealTimers();
+      if (scenario === "Stop") await expect(manager.startServer(config.id,
+        userServerFingerprint({ ...config, sandboxEnabled: false }), { mode: "on" }, () => true)).resolves.toMatchObject({ pending: "restart" });
       expect(manager.listServers()).toHaveLength(0);
       expect(spawnMock).toHaveBeenCalledOnce();
     } finally {
+      vi.useRealTimers();
       lookup.mockRestore();
       child.emit("close", 0, null);
       rmSync(root, { recursive: true, force: true });

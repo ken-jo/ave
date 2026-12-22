@@ -26,6 +26,9 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
+  if (message.includes("mcp-stop-timeout:")) return t("mcpTab.stopTimeout");
+  if (message.includes("mcp-stop-unverified:")) return t("mcpTab.stopUnverified");
+  if (message.includes("mcp-ancestor-unknown:")) return t("mcpTab.ancestorUnknown");
   if (message.includes(`${MCP_CONFIG_RECOVERY_REQUIRED}:`)) return t("mcpTab.configRecoveryRequired");
   if (message.includes(`${MCP_COMMAND_RELATIVE_PATH}:`)) return t("mcpTab.commandRelativePath");
   return undefined;
@@ -378,9 +381,10 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
       try {
         await window.ave.mcp.kill(id);
         showBanner("success", t("mcpTab.killSuccess", { id }));
-        void fetchAll();
       } catch (e) {
         showBanner("error", getMcpConfigError(e) ?? errorMessage(e));
+      } finally {
+        await fetchAll();
       }
     },
     [fetchAll, showBanner],
@@ -419,6 +423,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
         notifySaved();
       } catch (e) {
         showBanner("error", getMcpConfigError(e) ?? errorMessage(e));
+        await fetchAll();
       } finally {
         removingIdRef.current = null;
         setRemovingId(null);
@@ -733,6 +738,8 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                 const st = getState(id);
                 const cfg = getConfig(id);
                 const status = st?.status ?? "disconnected";
+                const retryStop = st?.lastError?.startsWith("mcp-stop-timeout:");
+                const restartRequired = st?.lastError?.startsWith("mcp-stop-unverified:");
                 const launch = management?.servers[id];
                 const currentReview = review?.id === id && review.fingerprint === launch?.fingerprint
                   && (review.mode !== "off" || review.image === launch.image?.identity) ? review : undefined;
@@ -799,7 +806,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                               : authStatus === "error" ? t("mcpTab.authFailedMessage") : getMcpConfigError(st.lastError) ?? st.lastError
                           }</p>
                         )}
-                        {st?.containedQuarantined && (
+                        {st?.containedQuarantined && !restartRequired && (
                           <p data-testid={`mcp-contained-quarantined-${id}`} role="status" className="mt-1 text-dense text-warning">
                             {t("mcpTab.containedQuarantined")}
                           </p>
@@ -848,7 +855,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                             {t("mcpTab.setKeyButton")}
                           </Button>
                         )}
-                        {!cfg?.bundled && launch && status !== "connected" && <Button variant="outline" size="sm"
+                        {!cfg?.bundled && launch && status !== "connected" && !retryStop && !restartRequired && <Button variant="outline" size="sm"
                           className="h-6 text-micro px-2" disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined || cfg?.auth === "api-key" && hasApiKey === false}
                           onClick={() => launch.trusted ? void handleStart(id) : void handleReview(id, launch, cfg?.sandboxEnabled === false ? "off" : undefined)}>
                           {t(launch.trusted ? "mcpTab.reconnect" : "mcpTab.reviewAndStart")}
@@ -857,7 +864,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           onClick={() => { void handleClearApiKey(id).catch((clearError) => showBanner("error", managementError(clearError, "mcpTab.clearApiKeyFailed"))); }}>
                           {t("mcpTab.clearApiKey")}
                         </Button>}
-                        {status === "connected" && (
+                        {(status === "connected" || retryStop) && (
                           <Button
                             variant="caution"
                             size="sm"

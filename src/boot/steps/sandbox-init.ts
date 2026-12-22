@@ -854,6 +854,22 @@ export async function sweepStaleWindowsSandboxHomes(
   return { removed, failed };
 }
 
+/** Use the launcher's TokenIsAppContainer test on this process, even when no holder was requested. */
+async function windowsProcessAncestor(): Promise<WindowsSandboxPlanInputs["admittedAncestorBackend"]> {
+  try {
+    const { helperPipeApi } = await import("../../main/helper-pipe.js");
+    const value = Buffer.alloc(4);
+    const length = Buffer.alloc(4);
+    if (helperPipeApi().token(-4, 29, value, value.length, length) && length.readUInt32LE() === value.length) {
+      if (value.readUInt32LE() === 0) return undefined;
+      if (value.readUInt32LE() === 1) return "mxc";
+    }
+  } catch (error) {
+    log.warn({ detail: errorMessage(error) }, "boot: process confinement could not be checked");
+  }
+  return "unknown";
+}
+
 /** Boot performs static container checks; the slow start probe runs afterward and reports its outcome to Settings. */
 async function detectWindowsBootInputs(
   shellRequested: boolean,
@@ -914,6 +930,7 @@ async function detectWindowsBootInputs(
     shellRequested,
     workerRequested,
     mcpRequested,
+    admittedAncestorBackend: await windowsProcessAncestor(),
     launcherIdentity,
     isLauncherCurrent,
     mxc: hostMxc,

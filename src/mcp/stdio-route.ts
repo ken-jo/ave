@@ -32,7 +32,9 @@ export function decideStdioRoute(override: boolean | undefined, boundary: StdioB
 }
 
 function hostInterlock(): string | undefined {
-  if (getWindowsSandboxSubstrate()?.admittedAncestorBackend === "mxc") return "mcp-confined-ancestor: Parent requires isolation";
+  const ancestor = getWindowsSandboxSubstrate()?.admittedAncestorBackend;
+  if (ancestor === "mxc") return "mcp-confined-ancestor: Parent requires isolation";
+  if (ancestor === "unknown") return "mcp-ancestor-unknown: Cannot verify parent isolation";
   if (isAveHomeTrustPendingAtBoot() || getAveHomePrivacyFailure() !== undefined) return "mcp-home-interlock: Home privacy is unverified";
   if (isExtensionConfinementForcedAtBoot()) return "mcp-isolation-forced: Extension isolation is forced locally";
   return undefined;

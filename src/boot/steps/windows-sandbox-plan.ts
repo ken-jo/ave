@@ -10,7 +10,6 @@ import {
 
 import {
   planWindowsExtensionHolder,
-  type AdmittedAncestorBackend,
   type WindowsExtensionMxcState,
 } from "../../permissions/mxc-extension-readiness.js";
 
@@ -24,8 +23,7 @@ export interface WindowsSandboxPlanInputs {
   readonly mxc: SandboxWindowsSubstrateInfo["mxc"];
   /** Live holder capability, independently verified from the shell route. */
   readonly extensionMxc?: WindowsExtensionMxcState;
-  /** Backend of an already-admitted holder/ancestor, if any; boot itself has none. */
-  readonly admittedAncestorBackend?: AdmittedAncestorBackend;
+  readonly admittedAncestorBackend?: SandboxWindowsSubstrateInfo["admittedAncestorBackend"];
   readonly windowsBuild: string | null;
 }
 
@@ -48,7 +46,8 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
     mxc: input.extensionMxc ?? { state: "unavailable", reason: "runtime-unavailable" },
-    ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
+    ...(input.admittedAncestorBackend !== undefined && input.admittedAncestorBackend !== "unknown"
+      ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;
   return {

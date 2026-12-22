@@ -316,7 +316,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
         await next.connect();
         expect(events).toEqual(["admitted", "verified", "created"]);
       } else {
-        await expect(next.connect()).rejects.toThrow("MCP holder teardown could not be verified");
+        await expect(next.connect()).rejects.toThrow("mcp-stop-unverified");
         expect(events).toEqual(["admitted", "unconfirmed"]);
       }
     } finally {
@@ -434,6 +434,65 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       rmSync(sandboxRoot, { recursive: true, force: true });
     }
   });
+});
+
+it.each(["late", "missing", "delayed after an unconfirmed stop"])("keeps Windows job evidence when the terminal report is %s", async timing => {
+  const { startWindowsExtensionJob } = await import("../../permissions/windows-extension-job.js");
+  const programs = await import("../../shared/host-program-path.js");
+  const lookup = vi.spyOn(programs, "resolveHostProgram").mockReturnValue("C:/fixture/notes.exe");
+  const id = `notes-${timing}`;
+  const current = client({ id });
+  const owner = new PassThrough();
+  const report = new PassThrough();
+  const { stdin, stdout, stderr } = containedServer(LEGACY_HANDSHAKE).holder.process;
+  const helper = Object.assign(new EventEmitter(), { stdio: [owner, stdout, stderr, stdin, report] });
+  const record = (kind: number) => {
+    const frame = Buffer.alloc(16);
+    frame.write("AVJ1");
+    frame.writeUInt32LE(kind, 4);
+    if (kind !== 3) frame.writeUInt32LE(123, 8);
+    report.write(frame);
+  };
+  state.selected = false;
+  state.jobHelperSpawn.mockImplementationOnce(() => {
+    owner.once("data", () => record(1));
+    record(3);
+    return helper;
+  });
+  state.startTrusted.mockImplementationOnce(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+    attempt.enterHost();
+    const job = await startWindowsExtensionJob({
+      image: "C:/fixture/notes.exe", cwd: "C:/fixture", args: [], environment: {},
+      signal: new AbortController().signal, attempt, assertCreate: () => {},
+    });
+    if (timing === "delayed after an unconfirmed stop") {
+      const stop = job.stop;
+      job.stop = async () => { void stop(); return { kind: "unconfirmed" }; };
+    }
+    return { route: "ordinary-windows", process: job };
+  });
+  try {
+    await current.connect();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stop = current.disconnect(true).then(() => "done", (error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const first = await Promise.race([stop, "pending"]);
+    if (timing !== "missing") record(2);
+    report.end();
+    helper.emit("exit", 0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first).toContain("mcp-stop-timeout");
+    if (timing !== "missing") {
+      await expect(current.disconnect(true)).resolves.toBeUndefined();
+      expect(current.getState().status).toBe("disconnected");
+    } else {
+      await expect(current.disconnect(true)).rejects.toThrow(/mcp-stop-unverified:.*restart Ave/i);
+      expect(current.getState().containedQuarantined).toBe(true);
+    }
+  } finally {
+    vi.useRealTimers();
+    lookup.mockRestore();
+  }
 });
 
 describe("contained MCP stdio server", () => {
