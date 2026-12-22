@@ -422,30 +422,6 @@ export function useChatState(
     [flushStreamingText],
   );
 
-  /** Insert staged overlays as imported_trigger with provenance; insertion alone never starts a turn. */
-  const insertImportedTriggerEntry = useCallback(
-    (input: {
-      sessionId: string;
-      /** Provenance tag — `plugin:<pluginId>` or `app:<serverId>`. */
-      source: string;
-      prompt: string;
-      summary: string;
-    }) => {
-      flushStreamingText();
-      setEntries((p) =>
-        appendImportedTriggerEntry(p, {
-          sessionId: input.sessionId,
-          source: input.source,
-          prompt: input.prompt,
-          summary: input.summary,
-          toolCallCount: 0,
-          importedAt: new Date().toISOString(),
-        }),
-      );
-    },
-    [flushStreamingText],
-  );
-
   // Provider fallback — announced when the LLM provider auto-switches.
   useEffect(() => api.onChatFallback(({ from, to }) => {
     if (!aliveRef.current) return;
@@ -815,6 +791,5 @@ export function useChatState(
     truncateToEntry,
     // Trigger import methods.
     addImportedTriggerEntry,
-    insertImportedTriggerEntry,
   };
 }

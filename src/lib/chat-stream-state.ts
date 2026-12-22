@@ -1375,7 +1375,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
   switch (ev.type) {
     case "guidance_dropped": {
       if (!ev.text) return entries;
-      return [...entries, { kind: "system", text: guidanceDropNotice(ev.guidanceDropReason, ev.text) }];
+      return [...entries, { kind: "system", text: guidanceDropNotice(ev.guidanceDropReason, stagedEnvelopeCard(ev.text)?.summary ?? ev.text) }];
     }
     case "guidance_injected": {
       if (typeof ev.text !== "string" || ev.text.length === 0) return entries;
