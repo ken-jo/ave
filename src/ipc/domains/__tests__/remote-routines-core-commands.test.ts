@@ -7,7 +7,7 @@ import { LoopbackTransport } from "../../../core-protocol/loopback-transport.js"
 import { ALERTS, ROUTINES } from "../../../shared/ipc-channels.js";
 import { USER_GESTURE_LIFETIME_MS } from "../../../shared/chat-origin.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
-import { expectForeignFramesRefused } from "./test-helpers.js";
+import { expectForeignFramesRefused, pageInvoker } from "./test-helpers.js";
 
 const handlers = new Map<string, (...args: never[]) => unknown>();
 const focused = new Set<unknown>();
@@ -29,11 +29,7 @@ import { registerTailnetSharingHandlers } from "../tailnet-sharing.js";
 import { registerTelegramConnectionHandlers } from "../telegram-connection.js";
 
 const intent = { inputOrigin: "user-keyboard", userActivation: true };
-const invoke = (channel: string, event: unknown, ...args: unknown[]) => {
-  const handler = handlers.get(channel) as ((...args: unknown[]) => unknown) | undefined;
-  if (!handler) throw new Error(`No handler for ${channel}`);
-  return handler(event, ...args);
-};
+const invoke = pageInvoker(handlers);
 
 beforeEach(() => { handlers.clear(); focused.clear(); vi.useRealTimers(); });
 

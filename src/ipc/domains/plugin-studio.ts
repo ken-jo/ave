@@ -1,5 +1,5 @@
 import type { GitMarketplacePort } from "./git-marketplace.js";
-import { pickNativeFiles, pickNativeSavePath, showNativeMessage } from "../../main/desktop-approval-presentation.js";
+import { pickNativeFiles, showNativeMessage } from "../../main/desktop-approval-presentation.js";
 import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
@@ -12,12 +12,13 @@ import { openLocalFolder } from "../../marketplace/content/local-content-capture
 import { forgetRemovedWorkspaceReceipts, LocalContent } from "../../marketplace/content/local-content.js";
 import { FilePolicySource, folderPolicyBlock } from "../../marketplace/sources/policy.js";
 import { ConfirmationRequiredError } from "../../marketplace/errors.js";
-import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { askSavePath } from "../core-dialogs.js";
+import { announceStateChange } from "../state-changes.js";
 import { registerShutdownHook } from "../../main/app-shutdown.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
 import { createLogger } from "../../lib/logger.js";
-import { ipcMain, shell, type IpcMainInvokeEvent, type MessageBoxOptions, type OpenDialogOptions, type SaveDialogOptions } from "electron";
+import { ipcMain, shell, type IpcMainInvokeEvent, type MessageBoxOptions, type OpenDialogOptions } from "electron";
 import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
 import { loopbackRequest } from "../../core-protocol/loopback-method.js";
 import { CHANNELS } from "../../contract/app-contract.js";
@@ -65,10 +66,6 @@ const PERSON_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
 const openDialog = desktopCalls.request("core", "dialog/pickFiles", async ({ options }) => {
   const picked = await pickNativeFiles({ ...options as OpenDialogOptions });
   return { paths: picked.canceled ? [] : picked.filePaths };
-});
-const saveDialog = desktopCalls.request("core", "dialog/pickSavePath", async ({ options }) => {
-  const picked = await pickNativeSavePath({ ...options as SaveDialogOptions });
-  return picked.canceled || !picked.filePath ? {} : { path: picked.filePath };
 });
 const messageDialog = desktopCalls.request("core", "dialog/message", async ({ message }) =>
   // No answer, as in a run without windows, is the cancel button.
@@ -129,7 +126,7 @@ export function registerPluginStudioHandlers(
       const runtime = new LocalContent({ execution: executable, extensions, activity: conversationSurfaceRuntime.publication,
         skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
         checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
-        onPublished: () => broadcastPromptsUpdated(deps),
+        onPublished: () => announceStateChange(deps, { change: "prompts" }),
         workspaceAllowed: (path) => isAuthorizedWorkspaceProjectRoot(path) && isHostWorkspaceConsumable(path),
         studioGuard: (name) => () => store.bindCompletedWrite(name),
       });
@@ -190,8 +187,7 @@ export function registerPluginStudioHandlers(
   };
   const saveExport = async (files: Files): Promise<string | null> => {
     const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { name: string; version: string };
-    const { path } = await saveDialog({ deadlineMs: PERSON_DEADLINE_MS,
-      options: { defaultPath: `${manifest.name}-${manifest.version}.zip`, filters: [{ name: "Plugin package", extensions: ["zip"] }] } });
+    const path = await askSavePath({ defaultPath: `${manifest.name}-${manifest.version}.zip`, filters: [{ name: "Plugin package", extensions: ["zip"] }] });
     if (!path) return null;
     await writeFile(path, studioZip(files), { flag: "wx" });
     return path;

@@ -1,4 +1,6 @@
-import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
+import { writeFileSync } from "node:fs";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
+import { askSavePath } from "../core-dialogs.js";
 import { ipcMain } from "electron";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
@@ -7,33 +9,26 @@ import { handleUsageRange, handleUsageDailySummary, type UsageDailySummaryInput 
 import { resolvePricingOverrides, type PricingOverride } from "../../shared/pricing-overrides.js";
 
 export function registerUsageHandlers(deps: IpcDeps): void {
+  const commands = createCoreCommands();
+  const { handleCall } = createCoreChannels(commands);
   const pricingOverrides = () => deps.settingsService.get("llm")?.pricingOverrides;
 
-  ipcMain.handle(CHANNELS.usage.range, async (e, opts: { dateFrom: string; dateTo: string }) => {
-    if (!admitHostRendererSender(e, CHANNELS.usage.range)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.usage.range, ["opts"], ({ opts }: { opts: { dateFrom: string; dateTo: string } }) => {
     return handleUsageRange(deps.memoryManager.sessions, opts);
   });
 
-  // Resolve shared pricing corrections in main, where environment overrides are authoritative.
-  ipcMain.handle(CHANNELS.usage.pricingOverrides, (e): readonly PricingOverride[] | typeof UNAUTHORIZED_FRAME => {
-    if (!admitHostRendererSender(e, CHANNELS.usage.pricingOverrides)) return UNAUTHORIZED_FRAME;
+  // Resolve shared pricing corrections in the core, where environment overrides are authoritative.
+  handleCall(CHANNELS.usage.pricingOverrides, [], (): readonly PricingOverride[] => {
     return resolvePricingOverrides(pricingOverrides());
   });
 
-  ipcMain.handle(CHANNELS.usage.dailySummary, async (e, input: UsageDailySummaryInput) => {
-    if (!admitHostRendererSender(e, CHANNELS.usage.dailySummary)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.usage.dailySummary, ["input"], ({ input }: { input: UsageDailySummaryInput }) => {
     return handleUsageDailySummary(deps.conversationLoop, input);
   });
 
-  ipcMain.handle(CHANNELS.usage.exportCsv, async (e, rows: Array<Record<string, string | number>>) => {
-    if (!admitHostRendererSender(e, CHANNELS.usage.exportCsv)) return UNAUTHORIZED_FRAME;
-    const { BaseWindow } = await import("electron");
-    const win = BaseWindow.getFocusedWindow() ?? undefined;
-    const result = win
-      ? await pickNativeSavePath(win, { defaultPath: "ave-usage.csv", filters: [{ name: "CSV", extensions: ["csv"] }] })
-      : await pickNativeSavePath({ defaultPath: "ave-usage.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
-    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
-    const { writeFileSync } = await import("node:fs");
+  const exportCsv = commands.command(CHANNELS.usage.exportCsv, async ({ rows, windowId }: { rows: Array<Record<string, string | number>>; windowId?: number }) => {
+    const filePath = await askSavePath({ defaultPath: "ave-usage.csv", filters: [{ name: "CSV", extensions: ["csv"] }] }, windowId);
+    if (!filePath) return { ok: false, canceled: true };
     const headers = [
       "date",
       "vendor",
@@ -56,7 +51,12 @@ export function registerUsageHandlers(deps: IpcDeps): void {
         return typeof value === "number" ? String(value) : `"${String(value ?? "").replaceAll('"', '""')}"`;
       }).join(",")),
     ];
-    writeFileSync(result.filePath, lines.join("\r\n"), "utf-8");
-    return { ok: true, filePath: result.filePath };
+    writeFileSync(filePath, lines.join("\r\n"), "utf-8");
+    return { ok: true, filePath };
+  });
+  ipcMain.handle(CHANNELS.usage.exportCsv, async (e, rows: Array<Record<string, string | number>>) => {
+    if (!admitHostRendererSender(e, CHANNELS.usage.exportCsv)) return UNAUTHORIZED_FRAME;
+    const { BaseWindow } = await import("electron");
+    return exportCsv({ rows, windowId: BaseWindow.getFocusedWindow()?.id });
   });
 }

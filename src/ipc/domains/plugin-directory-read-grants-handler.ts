@@ -4,12 +4,25 @@ import { PluginDirectoryReadGrantError } from "../../permissions/plugin-director
 import type { PluginDirectoryReadSettingsResult } from "../../shared/plugin-directory-read-settings.js";
 import { UUID_PATTERN } from "../../shared/uuid.js";
 import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
+import { createCoreCommands } from "../core-command.js";
 import { auditUnauthorized } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 
 export function registerPluginDirectoryReadGrants(deps: Pick<IpcDeps, "pluginRuntime" | "getMainWindow" | "getAppWindows">): void {
   const runtime = deps.pluginRuntime;
   const inFlight = new Set<string>();
+  const failure = (error: unknown): PluginDirectoryReadSettingsResult =>
+    ({ ok: false, error: error instanceof PluginDirectoryReadGrantError ? error.code : "plugin-read-root-unverified" });
+  // Approving stays with the page: the grant is written only while that page, asked at that very moment, still shows the question.
+  const listOrRevoke = createCoreCommands().command(CHANNELS.plugins.directoryReadGrants,
+    async ({ pluginId, request }: { pluginId: string; request: { action: "list" } | { action: "revoke"; grantId: string } }) => {
+      try {
+        const { handlePluginDirectoryReadGrants } = await import("./plugin-directory-read-grants.js");
+        return await handlePluginDirectoryReadGrants(runtime, pluginId, request);
+      } catch (error) {
+        return failure(error);
+      }
+    });
   ipcMain.handle(CHANNELS.plugins.directoryReadGrants, async (event, input: unknown): Promise<PluginDirectoryReadSettingsResult> => {
     if (!validateAppWindowMainFrameSender(event, deps)) {
       auditUnauthorized(CHANNELS.plugins.directoryReadGrants);
@@ -31,8 +44,11 @@ export function registerPluginDirectoryReadGrants(deps: Pick<IpcDeps, "pluginRun
         inFlight.add(pluginId);
         ownsRequest = true;
       }
-      const parent = action === "approve" ? BrowserWindow.fromWebContents(event.sender) : null;
-      if (action === "approve" && (!parent || parent.isDestroyed())) return { ok: false, error: "unauthorized-frame" };
+      if (action !== "approve") {
+        return await listOrRevoke({ pluginId, request: action === "revoke" ? { action, grantId: grantId as string } : { action } });
+      }
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent || parent.isDestroyed()) return { ok: false, error: "unauthorized-frame" };
       const frame = event.senderFrame;
       const frameUrl = frame?.url;
       let navigated = false;
@@ -46,11 +62,9 @@ export function registerPluginDirectoryReadGrants(deps: Pick<IpcDeps, "pluginRun
         && event.senderFrame === frame && frame?.url === frameUrl;
       const { handlePluginDirectoryReadGrants } = await import("./plugin-directory-read-grants.js");
       if (!frameCurrent()) return { ok: false, error: "unauthorized-frame" };
-      if (parent) return await handlePluginDirectoryReadGrants(runtime, pluginId, { action: "approve", parent, frameCurrent });
-      return await handlePluginDirectoryReadGrants(runtime, pluginId,
-        action === "revoke" && typeof grantId === "string" ? { action, grantId } : { action: "list" });
+      return await handlePluginDirectoryReadGrants(runtime, pluginId, { action: "approve", parent, frameCurrent });
     } catch (error) {
-      return { ok: false, error: error instanceof PluginDirectoryReadGrantError ? error.code : "plugin-read-root-unverified" };
+      return failure(error);
     } finally {
       stopWatchingNavigation?.();
       if (ownsRequest) inFlight.delete(pluginId);

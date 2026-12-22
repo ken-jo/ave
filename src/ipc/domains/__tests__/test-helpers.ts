@@ -95,3 +95,12 @@ export async function expectForeignFramesRefused(
     expect(frames).not.toHaveBeenCalled();
   } finally { frames.mockRestore(); }
 }
+
+/** A page's call to one registered channel. */
+export function pageInvoker(handlers: ReadonlyMap<string, (...args: never[]) => unknown>) {
+  return (channel: string, event: unknown, ...args: unknown[]): unknown => {
+    const handler = handlers.get(channel) as ((...args: unknown[]) => unknown) | undefined;
+    if (!handler) throw new Error(`No handler for ${channel}`);
+    return handler(event, ...args);
+  };
+}
