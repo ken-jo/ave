@@ -65,6 +65,7 @@ import {
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
 } from "./shell-tools.js";
+import { containedCommandLengthRefusal } from "./contained-command-length.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { normalizeMcpResourceReadInput } from "./mcp-resource-tools.js";
 import {
@@ -2533,6 +2534,9 @@ async function runToolInvocationAttempt(
       const cwd = resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined);
       invocationPermissionContext.windowsNativeInvocation = prepareWindowsNativeInvocation(finalInput.command, cwd, "powershell",
         [executionCwd, cwd, ...invocationRuntimeAllowedDirectories]);
+      const tooLong = isWindows
+        ? containedCommandLengthRefusal(finalInput.command, hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? cwd) : undefined;
+      if (tooLong !== undefined) invocationPermissionContext.admissionDenial ??= { code: "contained-command-length", reason: tooLong };
     }
 
     // Path containment runs on the SHAPE of the call — "this invocation carries
@@ -2585,7 +2589,7 @@ async function runToolInvocationAttempt(
             }
           } else if (hostShellExecutionPlan !== undefined && isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string"
             && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.headless !== true && !ownerAwayTurn
-            && registeredUnattendedStageOf(sessionId) === undefined
+            && registeredUnattendedStageOf(sessionId) === undefined && invocationPermissionContext.admissionDenial?.code !== "contained-command-length"
             && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
             // The approved run takes this parse instead of launching its own.
@@ -2607,6 +2611,8 @@ async function runToolInvocationAttempt(
               } else if (prepared && "analysisCommand" in prepared) {
                 releasePowerShellReadPolicy = prepared.dispose;
                 invocationPermissionContext.containedPowerShellRead = { command: finalInput.command, cwd: resolvedCwd, analysis: prepared.analysisCommand };
+              } else if (prepared && "tooLong" in prepared) {
+                invocationPermissionContext.admissionDenial = { code: "contained-command-length", reason: prepared.tooLong };
               } else {
                 invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason };
               }

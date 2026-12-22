@@ -255,8 +255,11 @@ function Get-LiteralAssignments($scriptAst) {
 // Reads stdin as UTF-8 regardless of the console code page, keeping a leading byte-order mark as command text.
 export const POWER_SHELL_AST_PARSER = powerShellAstParser("[System.IO.StreamReader]::new([Console]::OpenStandardInput(), [System.Text.UTF8Encoding]::new($false), $false).ReadToEnd()");
 
-// Only AST input is embedded; decoding never executes the supplied source.
-export function powerShellAstParserFor(command: string): string {
-  const input = Buffer.from(command, "utf8").toString("base64");
-  return powerShellAstParser(`[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${input}'))`);
+/** A contained parser reads its text from this file in its own HOME, so the text never counts against its command line. */
+export const PARSER_TEXT_FILE = "command.txt";
+
+/** Parses the text that was put in the parser's HOME before its container started. */
+export function containedPowerShellAstParser(): string {
+  // Decoding the bytes keeps a leading byte-order mark as command text.
+  return powerShellAstParser(`[System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes("$env:USERPROFILE\\${PARSER_TEXT_FILE}"))`);
 }

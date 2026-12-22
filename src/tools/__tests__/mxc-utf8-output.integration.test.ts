@@ -62,6 +62,18 @@ describe.runIf(process.platform === "win32")("MXC PowerShell output encoding", (
     });
   });
 
+  it("runs a command of about 5,000 characters whole", TIMEOUT, async (testContext) => {
+    await inContainer(testContext.skip, async ({ run }) => {
+      const lines = Array.from({ length: 190 }, (_, index) => `${TEXT} ${index}`);
+      const command = lines.map((line) => `Write-Output '${line}'`).join("; ");
+      expect(command.length).toBeGreaterThan(4_900);
+      const result = await run(command);
+      expect(result.metadata?.sandboxed, result.output).toBe(true);
+      expect(result.isError, result.output).toBe(false);
+      expect(result.output.split(/\r?\n/u).filter(Boolean)).toEqual(lines);
+    });
+  });
+
   it("creates every element of a non-ASCII array-list operand", TIMEOUT, async (testContext) => {
     await inContainer(testContext.skip, async ({ project, run }) => {
       for (const command of ["New-Item -ItemType Directory 'aa','bb' | Out-Null", "New-Item -ItemType Directory '이미지','새폴더' | Out-Null"]) {
