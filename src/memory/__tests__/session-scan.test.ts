@@ -182,19 +182,6 @@ describe("sequential session scan", () => {
     expect(compare().messageCount).toBe(2);
   });
 
-  it("decodes split escaped quotes and surrogate pairs before projecting one complete message", () => {
-    vi.stubEnv("AVE_TRANSCRIPT_WINDOW", "1");
-    const start = '{"role":"user","content":"';
-    for (const split of [1, 2, 4, 6, 7, 10]) {
-      const prefix = start + "x".repeat(MIB - start.length - split);
-      const line = `${prefix}\\ud83d\\ude00\\"\\\\한글","meta":{"messageId":"id"}}\r\n`;
-      writeFileSync(path, line);
-      const contents: unknown[] = [];
-      scanFixture(ID, { onMessage: row => contents.push((row as { content: string }).content) });
-      expect(contents).toEqual([JSON.parse(line).content]);
-    }
-  });
-
   it("keeps tool ordering across chunks, CR/LF and intervening schedules", () => {
     const prefix = `${JSON.stringify(calls)}\n`;
     const second = JSON.stringify({ ...result("b"), content: "" });

@@ -23,63 +23,8 @@ export interface ScanHooks {
 }
 
 interface JsonlVisitor extends ScanHooks {
-  streamContent?: boolean;
   onRecord(value: unknown, bytes: number, span: PhysicalSpan): void;
   onMalformedLine(): void;
-}
-
-// Decode a large top-level string in bounded tokens. Only the complete field
-// reaches normalization and masking. Unsupported shapes use the ordinary
-// decoder within the same row budget. Never emit a partial message.
-function decodeContent(parts: Buffer[]) {
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  let prefix = "";
-  let pending = "";
-  const values: string[] = [];
-  let suffix: string | undefined;
-  for (const [index, part] of parts.entries()) {
-    let text = pending + decoder.decode(part, { stream: index !== parts.length - 1 });
-    pending = "";
-    if (suffix !== undefined) {
-      suffix += text;
-      if (suffix.length > CHUNK_BYTES) return;
-      continue;
-    }
-    if (!prefix) {
-      const match = /"content"\s*:\s*"/.exec(text);
-      if (!match) return;
-      const offset = match.index + match[0].length;
-      prefix = text.slice(0, offset - 1);
-      try {
-        const head = JSON.parse(`${prefix}null}`);
-        if (head?.content !== null) return;
-      } catch { return; }
-      text = text.slice(offset);
-    }
-    const special = /["\\]/g;
-    let end = text.length;
-    for (let token = special.exec(text); token; token = special.exec(text)) {
-      if (token[0] === '"') {
-        end = token.index;
-        suffix = text.slice(end + 1);
-        break;
-      }
-      const after = token.index + (text[token.index + 1] === "u" ? 6 : 2);
-      if (after > text.length) {
-        end = token.index;
-        pending = text.slice(end);
-        break;
-      }
-      special.lastIndex = after;
-    }
-    values.push(JSON.parse(`"${text.slice(0, end)}"`));
-  }
-  if (suffix === undefined) return;
-  const row = JSON.parse(`${prefix}null${suffix}`);
-  // A second key must preserve the ordinary decoder's last-write semantics.
-  if (row.content !== null || /"content"|\\u/.test(suffix)) return;
-  row.content = values.join("");
-  return row;
 }
 
 function checkVersion(before: BigIntStats, after: BigIntStats) {
@@ -109,19 +54,6 @@ export function scanJsonlFile(path: string, visitor: JsonlVisitor, cursor = 0) {
     function finish(start: number, end: number, lf: boolean) {
       const length = carryBytes + end - start;
       if (length > MAX_ROW_BYTES) throw new RangeError("Session row exceeds scan memory budget");
-      if (visitor.streamContent && carryBytes && length > CHUNK_BYTES) {
-        const pieces = [...parts, chunk.subarray(start, end)];
-        let row: unknown;
-        try { row = decodeContent(pieces); }
-        catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-        if (row) {
-          const cr = end > start ? chunk[end - 1] === 13 : parts.at(-1)?.at(-1) === 13;
-          parts.length = carryBytes = 0;
-          visitor.onRecord(row, length, { source: visitor.source ?? "transcript", line: ordinal++,
-            start: lastCompleteOffset, end: lastCompleteOffset + length, lf, cr });
-          return;
-        }
-      }
       // Split bytes before decoding so a short read cannot split a code point.
       let line: string;
       if (carryBytes === 0) {
