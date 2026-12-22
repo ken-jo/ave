@@ -1,3 +1,7 @@
+import { buildSync } from "esbuild";
+import { withWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
+import { readWindowsBootPathFacts, withWindowsBootPathFacts } from "../windows-boot-path-facts.js";
+import * as homeProof from "../windows-home-proof.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsHomeFixtureRuntime } from "../../__tests__/support/windows-home-writer.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
@@ -244,7 +248,15 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(readWindowsDirectoryDacls([dir])[0]?.rules).toEqual(expect.arrayContaining([expect.objectContaining({ sid: "S-1-1-0" })]));
   });
 
-  it("refuses the next atomic write when a foreign Allow widens the sealed root", () => {
+  const workerEntry = useTempPaths("home-facts-", "worker.mjs");
+
+  it("refreshes a warm root observation on a path mismatch and refuses the next atomic write after a live grant", async () => {
+    const entry = workerEntry();
+    buildSync({
+      entryPoints: ["src/main/windows-boot-path-facts-worker-main.ts"], outfile: entry,
+      bundle: true, platform: "node", format: "esm", packages: "external",
+      banner: { js: `import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(${JSON.stringify(resolve("package.json"))});` },
+    });
     const dir = home();
     explicitParent(dirname(dir));
     vi.stubEnv("AVE_HOME", dir);
@@ -253,16 +265,57 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     setAveHomePrivacyAtBoot(privacy);
     const target = join(dir, "guarded.json");
     const before = readdirSync(dir).sort();
+    const replies = vi.spyOn(homeProof, "recordWindowsRootReply");
+    function observation(index: number) {
+      const reply = replies.mock.calls[index];
+      if (reply?.[1][0] !== "--home-root" || !reply[1][2]) throw new Error("Expected a root observation");
+      const [connection, args, bytes] = reply;
+      expect(connection).toBe(replies.mock.calls[0]?.[0]);
+      return { accepted: args[1], id: reply[1][2], output: Buffer.from(bytes).toString() };
+    }
     try {
-      grant(dir, "RX");
-      expect(() => writeAveHomeAuthorityFile(target, "{}")).toThrow(expect.objectContaining({ reason: "permissions", path: target }));
-      expect(getAveHomePrivacyDiagnostic()).toMatchObject({
-        failedPath: dir, category: "extra-principals", extraPrincipals: [expect.objectContaining({ sid: "S-1-1-0", explicit: true })],
+      await withWindowsBootPathFacts(entry, async () => {
+        assertAveHomeAcceptsInstalls();
+        const initial = observation(0);
+
+        // Change just the drive letter's case so the path differs but the object and ACL are identical.
+        const drive = dir.slice(0, 1);
+        const alternate = (drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()) + dir.slice(1);
+        expect(alternate).not.toBe(dir);
+        const mismatch = new homeProof.WindowsHomeObservation(dir, true).args();
+        mismatch[3] = alternate;
+        const full = withWindowsPathKindHelper((path, identify) =>
+          readWindowsBootPathFacts(path, mismatch, 1024 * 1024, bytes => Buffer.from(bytes).toString(),
+            () => { throw new Error("Expected the warm helper"); }, identify));
+        expect(observation(1).accepted).toBe(initial.id);
+        const original = JSON.parse(initial.output)[0];
+        expect(JSON.parse(full ?? "")[0]).toMatchObject({ identity: original.identity, rootSecurity: original.rootSecurity });
+
+        assertAveHomeAcceptsInstalls();
+        assertAveHomeAcceptsInstalls();
+        const observed = observation(2);
+        const compact = observation(3);
+        expect(compact.accepted).toBe(observed.id);
+        expect(compact.output).toBe(`=${observed.id}:${compact.id}\r\n`);
+        try {
+          grant(dir, "RX");
+          expect(() => writeAveHomeAuthorityFile(target, "{}")).toThrow(expect.objectContaining({ reason: "permissions", path: target }));
+          const widened = observation(4);
+          expect(widened.accepted).toBe(observed.id);
+          const row = JSON.parse(widened.output)[0];
+          expect(row.rootSecurity).not.toBe(original.rootSecurity);
+          expect(row.aces).toContainEqual(expect.objectContaining({ sid: "S-1-1-0" }));
+          expect(getAveHomePrivacyDiagnostic()).toMatchObject({
+            failedPath: dir, category: "extra-principals", extraPrincipals: [expect.objectContaining({ sid: "S-1-1-0", explicit: true })],
+          });
+          expect(existsSync(target)).toBe(false);
+          expect(readdirSync(dir).sort()).toEqual(before);
+        } finally {
+          execFileSync(win32SystemBinary("icacls"), [dir, "/remove:g", "*S-1-1-0", "/q"], { windowsHide: true, stdio: "pipe" });
+        }
       });
-      expect(existsSync(target)).toBe(false);
-      expect(readdirSync(dir).sort()).toEqual(before);
     } finally {
-      execFileSync(win32SystemBinary("icacls"), [dir, "/remove:g", "*S-1-1-0", "/q"], { windowsHide: true, stdio: "pipe" });
+      replies.mockRestore();
     }
     expectBoundary(dir);
   });
