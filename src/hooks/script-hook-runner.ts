@@ -200,7 +200,7 @@ export async function runOneHookScript(
   const auditLocalStart = (transport: "http" | "stdio") => {
     if (local) logPermissionEvent("local_component_started", {
       component: "hook", source: local.source, scope: local.scope,
-      sourceId: permissionLogId(local.sourceId), reason: local.launchReason, transport,
+      sourceId: permissionLogId(local.sourceId, "local-source"), reason: local.launchReason, transport,
     });
   };
 

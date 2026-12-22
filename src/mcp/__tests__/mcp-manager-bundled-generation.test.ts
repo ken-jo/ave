@@ -11,6 +11,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import {
   dropExtensionStart, getTrustedWindowsRetry, listPendingExtensionStarts, mcpStdioStartKey,
@@ -159,6 +160,24 @@ beforeEach(() => {
 });
 
 describe("McpManager bundled generation", () => {
+  it("keeps a generated server ID only while its bundled owner is known", async ({ onTestFinished }) => {
+    const manager = new McpManager(new McpGovernance(join(root, "policy-audit.json")), new ToolRegistry(), unusedNetworkFetch, join(root, "servers-audit.json"));
+    const owner = { pluginId: "agent-plugin/meeting-kit", generationId: "run-audit" };
+    const projection = prepareBundledMcpProjection({
+      pluginId: owner.pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId: owner.generationId,
+      localId: "notes1910", diagnosticSubject: "mcp.json#notes1910", fingerprint: "b".repeat(64),
+    }, { transport: "http", url: "https://example.test/mcp" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore(join(root, "trust-audit.json"));
+    trust.approve(projection);
+    manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    await manager.killSwitch(projection.serverId);
+    await manager.killSwitch(projection.serverId);
+    expect(capture.events.filter(row => row.event === "mcp_kill_switch").map(row => row.serverId))
+      .toEqual([projection.serverId, undefined]);
+  });
+
   it.runIf(process.platform === "win32").each(["current", "replaced", "retired", "stopped"] as const)(
     "allows desktop takeover only for the current bundled stdio generation (%s)", async (state) => {
       const manager = new McpManager(new McpGovernance(join(root, "policy-takeover.json")), new ToolRegistry(),

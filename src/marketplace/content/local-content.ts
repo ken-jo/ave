@@ -296,7 +296,7 @@ export class LocalContent {
         catch (error) { this.sources.delete(id); throw error; }
       }
       await this.refresh();
-      logPermissionEvent("local_content_linked", { sourceId: permissionLogId(id), scope: source.registration?.workspace ? "project" : "profile", source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked" });
+      logPermissionEvent("local_content_linked", { sourceId: permissionLogId(id, "local-source"), scope: source.registration?.workspace ? "project" : "profile", source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked" });
       return this.view(source);
     });
   }
@@ -325,7 +325,7 @@ export class LocalContent {
         try { await this.persist(id); }
         catch (error) { this.sources.set(id, source); throw error; }
       }
-      if (source) logPermissionEvent("local_content_unlinked", { sourceId: permissionLogId(id), scope: source.registration?.workspace ? "project" : "profile" });
+      if (source) logPermissionEvent("local_content_unlinked", { sourceId: permissionLogId(id, "local-source"), scope: source.registration?.workspace ? "project" : "profile" });
       this.revoking.delete(id);
       await this.refresh();
       return this.list();
