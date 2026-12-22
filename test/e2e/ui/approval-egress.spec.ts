@@ -39,8 +39,9 @@ for (const locale of ["en", "ko"] as const) {
       await expect(dock.getByTestId(TEST_IDS.allowSessionButton)).toHaveText(t("toolApprovalDialog.decisionAllowSession"));
       await expect(dock.getByTestId(TEST_IDS.approveButton)).toHaveText(t("toolApprovalDialog.allowOnce"));
       await expect(dock).toBeFocused();
-      // Three decisions and their two dropdown triggers.
-      await expect(dock.getByTestId("egress-approval-card").locator("button")).toHaveCount(5);
+      // Three decisions, their two dropdown triggers and the Help toggle, which starts closed.
+      await expect(dock.getByTestId("approval-help-toggle")).toHaveAttribute("aria-expanded", "false");
+      await expect(dock.getByTestId("egress-approval-card").locator("button")).toHaveCount(6);
       await expect(dock.locator('input, textarea, [contenteditable="true"]')).toHaveCount(0);
       await mainWindow.screenshot({ path: testInfo.outputPath(`domain-approval-${locale}.png`) });
       await dock.getByTestId(TEST_IDS.denyButton).click();

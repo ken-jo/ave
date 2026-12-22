@@ -224,6 +224,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { runTurn: 1, userKeyboardLiteral: 3 },
     classification: "runTurn spends the verified intent, refuses an unsigned keyboard origin, and records original user text only after that verification. An admitted, session-bound remote controller turn is the user's (owner decision 2026-11-02): its permission, tool-trust and request-anchor origin is user-keyboard, while the verified-keyboard-intent checks still read the transport origin, so a remote turn never spends or forges a keyboard intent. The scheduled turn's literal only checks verified stored owner text for file-content taint before staging skill memory; the turn itself remains unattended",
   },
+  "ipc/core-command.ts": {
+    sites: { sendWithKeyboardProof: 2, receiveUserKeyboardIntent: 2 },
+    classification: "settings and permission commands: the record is spent on one command with its arguments, never bound, so it cannot start a turn",
+  },
   "ipc/domains/chat.ts": {
     sites: { runStreamedTurn: 5, userKeyboardLiteral: 4, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1, sendWithKeyboardProof: 4, receiveUserKeyboardIntent: 4 },
     classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: holds the checked click as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. Session-goal revival and the parent mailbox turn use agent-message. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld. Queue sends preserve their app or automatic origin. The first compatible group of a verified interrupt can use its consumed keyboard gesture for a plain send",
@@ -394,9 +398,9 @@ describe("turn entry points", () => {
       .filter(([file, sites]) => (sites[name] ?? 0) > 0 && file !== "shared/keyboard-intent.ts")
       .map(([file]) => file)
       .sort();
-    // Main issues and the core receives in the two chat domains; only the step that redacts and runs the turn binds.
-    expect(callers("sendWithKeyboardProof")).toEqual(["ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
-    expect(callers("receiveUserKeyboardIntent")).toEqual(["ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
+    // Main issues and the core receives in the two chat domains and for commands only the user may give; only the step that redacts and runs the turn binds.
+    expect(callers("sendWithKeyboardProof")).toEqual(["ipc/core-command.ts", "ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
+    expect(callers("receiveUserKeyboardIntent")).toEqual(["ipc/core-command.ts", "ipc/domains/chat.ts", "ipc/domains/sidechat.ts"]);
     expect(callers("bindUserKeyboardIntent")).toEqual(["ipc/handlers/chat-stream.ts"]);
   });
 });

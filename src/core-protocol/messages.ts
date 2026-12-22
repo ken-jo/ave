@@ -113,25 +113,33 @@ export interface CoreShutdownResult {
 
 // ── Threads and turns ───────────────────────────────────────────────────────
 
-export interface ThreadListResult {
-  readonly threads: JsonObject[];
+/** What a thread request answers, as its channel gives it to the window. A refusal is a reply, not an error. */
+export interface ThreadReplyResult {
+  readonly reply: JsonObject;
+}
+
+export interface ThreadListParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+/** Reads the live conversation of a loop, or a saved one by its id. */
+export interface ThreadReadParams extends CoreRequestParams {
+  readonly loop?: CoreTurnLoop;
+  readonly threadId?: string;
 }
 
 export interface ThreadIdParams extends CoreRequestParams {
   readonly threadId: string;
 }
 
-export interface ThreadRecordResult {
-  readonly thread: JsonObject;
+export interface ThreadOpenParams extends ThreadIdParams {
+  readonly loop: CoreTurnLoop;
 }
 
 export interface ThreadStartParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
   /** The session options today's session channel takes. */
   readonly options: JsonObject;
-}
-
-export interface ThreadStartResult {
-  readonly threadId: string;
 }
 
 /**
@@ -413,12 +421,32 @@ export interface SettingsSnapshotResult {
 
 export interface SettingsPatchParams extends CoreRequestParams {
   readonly patch: JsonObject;
-  readonly caller: string;
+  /** Paths of the settings this patch clears. JSON has no "undefined", so a cleared member is named here and left out of the patch. */
+  readonly cleared: readonly string[][];
+  /** The window layout. Main checks which window sent it and binds its tabs, so it never travels inside the patch. */
+  readonly mainLayout?: JsonObject;
+}
+
+/** The new snapshot, or the refusal. */
+export interface SettingsPatchResult {
+  readonly reply: JsonValue;
 }
 
 export interface SettingsChangedParams {
-  readonly sections: string[];
   readonly snapshot: JsonObject;
+}
+
+/** What the operating system holds for Ave: the global shortcut and the login item. */
+export interface AppStartupParams {
+  readonly shortcuts: JsonObject;
+  readonly launchAtStartup: boolean;
+  readonly launchMinimized: boolean;
+}
+
+/** A hint that a subscription runtime's status changed: windows read it again. */
+export interface SubscriptionChangedParams {
+  readonly provider: string;
+  readonly revision: number;
 }
 
 export interface ResolveProxyParams extends CoreRequestParams {
@@ -547,7 +575,15 @@ export interface AppInvokeParams extends CoreRequestParams {
   /** An app command id from the shared app command table. */
   readonly commandId: string;
   readonly args: JsonObject;
+  /** Present for a command only the user may give; its digest covers the command id and the arguments. */
+  readonly keyboard?: CoreKeyboardProof;
 }
+
+/** A permission state windows show has changed. Except for the mode and the suggestion it is a hint: windows read again. */
+export type PermissionChangedParams =
+  | { readonly change: "config" | "sandbox" | "home-trust" }
+  | { readonly change: "mode"; readonly mode: string }
+  | { readonly change: "review-suggestion"; readonly suggestion: JsonObject };
 
 // ── Flow control ────────────────────────────────────────────────────────────
 

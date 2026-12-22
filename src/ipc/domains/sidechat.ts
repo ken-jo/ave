@@ -65,30 +65,10 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     return held && owner?.id === held.windowId && held.loop.getSessionId() === expectedSessionId && !held.loop.isSessionTransitioning()
       ? expectedSessionId : null;
   };
-  ipcMain.handle(CHANNELS.sidechat.listShellTasks, (e, expectedSessionId: unknown, outputFor: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.sidechat.listShellTasks)) return [];
-    const sessionId = shellTaskSession(e.sender, expectedSessionId);
-    return sessionId === null ? [] : listShellTasks(sessionId, shellTaskOutputTarget(outputFor));
-  });
-  ipcMain.handle(CHANNELS.sidechat.controlShellTask, (e, expectedSessionId: unknown, action: unknown, shellId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.sidechat.controlShellTask)) return UNAUTHORIZED_FRAME;
-    if ((action !== "background" && action !== "stop") ||
-        (shellId !== undefined && (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128))) return { ok: false, error: "invalid-shell-action" };
-    const sessionId = shellTaskSession(e.sender, expectedSessionId);
-    if (sessionId === null) return { ok: false, error: "session-changed" };
-    const result = controlShellTask(sessionId, action, shellId as string | undefined);
-    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
-    return result;
-  });
-
-  ipcMain.handle(CHANNELS.sidechat.getSubAgentTranscript, (e, payload: unknown): SubAgentTranscriptResult => {
-    if (!admitHostRendererSender(e, CHANNELS.sidechat.getSubAgentTranscript)) return { ok: false, error: "unauthorized-frame" };
+  const childTranscript = (p: JsonObject): SubAgentTranscriptResult => {
     // Resolve the origin's current session holder on every read.
     const railLoop = deps.sideChatConversationLoop;
     if (!railLoop) return { ok: false, error: "side-chat-unavailable" };
-    const p = (payload && typeof payload === "object" && !Array.isArray(payload)
-      ? payload
-      : {}) as Record<string, unknown>;
     const originSessionId = p.originSessionId;
     if (typeof originSessionId !== "string" || !isValidSessionId(originSessionId)) {
       return { ok: false, error: "invalid-origin-session-id" };
@@ -111,6 +91,46 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       return { ok: false, error: "sub-agent-reference-not-found" };
     }
     return runner.getPersistedTranscript({ originSessionId, childSessionId });
+  };
+  // The core's part of these reads. The window's part has settled who may ask for the session.
+  const invokeRead = loopbackRequest("main", "app/invoke", ({ commandId, args }) => {
+    const { sessionId, output, action, shellId } = args as { sessionId: string; output: string | null; action: "background" | "stop"; shellId?: string };
+    const run = () => {
+      switch (commandId) {
+        case "sidechat.listShellTasks": return listShellTasks(sessionId, output);
+        case "sidechat.getSubAgentTranscript": return childTranscript(args);
+        case "sidechat.controlShellTask": {
+          const result = controlShellTask(sessionId, action, shellId);
+          logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
+          return result;
+        }
+        default: throw new Error("Unknown side chat read");
+      }
+    };
+    return wireObject({ reply: run() });
+  });
+  const readSide = async <R>(commandId: string, args: JsonObject) =>
+    ((await invokeRead({ deadlineMs: DEADLINE_MS, commandId, args })) as { reply: R }).reply;
+  ipcMain.handle(CHANNELS.sidechat.listShellTasks, (e, expectedSessionId: unknown, outputFor: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.listShellTasks)) return [];
+    const sessionId = shellTaskSession(e.sender, expectedSessionId);
+    return sessionId === null ? [] : readSide("sidechat.listShellTasks", { sessionId, output: shellTaskOutputTarget(outputFor) });
+  });
+  ipcMain.handle(CHANNELS.sidechat.controlShellTask, (e, expectedSessionId: unknown, action: unknown, shellId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.controlShellTask)) return UNAUTHORIZED_FRAME;
+    if ((action !== "background" && action !== "stop") ||
+        (shellId !== undefined && (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128))) return { ok: false, error: "invalid-shell-action" };
+    const sessionId = shellTaskSession(e.sender, expectedSessionId);
+    if (sessionId === null) return { ok: false, error: "session-changed" };
+    return readSide("sidechat.controlShellTask", wireObject({ sessionId, action, shellId }));
+  });
+
+  ipcMain.handle(CHANNELS.sidechat.getSubAgentTranscript, async (e, payload: unknown): Promise<SubAgentTranscriptResult> => {
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.getSubAgentTranscript)) return { ok: false, error: "unauthorized-frame" };
+    const p = (payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload
+      : {}) as Record<string, unknown>;
+    return readSide("sidechat.getSubAgentTranscript", wireObject({ originSessionId: p.originSessionId, childSessionId: p.childSessionId }));
   });
 
   // Absent side-chat wiring returns stable disabled errors instead of throwing.

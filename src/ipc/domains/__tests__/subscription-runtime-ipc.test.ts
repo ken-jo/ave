@@ -455,7 +455,7 @@ describe("common subscription runtime IPC", () => {
     const dispose = registerSettingsHandlers(deps as never);
     const listener = runtimeServiceMock.onAutoVerified.mock.calls.at(-1)![0];
     listener("codex");
-    expect(send).toHaveBeenCalledWith("ave:settings:subscription:status-updated", expect.objectContaining({ provider: "codex" }));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith("ave:settings:subscription:status-updated", expect.objectContaining({ provider: "codex" })));
     // The registration hands back the service's own unsubscribe, so the listener can be removed.
     const unsubscribe = runtimeServiceMock.onAutoVerified.mock.results.at(-1)!.value as ReturnType<typeof vi.fn>;
     dispose();

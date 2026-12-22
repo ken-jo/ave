@@ -1,5 +1,4 @@
 import type { JsonObject, JsonValue } from "../core-protocol/json.js";
-import { loopbackNotice } from "../core-protocol/loopback-method.js";
 import type { BrowserActionParams, BrowserActionResult } from "../core-protocol/messages.js";
 import { BrowserActionError } from "../main/browser/browser-action-state.js";
 import { BrowserCaptureTimeout } from "../main/browser/browser-capture-operation.js";
@@ -10,7 +9,7 @@ import type { BrowserObservationElement } from "../shared/agent-observation.js";
 import { browserOrigin, type BrowserPageReadiness } from "../shared/browser-tools.js";
 import { browserApprovalErrorOf } from "../tools/pipeline/approval-outcome.js";
 import type { BrowserActionPort, BrowserActionTab, BrowserPageActions, BrowserPageFetchOptions, RequestBrowserTabOp } from "../tools/browser-tools.js";
-import { desktopCalls, wireObject } from "./desktop-loopback.js";
+import { desktopCalls, desktopNotice, wireObject } from "./desktop-loopback.js";
 
 type Action = BrowserActionParams["action"];
 type Act = (live: BrowserActionTab, ...args: unknown[]) => Promise<unknown>;
@@ -28,7 +27,7 @@ export function desktopBrowserActions<G extends BrowserGuest>(
   calls = desktopCalls,
 ): BrowserActionPort<G> {
   const observers = new Map<string, NonNullable<BrowserActionTab["onObservationTarget"]>>();
-  const nameTarget = loopbackNotice("main", "browser/action.target", ({ leaseId, element, downloadUrl }) =>
+  const nameTarget = desktopNotice("main", "browser/action.target", ({ leaseId, element, downloadUrl }) =>
     observers.get(leaseId)?.(element as unknown as BrowserObservationElement, downloadUrl));
 
   const request = calls.request("core", "browser/action", async ({ target, action, input, gated, observed }, signal, check): Promise<BrowserActionResult> => {

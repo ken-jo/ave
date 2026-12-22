@@ -248,9 +248,9 @@ describe("session command controls", () => {
       .mockReturnValueOnce({ ok: false, error: "shell-not-found" })
       .mockReturnValueOnce({ ok: true, shellId: target.shellId });
     try {
-      invokeRegisteredHandler(handlers, CHANNELS.chat.stopShellTasks, target);
+      await invokeRegisteredHandler(handlers, CHANNELS.chat.stopShellTasks, target);
       expect(audit).toHaveBeenLastCalledWith("shell_task_control", { sessionId: undefined, action: "stop", ok: false });
-      invokeRegisteredHandler(handlers, CHANNELS.chat.stopShellTasks, target);
+      await invokeRegisteredHandler(handlers, CHANNELS.chat.stopShellTasks, target);
       expect(audit).toHaveBeenLastCalledWith("shell_task_control", { sessionId, action: "stop", ok: true });
     } finally { audit.mockRestore(); control.mockRestore(); }
   });
@@ -261,22 +261,22 @@ describe("session command controls", () => {
     const list = vi.spyOn(shellTasks, "listShellTasks").mockReturnValue([]);
     const control = vi.spyOn(shellTasks, "controlShellTask").mockReturnValue({ ok: true, shellId: "owned-shell" });
     try {
-      expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session")).toEqual([]);
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session")).toEqual([]);
       expect(list).toHaveBeenLastCalledWith("commands-session", null);
-      expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session", "owned-shell")).toEqual([]);
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session", "owned-shell")).toEqual([]);
       expect(list).toHaveBeenLastCalledWith("commands-session", "owned-shell");
-      expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session", { shellId: "owned-shell" })).toEqual([]);
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session", { shellId: "owned-shell" })).toEqual([]);
       expect(list).toHaveBeenLastCalledWith("commands-session", null);
-      expect(invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "background")).toEqual({ ok: true, shellId: "owned-shell" });
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "background")).toEqual({ ok: true, shellId: "owned-shell" });
       expect(control).toHaveBeenCalledWith("commands-session", "background", undefined);
-      expect(invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "start", "foreign")).toEqual({ ok: false, error: "invalid-shell-action" });
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "start", "foreign")).toEqual({ ok: false, error: "invalid-shell-action" });
       expect(control).toHaveBeenCalledTimes(1);
       const unauthorized = handlers.get("ave:chat:control-shell-task")!;
       expect(unauthorized({ senderFrame: { url: "https://untrusted.example" } }, "main", "commands-session", "background")).toEqual({ ok: false, error: "unauthorized-frame" });
       expect(control).toHaveBeenCalledTimes(1);
       loop.getSessionId.mockReturnValue("switched-session");
-      expect(invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "background")).toEqual({ ok: false, error: "session-changed" });
-      expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session")).toEqual([]);
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "background")).toEqual({ ok: false, error: "session-changed" });
+      expect(await invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session")).toEqual([]);
       expect(control).toHaveBeenCalledTimes(1);
       expect(list).toHaveBeenCalledTimes(3);
     } finally { list.mockRestore(); control.mockRestore(); }
@@ -294,7 +294,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toEqual({ content, lineCount: 3 });
   });
 
@@ -304,7 +304,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: "5f711b23-ee4f-4cbb-88e0-53b872bbda82", toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: "5f711b23-ee4f-4cbb-88e0-53b872bbda82", toolUseId: "tu-1" }, "main");
     expect(result).toBeNull();
   });
 
@@ -314,7 +314,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-UNKNOWN" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-UNKNOWN" }, "main");
     expect(result).toBeNull();
   });
 
@@ -329,7 +329,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toBeNull();
   });
 
@@ -349,7 +349,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toBeNull();
   });
 
@@ -376,7 +376,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
       createdAt: "2026-05-19T00:00:00.000Z",
     });
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toEqual({ content: artifactContent, lineCount: 2 });
     expect(deps.memoryManager.sessions.loadToolResultArtifact).toHaveBeenCalledWith(SESSION_ID, "tu-1");
   });
@@ -388,7 +388,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toBeNull();
   });
 
@@ -408,7 +408,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toEqual({ content, lineCount: 2 });
   });
 
@@ -428,7 +428,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-prefix" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-prefix" }, "main");
     expect(result).toEqual({ content, lineCount: 2 });
   });
 
@@ -443,7 +443,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-1" }, "main");
     expect(result).toEqual({ content, lineCount: 2 });
   });
 
@@ -455,7 +455,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-50" }, "main") as {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-50" }, "main") as {
       content: string;
       lineCount: number;
     };
@@ -471,7 +471,7 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-single" }, "main") as {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-single" }, "main") as {
       content: string;
       lineCount: number;
     };
@@ -488,8 +488,8 @@ describe("ave:chat:get-verbatim-tool-result", () => {
     ]);
     await setupHandlers(loop);
 
-    const resultA = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-A" }, "main");
-    const resultB = invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-B" }, "main");
+    const resultA = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-A" }, "main");
+    const resultB = await invokeRegisteredHandler(handlers, CHANNEL, { sessionId: SESSION_ID, toolUseId: "tu-B" }, "main");
     expect((resultA as any).content).toBe("content-A");
     expect((resultB as any).content).toBe("content-B");
   });
@@ -502,7 +502,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
   it("returns the shared unavailable code when no sub-agent runner is configured", async () => {
     const loop = makeConversationLoop(SESSION_ID, []);
     const deps = await setupHandlers(loop);
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: SESSION_ID,
       childSessionId: "sub-6e7c039b-1ae80cfb-d8c8-4a02-806d-4f4d2872a62d",
     }, "main");
@@ -546,7 +546,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const loop = makeConversationLoop(SESSION_ID, makeAgentSpawnMessages());
     await setupHandlers(loop, { getSubAgentRunner: () => ({ getPersistedTranscript }) });
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: SESSION_ID,
       childSessionId: "sub-6e7c039b-1ae80cfb-d8c8-4a02-806d-4f4d2872a62d",
     }, "main");
@@ -567,7 +567,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const loop = makeConversationLoop(SESSION_ID, makeAgentSpawnMessages());
     await setupHandlers(loop, { getSubAgentRunner: () => ({ getPersistedTranscript }) });
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: SESSION_ID,
       toolUseId: "tu-agent",
       spawnId: "spawn-live",
@@ -586,7 +586,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const loop = makeConversationLoop(SESSION_ID, makeAgentSpawnMessages());
     await setupHandlers(loop, { getSubAgentRunner: () => ({ getPersistedTranscript }) });
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: SESSION_ID,
       childSessionId: "sub-6e7c039b-1ae80cfb-d8c8-4a02-806d-4f4d2872a62d",
     }, "main");
@@ -639,7 +639,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
       ),
     );
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: SESSION_ID,
       childSessionId: "sub-6e7c039b-5edf391c-3311-4102-8f7e-ff9f491ec606",
     }, "main");
@@ -658,7 +658,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const getPersistedTranscript = vi.fn(() => ({ ok: true, childSessionId, messages: [] }));
     const isPersistedSpawnOfOrigin = vi.fn(() => true);
     await setupHandlers(makeConversationLoop(SESSION_ID, []), { getSubAgentRunner: () => ({ getPersistedTranscript, isPersistedSpawnOfOrigin }) });
-    expect(invokeRegisteredHandler(handlers, CHANNEL, { originSessionId, childSessionId, scope: "sidebar" }, "main")).toEqual({ ok: true, childSessionId, messages: [] });
+    expect(await invokeRegisteredHandler(handlers, CHANNEL, { originSessionId, childSessionId, scope: "sidebar" }, "main")).toEqual({ ok: true, childSessionId, messages: [] });
     expect(isPersistedSpawnOfOrigin).toHaveBeenCalledWith(originSessionId, childSessionId);
   });
 
@@ -666,8 +666,8 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const getPersistedTranscript = vi.fn();
     await setupHandlers(makeConversationLoop(SESSION_ID, makeAgentSpawnMessages()), { getSubAgentRunner: () => ({ getPersistedTranscript, isPersistedSpawnOfOrigin: () => false }) });
     const childSessionId = "sub-6e7c039b-1ae80cfb-d8c8-4a02-806d-4f4d2872a62d";
-    expect(invokeRegisteredHandler(handlers, CHANNEL, { originSessionId: SESSION_ID, childSessionId, scope: "sidebar" }, "main")).toEqual({ ok: false, error: "sub-agent-reference-not-found" });
-    expect(invokeRegisteredHandler(handlers, CHANNEL, { originSessionId: SESSION_ID, childSessionId, scope: "unknown" }, "main")).toEqual({ ok: false, error: "invalid-read-scope" });
+    expect(await invokeRegisteredHandler(handlers, CHANNEL, { originSessionId: SESSION_ID, childSessionId, scope: "sidebar" }, "main")).toEqual({ ok: false, error: "sub-agent-reference-not-found" });
+    expect(await invokeRegisteredHandler(handlers, CHANNEL, { originSessionId: SESSION_ID, childSessionId, scope: "unknown" }, "main")).toEqual({ ok: false, error: "invalid-read-scope" });
     expect(getPersistedTranscript).not.toHaveBeenCalled();
   });
 
@@ -676,7 +676,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const loop = makeConversationLoop(SESSION_ID, makeAgentSpawnMessages());
     await setupHandlers(loop, { getSubAgentRunner: () => ({ getPersistedTranscript }) });
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: "5f711b23-ee4f-4cbb-88e0-53b872bbda82",
       childSessionId: "sub-6e7c039b-1ae80cfb-d8c8-4a02-806d-4f4d2872a62d",
     }, "main");
@@ -690,7 +690,7 @@ describe("ave:chat:get-sub-agent-transcript", () => {
     const loop = makeConversationLoop(SESSION_ID, makeAgentSpawnMessages());
     await setupHandlers(loop, { getSubAgentRunner: () => ({ getPersistedTranscript }) });
 
-    const result = invokeRegisteredHandler(handlers, CHANNEL, {
+    const result = await invokeRegisteredHandler(handlers, CHANNEL, {
       originSessionId: SESSION_ID,
       childSessionId: "sub-6e7c039b-cafeb2d0-9bb2-4190-8f4f-26b2ebe2e507",
     }, "main");

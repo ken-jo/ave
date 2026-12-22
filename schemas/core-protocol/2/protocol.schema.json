@@ -39,6 +39,29 @@
             "type": "object"
           }
         },
+        "app/startup": {
+          "description": "The saved shortcut or login item changed; the operating system must follow.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "launchAtStartup": {
+                "type": "boolean"
+              },
+              "launchMinimized": {
+                "type": "boolean"
+              },
+              "shortcuts": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "shortcuts",
+              "launchAtStartup",
+              "launchMinimized"
+            ],
+            "type": "object"
+          }
+        },
         "core/bootStatus": {
           "description": "Boot progress.",
           "params": {
@@ -89,24 +112,94 @@
             "type": "object"
           }
         },
+        "permission/changed": {
+          "description": "A permission state that windows show changed.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "config",
+                      "sandbox",
+                      "home-trust"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "mode",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change",
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "review-suggestion",
+                    "type": "string"
+                  },
+                  "suggestion": {
+                    "$ref": "#/$defs/types/JsonObject"
+                  }
+                },
+                "required": [
+                  "change",
+                  "suggestion"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "settings/changed": {
           "description": "The settings the core owns changed.",
           "params": {
             "additionalProperties": false,
             "properties": {
-              "sections": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
               "snapshot": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "sections",
               "snapshot"
+            ],
+            "type": "object"
+          }
+        },
+        "subscription/changed": {
+          "description": "A subscription runtime's status changed.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "provider",
+              "revision"
             ],
             "type": "object"
           }
@@ -2008,6 +2101,9 @@
               },
               "deadlineMs": {
                 "type": "number"
+              },
+              "keyboard": {
+                "$ref": "#/$defs/types/CoreKeyboardProof"
               }
             },
             "required": [
@@ -2328,18 +2424,27 @@
           "params": {
             "additionalProperties": false,
             "properties": {
-              "caller": {
-                "type": "string"
+              "cleared": {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
               },
               "deadlineMs": {
                 "type": "number"
+              },
+              "mainLayout": {
+                "$ref": "#/$defs/types/JsonObject"
               },
               "patch": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "caller",
+              "cleared",
               "deadlineMs",
               "patch"
             ],
@@ -2348,12 +2453,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
-              "snapshot": {
-                "$ref": "#/$defs/types/JsonObject"
+              "reply": {
+                "$ref": "#/$defs/types/JsonValue"
               }
             },
             "required": [
-              "snapshot"
+              "reply"
             ],
             "type": "object"
           }
@@ -2387,25 +2492,26 @@
             "properties": {
               "deadlineMs": {
                 "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "deadlineMs"
+              "deadlineMs",
+              "options"
             ],
             "type": "object"
           },
           "result": {
             "additionalProperties": false,
             "properties": {
-              "threads": {
-                "items": {
-                  "$ref": "#/$defs/types/JsonObject"
-                },
-                "type": "array"
+              "reply": {
+                "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "threads"
+              "reply"
             ],
             "type": "object"
           }
@@ -2418,12 +2524,16 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "threadId": {
                 "type": "string"
               }
             },
             "required": [
               "deadlineMs",
+              "loop",
               "threadId"
             ],
             "type": "object"
@@ -2431,12 +2541,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
-              "thread": {
+              "reply": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "thread"
+              "reply"
             ],
             "type": "object"
           }
@@ -2449,25 +2559,27 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "threadId": {
                 "type": "string"
               }
             },
             "required": [
-              "deadlineMs",
-              "threadId"
+              "deadlineMs"
             ],
             "type": "object"
           },
           "result": {
             "additionalProperties": false,
             "properties": {
-              "thread": {
+              "reply": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "thread"
+              "reply"
             ],
             "type": "object"
           }
@@ -2518,12 +2630,16 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "loop": {
+                "$ref": "#/$defs/types/CoreTurnLoop"
+              },
               "options": {
                 "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
               "deadlineMs",
+              "loop",
               "options"
             ],
             "type": "object"
@@ -2531,12 +2647,12 @@
           "result": {
             "additionalProperties": false,
             "properties": {
-              "threadId": {
-                "type": "string"
+              "reply": {
+                "$ref": "#/$defs/types/JsonObject"
               }
             },
             "required": [
-              "threadId"
+              "reply"
             ],
             "type": "object"
           }
