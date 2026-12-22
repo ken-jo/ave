@@ -2,12 +2,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hostFrameEvent, isolatedAppFrameEvent, untrustedEvent } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
+import { expectForeignFramesRefused } from "./test-helpers.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: () => "" },
   dialog: {},
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => { handlers.set(channel, handler); } },
+  protocol: { handle: vi.fn() },
   webContents: { fromId: vi.fn() },
 }));
 const uninstall = vi.hoisted(() => vi.fn());
@@ -70,6 +72,13 @@ describe("the reads that had no sender check", () => {
       await expect(invokeFrom(event, channel)).resolves.toEqual({ ok: false, error: "unauthorized-frame" });
     }
   });
+});
+
+it("refuses a page that is not the app's on every channel of the domain, before anything reaches the core", async () => {
+  setup();
+  const { registerMarketplaceContentHandlers } = await import("../marketplace-content.js");
+  registerMarketplaceContentHandlers({ settingsService: { onChanged: () => {} } } as never, undefined, async () => { throw new Error("must not load"); });
+  await expectForeignFramesRefused(handlers, 50, [CHANNELS.bootstrap.statusGet]);
 });
 
 describe("a plugin's own command", () => {
