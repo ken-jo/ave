@@ -96,7 +96,7 @@ export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?:
 export async function withWindowsPathKindHelperAsync<T>(launch: (helper: string, identify?: () => string) => Promise<T>, signal: AbortSignal,
   resourcePath = getHostResources().resourcePath): Promise<T> {
   signal.throwIfAborted();
-  if (!pinned()) return launch(resolveWindowsPathKindHelper(resourcePath));
+  if (!pinned()) return withWindowsPathKindHelper(launch, resourcePath);
   const locking = lockWindowsExecutableAsync(windowsPathKindHelperIn(resourcePath), () => signal.throwIfAborted());
   const abandoned = new Promise<never>((_, reject) => {
     const abort = () => reject(signal.reason);

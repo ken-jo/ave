@@ -249,7 +249,7 @@ class WindowsBootPathFactsSession {
       throw requestFailure({ kind: "startup" });
     }
     const image = identify?.();
-    if (this.identity !== undefined && (this.identity !== image || this.executable !== executable)) {
+    if ((this.connection || this.identity !== undefined) && (this.identity !== image || this.executable !== executable)) {
       throw windowsPathKindHelperUnavailable("Windows path facts helper identity changed");
     }
     this.pendingBootRead = true;
@@ -335,7 +335,7 @@ class WindowsBootPathFactsSession {
       }
       let connection: WindowsBootPathFactsConnection | undefined;
       try {
-        if (!this.connection && this.desktop && !this.ownsHelper) {
+        if (!this.connection && !this.ownsHelper) {
           this.executable = executable;
           this.identity = desktopImageIdentity(identify);
         }
@@ -348,13 +348,9 @@ class WindowsBootPathFactsSession {
         if (this.runtime) return failTransport(requestFailure({ kind: "startup" }));
         return recover();
       }
-      if (isRootObservation(args) && !this.ownsHelper) {
-        const image = identify?.();
-        if (this.identity !== undefined && (this.identity !== image || this.executable !== executable)) {
-          return failTransport(windowsPathKindHelperUnavailable("Windows path facts helper identity changed"));
-        }
-        this.identity = image;
-        this.executable = executable;
+      if (isRootObservation(args) && !this.ownsHelper
+        && (this.identity === undefined || this.identity !== identify?.() || this.executable !== executable)) {
+        return failTransport(windowsPathKindHelperUnavailable("Windows path facts helper identity changed"));
       }
       const bound = bindWindowsRootRequest(connection, args);
       const { id, frame } = this.frame(bound);

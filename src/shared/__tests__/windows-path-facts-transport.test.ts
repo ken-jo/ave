@@ -1,8 +1,11 @@
 import replies from "./windows-path-facts-replies.json" with { type: "json" };
 import { EventEmitter } from "node:events";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { createRequire } from "node:module";
 import { resolve, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { windowsCommandLineLength, WINDOWS_COMMAND_LINE_LIMIT } from "../windows-command-line.js";
 import * as nativeHost from "../windows-native-host.js";
 import { pinWindowsPaths, readWindowsDacls, readWindowsFileDacls } from "../windows-path-facts.js";
@@ -1421,6 +1424,50 @@ describe("Windows desktop facts lease", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  const makeResources = useTempDirs("boot-resources-");
+
+  it.each(["unchanged", "replaced", "unidentified"])("checks the launch image on an unbundled async boot connection (%s)", async image => {
+    const resources = makeResources();
+    const launcher = await vi.importActual<typeof import("../../main/windows-path-kind-launcher.js")>("../../main/windows-path-kind-launcher.js");
+    const binary = launcher.windowsPathKindHelperIn(resources);
+    mkdirSync(resolve(binary, ".."), { recursive: true });
+    writeFileSync(binary, "original");
+    const { facts } = await setup(false);
+    const child = new BootChild();
+    startChild(child);
+    const { canonical: home, volumeSerial, fileId } = DIRECTORY;
+    const signal = new AbortController().signal;
+    const args = ["--dacl", "--access", home];
+    const boot = () => facts.withWindowsBootPathFacts(import.meta.filename, async () => {
+      const reply = await launcher.withWindowsPathKindHelperAsync(async (path, identify) =>
+        facts.readWindowsBootDaclBytes(path, image === "unidentified" ? undefined : identify, args, 1024,
+          performance.now() + TOOL_TIMEOUT_POLICY.windowsAclRequestMs, signal), signal, resources);
+      expect(reply).toBeDefined();
+      if (image === "unchanged") return;
+      if (image === "replaced") {
+        renameSync(binary, `${binary}.old`);
+        writeFileSync(binary, "replacement");
+      }
+      launcher.withWindowsPathKindHelper((path, identify) =>
+        facts.readWindowsBootPathFacts(path, ["--home-root", "-", "a".repeat(32), home], 1024, Buffer.from,
+          () => { throw new Error("Unexpected one-shot read"); }, identify), resources);
+    }, () => ({ home, rootIdentity: `${volumeSerial}:${fileId}` }));
+    try {
+      if (image === "unchanged") {
+        await boot();
+        facts.activateWindowsDesktopPathFacts();
+        expect(launcher.withWindowsPathKindHelper((path, identify) => facts.withWindowsDesktopPathFacts(() =>
+          facts.readWindowsDesktopPathFacts(path, args, 1024, Buffer.from, identify)), resources)).toBeDefined();
+        expect(child.write).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(boot()).rejects.toThrow("helper identity changed");
+        expect(child.write).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(signal);
+    }
   });
 
   it("activates at load and stops borrowing at the original handoff expiry", async () => {
