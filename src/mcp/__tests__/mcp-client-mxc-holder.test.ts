@@ -491,7 +491,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
   const deliver = deferred<void>();
   const failure = caller === "handshake" || caller === "failed";
   const first = containedServer(caller === "interrupt" ? {} : failure
-    ? { "server/discover": () => ({ error: { code: -32603, message: "Fixture discovery refused" } }) } : LEGACY_HANDSHAKE);
+    ? { "server/discover": () => ({ error: { code: -32022, message: "Fixture discovery refused" } }) } : LEGACY_HANDSHAKE);
   first.holder.process.stdin.once("data", () => handshake.resolve());
   const next = containedServer(LEGACY_HANDSHAKE);
   let exits = 0;
