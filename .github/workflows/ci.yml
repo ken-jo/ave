@@ -443,6 +443,20 @@ jobs:
           mkdir -p "$task_home/tmp" test-results/background
           export HOME="$task_home" AVE_HOME="$task_home/.ave" TMPDIR="$task_home/tmp"
           xvfb-run -a -s '-screen 0 1600x1000x24' bun run test:ui-e2e ui/approval-dialog.spec.ts ui/background-focus.spec.ts --retries=0 --reporter=list,json --output=test-results/background/cases
+      - name: Verify file and network permission decisions
+        timeout-minutes: 5
+        working-directory: ave
+        env:
+          AVE_E2E_OS_FOCUS: "0"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/ave/test-results/background/permission-results.json
+        run: |
+          set -euo pipefail
+          started=$SECONDS
+          trap 'echo "Permission decision UI wall time: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          task_home=$(mktemp -d "$RUNNER_TEMP/permission-ui-home.XXXXXX")
+          mkdir -p "$task_home/tmp" test-results/background
+          export HOME="$task_home" AVE_HOME="$task_home/.ave" TMPDIR="$task_home/tmp"
+          xvfb-run -a -s '-screen 0 1600x1000x24' bun run test:ui-e2e ui/denied-write-retry.spec.ts ui/file-approval-cards.spec.ts ui/tainted-project-read.spec.ts ui/approval-egress.spec.ts ui/external-network-block.spec.ts --retries=0 --reporter=list,json --output=test-results/background/permission-cases
       - name: Upload background UI evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

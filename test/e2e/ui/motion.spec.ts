@@ -7,7 +7,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
-  buildE2eBaseSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
+  buildE2eBaseSettings, builtMainExists, launchSeededElectron, settleSurfaceGuides, setWindowSize, teardownSeededElectron,
   type SeededElectronContext,
 } from "./seeded-electron.js";
 import { anyByTestId } from "./live-locator.js";
@@ -35,6 +35,7 @@ async function launch(): Promise<Page> {
       index, role: index % 2 === 0 ? "user" : "assistant", content: `message ${index}`, createdAt: now - (50 - index) * 1000,
     })),
     prepareHome: (home) => {
+        settleSurfaceGuides(home, "work-board-v1");
       mkdirSync(join(home, "work-board"), { recursive: true });
       const at = new Date().toISOString();
       writeFileSync(join(home, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 2, items: [

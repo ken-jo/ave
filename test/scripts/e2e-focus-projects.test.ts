@@ -134,6 +134,11 @@ describe("native focus test selection", () => {
 
     const runtime = background.steps.find((entry: { name?: string }) => entry.name === "Install background UI runtime dependencies");
     expect(runtime.with.packages).toBe("xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1");
+    const permissions = background.steps.find((entry: { name?: string }) => entry.name === "Verify file and network permission decisions");
+    expect(permissions.if).toBeUndefined();
+    expect(permissions["continue-on-error"]).toBeUndefined();
+    expect(permissions.run).toContain('export HOME="$task_home" AVE_HOME="$task_home/.ave" TMPDIR="$task_home/tmp"');
+    expect(permissions.run).toContain("bun run test:ui-e2e ui/denied-write-retry.spec.ts ui/file-approval-cards.spec.ts ui/tainted-project-read.spec.ts ui/approval-egress.spec.ts ui/external-network-block.spec.ts --retries=0 --reporter=list,json --output=test-results/background/permission-cases");
     const step = background.steps.find((entry: { name?: string }) => entry.name === "Verify background approvals and keyboard authority");
     expect(step.if).toBeUndefined();
     expect(step["continue-on-error"]).toBeUndefined();
