@@ -240,15 +240,17 @@ class ArtifactCapture implements ToolOutputCapture {
     return this.settlement;
   }
 
-  private takeWriteBatch(): Buffer {
+  private takeWriteBatch(): { bytes: Buffer; boundaries: number[] } {
     // Combine only whole chunks already waiting. A lone or larger chunk stays intact.
     let size = this.queue[0].length;
-    let count = 1;
-    while (count < this.queue.length && size + this.queue[count].length <= MAX_WRITE_BATCH_BYTES) {
-      size += this.queue[count].length;
-      count++;
+    const boundaries = [0, size];
+    for (let i = 1; i < this.queue.length && size + this.queue[i].length <= MAX_WRITE_BATCH_BYTES; i++) {
+      size += this.queue[i].length;
+      boundaries.push(size);
     }
-    return count === 1 ? this.queue.shift()! : Buffer.concat(this.queue.splice(0, count), size);
+    const count = boundaries.length - 1;
+    const bytes = count === 1 ? this.queue.shift()! : Buffer.concat(this.queue.splice(0, count), size);
+    return { bytes, boundaries };
   }
 
   private async flushQueue(): Promise<void> {
@@ -256,26 +258,43 @@ class ArtifactCapture implements ToolOutputCapture {
     await Promise.resolve();
     try {
       while (this.queue.length > 0) {
-        const chunk = this.takeWriteBatch();
+        const { bytes, boundaries } = this.takeWriteBatch();
         let offset = 0;
-        while (offset < chunk.length) {
+        let next = 1;
+        let individual = false;
+        while (offset < bytes.length) {
           verifyDirectories(this.directories);
           if (this.fd === undefined || !this.owned
             || !sameFile(fstatSync(this.fd, { bigint: true }), this.owned.stat)
             || !sameFile(lstatSync(this.owned.path, { bigint: true }), this.owned.stat)) {
             throw new Error("tool-output-file-changed");
           }
-          const written = await this.writeBytes(this.fd, chunk, offset, chunk.length - offset, this.capturedBytes);
-          if (!Number.isSafeInteger(written) || written <= 0 || written > chunk.length - offset) {
+          const end = individual ? boundaries[next] : bytes.length;
+          let written: number;
+          try {
+            written = await this.writeBytes(this.fd, bytes, offset, end - offset, this.capturedBytes);
+          } catch (error) {
+            // A filesystem error spanning chunks can still leave a writable prefix.
+            // Retry only the unwritten suffix, with the same guards and original chunk ends.
+            const code = (error as NodeJS.ErrnoException)?.code;
+            if (end === boundaries[next] || typeof code !== "string" || !/^E[A-Z0-9]+$/.test(code)) throw error;
+            individual = true;
+            continue;
+          }
+          if (!Number.isSafeInteger(written) || written <= 0 || written > end - offset) {
             throw new Error("tool-output-write-incomplete");
           }
-          const accepted = chunk.subarray(offset, offset + written);
+          const accepted = bytes.subarray(offset, offset + written);
           this.hash.update(accepted);
           this.capturedChars += this.decoder.write(accepted).length;
           this.capturedBytes += written;
           offset += written;
+          // A partially written input chunk still counts in full against the queue.
+          while (next < boundaries.length && boundaries[next] <= offset) {
+            this.pendingBytes -= boundaries[next] - boundaries[next - 1];
+            next++;
+          }
         }
-        this.pendingBytes -= chunk.length;
       }
     } catch {
       this.reason = "write-failed";
