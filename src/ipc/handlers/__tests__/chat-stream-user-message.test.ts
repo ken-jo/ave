@@ -22,6 +22,24 @@ it("rejects an intent routed to another caller before publishing the turn", asyn
   expect(runTurn).not.toHaveBeenCalled();
 });
 
+it("rejects a resolved turn without admission even when it reports a normal stop", async () => {
+  const { loop } = makeLoop();
+  const sink = vi.fn();
+  loop.runTurn = async () => ({ text: "", toolCalls: [], route: "general", stopReason: "end_turn" });
+  await expect(runStreamedTurn(loop, "hello", sink, streamedKeyboardTurn(loop, "hello")))
+    .rejects.toThrow("turn-not-admitted");
+  expect(sink).not.toHaveBeenCalled();
+});
+
+it("rejects an already cancelled stream without announcing it", async () => {
+  const { loop, runTurn } = makeLoop();
+  const sink = vi.fn();
+  await expect(runStreamedTurn(loop, "hello", sink, { ...streamedKeyboardTurn(loop, "hello"), abortSignal: AbortSignal.abort() }))
+    .rejects.toThrow("turn-cancelled-before-start");
+  expect(runTurn).not.toHaveBeenCalled();
+  expect(sink).not.toHaveBeenCalled();
+});
+
 describe("runStreamedTurn answer receipts", () => {
   const round = { roundIndex: 0, text: "Answer", thought: "", stopReason: "end_turn", hasToolCalls: false, messageId: "answer-row" } as const;
   const success: TurnResult = { text: round.text, toolCalls: [], route: "default", stopReason: "end_turn" };

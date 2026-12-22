@@ -21,6 +21,7 @@ import type { GenericMessage } from "../../engine/llm/types.js";
 import type { ConversationLoop, TurnResult } from "../../engine/conversation-loop.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import {
+  TurnAdmission,
   deferTurnCompletion,
   runStreamedTurn,
   type ConversationStreamEventSink,
@@ -468,9 +469,10 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       },
     );
     // Apply the main-chat DLP boundary at this send site too.
+    const admission = new TurnAdmission();
     const sanitized = sanitizeOutgoingTurnContent(
       settingsService,
-      sink,
+      admission.collectNotice,
       p.input as string,
       attachments,
     );
@@ -489,6 +491,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
           completion.sink(event);
         } : completion.sink,
         {
+          admission,
           ...(queueAdmission ? { hostSubmitted: true as const, queueDelivery: queueAdmission.delivery } : {}),
           inputOrigin,
           ...(displayText === undefined ? {} : { displayText }),
@@ -569,6 +572,7 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
       const result = await turnPromise;
       return { ok: true as const, result };
     } catch (err) {
+      if (!admission.admitted) return admission.refuse(err);
       if (err instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
       return { ok: false as const, error: (err as Error).message };
     } finally {

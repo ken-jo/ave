@@ -6,7 +6,6 @@ import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
-  INPUT_ATTESTATION_REFUSED, InputAttestationError,
   isChatSendInputOrigin,
   isChatSendRequestId,
   isRemoteControllerAuthorityCurrent,
@@ -45,6 +44,7 @@ import { projectRootEquals } from "../../shared/project-identity.js";
 import { isDefaultWorkspaceRoot } from "../../main/default-workspace-root.js";
 import { expandFileMentionContext } from "./file-mention-context.js";
 import {
+  TurnAdmission,
   deferTurnCompletion,
   runStreamedTurn,
   type ConversationStreamEventSink,
@@ -439,6 +439,7 @@ export async function markMainActiveAfterTurn(
 }
 
 export interface ChatSendContext {
+  admission?: TurnAdmission;
   /** Validated desktop sender, never read from the message body. */
   keyboardSurface?: import("../../permissions/approval-surface-registry.js").SurfaceRef | null;
   createStreamEventSink: (streamId: number, sendRequestId?: string) => ConversationStreamEventSink;
@@ -480,7 +481,7 @@ export async function handleChatSend(
     completion.publishAfterTurnSettles(ctx.onTurnSettled);
     const abortSignal = admissionSignal && ctx.abortSignal
       ? AbortSignal.any([admissionSignal, ctx.abortSignal]) : admissionSignal ?? ctx.abortSignal;
-    let turnEntered = false;
+    const admission = ctx.admission ?? new TurnAdmission();
     try {
       abortSignal?.throwIfAborted();
       if (pluginPromptId?.startsWith("local:")) {
@@ -522,18 +523,17 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const sanitized = sanitizeOutgoingTurnContent(settingsService, sink, expanded.input, validated);
+      const sanitized = sanitizeOutgoingTurnContent(settingsService, admission.collectNotice, expanded.input, validated);
       const queueDisplayText = ctx.queueAdmission?.displayText;
       const displayText = queueDisplayText !== undefined
         ? redactOutgoingDisplayText(settingsService, queueDisplayText)
         : expanded.displayText === undefined ? undefined
-          : sanitizeOutgoingInput(settingsService, sink, expanded.displayText);
+          : sanitizeOutgoingInput(settingsService, admission.collectNotice, expanded.displayText);
       // No await may separate the last authority check from the model effect.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };
       }
       abortSignal?.throwIfAborted();
-      turnEntered = true;
       const result = await runStreamedTurn(
         conversationLoop,
         sanitized.input,
@@ -542,6 +542,7 @@ export async function handleChatSend(
           completion.sink(event);
         } : completion.sink,
         {
+          admission,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
           attachments: sanitized.attachments,
           inputOrigin,
@@ -577,20 +578,19 @@ export async function handleChatSend(
         },
       ).catch(async (error: unknown) => {
         // A turn that threw may still have kept the row carrying the reports.
-        await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, null);
+        if (admission.admitted) await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, null);
         throw error;
       });
       await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, result);
       await markMainActiveAfterTurn(deps, sanitized.input, inputOrigin);
       return result;
     } catch (error) {
-      if (turnEntered || !abortSignal?.aborted) {
-        if (ctx.queueAdmission) completion.failHostSubmittedTurn();
-        if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
+      if (ctx.queueAdmission) {
+        // Queue observers pause on an unknown failure and retire on project revocation.
+        completion.failHostSubmittedTurn();
         throw error;
       }
-      completion.sink({ kind: "turn.completed" });
-      return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" };
+      return admission.refuse(error, abortSignal);
     }
   });
 }

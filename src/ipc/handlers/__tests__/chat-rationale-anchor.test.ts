@@ -1,3 +1,4 @@
+import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
 import { describe, expect, it, vi } from "vitest";
 import type { IpcDeps } from "../../types.js";
@@ -17,7 +18,7 @@ const completedTurn = {
 } as const;
 
 function makeFixture() {
-  const runTurn = vi.fn(async (..._args: unknown[]) => completedTurn);
+  const runTurn = withTurnAdmission(vi.fn(async (..._args: unknown[]) => completedTurn));
   const sink = vi.fn();
   const deps = {
     conversationLoop: {

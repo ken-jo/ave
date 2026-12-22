@@ -1,3 +1,4 @@
+import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { keyboardSurface } from "../../../__tests__/support/user-keyboard-turn.js";
 import { describe, expect, it, vi } from "vitest";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
@@ -23,7 +24,7 @@ function deferred<T>() {
 }
 
 function fixture(markMainActiveResume: () => Promise<void>) {
-  const runTurn = vi.fn(async () => completedTurn);
+  const runTurn = withTurnAdmission(vi.fn(async () => completedTurn));
   const sink = vi.fn();
   const activity = createConversationActivityCoordinator();
   let streamId = 0;

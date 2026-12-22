@@ -1324,7 +1324,7 @@ B${i}
         type: "text",
         text: resourceFence(i),
       })),
-    }, "main")).rejects.toThrow("too-many-resource-attachments");
+    }, "main")).resolves.toEqual({ ok: false, error: "too-many-resource-attachments" });
     expect(loop.runTurn).not.toHaveBeenCalled();
   });
 
@@ -1339,7 +1339,7 @@ B${i}
       inputOrigin: "user-keyboard",
       userActivation: true,
       attachments: [{ type: "text", text: joined }],
-    }, "main")).rejects.toThrow("too-many-resource-attachments");
+    }, "main")).resolves.toEqual({ ok: false, error: "too-many-resource-attachments" });
     expect(loop.runTurn).not.toHaveBeenCalled();
   });
 
@@ -1781,7 +1781,7 @@ B${i}
 
       // If DLP destroys the source header, replay must fail closed rather than infer keyboard provenance.
       await expect(invokeRegisteredHandler(handlers, "ave:chat:continue-last-user", { sessionId: "1a75feb0-5469-4d73-8f2e-484c2e309d77", intent: KEYBOARD_GESTURE }, "main"))
-        .rejects.toThrow("missing-app-envelope");
+        .resolves.toEqual({ ok: false, error: "missing-app-envelope" });
       expect(stagedLoop.runTurn).not.toHaveBeenCalled();
       expect(sent.filter(({ payload }) => (payload as { type?: string }).type === "redact_notice"))
         .toEqual([
@@ -1792,10 +1792,6 @@ B${i}
           {
             channel: CHANNELS.chat.stream,
             payload: { type: "redact_notice", count: 2, byKind: { EMAIL: 2 }, chatGroupId: "main" },
-          },
-          {
-            channel: CHANNELS.chat.stream,
-            payload: { type: "redact_notice", count: 1, byKind: { PHONE_KR: 1 }, chatGroupId: "main" },
           },
         ]);
     } finally {
@@ -1831,7 +1827,7 @@ B${i}
       });
 
       await expect(invokeRegisteredHandler(handlers, "ave:chat:edit-resend", "row-existing-user", stagedInput, "main", KEYBOARD_GESTURE))
-        .rejects.toThrow("missing-app-envelope");
+        .resolves.toEqual({ ok: false, error: "missing-app-envelope" });
       expect(editLoop.runTurn).not.toHaveBeenCalled();
       expect(editLoop.getHistory().truncate).not.toHaveBeenCalled();
       expect(editLoop.getHistory().getMessages()).toEqual(original);
@@ -1849,7 +1845,7 @@ B${i}
       });
 
       await expect(invokeRegisteredHandler(handlers, "ave:chat:retry-effort", { enableThinking: true }, "main", KEYBOARD_GESTURE))
-        .rejects.toThrow("missing-app-envelope");
+        .resolves.toEqual({ ok: false, error: "missing-app-envelope" });
       expect(retryLoop.runTurn).not.toHaveBeenCalled();
       expect(retryLoop.getHistory().truncate).not.toHaveBeenCalled();
       expect(retryLoop.getHistory().getMessages()).toEqual(retryOriginal);
@@ -2569,7 +2565,17 @@ describe("keyboard attestation at chat IPC", () => {
     expect(outcome).toEqual({ status: "fulfilled", value: REFUSAL });
   });
 
-  it.each(["continue", "edit", "retry"])("preserves quotes and publishes nothing when %s loses its final proof", async action => {
+  const actions = ["send", "continue", "edit", "retry"] as const;
+  it.each(actions.flatMap(action => [
+    { action, exit: "revocation", error: "project-work-revoked" },
+    { action, exit: "lost proof", error: REFUSAL.error },
+    { action, exit: "abort", error: "turn-cancelled-before-start" },
+    { action, exit: "late abort", error: "turn-cancelled-before-start" },
+    { action, exit: "session transition", error: "turn-not-admitted" },
+    { action, exit: "session deleted", error: "session-changed" },
+    { action, exit: "throw", error: "turn-not-admitted" },
+    { action, exit: "early return", error: "turn-not-admitted" },
+  ]))("preserves rows and quotes without events on $action before admission ($exit)", async ({ action, exit, error }) => {
     const real = new ConversationLoop(makeBasicConversationLoopDeps({ disableSessionPersistence: true }));
     real.initializeConversation("main");
     await real.whenProviderReady();
@@ -2589,30 +2595,57 @@ describe("keyboard attestation at chat IPC", () => {
     runtime.timeline.subscribe(({ event }) => events.push(event.kind));
     const loop = makeConversationLoop(sessionId, []);
     const runTurn = vi.fn((...args: Parameters<ConversationLoop["runTurn"]>) => {
-      // The handoff has succeeded. Lose the renderer immediately before the real turn spends the proof.
-      contents.emit("render-process-gone");
+      if (exit === "revocation") real.revokeProjectWork();
+      if (exit === "lost proof") contents.emit("render-process-gone");
+      if (exit === "late abort") runtime.activity.abortActiveTurn();
+      if (exit === "session transition") return real.runSessionTransition("load", () => real.runTurn(...args));
+      if (exit === "session deleted") vi.spyOn(real, "holdsDeletedSession").mockReturnValue(true);
+      if (exit === "throw") throw new Error("private startup failure");
+      if (exit === "early return") return Promise.resolve({ text: "", toolCalls: [], route: "general", stopReason: "end_turn" });
       return real.runTurn(...args);
     });
     Object.assign(loop, { getHistory: () => rows, runTurn });
     const deps = await setupHandlers(loop, { getMainWindow: () => ({ webContents: contents }) }, { conversationSurfaceRuntime: runtime });
     deps.settingsService.get.mockImplementation((key: string) => key === "privacy" ? { piiRedactEnabled: true } : fakeLlmSettings());
     const { redactForLLM } = await import("../../../audit/dlp-filter.js");
-    vi.mocked(redactForLLM).mockReturnValueOnce({ redacted: "masked", totalCount: 1, counts: { EMAIL: 1 } });
+    if (exit !== "abort") vi.mocked(redactForLLM).mockReturnValueOnce({ redacted: "masked", totalCount: 1, counts: { EMAIL: 1 } });
     expect(rows.getUserQuoteTexts(sessionId)).toEqual([text]);
-    const pending = action === "continue"
-      ? invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId, intent: KEYBOARD_GESTURE }, "main")
-      : action === "edit"
-        ? invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, question.meta.messageId, "replacement", "main", KEYBOARD_GESTURE)
-        : invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
-    await expect(pending).resolves.toEqual(REFUSAL);
-    expect(loop.runTurn).toHaveBeenCalledOnce();
+    const pending = action === "send"
+      ? invokeRegisteredHandler(handlers, CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, "main")
+      : action === "continue"
+        ? invokeRegisteredHandler(handlers, CHANNELS.chat.continueLastUser, { sessionId, intent: KEYBOARD_GESTURE }, "main")
+        : action === "edit"
+          ? invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, question.meta.messageId, "replacement", "main", KEYBOARD_GESTURE)
+          : invokeRegisteredHandler(handlers, CHANNELS.chat.retryEffort, {}, "main", KEYBOARD_GESTURE);
+    if (exit === "abort") runtime.activity.abortActiveTurn();
+    const result = await pending;
+    expect(loop.runTurn).toHaveBeenCalledTimes(exit === "abort" ? 0 : 1);
     expect(rows.getMessages()).toEqual(before);
     expect({
       quotes: rows.getUserQuoteTexts(sessionId),
       truncated: truncate.mock.calls.length,
       restored: restore.mock.calls.length,
       events,
-    }).toEqual({ quotes: [text], truncated: 0, restored: 0, events: [] });
+      result,
+    }).toEqual({
+      quotes: [text], truncated: 0, restored: 0, events: [],
+      result: { ok: false, error, ...(exit === "revocation" ? { projectWorkRevoked: true } : {}) },
+    });
+    expect(deps.memoryManager.sessions.markMainActiveResume).not.toHaveBeenCalled();
+  });
+
+  it("refuses a failed file expansion before editing history", async () => {
+    const loop = makeConversationLoop(SESSION, [...history]);
+    await setupHandlers(loop, { personaPromptStore: { get: async () => prompt } });
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockRejectedValueOnce(new Error("file-reference-stale"));
+    try {
+      await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", KEYBOARD_GESTURE))
+        .resolves.toEqual({ ok: false, error: "file-reference-stale" });
+      expect(loop.getHistory().getMessages()).toEqual(history);
+      expect(loop.runTurn).not.toHaveBeenCalled();
+    } finally {
+      expansion.mockRestore();
+    }
   });
 
   it("returns a refusal when a send loses its registered window during preparation", async () => {
@@ -2919,7 +2952,7 @@ describe("an interrupt send while a turn is running", () => {
     await first;
   });
 
-  it("reports that the turn was already stopped when the refusal comes after the abort", async () => {
+  it.each(["persona refusal", "session lookup failure"])("reports that the turn was already stopped on %s after the abort", async reason => {
     const { loop, turnEntered } = runningTurn();
     await setupHandlers(loop);
 
@@ -2928,6 +2961,9 @@ describe("an interrupt send while a turn is running", () => {
     }, "main") as Promise<unknown>;
     await turnEntered.promise;
 
+    if (reason === "session lookup failure") {
+      Object.assign(loop, { holdsDeletedSession: () => { throw new Error("private lookup failure"); } });
+    }
     const second = await invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
       input: "second", inputOrigin: "user-keyboard", userActivation: true, interrupt: true,
       personaPromptId: "persona-that-does-not-exist",
@@ -3225,6 +3261,17 @@ describe("host input queue through the main chat adapter", () => {
       release.resolve();
       expansion.mockRestore();
     }
+  });
+
+  it("retires queued input when the project is revoked before admission", async () => {
+    const f = await fixture();
+    f.hold(true);
+    f.add("discard with this project");
+    Object.assign(f.loop, {
+      runTurn: async () => ({ text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true }),
+    });
+    await expect(f.send("start")).resolves.toMatchObject({ ok: false, error: "project-work-revoked" });
+    expect(f.readQueue().snapshot).toMatchObject({ retired: true, rows: [] });
   });
 
   it("keeps an admission with an unknown result paused until an explicit retry", async () => {

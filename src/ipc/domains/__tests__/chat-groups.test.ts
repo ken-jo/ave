@@ -1,3 +1,4 @@
+import { withTurnAdmission } from "../../../__tests__/support/turn-admission.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { BrokerOwnedSessionCleanupError } from "../../../engine/conversation-loop.js";
@@ -338,7 +339,7 @@ describe("ave:chat:* with chat groups", () => {
       expect(outcome.isError).toBe(false);
       return { text: "Done", toolCalls: [], route: "llm", stopReason: "end_turn" };
     });
-    Object.assign(main, { runTurn });
+    Object.assign(main, { runTurn: withTurnAdmission(runTurn) });
     await expect(invoke(CHANNELS.chat.sendRoutineRequest, "Check every day", false, MAIN_CHAT_GROUP_ID))
       .resolves.toEqual({ ok: false, error: "invalid-content" });
     expect(runTurn).not.toHaveBeenCalled();
@@ -366,11 +367,11 @@ describe("ave:chat:* with chat groups", () => {
     securitySettingsGestures.observe(nativeChatFrameEvent().sender);
     const verified: boolean[] = [];
     main.hasProvider.mockReturnValue(true);
-    Object.assign(main, { runTurn: async (input: string) => {
+    Object.assign(main, { runTurn: withTurnAdmission(async (input: string) => {
       await new Promise<void>(resolve => setImmediate(resolve));
       verified.push(isDirectSkillMemoryOwnerInput(input));
       return { text: "Done", toolCalls: [], route: "llm", stopReason: "end_turn" };
-    } });
+    }) });
     const payload = { input: "Verify the build output.", ...KEYBOARD_GESTURE };
     const gesture = () => events["before-input-event"]?.forEach(listener => { listener({}, { type: "keyDown" }); });
     gesture();
@@ -459,7 +460,7 @@ describe("ave:chat:* with chat groups", () => {
       expect(observedSignal).toBeInstanceOf(AbortSignal);
       expect(cancelledDuringPreparation).toBe(true);
       await expect(stopping).resolves.toEqual({ ok: true });
-      await expect(sending).resolves.toMatchObject(operation === "edit" ? { ok: true, result: { stopReason: "interrupted" } } : { stopReason: "interrupted" });
+      await expect(sending).resolves.toEqual({ ok: false, error: "turn-cancelled-before-start" });
       expect(main.getHistory().getMessages()).toEqual(original);
     } finally { resume(); releasePause(); restorePause(); expansion.mockRestore(); }
   });
@@ -618,7 +619,7 @@ describe("ave:chat:* with chat groups", () => {
         });
         return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
       });
-      Object.assign(tile, { runTurn });
+      Object.assign(tile, { runTurn: withTurnAdmission(runTurn) });
 
       const sending = invoke(CHANNELS.chat.send, {
         input: "queued follow-up",
@@ -1158,7 +1159,7 @@ describe("ave:chat:* with chat groups", () => {
       input: "race cleanup",
       inputOrigin: "user-keyboard",
       userActivation: true,
-    }, "group-2")).rejects.toThrow("chat-group-closed");
+    }, "group-2")).resolves.toEqual({ ok: false, error: "chat-group-closed" });
     const repeatedRelease = invoke(CHANNELS.chat.groupRelease, "group-2");
     await sessionGoalStore.set(sessionUuid("session-of-group-2"), "finish safely");
     await Promise.resolve();

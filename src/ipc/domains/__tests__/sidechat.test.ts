@@ -331,6 +331,19 @@ describe("side-chat IPC domain", () => {
     }
   });
 
+  it("withholds side-chat notices when the project is revoked before admission", async () => {
+    const side = makeSideLoop();
+    Object.assign(side, {
+      runTurn: async () => ({ text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true }),
+    });
+    register(side, makeMainLoop(), true);
+    const send = handlers.get(CHANNELS.sidechat.send);
+    if (!send) throw new Error("Missing side chat send handler");
+    const result = await send(ev("file:///index.html"), { input: "alice@example.com" });
+    expect(result).toMatchObject({ ok: false, error: "project-work-revoked" });
+    expect(sent).toEqual([]);
+  });
+
   // Side-chat send sites must apply the same PII policy as main chat.
   it("redacts side-chat input before it reaches the loop when PII redaction is on", async () => {
     const side = makeSideLoop();

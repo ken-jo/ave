@@ -109,7 +109,7 @@ const SCENARIOS = {
     { name: "interrupt refused before entry", refuse: true, partial: true },
   ],
   [TerminalPath.PreEntryCancel]: [
-    { name: "send or replay synthetic done", control: true },
+    { name: "cancelled preparation returns a refusal without a stream", control: true },
   ],
   [TerminalPath.OwnedInvokeFailure]: [
     { name: "rejection without a terminal", reject: true },
@@ -729,7 +729,9 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
             abortSignal: AbortSignal.abort(),
           });
           expect(runTurn).not.toHaveBeenCalled();
-          return { ok: true, result };
+          if (!("error" in result)) throw new Error("Expected a cancelled send");
+          expect(result.error).toBe("turn-cancelled-before-start");
+          return result;
         }
         entered.resolve();
         const completion = deferTurnCompletion(dispatch);
@@ -772,8 +774,9 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     });
     if (path === TerminalPath.PreEntryCancel) {
       await act(async () => pending);
-      expect(view.entries().some(row => row.kind === "assistant")).toBe(false);
-      expect(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
+      expect(view.entries()).toMatchObject([{ kind: "assistant", terminalError: true, text: t("commandRoute.reason.cancelled-before-start") }]);
+      expect(view.streaming()).toBe(false);
+      expect(view.wire).toEqual([]);
       return;
     }
     await entered.promise;

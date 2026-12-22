@@ -142,6 +142,33 @@ describe("useChatState", () => {
     expect(result.current.entries.at(-1)).toMatchObject({ kind: "assistant" });
   });
 
+  it.each(["edit", "retry"])("undoes the optimistic %s on project revocation", async action => {
+    const { api } = makeMockAveApi();
+    const reply = deferred<{ ok: false; error: string }>();
+    const invoke = action === "edit" ? api.chatEditResend : api.chatRetryEffort;
+    invoke.mockReturnValueOnce(reply.promise as never);
+    const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
+    const rows: ChatEntry[] = [
+      { kind: "user", text: "original", messageId: "question" },
+      { kind: "assistant", text: "answer", streaming: false, messageId: "reply" },
+    ];
+    act(() => result.current.applyLoadedSession(rows));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = action === "edit" ? result.current.handleEditSave(0, "replacement") : result.current.handleRetryEffort();
+    });
+    expect(result.current.entries).toMatchObject([{ kind: "user", text: action === "edit" ? "replacement" : "original" }]);
+    await act(async () => {
+      reply.resolve({ ok: false, error: "project-work-revoked" });
+      await pending;
+    });
+    expect(result.current.entries.slice(0, -1)).toEqual(rows);
+    expect(result.current.entries.at(-1)).toMatchObject({
+      kind: "assistant", terminalError: true, text: expect.stringContaining("이 프로젝트는 더 이상 사용할 수 없습니다."),
+    });
+    expect(result.current.streaming).toBe(false);
+  });
+
   it("subscribes to onChatStream on mount", () => {
     const { api } = makeMockAveApi();
     renderHook(() => useChatState(api as unknown as AveApi, () => {}));

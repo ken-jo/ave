@@ -312,7 +312,7 @@ describe("desktop admission cancellation", () => {
     });
     expect(runtime.activity.isBusy()).toBe(true);
     runtime.activity.abortActiveTurn();
-    await expect(pending).resolves.toMatchObject({ stopReason: "interrupted" });
+    await expect(pending).resolves.toEqual({ ok: false, error: "turn-cancelled-before-start" });
     expect(runTurn).not.toHaveBeenCalled();
     expect(runtime.activity.isBusy()).toBe(false);
     await expect(port.execute(DESKTOP_CONVERSATION_ACTOR, { keyboardSurface, kind: "message.send", payload: { input: "next", inputOrigin: "user-keyboard", userActivation: true } })).resolves.toEqual(completedTurn);
