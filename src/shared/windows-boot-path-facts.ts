@@ -603,12 +603,17 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
   return result;
 }
 
-/** Keep the worker and job across synchronous holder observations. The check still owns every read. */
-export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry()): T {
-  if (process.platform !== "win32" || entry === undefined) return check();
+function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {
     runtimePathFacts = new WindowsBootPathFactsSession(entry, undefined, true);
   }
+  return runtimePathFacts;
+}
+
+/** Keep the worker and job across synchronous holder observations. The check still owns every read. */
+export function withWindowsRuntimePathFacts<T>(check: () => T, entry = getWindowsPathFactsWorkerEntry()): T {
+  if (process.platform !== "win32" || entry === undefined) return check();
+  ensureRuntimeSession(entry);
   const previous = runtimePathFactsScoped;
   runtimePathFactsScoped = true;
   try {
@@ -728,7 +733,16 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
   if (runtime && !session?.active) {
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
-  if (!session?.active) return undefined;
+  if (!session?.active) {
+    // Outside boot and the desktop lease, successive writes check the same home root.
+    // Share the process only. A short write or a changed DACL can change the very next admission.
+    if (desktopRead && verb === "--dacl" && operands[0] === "--access" && operands.length === 2
+      && !windowsDesktopPathFactsHome() && !runtimePathFactsClosed && process.platform === "win32") {
+      const entry = getWindowsPathFactsWorkerEntry();
+      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming);
+    }
+    return undefined;
+  }
   // Runtime reads use the same decoder as the one-shot request.
   return session.read(executable, args, maxBytes, decode, oneShot, runtime || (scope !== undefined && !boot?.active), identify, onSpawnTiming);
 }

@@ -1468,6 +1468,47 @@ describe("Windows desktop facts lease", () => {
     expect(read()[0]?.exists).toBe(false);
   });
 
+  it("shares one helper across home effects and reads the root again before each write", async () => {
+    const { facts, home } = await setup(false);
+    const { bindAveHomeAuthority } = await import("../ave-home-authority.js");
+    vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+    const child = new BootChild();
+    startProcess.mockClear();
+    startChild(child);
+    const { canonical: root, currentUserSid: sid, volumeSerial, fileId } = DIRECTORY;
+    const allowed = {
+      ...DIRECTORY, identity: { volumeSerial, fileId }, owner: sid, protected: true, nullDacl: false,
+      aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid }], sacl: { integrityLabel: null, dynamicAccessControl: false },
+    };
+    home.setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: root, sid, rootIdentity: `${volumeSerial}:${fileId}` });
+    try {
+      const first = bindAveHomeAuthority(resolve(root, "first"), root);
+      const secondPath = resolve(root, "second");
+      const second = bindAveHomeAuthority(secondPath, root);
+      setReply(child, JSON.stringify([allowed]));
+      first();
+      setReply(child, JSON.stringify([{ ...allowed, protected: false }]));
+      expect(second).toThrow(expect.objectContaining({ path: secondPath, reason: "permissions" }));
+      expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("not-protected");
+      setReply(child, JSON.stringify([MISSING]));
+      expect(first).toThrow(home.WindowsAveHomeDaclRefusedError);
+      expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("read-back-failed");
+      setReply(child, "", 4);
+      expect(second).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+      setReply(child, JSON.stringify([allowed]));
+      second();
+      expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+        .toEqual(Array(5).fill(["--dacl", "--access", root]));
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      home._resetAveHomePrivacyForTest();
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+    expect(child.closed).toBe(true);
+  });
+
   it("rejects an unsupported verb routed to the lease", async () => {
     const { facts } = await setup();
     expect(() => facts.readWindowsDesktopPathFacts(helper, ["--dacl", "--parent", DIRECTORY.canonical], 1024, Buffer.from))
