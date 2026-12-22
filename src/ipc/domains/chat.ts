@@ -52,6 +52,7 @@ import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
+import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
 import { sendToWebContents } from "../safe-send.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
@@ -509,7 +510,7 @@ export interface ChatRegistration {
   memoryRetrievalEmbedder: MemoryRetrievalEmbedder;
 }
 
-export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
+export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmission): ChatRegistration {
   const {
     conversationLoop,
     settingsService,
@@ -856,6 +857,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       const activity = surfaceRuntime.activity;
       record.seal = (reason) => {
         activity.sealForRetirement();
+        pages.invalidate(record.document, record.tileId);
         for (const dispose of detach.splice(0)) dispose();
         const cancellation = new Error(reason);
         activity.abortActiveTurn(cancellation);
@@ -1182,6 +1184,47 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
 
   // Build the primary group before exposing channels so injected runtimes are ready.
   const mainGroup = chatGroupContext(MAIN_CHAT_GROUP_ID);
+  const pages = registerTranscriptHandlers((event, id, channel) => {
+    const address = captureGroupAddress(event, id, channel);
+    const { document, label, sender } = address;
+    const lookup = () => {
+      if (label === MAIN_CHAT_GROUP_ID) return mainGroup;
+      const record = lifecycle?.lookup(document, id);
+      return record && lifecycle?.isActive(record) ? runtimeOf(record) : undefined;
+    };
+    const group = lookup();
+    const window = mainWindowForContents(sender);
+    if (!group || !window || groupTargetContents(group.sender ?? null) !== sender) return;
+    const current = () => address.isCurrent() && validateHostRendererSender(event) && isNativeGroupFrame(event)
+      && mainWindowForContents(sender) === window && lookup() === group && groupTargetContents(group.sender ?? null) === sender;
+    return {
+      document, group: id, current,
+      notify(change) {
+        if (current()) event.senderFrame?.send(CHANNELS.transcript.changed, change);
+      },
+      admit({ sessionId, surface }) {
+        if (!current()) return;
+        if (surface.kind === "pane") return paneAdmission?.(window.id, surface.tabId, sessionId);
+        const { loop, surfaceRuntime } = group;
+        if (surface.kind === "child") {
+          if (surface.scope === "active" && (loop.isSessionTransitioning() || loop.getSessionId() !== surface.originSessionId)) return;
+          const repository = deps.getSubAgentRunner?.()?.childTranscriptRepository(surface.originSessionId, sessionId);
+          if (repository) return { repository, active: false };
+          return;
+        }
+        const repository = memoryManager.sessions;
+        if (surface.kind === "saved") return { repository, active: false };
+        if (loop.isSessionTransitioning() || loop.getSessionId() !== sessionId) return;
+        if (surface.kind === "checkpoint") {
+          const checkpoint = loop.enterViewMode(surface.compactNum);
+          if (!checkpoint || !Number.isSafeInteger(checkpoint.messageIndexAtCreation) || checkpoint.messageIndexAtCreation < 0) return;
+          return { repository, active: false, limit: checkpoint.messageIndexAtCreation };
+        }
+        return { repository, active: loop.hasActiveTurn(), timeline: surfaceRuntime.timeline };
+      },
+    };
+  });
+  settingsService?.onChanged?.("privacy", () => pages.invalidate());
   const conversationSurfaceRuntime = mainGroup.surfaceRuntime;
   const buildSink = mainGroup.buildSink;
 
@@ -1193,6 +1236,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const owner = ownerOf(e.sender);
     const rendererId = chatGroupId.trim();
     const id = scopedGroupKey(owner, rendererId);
+    const pageDocument = rendererDocuments.get(e.sender);
+    if (pageDocument) pages.invalidate(pageDocument.signal, rendererId);
     if (id === MAIN_CHAT_GROUP_ID) {
       // Keep the primary loop and stream subscription for resume, restore, and session-list consumers.
       const admission = mainGroup.surfaceRuntime.activity.beginSessionTransitionAdmission();

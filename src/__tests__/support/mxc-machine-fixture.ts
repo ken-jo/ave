@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { onTestFinished, vi } from "vitest";
+import { type MockInstance, onTestFinished, vi } from "vitest";
 import { MAIN_ENTRY_POINTS } from "../../../scripts/lib/main-entry-points.mjs";
 import { verifyWindowsPathKindReceipt, windowsPathKindReceiptPath } from "../../../scripts/lib/windows-path-kind-build.mjs";
 import * as runtimePaths from "../../main/runtime-paths.js";
@@ -18,11 +18,12 @@ import { stageMxcSupervisor, verifyMxcFixtureSupervisor } from "./mxc-supervisor
 const FIXTURE_ENV = "AVE_TEST_MXC_MACHINE_FIXTURE";
 const PROVISION_SCRIPT = "provision-mxc-native-fixture.ps1";
 const FIXTURE_OWNERS = new Set(["S-1-5-18", "S-1-5-32-544"]);
+let callerOwnedPrefix: string | undefined;
 
-interface MxcMachineFixture {
+interface MxcMachineFixture<Disposal = void> {
   readonly executable: string;
   readonly resources: string;
-  dispose(): void;
+  dispose(): Disposal;
 }
 
 function programFilesDirectory(): string {
@@ -116,7 +117,14 @@ async function acquireMachineInstall(prefix: string, executable: string, scratch
 
 // Source tests run the host outside the installation. Use the producing checkout's
 // pin for both helper locations and build its worker where host dependencies resolve.
-export async function openMxcMachineFixture(prefix: string, executable: string): Promise<MxcMachineFixture> {
+export async function openMxcMachineFixture(
+  prefix: string,
+  executable: string,
+  { retirementOwner = "test" }: { retirementOwner?: "test" | "caller" } = {},
+): Promise<MxcMachineFixture<Promise<void>>> {
+  if (callerOwnedPrefix !== undefined) {
+    throw new Error(`Caller-owned MXC fixture "${callerOwnedPrefix}" is still open. Await dispose() before opening another fixture.`);
+  }
   const root = repositoryRoot();
   verifyWindowsPathKindReceipt(root, process.arch);
   const { imageSha256 } = JSON.parse(readFileSync(join(root, windowsPathKindReceiptPath(process.arch)), "utf8"));
@@ -129,25 +137,30 @@ export async function openMxcMachineFixture(prefix: string, executable: string):
   if (!source) throw new Error("Missing path facts worker entry point");
   const cache = childBundleDir("mxc-path-facts");
   mkdirSync(cache, { recursive: true });
-  const mainDir = mkdtempSync(join(cache, "main-"));
-  const paths = runtimePaths.getRuntimePaths();
-  const lookup = vi.spyOn(runtimePaths, "getRuntimePaths").mockReturnValue({ ...paths, mainDir });
   const pin = "__AVE_WINDOWS_PATH_KIND_SHA256__";
   const previous = Object.getOwnPropertyDescriptor(globalThis, pin);
-  Object.defineProperty(globalThis, pin, { value: imageSha256, configurable: true });
+  let mainDir: string | undefined;
+  let lookup: MockInstance<typeof runtimePaths.getRuntimePaths> | undefined;
   let install: MxcMachineFixture | undefined;
   const retire = async () => {
     try {
       await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));
     } finally {
-      lookup.mockRestore();
+      if (retirementOwner === "caller") callerOwnedPrefix = undefined;
+      lookup?.mockRestore();
       if (previous) Object.defineProperty(globalThis, pin, previous);
       else Reflect.deleteProperty(globalThis, pin);
       _releaseWindowsHelperPinsForTest();
-      try { rmSync(mainDir, { recursive: true, force: true }); } finally { install?.dispose(); }
+      try { if (mainDir) rmSync(mainDir, { recursive: true, force: true }); } finally { install?.dispose(); }
     }
   };
   try {
+    if (retirementOwner === "caller") callerOwnedPrefix = prefix;
+    mainDir = mkdtempSync(join(cache, "main-"));
+    const paths = runtimePaths.getRuntimePaths();
+    lookup = vi.spyOn(runtimePaths, "getRuntimePaths");
+    lookup.mockReturnValue({ ...paths, mainDir });
+    Object.defineProperty(globalThis, pin, { value: imageSha256, configurable: true });
     verifyWindowsPathKindHelper(join(root, "resources"));
     await buildMainBoundaryBundle({ entryPoints: { [name]: source }, outdir: mainDir, splitting: false });
     const entry = join(mainDir, `${name}.js`);
@@ -156,12 +169,13 @@ export async function openMxcMachineFixture(prefix: string, executable: string):
     if (getWindowsPathFactsWorkerEntry() !== entry || !statSync(entry).isFile()) throw new Error("Missing path facts worker");
     install = await acquireMachineInstall(prefix, executable, mainDir);
     verifyWindowsPathKindHelper(install.resources);
-    // Begin retirement at disposal. The runner also waits for verified exit if a test fails early.
     let closing: Promise<void> | undefined;
-    onTestFinished(() => closing ?? retire());
+    // Tests may start retirement without awaiting it. The hook reports failures even on early exit.
+    if (retirementOwner === "test") onTestFinished(() => closing ?? retire());
     return { ...install, dispose() {
       closing ??= retire();
-      void closing.catch(() => {});
+      if (retirementOwner === "test") void closing.catch(() => {});
+      return closing;
     } };
   } catch (error) {
     await retire();

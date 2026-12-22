@@ -39,6 +39,19 @@ function subscribeForChatGroup<T>(
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+function transcriptPages(chatGroupId: string): import("../shared/transcript-pages.js").TranscriptPages {
+  const channels = CHANNELS.transcript;
+  return {
+    open: input => ipcRenderer.invoke(channels.open, input, chatGroupId),
+    read: input => ipcRenderer.invoke(channels.read, input, chatGroupId),
+    locate: input => ipcRenderer.invoke(channels.locate, input, chatGroupId),
+    cancel: input => ipcRenderer.invoke(channels.cancel, input, chatGroupId),
+    ack: input => ipcRenderer.invoke(channels.ack, input, chatGroupId),
+    close: input => ipcRenderer.invoke(channels.close, input, chatGroupId),
+    onChanged: handler => subscribeForChatGroup(channels.changed, chatGroupId, handler),
+  };
+}
+
 function buildSurfaceForChatGroup(chatGroupId: string) {
   return {
   chatListCustomCommands: async () =>
@@ -106,6 +119,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     ipcRenderer.on(CHANNELS.workspace.rootRemoved, listener);
     return () => ipcRenderer.removeListener(CHANNELS.workspace.rootRemoved, listener);
   },
+  transcriptPages: transcriptPages(chatGroupId),
   chatGetHistory: async () =>
     ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistoryReply>,
   chatMainActiveState: async () =>

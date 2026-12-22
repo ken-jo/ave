@@ -29,6 +29,8 @@ export interface TranscriptScope {
   lineage?: string;
   /** Host admission and display policy revisions are sampled again at publication and reads. */
   epochs?: () => readonly string[];
+  /** Applies only when this scope publishes a new resident. */
+  _residentLimitForTest?: number;
 }
 export interface Snapshot {
   readonly generation: string; readonly commit: number; readonly turns: number; readonly rows: number;
@@ -111,7 +113,8 @@ function remember(entry: Resident) {
   const { source, root } = entry;
   trusted.delete(root.key);
   trusted.set(root.key, entry);
-  if (trusted.size > 64) {
+  const limit = entry.scope._residentLimitForTest ?? 64;
+  while (trusted.size > limit) {
     const oldest = trusted.values().next().value;
     check(oldest);
     trusted.delete(oldest.root.key);
@@ -436,7 +439,14 @@ export function release(snapshot: Snapshot) {
   pin?.unlock();
 }
 
-function access<T>(snapshot: Snapshot, work: (reader: RangeReader, cursors: Cursors) => T): T {
+export function verifySnapshot(snapshot: Snapshot) {
+  enabled();
+  const pin = pins.get(snapshot);
+  check(pin, "stale");
+  try { admit(pin.entry); } catch (error) { throw errorFor(error); }
+}
+
+export function accessTranscript<T>(snapshot: Snapshot, work: (reader: RangeReader, cursors: Cursors) => T): T {
   enabled();
   const pin = pins.get(snapshot);
   check(pin, "stale");
@@ -460,9 +470,9 @@ function access<T>(snapshot: Snapshot, work: (reader: RangeReader, cursors: Curs
 }
 
 export async function readTurns(snapshot: Snapshot, request: CursorRequest, limit?: number) {
-  return access(snapshot, (reader, cursors) => cursors.read(reader, request, limit));
+  return accessTranscript(snapshot, (reader, cursors) => cursors.read(reader, request, limit));
 }
 
 export async function locate(snapshot: Snapshot, target: LocateTarget) {
-  return access(snapshot, (reader, cursors) => cursors.locate(reader, target));
+  return accessTranscript(snapshot, (reader, cursors) => cursors.locate(reader, target));
 }
