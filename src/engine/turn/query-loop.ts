@@ -53,7 +53,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
+import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -1105,13 +1105,13 @@ export async function queryLoop(
       // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
       let sentRequest: CachedChatRequest | undefined;
       let requestStarted = false;
-      const rememberCompactionTurn = () => {
+      const rememberCompactionTurn = (budget: PreviousCompactionTurn["budget"]) => {
         if (roundFellBack) return;
         self.lastCompactionTurn = {
           llmSettings,
           route,
           modelOverride,
-          budget: subscriptionRuntime ? contextBudgetForCurrentRuntime(self) : runtimeContextBudget,
+          budget,
           vendor: turnProvider.vendor,
         };
       };
@@ -1370,7 +1370,8 @@ export async function queryLoop(
 
       if (stream.kind === "interrupted") {
         // A turn stopped before its request went out, as during the summary, has not run on this route.
-        if (requestStarted) rememberCompactionTurn();
+        // The budget is the turn's own: a model switch stops the answer and may already have replaced the current one.
+        if (requestStarted) rememberCompactionTurn(runtimeContextBudget);
         log.info(
           `queryLoop: EARLY-EXIT(interrupted) — round=${roundIndex} priorTextLen=${(stream.text ?? "").length}`,
         );
@@ -1405,7 +1406,8 @@ export async function queryLoop(
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
-      rememberCompactionTurn();
+      // This round may have reported a tighter subscription window.
+      rememberCompactionTurn(subscriptionRuntime ? contextBudgetForCurrentRuntime(self) : runtimeContextBudget);
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
       const mergedText = continuationCarryText + streamText;
       const mergedThought = continuationCarryThought + thoughtContent;

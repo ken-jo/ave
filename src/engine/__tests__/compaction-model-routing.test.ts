@@ -181,8 +181,9 @@ describe("turn-start compaction after a model switch", () => {
     let previousReply: "failed" | "unparsable" | undefined;
     let onHeld: (() => void) | undefined;
     const recap = SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nRecorded`).join("\n\n");
-    vi.mocked(createProvider).mockImplementation((config) => ({
+    const providerFor = (config: ProviderConfig, subscriptionRuntime?: LLMProvider["subscriptionRuntime"]): LLMProvider => ({
       vendor: config.vendor,
+      ...(subscriptionRuntime ? { subscriptionRuntime } : {}),
       async *streamTurn(request) {
         requests.push({ config, request });
         const summary = request.functionId === MODEL_CALL_FUNCTION_IDS.compaction;
@@ -196,8 +197,10 @@ describe("turn-start compaction after a model switch", () => {
         yield { type: "text_delta", text: failure === "unparsable" ? "Incomplete recap" : summary ? recap : "Done." };
         yield { type: "message_complete", stopReason: "end_turn" };
       },
-    }));
+    });
+    vi.mocked(createProvider).mockImplementation((config) => providerFor(config));
     const loop = new ConversationLoop(makeConversationLoopDeps({
+      subscriptionProviderFactory: (selection) => providerFor({ vendor: "openai", apiKey: "", model: selection.model ?? "", getRetiredModelId: () => undefined }, selection),
       settingsService: {
         get: (key: string) => key === "llm" ? structuredClone(llm) : key === "chat" ? chat
           : { ...DEFAULT_SETTINGS.marketplace, installedProviderPresets: structuredClone(presets) },
@@ -363,6 +366,21 @@ describe("turn-start compaction after a model switch", () => {
     const made = await session({ stopLastAnswer: true });
     await made.runNewTurn();
     expect(made.summaries().map(({ config }) => config.vendor)).toEqual(["openai"]);
+  });
+
+  it("uses the previous Codex model when switching to a smaller one stopped its answer", async () => {
+    const made = await session();
+    made.chat.autoCompact = false;
+    made.llm.activeChatRuntime = { kind: "subscription", provider: "codex", model: "gpt-5.4" };
+    await made.loop.refreshProvider();
+    await made.stopDuringRequest((signal) => made.runNewTurn(undefined, signal), async () => {
+      made.loop.abortCurrentTurn();
+      made.llm.activeChatRuntime = { kind: "subscription", provider: "codex", model: "gpt-5.3-codex-spark" };
+      await made.loop.refreshProvider();
+    });
+    made.chat.autoCompact = true;
+    await made.runNewTurn();
+    expect(made.summaries().map(({ request }) => request.model)).toEqual(["gpt-5.4"]);
   });
 
   it("keeps the ordinary route after the first turn on the smaller model was stopped", async () => {
