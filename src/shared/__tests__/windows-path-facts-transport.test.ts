@@ -331,6 +331,60 @@ describe("Windows path facts transport", () => {
     child.chunks.push(Buffer.from(`${id}${status}${output}\r\n`));
   }
 
+  it.each(["boot", "scoped", "runtime"])("reopens the %s transport for both halves of an overflowing pin", async transport => {
+    const first = new BootChild();
+    const next = new BootChild();
+    first.respond = () => { first.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10)); };
+    startChild(first);
+    startChild(next);
+    const paths = [resolve("left"), resolve("right")];
+    const check = () => expect(pinWindowsPaths(paths, { batch: true })).toEqual([MISSING, MISSING]);
+    if (transport === "boot") await runBoot(check);
+    else if (transport === "scoped") {
+      const scope = createPinScope();
+      try { scope.run(check); } finally { await scope.close(); }
+    } else {
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      try { withWindowsRuntimePathFacts(check, import.meta.filename); } finally {
+        vi.unstubAllGlobals();
+        await _retireWindowsRuntimePathFactsForTest(new AbortController().signal);
+      }
+    }
+    expect(first.closed).toBe(true);
+    expect(first.write).toHaveBeenCalledOnce();
+    expect(next.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+      .toEqual(paths.map(path => ["--pin", path]));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("charges all split pin reads to the original deadline", () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    execute.mockImplementationOnce(() => {
+      now = 200;
+      throw Object.assign(new Error("Reply too large"), { code: "ENOBUFS", stdout: Buffer.alloc(8 * 1024 * 1024 + 1) });
+    }).mockImplementationOnce(() => {
+      now = 300;
+      return Buffer.from(JSON.stringify([MISSING]));
+    });
+    try {
+      expect(thrown(() => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true })).code).toBe("ETIMEDOUT");
+      expect(execute.mock.calls.map(([, , options]) => options.timeout)).toEqual([300, 100]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["timeout", "launch", "refusal", "malformed"])("does not split a pin batch on %s", failure => {
+    execute.mockImplementationOnce(() => {
+      if (failure === "malformed") return Buffer.from("[]");
+      if (failure === "refusal") throw Object.assign(new Error("Refused"), { status: 4 });
+      throw Object.assign(new Error("Spawn failed"), { syscall: "spawnSync", code: failure === "timeout" ? "ETIMEDOUT" : "ENOBUFS" });
+    });
+    expect(() => pinWindowsPaths([resolve("left"), resolve("right")], { batch: true })).toThrow();
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it("admits a new runtime fixture after an abnormal worker exit and failed retirement", async () => {
     const path = resolve("holder path");
     const read = () => withWindowsRuntimePathFacts(() => pinWindowsPaths([path]), import.meta.filename);
@@ -1473,6 +1527,25 @@ describe("Windows desktop facts lease", () => {
     expect(() => facts.readWindowsDesktopPathFacts(helper, ["--dacl", "--parent", DIRECTORY.canonical], 1024, Buffer.from))
       .toThrow("Unsupported Windows desktop path facts request");
     facts.retireWindowsDesktopPathFacts();
+  });
+
+  it("retires an overflowing desktop transport and reads only the halves with the remaining budget", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { facts, child, pinWindowsPaths } = await setup();
+    facts.activateWindowsDesktopPathFacts();
+    child.respond = () => {
+      now = 10;
+      child.chunks.push(Buffer.alloc(8 * 1024 * 1024 + 10));
+    };
+    const paths = ["left", "right"].map(name => resolve(DIRECTORY.canonical, name));
+    try {
+      expect(facts.withWindowsDesktopPathFacts(() => pinWindowsPaths(paths, { batch: true }))).toEqual([MISSING, MISSING]);
+      expect(execute.mock.calls.map(([, args, options]) => [args, options.timeout])).toEqual(paths.map(path => [["--pin", path], 290]));
+    } finally {
+      await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+    }
+    expect(child.closed).toBe(true);
   });
 
   it.each(["framing", "helper exit", "timeout", "pipe error"])(

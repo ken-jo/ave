@@ -91,13 +91,13 @@ function pinRow(path: string, changed = false) {
   return { ...leaf, ancestors };
 }
 
-function servePins(changed?: (batch: number, path: string) => boolean) {
+function servePins(changed?: (batch: number, path: string) => boolean, canonical = (path: string) => path) {
   execute.mockReset().mockImplementation((_file, [mode, ...paths], { maxBuffer }) => {
     expect(mode).toBe("--pin");
     expect(maxBuffer).toBe(8 * 1024 * 1024);
-    const rows = paths.map(path => pinRow(path, changed?.(execute.mock.calls.length, path)));
+    const rows = paths.map(path => pinRow(canonical(path), changed?.(execute.mock.calls.length, path)));
     const reply = Buffer.from(`${JSON.stringify(rows)}\n`);
-    if (reply.length > maxBuffer) throw Object.assign(new Error("Reply too large"), { code: "ENOBUFS", syscall: "spawnSync" });
+    if (reply.length > maxBuffer) throw Object.assign(new Error("Reply too large"), { code: "ENOBUFS", syscall: "spawnSync", stdout: reply });
     return reply;
   });
 }
@@ -121,19 +121,33 @@ it("shares exact spellings in one ordinary batch while checking each grant's own
   expect(execute).toHaveBeenCalledOnce();
 });
 
-it("splits deep grant and ownership reads by reply size and refuses a change in the second batch", () => {
+it("checks deep grant and ownership paths together when the shared reply fits", () => {
   const paths = Array.from({ length: 37 }, (_, i) => `C:\\${"a\\".repeat(200)}root${i}`);
   servePins();
   const entries = [...readGrants(paths), ...readGrants(paths)];
   servePins();
   expect(checkedWindowsGrantPaths(entries)).toEqual([...paths, ...paths]);
-  const batches = execute.mock.calls.map(([, args]) => args.slice(1));
-  expect(batches.length).toBeGreaterThan(1);
-  for (const batch of batches) expect(new Set(batch).size).toBe(batch.length);
-  const target = batches[1]?.[0];
-  if (!target) throw new Error("Missing second pin batch");
-  servePins((batch, path) => batch === 2 && path === target);
+  expect(execute.mock.calls.map(([, args]) => args)).toEqual([["--pin", ...paths]]);
+});
+
+it("rereads both halves in order when long canonical prefixes overflow a batch of short aliases", () => {
+  const paths = Array.from({ length: 20 }, (_, i) => `C:\\${"LONGDI~1\\".repeat(60)}leaf${i}`);
+  const expand = (path: string) => path.replaceAll("LONGDI~1", "d".repeat(240));
+  servePins(batch => batch === 1, expand);
+  const rows = facts.pinWindowsPaths(paths, { batch: true });
+  expect(rows.map(row => row.canonical?.slice(4))).toEqual(paths.map(expand));
+  expect(rows.every(row => row.fileId === pinRow("C:\\").fileId)).toBe(true);
+  expect(execute.mock.calls.map(([, args]) => args.slice(1))).toEqual([paths, paths.slice(0, 10), paths.slice(10)]);
+});
+
+it("refuses a changed grant in the second half of a split read", () => {
+  const paths = Array.from({ length: 20 }, (_, i) => `C:\\${"shortdir\\".repeat(60)}leaf${i}`);
+  servePins();
+  const entries = readGrants(paths);
+  const target = paths[19];
+  servePins((batch, path) => batch === 3 && path === target, path => path.replaceAll("shortdir", "d".repeat(240)));
   expect(() => checkedWindowsGrantPaths(entries)).toThrow(`identity changed: ${target}`);
+  expect(execute).toHaveBeenCalledTimes(3);
 });
 
 it("preserves the transport refusal for a single oversized pin reply", () => {
