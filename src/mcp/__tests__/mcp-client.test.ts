@@ -1973,6 +1973,42 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
     await client.disconnect();
   });
 
+  it.each([
+    ["-32602", (id: number) => jsonRpcErrorResponse(id, -32602, "Invalid request parameters")],
+    ["-32000 in a 400 body", (id: number) => new Response(
+      JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Server not initialized" } }), { status: 400 })],
+    ["-32000 without an id in a 400 body", () => new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Server not initialized" } }), { status: 400 })],
+  ])("falls back to initialize when an older server answers the probe with %s", async (_name, probe) => {
+    const { client, fetchMock } = rcHttpClient("older", (method, id) => {
+      if (method === "server/discover") return probe(id as number);
+      if (method === "initialize")
+        return jsonRpcResponse(id, { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "old", version: "1" } });
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "tools/list") return jsonRpcResponse(id, { tools: [] });
+      return new Response("unexpected", { status: 500 });
+    });
+    await client.connect();
+    expect(client.getState().status).toBe("connected");
+    expect(fetchMock.mock.calls.map(([, i]) => readRpcMethod(i as RequestInit)).filter(Boolean)).toContain("initialize");
+    await client.disconnect();
+  });
+
+  it("connects to a current server that names itself in _meta or not at all", async () => {
+    for (const _meta of [{ "io.modelcontextprotocol/serverInfo": { name: "new", version: "2" } }, undefined]) {
+      const { client, fetchMock } = rcHttpClient("current", (method, id) => {
+        if (method === "server/discover")
+          return jsonRpcResponse(id, { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, _meta });
+        if (method === "tools/list") return jsonRpcResponse(id, { tools: [] });
+        return new Response("unexpected", { status: 500 });
+      });
+      await client.connect();
+      expect(client.getState().status).toBe("connected");
+      expect(fetchMock.mock.calls.map(([, i]) => readRpcMethod(i as RequestInit))).not.toContain("initialize");
+      await client.disconnect();
+    }
+  });
+
   it("falls back to initialize when a session-enforcing legacy server answers the probe with a bare 400", async () => {
     // Non-modern 4xx probe responses identify legacy servers that reject requests before initialize.
     const SESSION = "sess-legacy-1";

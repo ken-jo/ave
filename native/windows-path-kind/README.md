@@ -259,6 +259,12 @@ read-attributes/read-control access and read sharing only. Handles remain open
 through descriptor and optional content capture. No mode changes descriptors
 or manages accounts.
 
+One `--pin` request opens each plain parent directory once and keeps it open until
+the request ends. Links, placeholders, missing components and the paths themselves are
+opened for every path. All shared parents are read again after the last path, and any
+change fails the whole request. While they are open, a directory with an open one
+below it cannot be renamed.
+
 `ave-path-kind.exe --pin <absolute-path>...` prints one JSON array row per
 input, in input order. Each row has `exists`, `canonical`, `volumeSerial`,
 `fileId`, `volumeSerialNumber`, `fileIndex`, `changeTime`, `attributes`,
@@ -286,7 +292,7 @@ missing components have null identity/canonical fields and zero attributes
 and tag. Only `exists:true` carries observed metadata. Policy belongs to
 `admitWindowsReparse` in `src/shared/windows-path-facts.ts`.
 
-`ave-path-kind.exe --dacl [--parent] [--content] [--access] <absolute-path>...` adds
+`ave-path-kind.exe --dacl [--parent] [--content] [--access|--access-no-account] <absolute-path>...` adds
 descriptor fields directly to each row (or `identity:null` for an
 unopened/missing target), token context
 `currentUserSid` and `elevated`. A descriptor contains
@@ -303,6 +309,7 @@ pin before returning them.
 objects are pinned. `--access` queries the mandatory label and dynamic access
 control entries on those same handles and adds `sacl` to each descriptor.
 It checks that change time stayed stable and refuses multiply linked files.
+`--access-no-account` reads the same facts and skips the optional account labels.
 `--content` adds `contentHex`, read from the same target
 handle with a one-MiB limit; this preserves the policy reader's protection
 against concurrent replacement and writes. It reads files only and leaves

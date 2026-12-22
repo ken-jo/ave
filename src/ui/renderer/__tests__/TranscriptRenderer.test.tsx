@@ -1,5 +1,5 @@
 /** Render with only required props to verify optional interaction clusters have safe defaults. */
-import { t as translate } from "../../../i18n/runtime.js";
+import { getLocale, setLocale, t as translate } from "../../../i18n/runtime.js";
 import "../../../../test/renderer/setup.js";
 import { describe, it, expect, vi } from "vitest";
 import { deferred, withTz, userEntry } from "../../../__tests__/test-helpers.js";
@@ -1492,9 +1492,31 @@ describe("TranscriptRenderer checkpoint divider", () => {
   const checkpoint = (removedMessages: number): ChatEntry => ({
     kind: "checkpoint", trigger: "auto-compact", removedMessages, freedTokens: 100, compactNum: 1, compactStatus: "summarized",
   });
-  it("shows how many messages a compaction removed", () => {
+  it("renders a checkpoint saved before summary counts were available", () => {
     const { container } = renderCore(<TranscriptRenderer entries={[checkpoint(4)]} streaming={false} currentSessionId="s1" />);
     expect(container.textContent).toContain(translate("checkpointDivider.messageCount", { count: 4 }));
+    expect(container.textContent).not.toContain(translate("checkpointDivider.droppedMessages", { count: 4 }));
+  });
+
+  it.each([
+    ["en", "Messages left out of this summary: 3"],
+    ["ko", "요약에서 빠진 메시지 3개"],
+  ])("shows the summarized count and omission notice in %s", (locale, notice) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const row = historyToEntries([serializeHistoryMessage({
+        role: "user", content: "recap", meta: {
+          compactBoundary: true,
+          checkpointMeta: { removedMessages: 7, freedTokens: 100, summaryCounts: { summarized: 4, dropped: 3 } },
+        },
+      }, 0)]);
+      const { container } = renderCore(<TranscriptRenderer entries={row} streaming={false} currentSessionId="s1" />);
+      expect(container.textContent).toContain(translate("checkpointDivider.summarizedMessages", { count: 4 }));
+      expect(container.textContent).toContain(notice);
+    } finally {
+      setLocale(previous);
+    }
   });
 
   it("omits the count when the compaction summarized only schedule runs", () => {

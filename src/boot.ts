@@ -3,7 +3,7 @@ import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
 import { readPluginRegistry, vouchedInstalledPluginIds } from "./plugins/registry.js";
-import { requireDesktopHost, type BootHost } from "./boot/host-runtime.js";
+import type { BootHost } from "./boot/host-runtime.js";
 import { approvalSurfaceResolver } from "./boot/approval-surface.js";
 import { configureHostExecutable, configureHostResources, getConfiguredHostResources } from "./main/host-resources.js";
 /**
@@ -664,11 +664,6 @@ export async function bootstrap(
     mainWindow,
     networkFetch: ctx.singleHopNetworkFetch,
     getMainWindow,
-    openAuthWindowService: (parent, opts) => requireDesktopHost(host).openAuthWindowService(parent, opts),
-    openLinkWindowService: (parent, opts) => requireDesktopHost(host).openLinkWindowService(parent, opts),
-    openAuthPartitionViewerService: (parent, opts) => requireDesktopHost(host).openAuthPartitionViewerService(parent, opts),
-    clearAuthPartitionService: (partition) => requireDesktopHost(host).clearAuthPartitionService(partition),
-    shellOpenExternal: (url) => requireDesktopHost(host).shellOpenExternal(url),
     approvalGate,
     // Wire PermissionManager so the per-plugin
     // resolveApiKey host implementation can abort outstanding bearers when
@@ -721,7 +716,7 @@ export async function bootstrap(
     pluginRuntime,
     settingsService,
     pluginPaths,
-    clearAuthPartitionService: (partition: string) => requireDesktopHost(host).clearRetiredPartition(partition),
+    pluginWindows: host.desktop?.pluginWindows,
     listPluginAuthPartitionsService: getTrackedPluginAuthPartitions,
     forgetPluginAuthPartitionsService: forgetTrackedPluginAuthPartitions,
     drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,
@@ -855,10 +850,7 @@ export async function bootstrap(
   }
 
   // §9.5: MCP servers + signed marketplace artifact stores.
-  await setupMcp(ctx);
-  // An interrupted bootstrap disconnects MCP before it stops the plugin
-  // runtime, as the normal shutdown does (see runIncompleteBootShutdown).
-  registerBootMcpDisconnect(() => ctx.mcpManager.disconnectAll());
+  await setupMcp(ctx, registerBootMcpDisconnect);
   recordBootPhase("mcp");
 
   // Skills, Hook runtime, and external MCP manager now all exist. Bind the

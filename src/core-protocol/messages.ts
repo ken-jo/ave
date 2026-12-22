@@ -252,25 +252,6 @@ export interface SurfaceNoticeParams {
   readonly projectRoot?: string;
 }
 
-export interface ApprovalPresentParams extends CoreRequestParams {
-  readonly requestId: string;
-  readonly epoch: number;
-  readonly target: CoreSurfaceRef | "focused-main";
-  /** The card as the approval gate renders it. */
-  readonly card: JsonObject;
-  /** Epoch milliseconds by which the card must be on screen. */
-  readonly deliverBy: number;
-}
-
-export interface ApprovalPresentResult {
-  readonly delivered: CoreSurfaceRef;
-}
-
-export interface ApprovalRetireParams {
-  readonly requestId: string;
-  readonly reason: "settled" | "rerouted" | "shutdown";
-}
-
 /** Main's proof that a human produced the answer; single use per `(epoch, inputSeq)`. */
 export interface CoreNativeInputAttestation {
   readonly kind: "native-input";
@@ -279,13 +260,9 @@ export interface CoreNativeInputAttestation {
 }
 
 export interface ApprovalAnswerParams extends CoreRequestParams {
-  readonly requestId: string;
-  readonly epoch: number;
-  readonly decision: string;
-  readonly scope: string;
+  readonly decision: JsonObject;
   readonly answerer: {
     readonly surface: CoreSurfaceRef;
-    readonly frame: "main";
     readonly attestation?: CoreNativeInputAttestation;
   };
 }
@@ -420,22 +397,35 @@ export interface PowerIdleTimeResult {
 
 // ── UI surfaces for plugins ─────────────────────────────────────────────────
 
-export interface UiRequestParams extends CoreRequestParams {
-  readonly request: JsonObject;
-}
-
-/** UI results name windows by id. */
-export interface UiWindowResult {
-  readonly windowId: number;
-}
-
 export interface UiPartitionClearParams extends CoreRequestParams {
   readonly partition: string;
 }
 
-export interface UiOverlaySendParams {
-  readonly message: JsonObject;
+export interface DockAppearance {
+  readonly terminalFontFamily: string;
+  readonly font?: { readonly family?: string; readonly sizeScale?: number };
 }
+
+export interface DockSurfaceDeclaration {
+  readonly pluginId: string;
+  readonly extensionId: string;
+  readonly title: string;
+  readonly authStatusTool?: string;
+  readonly payload: { serverId: string; generationId: string; resourceUri: string };
+}
+
+export type DockCommandParams = CoreRequestParams & (
+  | { kind: "attach"; surface: DockSurfaceDeclaration; height?: number; appearance: DockAppearance }
+  | { kind: "detach"; panelId: string; reason: "requested" | "plugin-stopped" }
+  | { kind: "retitle"; panelId: string; title: string }
+  | { kind: "appearance"; appearance: DockAppearance }
+);
+
+export type DockCommandResult = { panelId: string; height: number } | { error: string; message: string } | null;
+
+export type DockSlotUpdate =
+  | { panelId: string; height: number }
+  | { panelId: string; reason: "requested" | "user-closed" | "renderer-gone" | "plugin-stopped" | "host-shutdown" };
 
 export interface UiOpenExternalParams extends CoreRequestParams {
   readonly url: string;
@@ -482,4 +472,53 @@ export interface AckParams {
 
 export interface CancelRequestParams {
   readonly id: string | number;
+}
+
+export interface PluginWindowParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+export interface PartitionCookiesParams extends UiPartitionClearParams {
+  readonly url: string;
+  readonly format: "cookies" | "header";
+}
+
+export interface CardPresentationParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+  readonly kind: "approval" | "question";
+  readonly card: JsonObject;
+}
+
+export interface CardRetirementParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+  readonly kind: "approval" | "question";
+  readonly requestId: string;
+  readonly resolution?: "desk" | "tailnet-surface" | "expired";
+}
+
+export interface EffectCheckParams extends CoreRequestParams {
+  readonly requestId: number;
+}
+
+export interface QuestionAnswerParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+  readonly response: JsonObject;
+}
+
+export interface SurfaceRecoveryParams extends CoreRequestParams {
+  readonly target: CoreSurfaceRef;
+}
+
+export interface OAuthPresentationParams extends CoreRequestParams {
+  readonly url: string;
+  readonly configPath?: string;
+}
+
+export interface AudioCaptureStartResult {
+  readonly captureId: string;
+  readonly opened: { readonly microphone: boolean; readonly systemAudio: boolean };
+}
+
+export interface AudioCaptureEventParams {
+  readonly event: JsonObject;
 }

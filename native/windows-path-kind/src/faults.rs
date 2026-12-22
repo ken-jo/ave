@@ -18,6 +18,11 @@ pub fn remove_fixture_directory(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::remove_dir(path)
 }
 
+#[cfg(test)]
+pub fn remove_fixture_tree(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(path)
+}
+
 #[derive(Default, Eq, PartialEq)]
 enum Boundary {
     #[default]

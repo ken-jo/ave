@@ -1,3 +1,4 @@
+import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
 import { describe, expect, it, vi } from "vitest";
 import type { BootContext } from "../context.js";
 import { registerRunningTurn } from "../../engine/turn/turn-journal.js";
@@ -24,6 +25,7 @@ describe("assembleAppServices rationale shutdown", () => {
       order.push(name);
     };
     const ctx = {
+      host: createBootHostFixture(),
       disposeRefreshActiveLlmWildcard: mark("active-llm-wildcard"),
       preferenceRefreshService: { stop: mark("preference") },
       memoryMaintenanceCoordinator: { stop: mark("memory-maintenance") },

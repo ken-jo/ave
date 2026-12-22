@@ -119,6 +119,7 @@ function makeContext(options: {
     setToolInvocationDelegate: vi.fn(),
   };
   return {
+    host: {},
     toolRegistry: {},
     permissionManager: {},
     bashAstValidator: {},

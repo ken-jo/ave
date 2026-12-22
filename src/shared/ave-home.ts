@@ -123,7 +123,7 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
     let root: WindowsDaclFacts | undefined;
     try {
-      [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: true }));
+      [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: "sid-only" }));
     } catch {
       const error = homeOperationUnavailable();
       homePrivacyWriteFailure = { enforcement: "none", home, category: "helper-unavailable", reason: error.message };
@@ -172,6 +172,16 @@ function describeWindowsHomeWriteFailure(home: string, root: WindowsDaclFacts): 
     const rules = windowsGrantingRules(windowsOwnerRules(root.dacl));
     const extraPrincipals = collectForeignHomePrincipals(rules, root.currentUserSid);
     if (extraPrincipals.length > 0) {
+      // The original read supplies the refusal and its principals. The reread can only label them.
+      try {
+        const [named] = readWindowsDacls([resolve(home)], { access: true });
+        if (named && windowsObjectKey(named) === windowsObjectKey(root)) {
+          for (const principal of extraPrincipals) {
+            const account = named.dacl?.aces.find(ace => ace.sid === principal.sid && ace.account)?.account;
+            if (account) principal.account = account;
+          }
+        }
+      } catch { /* Report the original SIDs if the labels cannot be read. */ }
       return { enforcement: "none", home, failedPath: home, category: "extra-principals", extraPrincipals,
         reason: "Remove the extra principal entries or move AVE_HOME" };
     }

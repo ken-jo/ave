@@ -160,7 +160,7 @@ const SERVICE_KEYS: (string | symbol)[] = [
   "agentProfileStore",
   "personaPromptStore",
   "pluginPaths",
-  "clearAuthPartitionService",
+  "pluginWindows",
   "listPluginAuthPartitionsService",
   "forgetPluginAuthPartitionsService",
   "telemetry",

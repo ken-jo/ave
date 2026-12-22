@@ -46,6 +46,11 @@ export const POWERSHELL_HOST_MODULE_PRELUDE = POWERSHELL_MODULE_PRELUDE.replace(
 export const POWERSHELL_EGRESS_PROXY_PRELUDE =
   "& { $proxy = $env:HTTPS_PROXY; if (-not $proxy) { $proxy = $env:HTTP_PROXY }; if ($proxy) { [System.Net.WebRequest]::DefaultWebProxy = [System.Net.WebProxy]::new($proxy) } };\n";
 
+/** The script a Windows container runs for a command; the console prelude comes from its container command line. */
+export function containedPowerShellScript(command: string): string {
+  return POWERSHELL_MODULE_PRELUDE + POWERSHELL_EGRESS_PROXY_PRELUDE + command;
+}
+
 export function preparePowerShellLaunch(
   command: string,
   baseEnv: Readonly<Record<string, string>>,
@@ -79,12 +84,9 @@ export function preparePowerShellLaunch(
       env.PSModulePath = moduleSeed;
       args.push("-SettingsFile", settingsFile);
     }
-    const win32 = process.platform === "win32";
-    // A contained launch gets the console prelude from its container command line.
-    const consolePrelude = win32 && options.hostShell === true ? WIN32_POWERSHELL_UTF8_CONSOLE : "";
-    const egressProxyPrelude = win32 && options.hostShell !== true ? POWERSHELL_EGRESS_PROXY_PRELUDE : "";
-    args.push("-Command", consolePrelude + (win32 && options.hostShell === true ? POWERSHELL_HOST_MODULE_PRELUDE : POWERSHELL_MODULE_PRELUDE)
-      + egressProxyPrelude + command);
+    args.push("-Command", process.platform !== "win32" ? POWERSHELL_MODULE_PRELUDE + command
+      : options.hostShell === true ? WIN32_POWERSHELL_UTF8_CONSOLE + POWERSHELL_HOST_MODULE_PRELUDE + command
+        : containedPowerShellScript(command));
     return { args, env, cleanup };
   } catch (error) {
     cleanup();

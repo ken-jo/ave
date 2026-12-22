@@ -43,7 +43,8 @@ export function createTestMcpClientClass(calls: StubMcpClientCalls) {
         execute: calls.call,
       }));
     }
-    disconnect() { calls.disconnect(this.config.id); }
+    get isStdio() { return this.config.transport === "stdio"; }
+    async disconnect() { calls.disconnect(this.config.id); }
     getState() { return { id: this.config.id, status: "connected", registeredTools: ["mcp_local_review"] }; }
   };
 }

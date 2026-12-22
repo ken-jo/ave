@@ -76,7 +76,7 @@ vi.mock("../mcp-oauth.js", async (importOriginal) => {
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     constructor(
-      private readonly config: { id: string },
+      private readonly config: { id: string; transport: string },
       _governance: unknown,
       private readonly registry: ToolRegistry,
       networkFetch: unknown,
@@ -85,6 +85,7 @@ vi.mock("../mcp-client.js", () => ({
       _language?: unknown,
       private readonly admitStart?: () => void,
     ) { constructedConfigs.push(config); constructedFetches.push(networkFetch); }
+    get isStdio() { return this.config.transport === "stdio"; }
     async connect() {
       await beforeConnect(this.config, this.admitStart);
       this.registry.register(createDynamicTool({
@@ -220,6 +221,8 @@ describe("McpManager bundled generation", () => {
           expect(beforeConnect).toHaveBeenCalledTimes(state === "retired" ? 1 : 2);
           if (state === "replaced") {
             trust.approve(successor);
+            await expect(manager.prepareBundledGeneration(successorOwner, [successor], trust)).rejects.toThrow("mcp-start-pending");
+            await manager.disconnectBundledGeneration(owner.pluginId, owner.generationId);
             beforeConnect.mockRejectedValueOnce(new TrustedWindowsDesktopRequiredError(
               { key: successorKey, identity: "successor" }, admission, () => "no-backend",
             ));

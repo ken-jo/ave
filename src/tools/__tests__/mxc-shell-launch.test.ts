@@ -609,10 +609,10 @@ describe("prepareMxcShellLaunch", () => {
       await lifecycle.dispose();
     }
   });
-  it.runIf(process.platform === "win32")("refuses activation when a granted directory is replaced at the same path", async () => {
+  it.runIf(process.platform === "win32")("refuses each policy write of a piped launch when a granted directory is replaced at the same path", async () => {
     relay();
     const release = vi.fn(async () => {});
-    vi.spyOn(policyPipe, "openMxcPolicyPipe").mockResolvedValue({ bindChild: () => {}, release });
+    const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockResolvedValue({ bindChild: () => {}, release });
     const read = String.raw`C:\work\reading`;
     onDrive(read);
     h.afterTransport = () => { h.replaced.add(read.toLowerCase()); };
@@ -624,12 +624,31 @@ describe("prepareMxcShellLaunch", () => {
         filesystem: { ...INPUT.filesystem, allowRead: [read] },
       }, lifecycle);
       expect(launch.argv[1]).toBe("--config");
-      expect(() => launch.activate()).toThrow("Target identity changed");
-      expect(h.openRelay.mock.calls[0]?.[1].acceptsConnections()).toBe(false);
+      launch.activate();
+      const admission = pipe.mock.calls[0]?.[2];
+      if (typeof admission !== "object") throw new Error("missing policy admission");
+      expect(() => admission.assertBeforeRelease?.()).toThrow("Target identity changed");
       expect(await lifecycle.dispose()).toEqual([]);
       expect(h.closeRelay).toHaveBeenCalledOnce();
       expect(release).toHaveBeenCalledOnce();
       expect(await probePort(launch.proxyPort)).toBe("refused");
+    } finally {
+      h.afterTransport = undefined;
+      h.replaced.clear();
+      await lifecycle.dispose();
+    }
+  });
+  it.runIf(process.platform === "win32")("refuses activation of an inline launch when a granted directory is replaced at the same path", async () => {
+    relay();
+    const read = String.raw`C:\work\reading`;
+    onDrive(read);
+    h.afterTransport = () => { h.replaced.add(read.toLowerCase()); };
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({ ...INPUT, filesystem: { ...INPUT.filesystem, allowRead: [read] } }, lifecycle);
+      expect(launch.argv[1]).toBe("--config-base64");
+      expect(() => launch.activate()).toThrow("Target identity changed");
+      expect(h.openRelay.mock.calls[0]?.[1].acceptsConnections()).toBe(false);
     } finally {
       h.afterTransport = undefined;
       h.replaced.clear();
@@ -757,7 +776,7 @@ describe("prepareMxcShellLaunch", () => {
         afterPrepare?.();
         const activation = outcome(() => launch.activate(assertSpawnDirectory));
         const release = outcome(() => typeof policy === "object" ? policy.assertBeforeRelease?.() : undefined);
-        return { pins, activation, release, accepting: h.openRelay.mock.calls[0]?.[1].acceptsConnections() };
+        return { pins, activation, release };
       } finally {
         await lifecycle.dispose();
         pin.mockRestore();
@@ -811,18 +830,15 @@ describe("prepareMxcShellLaunch", () => {
       const cold = await launchPins(false, replace);
       h.replaced.clear();
       const held = await launchPins(true, replace);
-      expect(cold.activation).toMatch(/Target identity changed/u);
-      expect(held.activation).toBe(cold.activation);
+      expect(cold.release).toMatch(/Target identity changed/u);
+      expect([held.activation, held.release]).toEqual([cold.activation, cold.release]);
       expect(held.pins.map(pin => pin.paths)).toEqual(cold.pins.map(pin => pin.paths));
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
-      expect(held.accepting).toBe(false);
     });
 
     it.runIf(process.platform === "win32")("fails closed when the session dies before a verify, with no pin outside it", async () => {
       const held = await launchPins(true, () => { warm.dead = true; });
-      expect(held.activation).toMatch(/ObligationRefusedError|session is closed/u);
-      expect(held.release).not.toBe("ok");
-      expect(held.accepting).toBe(false);
+      expect(held.release).toMatch(/ObligationRefusedError|session is closed/u);
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
     });
   });
@@ -1688,7 +1704,7 @@ describe("prepareMxcShellLaunch", () => {
     }
   });
 
-  it("observes the seal four times for a piped launch: preparation, activation and each policy write", async () => {
+  it("observes the seal three times for a piped launch: preparation and each policy write", async () => {
     const lifecycle = createContainedShellLifecycle();
     const exited = deferred<void>();
     let delivery: { assertStillValid: () => void; assertBeforeRelease?: () => void } | undefined;
@@ -1708,7 +1724,7 @@ describe("prepareMxcShellLaunch", () => {
       expect(observations).toBe(1);
       launch.activate();
       lifecycle.jobStarted(exited.promise);
-      expect(observations).toBe(2);
+      expect(observations).toBe(1);
       if (delivery === undefined) throw new Error("missing policy admission");
       // Reader bind, then authorize and write for each of the two deliveries, then the helper's end of stream.
       delivery.assertStillValid();
@@ -1718,7 +1734,7 @@ describe("prepareMxcShellLaunch", () => {
         delivery.assertBeforeRelease?.();
       }
       delivery.assertStillValid();
-      expect(observations).toBe(4);
+      expect(observations).toBe(3);
     } finally {
       h.observe = undefined;
       exited.resolve();

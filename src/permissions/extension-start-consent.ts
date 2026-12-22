@@ -128,9 +128,11 @@ export const mcpStdioStartKey = (serverId: string): string => `mcp-stdio:${serve
 /** What a person agrees to or declines when asked about an unconfined server start: an edited command, args, env or cwd is another start. */
 // apiKeyEnv and apiKey stay out of the identity: governance pins apiKeyEnv to an admin-approved value, so they cannot repoint an agreed start.
 export function mcpStdioStartIdentity(config: {
+  readonly sandboxEnabled?: boolean;
   readonly id: string; readonly command?: string; readonly args?: readonly string[]; readonly env?: Readonly<Record<string, string>>; readonly cwd?: string;
 }): string {
-  return extensionStartIdentity({ id: config.id, command: config.command ?? null, args: config.args ?? [], env: config.env ?? {}, cwd: config.cwd ?? null });
+  return extensionStartIdentity({ id: config.id, command: config.command ?? null, args: config.args ?? [], env: config.env ?? {}, cwd: config.cwd ?? null,
+    ...(config.sandboxEnabled === undefined ? {} : { sandboxEnabled: config.sandboxEnabled }) });
 }
 export const workerStartKey = (pluginId: string, workerId: string): string => `worker:${pluginId}/${workerId}`;
 export const pluginHookStartKey = (pluginId: string, hookId: string): string => `plugin-hook:${pluginId}/${hookId}`;

@@ -1,9 +1,8 @@
 import { execFile } from "node:child_process";
 import { StudioCaptureError } from "../shared/plugin-studio.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "../shared/windows-command-line.js";
-import { runWindowsNative, windowsHelper } from "../shared/windows-native-host.js";
-import { runQuery, withWindowsPathKindHelper } from "./windows-path-kind-launcher.js";
+import { runWindowsNative } from "../shared/windows-native-host.js";
+import { withWindowsPathKindHelper } from "./windows-path-kind-launcher.js";
 
 interface WindowsFolderIdentity {
   dev: bigint;
@@ -43,7 +42,7 @@ function captureError(code?: string | number | null): Error {
 function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-read" | "--dir-capture-stat", path: string, maxBuffer: number, operands: readonly string[]): Promise<Buffer> {
   return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
     const args = [mode, path, ...operands];
-    runQuery(helper, args, {
+    execFile(helper, args, {
       windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, encoding: "buffer", maxBuffer: Math.max(maxBuffer, 4096),
     }, (error, stdout) => {
       if (error || stdout.length > maxBuffer) {
@@ -80,33 +79,16 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
   finish(): Promise<void>;
   close(): Promise<void>;
 }> {
-  type Selection = Awaited<ReturnType<typeof holdWindowsFolderSelection>>;
-  const launch = (helper: string, retryMs?: number) => new Promise<Selection>((resolve, reject) => {
+  return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
     let exited: (error: Error | null) => void = () => {};
     const done = new Promise<Error | null>(resolve => { exited = resolve; });
-    const complete = (error: { code?: string | number } | null) => {
+    const child = execFile(helper, ["--dir-capture-hold", path, ...bindings], {
+      windowsHide: true, encoding: "buffer", maxBuffer: MAX_CAPTURE_BYTES + 4096,
+    }, (error) => {
       clearTimeout(timer);
       const failure = error ? captureError(error.code) : null;
       exited(failure);
       reject(failure ?? captureError());
-    };
-    const args = ["--dir-capture-hold", path, ...bindings];
-    const held = retryMs === undefined && windowsHelper && windowsCommandLineLength(helper, args) <= WINDOWS_COMMAND_LINE_LIMIT ? windowsHelper.stream(args) : undefined;
-    const read = held && windowsHelper?.read(TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
-    let exposed = false;
-    const child = held ?? execFile(helper, args, {
-      windowsHide: true, encoding: "buffer", maxBuffer: MAX_CAPTURE_BYTES + 4096,
-    }, complete);
-    held?.once("close", (status: number | null) => {
-      // A selection already handed to the caller cannot be rebound to a different handle.
-      if (status === null && read && !exposed) {
-        clearTimeout(timer);
-        try {
-          resolve(withWindowsPathKindHelper(path => launch(path, read.remaining())));
-        } catch (error) {
-          reject(error);
-        }
-      } else complete(status === 0 ? null : { code: status ?? undefined });
     });
     const startTimer = () => setTimeout(() => { child.kill(); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
     const end = async () => {
@@ -116,7 +98,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       const failure = await done;
       if (failure) throw failure;
     };
-    let timer = setTimeout(() => { child.kill(); }, retryMs ?? read?.attemptMs ?? TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    let timer = startTimer();
     let readStarted = false;
     child.stdin?.on("error", () => {}); // An exited helper reports the error via done.
     let reply = Buffer.alloc(0);
@@ -126,7 +108,6 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       child.stdout?.off("data", onMetadata);
       clearTimeout(timer);
       try {
-        exposed = true;
         const { stat, name } = parseHeldStat(reply);
         resolve({
           stat,
@@ -178,8 +159,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       }
     };
     child.stdout?.on("data", onMetadata);
-  });
-  return runWindowsNative(() => withWindowsPathKindHelper(helper => launch(helper)));
+  })));
 }
 
 export async function listWindowsFolder(path: string, expected: WindowsFolderIdentity, bindings: readonly string[] = []): Promise<string[]> {

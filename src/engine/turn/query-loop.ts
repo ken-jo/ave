@@ -53,7 +53,8 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce } from "./compaction.js";
+import { contextBudgetForCurrentRuntime, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
 import { isHostExitAbort } from "./turn-journal.js";
@@ -185,6 +186,8 @@ export async function queryLoop(
     // What history stores of an answer. A routine loop keeps its <summary> block out of the conversation; the turn's return keeps it.
     const storedText = (text: string, partial = false): string => (self.deps.stripRoutineSummary ? stripRoutineSummary(text, { partial }) : text);
     const llmSettings = self.deps.settingsService.get("llm");
+    const modelOverride = self.deps.modelOverride;
+    const route = apiRouteIdentity(self.deps.settingsService, llmSettings);
     const activeRuntime: ActiveRuntimeStreamGuard = {
       getLlm: () => self.deps.settingsService.get("llm"),
       onMismatch: () => self.abortCurrentTurn(new Error("active chat route became unavailable")),
@@ -1101,6 +1104,17 @@ export async function queryLoop(
       const requestRows = requestForRound.messages;
       // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
       let sentRequest: CachedChatRequest | undefined;
+      let requestStarted = false;
+      const rememberCompactionTurn = (budget: PreviousCompactionTurn["budget"]) => {
+        if (roundFellBack) return;
+        self.lastCompactionTurn = {
+          llmSettings,
+          route,
+          modelOverride,
+          budget,
+          vendor: turnProvider.vendor,
+        };
+      };
       if (!(self.provider instanceof FallbackProvider)) {
         callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
       }
@@ -1137,6 +1151,8 @@ export async function queryLoop(
           },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
+            self.lastCompactionTurn = undefined;
+            requestStarted = true;
             self.history.noteRequestSent(requestRows);
             self.lastSentSystemPromptSha256 = systemPromptSha256(request.systemPrompt);
             roundFellBack = false;
@@ -1353,6 +1369,9 @@ export async function queryLoop(
       }
 
       if (stream.kind === "interrupted") {
+        // A turn stopped before its request went out, as during the summary, has not run on this route.
+        // The budget is the turn's own: a model switch stops the answer and may already have replaced the current one.
+        if (requestStarted) rememberCompactionTurn(runtimeContextBudget);
         log.info(
           `queryLoop: EARLY-EXIT(interrupted) — round=${roundIndex} priorTextLen=${(stream.text ?? "").length}`,
         );
@@ -1387,6 +1406,8 @@ export async function queryLoop(
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
+      // This round may have reported a tighter subscription window.
+      rememberCompactionTurn(subscriptionRuntime ? contextBudgetForCurrentRuntime(self) : runtimeContextBudget);
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
       const mergedText = continuationCarryText + streamText;
       const mergedThought = continuationCarryThought + thoughtContent;

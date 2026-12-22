@@ -188,8 +188,7 @@ export interface AppServices {
   /** Rebuild plugin event bridge subscriptions after install or removal. */
   /** SoT; canonical plugin install/cache paths. */
   pluginPaths?: ReturnType<typeof import("../plugins/plugin-paths.js").resolvePluginPaths>;
-  /** Host-owned wipe for persistent plugin auth sessions. */
-  clearAuthPartitionService?: (partition: string) => Promise<void>;
+  pluginWindows?: Pick<import("./desktop-plugin-windows.js").DesktopPluginWindows, "clear">;
   /** Returns the tracked persistent auth partitions for a plugin, including the base partition. */
   listPluginAuthPartitionsService?: (pluginId: string) => string[];
   /** Drops tracked persistent auth partitions after uninstall cleanup completes. */

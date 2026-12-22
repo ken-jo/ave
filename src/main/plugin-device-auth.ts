@@ -157,7 +157,8 @@ export class PluginDeviceAuth {
       if (options.dpop === "required" && !saved.key) throw new Error("oauth-device-token-binding-failed");
       live = { storageKey, saved, controller: new AbortController(), ...(saved.key !== undefined ? { key: await DpopKey.restore(saved.key) } : {}) };
     } else {
-      if (this.dependencies.headless() || !this.dependencies.presentation?.available()) {
+      const presentation = this.dependencies.presentation;
+      if (this.dependencies.headless() || !presentation || !await presentation.available()) {
         throw new PluginDeviceAuthError("oauth-device-human-required");
       }
       const signal = callerSignal ? AbortSignal.any([this.controller.signal, callerSignal]) : this.controller.signal;
@@ -167,7 +168,7 @@ export class PluginDeviceAuth {
       const tokenFetch = this.tokenFetch(key, metadata.token_endpoint);
       const tokens = await authorizeDeviceCode({
         metadata, clientId: options.clientId, scope: options.scopes?.join(" "), resource: options.resource,
-        fetchFn: tokenFetch, presentation: this.dependencies.presentation, signal,
+        fetchFn: tokenFetch, presentation, signal,
       });
       validateTokens(tokens, bound);
       const saved: DeviceCredential = { binding, issuer: options.issuer, clientId: options.clientId, resource: options.resource, tokens,

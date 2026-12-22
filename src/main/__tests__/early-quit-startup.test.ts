@@ -7,7 +7,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 const calls: string[] = [];
 const releaseSandbox = vi.fn(async () => {});
 const forceKillChildren = vi.fn();
-const logError = vi.fn();
+const logError = vi.hoisted(() => vi.fn());
 const acquireHostInstanceLock = vi.fn(async () => {});
 const bootstrapHost = vi.fn(async () => services());
 const createDesktopBootHost = vi.fn();

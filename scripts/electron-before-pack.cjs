@@ -16,10 +16,6 @@ module.exports = async function beforePack(context) {
   assertNoMxcDevHolderPayload(join(context.packager.projectDir, "dist", "src", "main"));
   const { assertSkillScriptInventory } = await import("./lib/skill-script-inventory.mjs");
   assertSkillScriptInventory(join(context.packager.projectDir, "dist", "skill-scripts"));
-  if (platform === "darwin" || platform === "linux") {
-    const { assertPosixDaemon } = await import("./lib/posix-daemon-package.mjs");
-    assertPosixDaemon(join(projectRoot, "resources"), { 1: "x64", 3: "arm64" }[context.arch], join(projectRoot, "dist", "src", "main"));
-  }
   if (platform === "darwin") {
     // The helper that publishes staged browser downloads through held directories (native/macos-dir-ops), built for the packaged arch.
     if (process.platform !== "darwin") throw new Error("The macOS download file helper requires a native macOS build");
@@ -52,8 +48,6 @@ module.exports = async function beforePack(context) {
   if (!arch) throw new Error(`Unsupported Windows job launcher architecture: ${context.arch}`);
   const bundleDir = join(context.packager.projectDir, "dist", "src", "main");
   const { buildWindowsPathKind } = await import("./build-windows-path-kind.mjs");
-  const { buildHelperDaemon } = await import("./build-helper-daemon.mjs");
-  const daemon = buildHelperDaemon(projectRoot, arch);
   const pathKind = buildWindowsPathKind({ root: projectRoot, arch, gitArch });
   if (gitArch) gitArchPackage.stageWindowsGitArchPackage(projectRoot, arch, pathKind.receiptSha256, gitArchDirectory);
   // The later hooks check the packaged and signed copies against this build.
@@ -61,7 +55,7 @@ module.exports = async function beforePack(context) {
   recordWindowsPathKindPackageBuild({
     appOutDir: context.appOutDir, arch, build: pathKind, bundleDir,
     receiptPath: process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT,
-    jobRoot: projectRoot, daemon,
+    jobRoot: projectRoot,
   });
   const { stageMxcSdkAddon, stageMxcLauncher } = await import(pathToFileURL(join(context.packager.projectDir, "scripts", "fetch-mxc.mjs")).href);
   await stageMxcSdkAddon({ arch, projectRoot: context.packager.projectDir });

@@ -154,7 +154,6 @@ const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
 const { createWindow, getAppWindows, loadInitialMainInterface, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
-const { promptSurfaceResolver } = await import("../../boot/host-runtime.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
 const browserWorkspace = await import("../browser/browser-workspace-desktop.js");
 const browserGuestTracking = await import("../browser/browser-guest-tracking.js");
@@ -794,23 +793,13 @@ describe("main windows", () => {
     expect(appState.getPrimaryMainWindow()).toBe(next);
   });
 
-  function promptSurface() {
-    return promptSurfaceResolver(
-      {
-        desktop: {
-          findSessionSurface: appState.findSessionMainWindowContents,
-        } as never,
-      },
-      appState.getMainWindow,
-    );
-  }
 
   it("still delivers approvals after the first window closes while a second stays open", async () => {
     const { ApprovalGate } = await import("../../permissions/approval-gate.js");
     const first = open();
     const second = open();
     // Bound to nothing at construction: the first window closing must not strand it.
-    const gate = new ApprovalGate(promptSurface());
+    const gate = new ApprovalGate(appState.resolveQuestionSurface);
     const firstSurface = first.webContents;
 
     expect(first.close()).toBe(true);
@@ -838,7 +827,7 @@ describe("main windows", () => {
     const { AskUserQuestionGate } = await import("../ask-user-question-gate.js");
     const next = open();
     const current = open();
-    const gate = new AskUserQuestionGate(promptSurface(), 60_000);
+    const gate = new AskUserQuestionGate(appState.resolveQuestionSurface, 60_000);
     appState.setServices({ askUserQuestionGate: gate, settingsService: { getAll: () => ({}) } } as never);
     const a = testSurface(current.webContents);
     const b = testSurface(next.webContents);
@@ -873,7 +862,7 @@ describe("main windows", () => {
     first.emit("focus");
     appState.setSessionContentsLookup((sessionId) =>
       sessionId === "session-b" ? (second.webContents as never) : null);
-    const gate = new AskUserQuestionGate(promptSurface(), 60_000);
+    const gate = new AskUserQuestionGate(appState.resolveQuestionSurface, 60_000);
 
     void gate.ask({ questions: [{ question: "which?", choices: ["a", "b"] }] as never, sessionId: "session-b" });
     expect(second.webContents.send).toHaveBeenCalledWith(

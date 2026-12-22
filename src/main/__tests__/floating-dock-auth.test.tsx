@@ -55,7 +55,7 @@ describe("dock host auth observation", () => {
       deniedAudit(channel);
       throw new Error("Unexpected app tool call");
     });
-    document.body.innerHTML = '<div id="slots"></div><div id="activity"></div><div id="bar"><i></i></div><div id="conversation"></div><div id="summary"></div><div id="detail"></div><button id="close"></button><div id="empty" hidden></div>';
+    document.body.innerHTML = '<div id="slots"></div><button id="close"></button><div id="empty" hidden></div>';
     vi.resetModules();
     await import("../../floating-dock-preload.js");
     await import("../../floating-dock-window.js");
@@ -130,7 +130,7 @@ describe("dock host auth observation", () => {
 
 describe("dock slot chrome", () => {
   it("draws each slot's host title inside the .slot-head drag band and retitles it in place", async () => {
-    document.body.innerHTML = '<div id="slots"></div><div id="activity"></div><div id="bar"><i></i></div><div id="conversation"></div><div id="summary"></div><div id="detail"></div><button id="close"></button><div id="empty" hidden></div>';
+    document.body.innerHTML = '<div id="slots"></div><button id="close"></button><div id="empty" hidden></div>';
     vi.resetModules();
     await import("../../floating-dock-preload.js");
     await import("../../floating-dock-window.js");

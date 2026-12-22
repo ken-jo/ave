@@ -1,8 +1,14 @@
+import type { DockAppearance, DockCommandParams, DockSlotUpdate } from "../core-protocol/messages.js";
+import { FloatingDock, FloatingDockError, type FloatingDockErrorCode, type FloatingDockSurface, type ResolvedFloatingSurface } from "../main/floating-dock.js";
+import type { DetachReason, FloatingPanelHandle } from "../plugins/public-contract.js";
+import type { ApprovalRequest } from "../permissions/approval-gate.js";
+import type { ApprovalCardPresenters } from "../permissions/approval-presentation.js";
+import type { AskUserQuestionRequest } from "../main/ask-user-question-gate.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { FireOptions, NotificationService } from "../main/notification-service.js";
 import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
-import { loopbackRequest } from "../core-protocol/loopback-method.js";
+import { createLoopbackCalls, loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 
 // Native desktop calls have no additional timeout beyond the calling operation.
@@ -15,7 +21,7 @@ type NativePower = Pick<PowerMonitorLike, "on" | "onBatteryPower"> & {
 };
 
 export function createDesktopPower(native: NativePower) {
-  const idle = loopbackRequest("power/idleTime", () => ({ seconds: native.getSystemIdleTime() }));
+  const idle = loopbackRequest("core", "power/idleTime", () => ({ seconds: native.getSystemIdleTime() }));
   const subscriptions = new Map<string, { listeners: Set<Listener>; forward: Listener }>();
   const remove = (event: string, listener?: Listener) => {
     const active = subscriptions.get(event);
@@ -55,16 +61,16 @@ export function createDesktopPower(native: NativePower) {
 }
 
 export function desktopProxy(resolve: (url: string) => Promise<string>) {
-  const request = loopbackRequest("net/resolveProxy", ({ url }) => resolve(url));
+  const request = loopbackRequest("core", "net/resolveProxy", ({ url }) => resolve(url));
   return (url: string) => request({ deadlineMs: DESKTOP_DEADLINE_MS, url });
 }
 
 export function desktopEncryption(native: SecretEncryption): SecretEncryption {
-  const available = loopbackRequest("secret/available", () => native.isAsyncEncryptionAvailable());
-  const encrypt = loopbackRequest("secret/encrypt", async ({ plaintext }) => ({
+  const available = loopbackRequest("core", "secret/available", () => native.isAsyncEncryptionAvailable());
+  const encrypt = loopbackRequest("core", "secret/encrypt", async ({ plaintext }) => ({
     ciphertextB64: (await native.encryptStringAsync(plaintext)).toString("base64"),
   }));
-  const decrypt = loopbackRequest("secret/decrypt", async ({ ciphertextB64 }) => {
+  const decrypt = loopbackRequest("core", "secret/decrypt", async ({ ciphertextB64 }) => {
     const { result, shouldReEncrypt } = await native.decryptStringAsync(Buffer.from(ciphertextB64, "base64"));
     return { plaintext: result, shouldReEncrypt };
   });
@@ -85,7 +91,7 @@ export function desktopEncryption(native: SecretEncryption): SecretEncryption {
 
 /** All focus, history, cooldown and native delivery decisions stay together in the presenter. */
 export async function deliverNotice(service: Pick<NotificationService, "deliver">, cue: FireOptions) {
-  const request = loopbackRequest("notify/show", ({ notification }) => {
+  const request = loopbackRequest("core", "notify/show", ({ notification }) => {
     const { accepted, toast } = service.deliver(notification as unknown as FireOptions);
     return { accepted, ...(toast && { toastSurfaceId: toast.surfaceId, toastGeneration: toast.generation }) };
   });
@@ -97,10 +103,172 @@ export async function deliverNotice(service: Pick<NotificationService, "deliver"
 }
 
 export function desktopPresenter(initialize: () => boolean) {
-  const request = loopbackRequest("notify/initialize", initialize);
+  const request = loopbackRequest("core", "notify/initialize", initialize);
   return () => request({ deadlineMs: DESKTOP_DEADLINE_MS });
 }
 
 export async function postNotice(service: Pick<NotificationService, "deliver">, cue: FireOptions): Promise<void> {
   await deliverNotice(service, cue).catch(error => createLogger("notifications").warn("Notification failed: %s", String(error)));
+}
+
+const protocolLog = createLogger("core-protocol");
+export const desktopCalls = createLoopbackCalls(true, (method, bytes) => protocolLog.debug({ method, bytes }, "Loopback frame"));
+
+export function desktopCardPresenters(native: ApprovalCardPresenters, calls = desktopCalls): ApprovalCardPresenters {
+  const visible = new Map<string, () => void>();
+  const keyOf = (kind: string, target: { surfaceId: string; generation: number }, id: string) =>
+    JSON.stringify([kind, target.surfaceId, target.generation, id]);
+  calls.signal.addEventListener("abort", () => {
+    for (const retire of visible.values()) {
+      try { retire(); } catch { /* A disconnected renderer has no copy left. */ }
+    }
+    visible.clear();
+  }, { once: true });
+  const show = calls.request("core", "card/show", ({ kind, target, card }) => {
+    const id = card.id;
+    if (typeof id !== "string") throw new Error("Card has no request id");
+    const key = keyOf(kind, target, id);
+    if (kind === "approval") {
+      native.presentApprovalCard(target, card as unknown as ApprovalRequest);
+      visible.set(key, () => native.retireApproval(target, id));
+    } else {
+      native.presentQuestionCard(target, card as unknown as AskUserQuestionRequest);
+      visible.set(key, () => native.retireQuestion(target, id));
+    }
+    return null;
+  });
+  const retire = calls.request("core", "card/retire", ({ kind, target, requestId, resolution }) => {
+    visible.delete(keyOf(kind, target, requestId));
+    if (kind === "approval") native.retireApproval(target, requestId, resolution);
+    else native.retireQuestion(target, requestId);
+    return null;
+  });
+  const recover = calls.request("core", "surface/waitResponsive", ({ target }, signal) => native.waitForRecovery(target, signal));
+  return {
+    presentApprovalCard: async (target, card, signal) => {
+      await show({ deadlineMs: DESKTOP_DEADLINE_MS, target, card: wireObject(card), kind: "approval" }, signal);
+    },
+    presentQuestionCard: async (target, card, signal) => {
+      await show({ deadlineMs: DESKTOP_DEADLINE_MS, target, card: wireObject(card), kind: "question" }, signal);
+    },
+    retireApproval: (target, requestId, resolution) => {
+      void retire({ deadlineMs: DESKTOP_DEADLINE_MS, target, requestId, kind: "approval", ...(resolution && { resolution: resolution }) }).catch(logDeliveryFailure);
+    },
+    retireQuestion: (target, requestId) => {
+      void retire({ deadlineMs: DESKTOP_DEADLINE_MS, target, requestId, kind: "question" }).catch(logDeliveryFailure);
+    },
+    waitForRecovery: (target, signal) => recover({ deadlineMs: DESKTOP_DEADLINE_MS, target }, signal),
+  };
+}
+
+function logDeliveryFailure(): void {
+  createLogger("core-protocol").debug("Card retirement could not be delivered");
+}
+
+// Internal DTOs have optional members. Omit absent members before the strict JSON framing check.
+export function wireObject<T extends object>(value: T): JsonObject {
+  const omitAbsent = (member: unknown): unknown => {
+    if (Array.isArray(member)) return member.map(omitAbsent);
+    if (!member || typeof member !== "object" || Object.getPrototypeOf(member) !== Object.prototype) return member;
+    return Object.fromEntries(Object.entries(member).flatMap(([key, next]) => next === undefined ? [] : [[key, omitAbsent(next)]]));
+  };
+  return omitAbsent(value) as JsonObject;
+}
+
+export function desktopFloatingDock(
+  createSurface: () => FloatingDockSurface & { setAppearance(appearance: DockAppearance): void },
+  calls = desktopCalls,
+) {
+  const panels = new Map<string, { handle: FloatingPanelHandle; update(update: DockSlotUpdate): void }>();
+  const publish = loopbackNotice("main", "ui/dock.changed", update => panels.get(update.panelId)?.update(update));
+  let surface: ReturnType<typeof createSurface> | undefined;
+  let dock: FloatingDock | undefined;
+  const shutdown = () => dock?.shutdown();
+  calls.signal.addEventListener("abort", shutdown, { once: true });
+  const command = calls.request("core", "ui/dock", async (params, _signal, check) => {
+    switch (params.kind) {
+      case "attach":
+        await check();
+        surface ??= createSurface();
+        surface.setAppearance(params.appearance);
+        dock ??= new FloatingDock(surface, publish);
+        try { return dock.attach(params.surface, params.height); }
+        catch (error) {
+          if (!(error instanceof FloatingDockError)) throw error;
+          return { error: error.code, message: error.message.replace(/^\[floating-dock\] /, "") };
+        }
+      case "detach":
+        dock?.detach(params.panelId, params.reason);
+        return null;
+      case "retitle":
+        dock?.retitle(params.panelId, params.title);
+        return null;
+      case "appearance":
+        surface?.setAppearance(params.appearance);
+        return null;
+    }
+  });
+  type Command<T = DockCommandParams> = T extends DockCommandParams ? Omit<T, "deadlineMs"> : never;
+  const send = (params: Command, signal?: AbortSignal, admit?: () => void | Promise<void>) =>
+    command({ ...params, deadlineMs: DESKTOP_DEADLINE_MS }, signal, admit);
+  return {
+    shutdown,
+    resize: (pluginId: string, panelId: string, height: number) => dock?.resizeByPanelId(pluginId, panelId, height),
+    port: {
+      async attach(resolved: ResolvedFloatingSurface, height: number | undefined, appearance: DockAppearance,
+        owner: AbortSignal, signal: AbortSignal, admit: () => void | Promise<void>): Promise<FloatingPanelHandle> {
+        if (height !== undefined && (!Number.isFinite(height) || height <= 0)) {
+          throw new FloatingDockError("invalid-height", "slot height must be finite and positive");
+        }
+        const receipt = await send({ kind: "attach", surface: resolved, appearance, ...(height !== undefined && { height }) }, signal, admit);
+        if (!receipt) throw new Error("Missing dock slot");
+        if ("error" in receipt) throw new FloatingDockError(receipt.error as FloatingDockErrorCode, receipt.message);
+        const { panelId } = receipt;
+        const existing = panels.get(panelId);
+        if (existing) return existing.handle;
+        let appliedHeight = receipt.height;
+        let detached: DetachReason | undefined;
+        const listeners = new Set<(reason: DetachReason) => void>();
+        const retire = () => {
+          void send({ kind: "detach", panelId, reason: "plugin-stopped" }).catch(logDockFailure);
+        };
+        const handle: FloatingPanelHandle = {
+          panelId,
+          get height() { return appliedHeight; },
+          async detach() {
+            if (detached || calls.signal.aborted) return;
+            await send({ kind: "detach", panelId, reason: "requested" }).catch(error => {
+              if (!calls.signal.aborted) throw error;
+            });
+          },
+          onDetached(listener) {
+            if (detached) listener(detached);
+            else listeners.add(listener);
+          },
+        };
+        panels.set(panelId, { handle, update(update) {
+          if ("height" in update) {
+            appliedHeight = update.height;
+            return;
+          }
+          detached = update.reason;
+          panels.delete(panelId);
+          owner.removeEventListener("abort", retire);
+          for (const listener of listeners) {
+            try { listener(detached); } catch { /* Other listeners still receive retirement. */ }
+          }
+          listeners.clear();
+        } });
+        if (owner.aborted) retire();
+        else owner.addEventListener("abort", retire, { once: true });
+        return handle;
+      },
+      retitle: (panelId: string, title: string) => send({ kind: "retitle", panelId, title }),
+      appearance: (appearance: DockAppearance) => send({ kind: "appearance", appearance }),
+    },
+  };
+}
+
+function logDockFailure(): void {
+  createLogger("core-protocol").debug("Dock retirement could not be delivered");
 }

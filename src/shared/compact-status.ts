@@ -2,6 +2,11 @@
 
 
 
+export interface CompactSummaryCounts {
+  summarized: number;
+  dropped: number;
+}
+
 export enum CompressionStatus {
   SUMMARIZED = "summarized",
   CONTENT_TRUNCATED = "content_truncated",

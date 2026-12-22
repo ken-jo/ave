@@ -51,6 +51,7 @@ import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQ
 import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
+import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
@@ -1651,7 +1652,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             estimatedBefore,
             preflight,
           }),
-        onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, truncatedDir }) =>
+        onCompactOccurred: ({ removedMessages, freedTokens, estimatedAfter, trigger, summary, compactNum, compactStatus, summaryCounts, truncatedDir }) =>
           sink({
             kind: "compaction.completed",
             removedMessages,
@@ -1659,6 +1660,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             estimatedAfter,
             ...(trigger !== undefined ? { trigger } : {}),
             ...(compactNum !== undefined ? { compactNum } : {}),
+            ...(summaryCounts !== undefined ? { summaryCounts } : {}),
             ...(compactStatus !== undefined ? { compactStatus } : {}),
             ownerDetail: {
               ...(summary === undefined ? {} : { summary }),
@@ -2624,7 +2626,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return askUserQuestionGate && surface ? askUserQuestionGate.listPending(surface) : [];
   });
 
-  ipcMain.handle(ASK_USER_QUESTION_RESPOND_CHANNEL, (e, response: unknown) => {
+  const answerQuestion = desktopCalls.request("main", "question/answer", ({ target, response }) =>
+    askUserQuestionGate?.resolve(response as unknown as import("../../main/ask-user-question-gate.js").AskUserQuestionResponse, target) ?? false);
+  ipcMain.handle(ASK_USER_QUESTION_RESPOND_CHANNEL, async (e, response: unknown) => {
     if (!admitHostRendererSender(e, ASK_USER_QUESTION_RESPOND_CHANNEL)) return UNAUTHORIZED_FRAME;
     if (!askUserQuestionGate) {
       return { ok: false, error: "ask-user-question gate not configured" };
@@ -2640,21 +2644,20 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           const choices = multiRaw
             ? multiRaw.filter((c): c is string => typeof c === "string" && c.length > 0)
             : undefined;
-          return {
+          return wireObject({
             choice: typeof a.choice === "string" ? a.choice : undefined,
             choices: choices && choices.length > 0 ? choices : undefined,
             // Validate shape here; the gate owns answer type and length for its recorded request.
             freeText: typeof a.freeText === "string" ? a.freeText : undefined,
-          };
+          });
         })
       : undefined;
     const surface = surfaceForContents(e.sender);
     if (!surface) return UNAUTHORIZED_FRAME;
-    const accepted = askUserQuestionGate.resolve({
-      requestId,
-      answers,
-      dismissed: r.dismissed === true,
-    }, surface);
+    const accepted = await answerQuestion({
+      deadlineMs: Number.MAX_SAFE_INTEGER, target: surface,
+      response: wireObject({ requestId, answers, dismissed: r.dismissed === true }),
+    });
     return accepted ? { ok: true } : { ok: false, error: "invalid-answer" };
   });
   return { memoryRetrievalEmbedder: memoryGraph.retrievalEmbedder };

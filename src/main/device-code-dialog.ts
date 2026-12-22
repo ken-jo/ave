@@ -81,7 +81,8 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       const parent = parentWindow();
       return parent !== null && !parent.isDestroyed();
     },
-    async show(prompt, controller, admitPresentation) {
+    async show(prompt, controller, admitPresentation, check) {
+      if (check) await check();
       const windows = process.platform === "win32";
       const unattended = approvalPresentationDenial();
       if (unattended) throw new Error(unattended);
@@ -134,6 +135,12 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         close();
       };
       const startPresentationAction = (effect: () => Promise<void>): void => {
+        if (check) {
+          void check().then(() => {
+            if (!finished && !controller.signal.aborted && prompt.expiresAt > Date.now()) return effect();
+          }).catch(cancel);
+          return;
+        }
         if (!windows) {
           void effect().catch(() => cancel());
           return;
@@ -169,6 +176,7 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       });
       try {
         await window.loadURL(documentUrl);
+        if (check) await check();
         if (controller.signal.aborted || finished) throw new Error("Device sign-in canceled");
         runPresentationTurn(() => showWindowForRuntime(window));
         return close;

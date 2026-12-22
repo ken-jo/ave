@@ -12,7 +12,10 @@ import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-pac
 import { resolveModelRetirement } from "../../shared/context-budget.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { selectProviderRuntimeFetch } from "../llm/marketplace-provider-fetch.js";
+import { systemSubagentCurrentRouteIdentity } from "../system-subagent-route.js";
+import { sameSystemSubagentRouteIdentity, type SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import type { ConversationLoopDeps } from "./types.js";
+import type { PreviousCompactionTurn } from "./compaction.js";
 import {
   MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH,
   subscriptionAcceptsModelOverride,
@@ -91,11 +94,25 @@ export function providerMatchesActiveChatRuntime(
   return provider.subscriptionRuntime?.provider === activeChatRuntime.provider;
 }
 
+/** The configured destination of the API route `llm` selects; null once its preset is gone. */
+export function apiRouteIdentity(settingsService: SettingsService, llm: LLMSettings): SystemSubagentRouteIdentity | null {
+  const vendor = llm.provider;
+  const presetId = vendor === "openai-compatible" ? llm.marketplaceProviderPresetId : undefined;
+  const presets = presetId ? settingsService.get("marketplace").installedProviderPresets : undefined;
+  const route = systemSubagentCurrentRouteIdentity(llm, presets, vendor, presetId);
+  // The shared identity reads a cleared address as the vendor's default address.
+  return route && !presetId && !getLlmVendorSettings(llm.vendors, vendor).baseUrl?.trim() ? { ...route, baseUrl: "" } : route;
+}
+
+/** `previous` rebuilds the route an earlier turn used, and only while its destination is unchanged. */
 export async function buildProvider(
   deps: ConversationLoopDeps,
-  { fallbackEnabled = true }: { fallbackEnabled?: boolean } = {},
+  { fallbackEnabled = true, previous }: {
+    fallbackEnabled?: boolean;
+    previous?: Pick<PreviousCompactionTurn, "llmSettings" | "route">;
+  } = {},
 ): Promise<LLMProvider | null> {
-    const llmSettings = deps.settingsService.get("llm");
+    const llmSettings = previous?.llmSettings ?? deps.settingsService.get("llm");
     const activeChatRuntime = llmSettings.activeChatRuntime;
     if (activeChatRuntime?.kind === "subscription") {
       try {
@@ -142,6 +159,13 @@ export async function buildProvider(
         ? marketplaceProviderPresetSecretKey(marketplaceProviderPreset.providerId)
         : secretKeyFor(vendor),
     );
+    if (previous) {
+      // Compared after the key read, with no await before the build: Settings saves an address before its key, so a new
+      // server's key never reaches the old address.
+      const { provider, marketplaceProviderPresetId } = llmSettings;
+      const current = apiRouteIdentity(deps.settingsService, { ...deps.settingsService.get("llm"), provider, marketplaceProviderPresetId });
+      if (!previous.route || !current || !sameSystemSubagentRouteIdentity(previous.route, current)) return null;
+    }
     const effectiveBaseUrl = marketplaceProviderPreset
       ? marketplaceProviderPreset.baseUrl
       : block.baseUrl;

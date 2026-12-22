@@ -113,7 +113,7 @@ async function setup(options: { appWindows?: ReturnType<typeof makeWindow>[] } =
       setPluginConfig: vi.fn(async () => undefined),
     },
     pluginPaths: { cacheRoot: join(cleanupRoot, ".cache") },
-    clearAuthPartitionService: vi.fn(async () => undefined),
+    pluginWindows: { clear: vi.fn(async () => undefined) },
     listPluginAuthPartitionsService: vi.fn((pluginId: string) => [
       `persist:plugin-auth:${encodeURIComponent(pluginId)}`,
       `persist:plugin-auth:${encodeURIComponent(pluginId)}:tenant`,
@@ -245,8 +245,8 @@ describe("plugins IPC lifecycle broadcast", () => {
     );
     expect(deps.settingsService.deletePluginConfig).toHaveBeenCalledWith("samplehub");
     expect(deps.settingsService.deletePluginSecrets).toHaveBeenCalledWith("samplehub", new Set(["apiKey", "sttApiKey"]));
-    expect(deps.clearAuthPartitionService).toHaveBeenCalledWith("persist:plugin-auth:samplehub");
-    expect(deps.clearAuthPartitionService).toHaveBeenCalledWith("persist:plugin-auth:samplehub:tenant");
+    expect(deps.pluginWindows.clear).toHaveBeenCalledWith("persist:plugin-auth:samplehub", undefined, expect.any(Function));
+    expect(deps.pluginWindows.clear).toHaveBeenCalledWith("persist:plugin-auth:samplehub:tenant", undefined, expect.any(Function));
     expect(deps.forgetPluginAuthPartitionsService).toHaveBeenCalledWith("samplehub");
     expect(deps.mcpManager.reconcileBundledCredentials).toHaveBeenCalledWith("plugin", { removed: "samplehub" });
     expect(deps.mcpManager.reconcileBundledCredentials.mock.invocationCallOrder[0])

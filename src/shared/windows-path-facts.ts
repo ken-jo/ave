@@ -6,8 +6,8 @@ import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper, withWindowsPathKindHelperAsync } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
-import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
-import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative, windowsHelper } from "./windows-native-host.js";
+import { INVALID_WINDOWS_PATH_FACTS_RESPONSE, isWindowsDaclAccessFlag, readWindowsBootPathFacts, readWindowsDesktopPathFacts, retireWindowsDesktopPathFacts, windowsDesktopPathFactsHome } from "./windows-boot-path-facts.js";
+import { assertWindowsNativeHost, decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
 import { isWindowsHelperReplyOverflow } from "./windows-path-kind-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
@@ -220,16 +220,10 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
   const oneShot = (deadline?: number): T => {
     const timeout = deadline === undefined ? TOOL_TIMEOUT_POLICY.windowsAclRequestMs : Math.floor(deadline - performance.now());
     if (timeout <= 0) throw Object.assign(new Error("Windows path facts request timed out before launch"), { code: "ETIMEDOUT" });
-    const read = windowsHelper?.read(timeout);
-    const native = read?.sync(args, MAX_PATH_FACTS_OUTPUT_BYTES, input);
-    if (native) {
-      if (native.status !== 0) throw Object.assign(new Error("Windows path facts helper failed"), { status: native.status });
-      return decodeReply(native.stdout);
-    }
     const started = onSpawnTiming ? performance.now() : undefined;
     let reply: Buffer;
     try {
-      reply = execFileSync(helper, args, { windowsHide: true, timeout: read?.remaining() ?? timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input });
+      reply = execFileSync(helper, args, { windowsHide: true, timeout, maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, input });
     } finally {
       if (started !== undefined) onSpawnTiming?.("spawn-path-kind", performance.now() - started);
     }
@@ -238,7 +232,7 @@ function requestNative<T>(helper: string, mode: "--pin" | "--dacl", flags: reado
   const boot = input === undefined ? readWindowsBootPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, oneShot, identify, onSpawnTiming, pinDeadline) : undefined;
   const seal = boot === undefined && input === undefined ? windowsDesktopPathFactsHome() : undefined;
   const home = seal && windowsPathKey(seal.home);
-  if (home && (flags.length === 0 || (flags.length === 1 && flags[0] === "--access"))) {
+  if (home && (flags.length === 0 || (flags.length === 1 && isWindowsDaclAccessFlag(flags[0])))) {
     const keys = paths.map(windowsPathKey);
     if (keys.every(key => key === home || key.startsWith(`${home}\\`))) {
       const desktop = readWindowsDesktopPathFacts(helper, args, MAX_PATH_FACTS_OUTPUT_BYTES, decodeReply, identify, pinDeadline);
@@ -362,7 +356,7 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
       if (parent?.exists === true ? !isDescriptor(row.parent) : row.parent !== null) throw new Error("Invalid Windows parent DACL");
       if (row.parent && (row.parent.identity.volumeSerial !== parent?.volumeSerial || row.parent.identity.fileId !== parent.fileId)) throw new Error("Windows parent DACL identity mismatch");
     }
-    if (flags.includes("--access") && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {
+    if (flags.some(isWindowsDaclAccessFlag) && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {
       throw new Error("Invalid Windows access SACL");
     }
     if (flags.includes("--content") && row.contentHex !== null
@@ -684,11 +678,12 @@ export function holdWindowsDirectory(path: string, forSupervisor = false, signal
 
 /** Content is read on the descriptor's pinned handle, bounded to one MiB. */
 export function readWindowsDacls(paths: readonly string[], options: {
-  parent?: boolean; content?: boolean; access?: boolean; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
+  parent?: boolean; content?: boolean; access?: boolean | "sid-only"; batch?: boolean; onSpawnTiming?: (step: string, durationMs: number) => void;
 } = {}): readonly WindowsDaclFacts[] {
   // The native walk holds non-write/non-delete-shared component handles through DACL capture; separate pins add no snapshot binding.
   return request(paths, "--dacl", [
-    ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []), ...(options.access ? ["--access"] : []),
+    ...(options.parent ? ["--parent"] : []), ...(options.content ? ["--content"] : []),
+    ...(options.access ? [options.access === "sid-only" ? "--access-no-account" : "--access"] : []),
   ], options.batch, options.onSpawnTiming) as WindowsDaclFacts[];
 }
 
@@ -703,16 +698,9 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
   const flags = ["--parent", "--content"];
   const args = ["--dacl", ...flags, path];
   const deadline = new AbortController();
-  const expiresAt = performance.now() + deadlineMs;
   const expireSnapshot = () => deadline.abort(windowsPathKindHelperUnavailable(
     `Windows path facts helper did not answer within ${deadlineMs} ms`, "ETIMEDOUT"));
   const timer = setTimeout(expireSnapshot, deadlineMs);
-  const remaining = () => {
-    const ms = Math.floor(expiresAt - performance.now());
-    if (ms <= 0) expireSnapshot();
-    deadline.signal.throwIfAborted();
-    return ms;
-  };
   try {
     const decode = (status: number | null, bytes: Buffer) => {
       if (status === CONTENT_TOO_LARGE_EXIT_CODE) throw Object.assign(new Error("Windows file content exceeds the native read limit"), { code: "EFBIG" });
@@ -754,14 +742,9 @@ export async function readWindowsDaclSnapshot(path: string, deadlineMs: number =
         }
       });
     });
-    return await withWindowsPathKindHelperAsync(async helper => {
+    return await withWindowsPathKindHelperAsync(helper => {
       if (windowsCommandLineLength(helper, args) > WINDOWS_COMMAND_LINE_LIMIT) {
         throw Object.assign(new Error("Windows path facts command line exceeds the process limit"), { code: "E2BIG" });
-      }
-      if (windowsHelper) {
-        const reply = await windowsHelper.read(remaining(), deadline.signal).exec(args, MAX_PATH_FACTS_OUTPUT_BYTES);
-        remaining();
-        if (reply) return decode(reply.status, reply.stdout);
       }
       return oneShot(helper);
     }, deadline.signal);

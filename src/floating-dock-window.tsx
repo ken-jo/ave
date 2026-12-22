@@ -10,7 +10,6 @@ import { isLocale, isLocaleMessagesLoaded, loadLocaleMessages, t, type Locale } 
 import { I18nProvider } from "./i18n/react.js";
 import type { AveDockBridge } from "./floating-dock-preload.js";
 import type { McpUiPayload } from "./mcp/types.js";
-import type { DockActivity } from "./main/floating-dock.js";
 import { scheduleMotionReady } from "./components/ui/motion/motion-ready.js";
 
 const dock = (window as unknown as { aveDock: AveDockBridge }).aveDock;
@@ -61,17 +60,6 @@ function applyLocale(next: Locale): void {
 }
 
 const slots = element("slots");
-dock.onActivity((value) => {
-  const activity = value as DockActivity | null;
-  element("activity").hidden = activity === null;
-  element("bar").hidden = typeof activity?.progress !== "number";
-  if (!activity) return;
-  element("conversation").textContent = activity.conversation;
-  element("summary").textContent = activity.summary;
-  element("detail").textContent = activity.detail ?? "";
-  const fill = document.querySelector<HTMLElement>("#bar > i");
-  if (fill && typeof activity.progress === "number") fill.style.width = `${Math.max(0, Math.min(1, activity.progress)) * 100}%`;
-});
 element("close").addEventListener("click", () => dock.requestClose());
 dock.onTheme((value) => {
   const { theme, terminalFontFamily, font, locale: language } = value;

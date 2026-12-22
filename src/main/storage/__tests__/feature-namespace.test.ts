@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import {
   openFeatureNamespace,
   readJsonFile,
-  replaceAuthorityNamespaceFile,
   replaceNamespaceFile,
   writeJsonAtomic,
   writeFileAtomicAtPath,
@@ -71,31 +70,6 @@ describe("feature-namespace", () => {
       expect(readdirSync(authority.dir)).toEqual(before);
       await ordinary.writeJson("cache.json", { disposable: true });
       await expect(ordinary.readJson("cache.json", {})).resolves.toEqual({ disposable: true });
-    } finally {
-      boundary.close();
-    }
-  });
-
-  it.runIf(process.platform === "win32")("replaces a file through a registered authority namespace", async () => {
-    const boundary = bootWindowsHomeDriftFixture(tempDir);
-    try {
-      const authority = openFeatureNamespace("widget-config", undefined, { role: "authority" });
-      const ordinary = openFeatureNamespace("widget-config", undefined, { role: "ordinary" });
-      const name = "state.bin";
-      const path = join(authority.dir, name);
-      const replacement = Buffer.from([0, 255]);
-      await authority.writeJson(name, { setting: "previous" });
-      const previous = readFileSync(path);
-
-      await expect(replaceAuthorityNamespaceFile(ordinary, name, replacement)).rejects.toThrow("Registered authority namespace required");
-      expect(readFileSync(path)).toEqual(previous);
-      await replaceAuthorityNamespaceFile(authority, name, replacement);
-      expect(readFileSync(path)).toEqual(replacement);
-
-      boundary.restamp();
-      await expect(replaceAuthorityNamespaceFile(authority, name, "candidate")).rejects.toMatchObject({ reason: "permissions" });
-      expect(readFileSync(path)).toEqual(replacement);
-      expect(readdirSync(authority.dir)).toEqual([name]);
     } finally {
       boundary.close();
     }

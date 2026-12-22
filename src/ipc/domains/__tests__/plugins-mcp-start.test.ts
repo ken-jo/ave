@@ -32,8 +32,9 @@ function getHandler(channel: string) {
 async function register() {
   const { registerPluginsHandlers } = await import("../plugins.js");
   registerPluginsHandlers({ pluginRuntime: { subscribePluginStateChange: vi.fn(() => () => undefined) },
-    mcpManager: { startServer, undoRemove, clearApiKey, clearBundledApiKey, bundledCredentialRefForConfigId } } as unknown as IpcDeps);
-  const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false });
+    mcpManager: { getManagementState: async () => ({ servers: { notes: { fingerprint: "a".repeat(64),
+      image: { path: "/opt/notes", identity: "b".repeat(64) } } } }), startServer, undoRemove, clearApiKey, clearBundledApiKey, bundledCredentialRefForConfigId } } as unknown as IpcDeps);
+  const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false, isFocused: () => true });
   testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   return { contents, event: { sender: contents, senderFrame: contents.mainFrame } };
@@ -49,9 +50,63 @@ describe("MCP server start authority", () => {
     expect(startServer).not.toHaveBeenCalled();
     contents.emit("before-mouse-event", {}, { type: "mouseUp" });
     await expect(start(event, "local-notes", "a".repeat(64), activeIntent)).resolves.toEqual({ connected: true });
-    expect(startServer).toHaveBeenCalledExactlyOnceWith("local-notes", "a".repeat(64));
+    expect(startServer).toHaveBeenCalledExactlyOnceWith("local-notes", "a".repeat(64), undefined, expect.any(Function));
     await expect(start(event, "local-notes", undefined, activeIntent)).rejects.toThrow("user-keyboard-required");
     expect(permissionEvents().filter((entry) => entry.event === "mcp_server_start_refused")).toHaveLength(2);
+  });
+
+  it("refuses a focused click with no issued Off review", async () => {
+    const { contents, event } = await register();
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await expect(getHandler(CHANNELS.mcp.startServer)(event, "notes", "a".repeat(64), activeIntent,
+      { mode: "off", image: "b".repeat(64) })).rejects.toThrow();
+    expect(startServer).not.toHaveBeenCalled();
+  });
+
+  async function issue(event: Awaited<ReturnType<typeof register>>["event"]) {
+    event.sender.emit("before-mouse-event", {}, { type: "mouseUp" });
+    const state = await getHandler(CHANNELS.mcp.managementState)(event, "notes", activeIntent) as { servers: { notes: { offReviewId: string } } };
+    expect(state.servers.notes.offReviewId).toBeTruthy();
+    return state.servers.notes.offReviewId;
+  }
+
+  it.each(["server", "definition", "image", "surface", "expiry", "blur", "same-input"])("refuses a changed Off review (%s) and replay", async cause => {
+    const { event, contents } = await register();
+    const start = getHandler(CHANNELS.mcp.startServer);
+    const ticket = await issue(event);
+    const other = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isFocused: () => true, isDestroyed: () => false });
+    securitySettingsGestures.observe(other as never);
+    const source = cause === "surface" ? { sender: other, senderFrame: other.mainFrame } : event;
+    if (cause === "blur") contents.emit("blur");
+    if (cause === "expiry") vi.useFakeTimers();
+    try {
+      if (cause === "expiry") vi.advanceTimersByTime(61_000);
+      if (cause !== "same-input") source.sender.emit("before-mouse-event", {}, { type: "mouseUp" });
+      await expect(start(source, cause === "server" ? "other" : "notes", (cause === "definition" ? "d" : "a").repeat(64),
+        activeIntent, { mode: "off", image: (cause === "image" ? "c" : "b").repeat(64), reviewId: ticket })).rejects.toThrow();
+      contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+      await expect(start(event, "notes", "a".repeat(64), activeIntent,
+        { mode: "off", image: "b".repeat(64), reviewId: ticket })).rejects.toThrow();
+      expect(startServer).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("binds a route change to the live main frame and invalidates the receipt on blur", async () => {
+    const { contents, event } = await register();
+    const start = getHandler(CHANNELS.mcp.startServer);
+    const fingerprint = "a".repeat(64);
+    const reviewId = await issue(event);
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await expect(start(event, "notes", fingerprint, activeIntent, { mode: "off" })).rejects.toThrow("invalid-mcp-route");
+    const change = { mode: "off", image: "b".repeat(64), reviewId };
+    await start(event, "notes", fingerprint, activeIntent, change);
+    const owner = vi.mocked(startServer).mock.calls[0].at(-1) as unknown as () => boolean;
+    expect(owner()).toBe(true);
+    contents.emit("blur");
+    expect(owner()).toBe(false);
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await expect(start(event, "notes", fingerprint, activeIntent, change)).rejects.toThrow();
+    expect(startServer).toHaveBeenCalledOnce();
   });
 
   it("refuses a stale native input although the renderer asserts an active intent", async () => {

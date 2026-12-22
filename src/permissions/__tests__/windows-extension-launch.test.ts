@@ -1651,7 +1651,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       () => manager.prepareBundledGeneration({ pluginId, generationId: projection.owner.activationId }, [projection], trust));
     const calls: string[] = [];
     const stopping = deferred<void>();
-    const startingReplacement = deferred<void>();
     const verifyExit = deferred<void>();
     answer("yes");
     const create = (incumbent: boolean) => {
@@ -1701,7 +1700,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       };
     });
     runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
-      if (calls.length > 0) startingReplacement.resolve();
       await admission.beforeCreate?.();
       admission.assertCreate();
       return create(calls.length === 0);
@@ -1713,63 +1711,55 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     manager.publishBundledGeneration(initial);
     expect(isMcpServerWrapped(first.serverId)).toBe(route === "mxc");
     runtime.ready = successor === "mxc";
-    const retirement = closing ? manager.disconnectBundledGeneration(pluginId, "first") : undefined;
-    await retirement;
     try {
-      const replacement = prepare(second);
-      let prepared: Awaited<typeof replacement>;
-      try {
-        await Promise.race([closing ? startingReplacement.promise : stopping.promise, replacement]);
-        if (closing) await new Promise<void>(resolve => setImmediate(resolve));
-        expect(calls).toEqual(["create incumbent", "stop incumbent"]);
-      } finally {
-        verifyExit.resolve();
-        prepared = await replacement;
-        manager.publishBundledGeneration(prepared);
-      }
-      if (verified) expect(isMcpServerWrapped(first.serverId)).toBe(false);
-      if (verified) {
-        expect(prepared.degraded).toEqual([]);
-        expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
-        expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);
-        if (successor === "mxc") {
-          expect(runtime.spawn).toHaveBeenCalledOnce();
-          expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+      let prepared: Awaited<ReturnType<typeof prepare>>;
+      if (closing) {
+        // An explicit unload owns the slot until exit. A new activation must retry after proof.
+        const retirement = manager.disconnectBundledGeneration(pluginId, "first");
+        try {
+          await Promise.race([stopping.promise, retirement]);
+          await expect(prepare(second)).rejects.toThrow("mcp-stop-timeout");
+          expect(calls).toEqual(["create incumbent", "stop incumbent"]);
+          expect(runtime.spawn).not.toHaveBeenCalled();
+        } finally {
+          verifyExit.resolve();
+          if (verified) await retirement;
+          else await expect(retirement).rejects.toThrow("mcp-stop-unverified");
         }
+        if (!verified) {
+          await expect(prepare(project("third"))).rejects.toThrow("mcp-stop-unverified");
+          runtime.ready = true;
+          await expect(prepare(first)).rejects.toThrow("mcp-stop-unverified");
+          await expect(prepare(project("fourth"))).rejects.toThrow("mcp-stop-unverified");
+          expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+          expect(runtime.spawn).not.toHaveBeenCalled();
+          expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report"]);
+          return;
+        }
+        prepared = await prepare(second);
       } else {
-        expect(prepared.records).toEqual([]);
-        expect(prepared.degraded).toHaveLength(1);
-        expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report"]);
-        const retry = await prepare(project("third"));
-        expect(retry.records).toEqual([]);
-        await manager.discardBundledGeneration(retry);
-        expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report"]);
-
-        runtime.ready = true;
-        const sameRuntime = await prepare(first);
+        const replacement = prepare(second);
         try {
-          expect(sameRuntime.records).toEqual([]);
-          expect(sameRuntime.degraded[0]?.message).toContain("holder-quarantined");
-          expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+          await Promise.race([stopping.promise, replacement]);
+          expect(calls).toEqual(["create incumbent", "stop incumbent"]);
         } finally {
-          await manager.discardBundledGeneration(sameRuntime);
+          verifyExit.resolve();
+          prepared = await replacement;
         }
-
-        const fresh = project("fourth");
-        expect(fresh.serverId).not.toBe(first.serverId);
-        const freshRuntime = await prepare(fresh);
-        try {
-          expect(freshRuntime.degraded).toEqual([]);
-          expect(freshRuntime.records.map(record => record.projection.serverId)).toEqual([fresh.serverId]);
-          expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report", "create replacement"]);
-        } finally {
-          await manager.discardBundledGeneration(freshRuntime);
-        }
+      }
+      manager.publishBundledGeneration(prepared);
+      expect(isMcpServerWrapped(first.serverId)).toBe(false);
+      expect(prepared.degraded).toEqual([]);
+      expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
+      expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);
+      if (successor === "mxc") {
+        expect(runtime.spawn).toHaveBeenCalledOnce();
+        expect(runtime.spawnHolder).toHaveBeenCalledOnce();
       }
     } finally {
       verifyExit.resolve();
       await manager.disconnectBundledGeneration(pluginId, "second");
-      await manager.disconnectBundledGeneration(pluginId, "first");
+      if (!closing) await manager.disconnectBundledGeneration(pluginId, "first");
     }
   });
 
@@ -1793,17 +1783,12 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       throw new MxcProcessCleanupError("Windows extension job cleanup was not confirmed");
     });
 
-    manager.publishBundledGeneration(await prepare(first));
+    await expect(prepare(first)).rejects.toThrow("mcp-stop-unverified");
     expect(runtime.spawn).toHaveBeenCalledOnce();
-
-    try {
-      runtime.ready = true;
-      runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC MCP start"));
-      await manager.discardBundledGeneration(await prepare(second));
-      expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
-    } finally {
-      await manager.disconnectBundledGeneration(pluginId, "first");
-    }
+    runtime.ready = true;
+    await expect(prepare(second)).rejects.toThrow("mcp-stop-unverified");
+    expect(runtime.spawnHolder).not.toHaveBeenCalled();
+    await expect(manager.disconnectBundledGeneration(pluginId, "first")).rejects.toThrow("mcp-stop-unverified");
   });
 
   it("audits a stable component identifier on each trusted hook launch", async () => {
@@ -2243,6 +2228,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const policyPath = join(cwd, "policy.json");
     writeFileSync(policyPath, JSON.stringify(buildPolicy([])));
     const config = { id: "runtime-unavailable", transport: "stdio", command, cwd } as const;
+    writeFileSync(join(cwd, "servers.json"), JSON.stringify({ servers: [config] }));
     const manager = new McpManager(new McpGovernance(policyPath), new ToolRegistry(), unusedNetworkFetch,
       join(cwd, "servers.json"), undefined, undefined, {
         getSecret: async () => userServerFingerprint(config), setSecret: async () => {}, deleteSecret: async () => {},

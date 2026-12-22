@@ -20,7 +20,8 @@ import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../src/shared/windows-system-path.js";
 import { createContainedShellLifecycle } from "../../src/tools/contained-shell-lifecycle.js";
 import { prepareMxcShellLaunch } from "../../src/tools/mxc-shell-launch.js";
-import { powerShellAstParserFor } from "../../src/tools/powershell-ast.js";
+import { containedPowerShellAstParser, POWER_SHELL_AST_PARSER } from "../../src/tools/powershell-ast.js";
+import { writePowerShellParserText } from "../../src/tools/powershell-parser-response.js";
 import { _setPreCardParseBudgetForTest, parsePowerShellAstBeforeCard, PowerShellTool } from "../../src/tools/shell-tools.js";
 import type { BenchResult, BenchRow } from "./bench-win-powershell-classify.js";
 
@@ -112,7 +113,7 @@ vi.mock("../../src/main/runtime-paths.js", async (importOriginal) => {
 const parserOverride = vi.hoisted(() => ({ script: undefined as string | undefined }));
 vi.mock("../../src/tools/powershell-ast.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/tools/powershell-ast.js")>();
-  return { ...actual, powerShellAstParserFor: (command: string) => parserOverride.script ?? actual.powerShellAstParserFor(command) };
+  return { ...actual, containedPowerShellAstParser: () => parserOverride.script ?? actual.containedPowerShellAstParser() };
 });
 
 const warmup = Number(process.env.AVE_BENCH_WARMUP ?? "1");
@@ -336,10 +337,12 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     const systemRoot = windowsSystemRoot();
     const launchCwd = join(base, "launch");
     mkdirSync(launchCwd);
+    // These launches use their folder as HOME.
+    writePowerShellParserText(launchCwd, COMMANDS.pipeline);
     const launches = {
       "container start and exit (cmd /c exit)": `"${join(systemRoot, "System32", "cmd.exe")}" /d /c exit 0`,
       "container PowerShell start and exit": powerShellMxcCommandLine(systemRoot, "exit 0", launchCwd),
-      "container parser run (pipeline)": powerShellMxcCommandLine(systemRoot, powerShellAstParserFor(COMMANDS.pipeline), launchCwd),
+      "container parser run (pipeline)": powerShellMxcCommandLine(systemRoot, containedPowerShellAstParser(), launchCwd),
     };
     for (const [name, commandLine] of Object.entries(launches)) {
       rows.push(row(`${name} ms`, await sampled(async () => {
@@ -374,7 +377,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     rows.push(row("host PowerShell start and exit ms (cross-check)", await sampled(() =>
       runToExit(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded("exit 0")], base))));
     rows.push(row("host parser run ms (pipeline, cross-check)", await sampled(() =>
-      runToExit(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(powerShellAstParserFor(COMMANDS.pipeline))], base))));
+      runToExit(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(POWER_SHELL_AST_PARSER)], base, (child) => { child.stdin?.end(COMMANDS.pipeline); }))));
 
     const pathEntries = (process.env.PATH ?? "").split(";").filter(Boolean).length;
     const result: BenchResult = { host: `${process.platform}-${process.arch} node ${process.versions.node}`, warmup, iterations, firstCallMs, pathEntries, rows, stages, transports };
