@@ -36,7 +36,7 @@ describe("transcript file publication", () => {
 
   it("writes the complete UTF-8 selection above the byte threshold and expires only its file", async () => {
     const document = new AbortController();
-    const publish = vi.fn(async (_path: string) => true);
+    const publish = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
     expect((await transferTranscript(selection, document.signal, window, () => true, publish)).ok).toBe(false);
     const request = { ...selection, text: `${text}한` };
     const result = await transferTranscript(request, document.signal, window, () => true, publish);
@@ -51,7 +51,7 @@ describe("transcript file publication", () => {
 
   it("drops an incomplete file on publication failure and rechecks authority after writing", async () => {
     const document = new AbortController();
-    const publish = vi.fn(async (_path: string) => false);
+    const publish = vi.fn<(path: string) => Promise<void>>().mockRejectedValue(new Error("Clipboard write failed"));
     const request = { ...selection, text: `${text}a` };
     expect((await transferTranscript(request, document.signal, window, () => true, publish)).ok).toBe(false);
     const root = dirname(publish.mock.calls[0][0]);

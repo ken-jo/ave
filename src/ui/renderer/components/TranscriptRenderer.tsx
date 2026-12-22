@@ -1167,7 +1167,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
         {range ? <ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider> : rendered}
         {range && windowing?.overlayHost && createPortal(<>
-          {range.indicator && <output className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</output>}
+          {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
           {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
             <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">
               {range.notice.ok ? <>{t("transcriptContent.copied")} <Button size="sm" onClick={range.show}>{t("transcriptContent.show")}</Button></>

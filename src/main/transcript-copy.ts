@@ -45,7 +45,6 @@ export async function expireTranscriptCopies() {
 
 async function publish(path: string) {
   await clipboard.write([new ClipboardItem({ "text/uri-list": pathToFileURL(path).href })]);
-  return true;
 }
 
 export async function transferTranscript(
@@ -82,7 +81,8 @@ export async function transferTranscript(
     let sent = false;
     try {
       try { await fd.writeFile(request.text, "utf8"); } finally { await fd.close(); }
-      if (!active() || !await publishFile(path)) return refused;
+      if (!active()) return refused;
+      await publishFile(path);
       sent = true;
       files.set(receipt, { session: request.sessionId, created: Date.now() });
       receipts.set(document, files);

@@ -1,5 +1,5 @@
 import "../../../../test/renderer/setup.js";
-import { act, render, within } from "@testing-library/react";
+import { act, fireEvent, render, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
@@ -348,32 +348,60 @@ describe("transcript window", () => {
     }
   });
 
-  it("restores an expanded captured result after its turn leaves the window", async () => {
+  it.each([
+    { size: 1, evicted: false },
+    { size: 1024 * 1024, evicted: true },
+  ])("restores expanded captures of $size characters after their turn leaves the window", async ({ size, evicted }) => {
     const host = document.createElement("div");
     document.body.append(host);
     const { api } = makeMockAveApi();
-    const fetchResult = vi.fn(async () => ({ content: "captured output", lineCount: 1 }));
+    const fetchResult = vi.fn(async (_sessionId: string, toolUseId: string) => ({
+      content: `captured ${toolUseId}\n${"x".repeat(size)}`, lineCount: 2,
+    }));
     api.chatGetVerbatimToolResult = fetchResult;
     vi.stubGlobal("aveApi", api);
     vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
     const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i) }));
     entries.push({
       kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
-      tools: [{ name: "read", status: "done", toolUseId: "tool", displayOrder: 0,
-        result: "[tool_result stripped: tool=read, origLen=1200]" }],
+      tools: ["first", "second"].map((toolUseId, displayOrder) => ({
+        name: "read", status: "done", toolUseId, displayOrder,
+        result: "[tool_result stripped: tool=read, origLen=1200]",
+      })),
     }, { kind: "assistant", text: "done" });
     const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s" entries={entries}
       streaming={false} windowing={{ viewport: { current: host }, hidden: false }} workGroupsForceOpen /></TooltipProvider>,
     { container: host });
     try {
       const body = within(host);
-      await act(async () => { body.getByText(t("compactedToolResult.expandButton")).click(); });
-      expect(body.getByText("captured output")).toBeTruthy();
+      const expand = t("compactedToolResult.expandButton");
+      const collapse = t("compactedToolResult.collapseButton");
+      const tool = (index: number) => {
+        const row = body.getAllByTestId("tool-row-header")[index]?.parentElement;
+        if (!row) throw new Error(`Missing tool row ${index}`);
+        return within(row);
+      };
+      act(() => body.getByText(t("toolGroupCard.toolsResult")).click());
+      act(() => {
+        for (const row of body.getAllByTestId("tool-row-header")) row.click();
+      });
+      await act(async () => { tool(0).getByText(expand).click(); });
+      expect(tool(0).getByText(/^captured first\b/)).toBeTruthy();
+      await act(async () => { tool(1).getByText(expand).click(); });
+      expect(tool(0).getByText(collapse)).toBeTruthy();
+      expect(tool(1).getByText(collapse)).toBeTruthy();
+      expect(Boolean(tool(0).queryByText(/^captured first\b/))).toBe(!evicted);
+      expect(tool(1).getByText(/^captured second\b/)).toBeTruthy();
       act(() => windowNavigation(host)?.around(3));
-      expect(body.queryByText("captured output")).toBeNull();
+      expect(body.queryByText(collapse)).toBeNull();
       act(() => windowNavigation(host)?.latest());
-      expect(body.getByText("captured output")).toBeTruthy();
-      expect(fetchResult).toHaveBeenCalledTimes(1);
+      expect(tool(0).getByText(collapse)).toBeTruthy();
+      expect(tool(1).getByText(/^captured second\b/)).toBeTruthy();
+      expect(fetchResult).toHaveBeenCalledTimes(2);
+      act(() => tool(0).getByText(collapse).click());
+      await act(async () => { tool(0).getByText(expand).click(); });
+      expect(tool(0).getByText(/^captured first\b/)).toBeTruthy();
+      expect(fetchResult).toHaveBeenCalledTimes(evicted ? 3 : 2);
     } finally {
       mounted.unmount();
       host.remove();
@@ -427,24 +455,35 @@ describe("transcript window", () => {
     }
   });
 
-  it("opens at the tail, jumps by absolute index and keeps surviving siblings mounted", () => {
+  it("navigates by absolute index, keeps surviving siblings mounted and shows a silent drag indicator", () => {
     const entries: ChatEntry[] = Array.from({ length: 400 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
     const host = document.createElement("div");
-    document.body.append(host);
+    const container = document.createElement("div");
+    const thumb = document.createElement("div");
+    thumb.setAttribute("data-radix-scroll-area-thumb", "");
+    const overlayHost = document.createElement("div");
+    container.append(host, thumb, overlayHost);
+    document.body.append(container);
     const viewport = { current: host };
     const mounted = render(<TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
-      windowing={{ viewport, hidden: false }} /></TooltipProvider>, { container: host });
+      windowing={{ viewport, hidden: false, overlayHost }} /></TooltipProvider>, { container: host });
     const entry = (i: number) => host.querySelector(`[data-chat-entry-index="${i}"]`);
     expect(entry(399)).toBeTruthy();
     expect(host.querySelectorAll("[data-chat-entry-index]").length).toBeLessThan(25);
     act(() => windowNavigation(host)?.around(88));
     const surviving = entry(88);
     expect(surviving).toBeTruthy();
+    expect(overlayHost).toBeEmptyDOMElement();
+    fireEvent.pointerDown(thumb);
     act(() => windowNavigation(host)?.around(89));
     expect(entry(88)).toBe(surviving);
+    expect(within(overlayHost).getByText(/%.*\/ 400$/)).toBeTruthy();
+    expect(within(overlayHost).queryByRole("status")).toBeNull();
+    fireEvent.pointerUp(thumb);
     act(() => windowNavigation(host)?.latest());
     expect(entry(399)).toBeTruthy();
+    expect(overlayHost).toBeEmptyDOMElement();
     mounted.unmount();
-    host.remove();
+    container.remove();
   });
 });

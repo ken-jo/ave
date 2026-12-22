@@ -69,7 +69,7 @@ const RECORD_BYTES = 512;
 
 export type CapturedResultState =
   | { status: "loading" | "missing" }
-  | { status: "loaded"; content: string; open: boolean };
+  | { status: "loaded"; open: boolean; content?: string };
 
 interface SavedControl {
   bytes: number;
@@ -104,7 +104,7 @@ function matches(saved: SavedControl, control: TranscriptControl) {
   return control.input ? saved.input === JSON.stringify(control.input) : saved.input === undefined;
 }
 
-// A single eviction order covers live overrides, settled flags and row errors.
+// Evict captured text before live overrides, settled flags and row errors.
 // The one active draft is outside this budget.
 export class TranscriptView {
   private readonly saved = new Map<string, SavedControl>();
@@ -161,7 +161,21 @@ export class TranscriptView {
     this.notify(prior.owner);
   }
 
+  private evictCapturedText(needed: number) {
+    for (const item of this.saved.values()) {
+      if (this.bytes + needed <= STATE_BYTES) break;
+      const captured = item.captured;
+      if (captured?.status !== "loaded" || !captured.content?.length) continue;
+      const bytes = 2 * captured.content.length;
+      item.bytes -= bytes;
+      this.bytes -= bytes;
+      item.captured = { status: "loaded", open: captured.open };
+      this.notify(item.owner);
+    }
+  }
+
   private makeRoom(needed: number) {
+    this.evictCapturedText(needed);
     for (const key of this.saved.keys()) {
       if (this.bytes + needed <= STATE_BYTES) break;
       this.remove(key);
@@ -173,13 +187,21 @@ export class TranscriptView {
   }
 
   private store(key: string, item: SavedControl) {
-    if (this.closed) return;
+    if (this.closed) return false;
     this.remove(key);
-    if (item.bytes > STATE_BYTES) return;
+    if (item.bytes > STATE_BYTES) return false;
     this.makeRoom(item.bytes);
+    const captured = item.captured;
+    if (captured?.status === "loaded" && captured.content !== undefined) {
+      const withText = item.bytes + 2 * captured.content.length;
+      if (withText <= STATE_BYTES) this.evictCapturedText(withText);
+      if (this.bytes + withText <= STATE_BYTES) item.bytes = withText;
+      else item.captured = { status: "loaded", open: captured.open };
+    }
     this.saved.set(key, item);
     this.bytes += item.bytes;
     this.notify(item.owner);
+    return item.captured === captured;
   }
 
   // Prune only on committed timeline changes. A filtered or unmounted
@@ -278,15 +300,7 @@ export class TranscriptView {
   }
 
   saveCaptured(control: TranscriptControl, captured: CapturedResultState) {
-    const item = snapshot(control, control.key);
-    if (captured.status === "loaded") item.bytes += 2 * captured.content.length;
-    if (this.closed) return false;
-    if (item.bytes > STATE_BYTES) {
-      this.remove(control.key);
-      return false;
-    }
-    this.store(control.key, { ...item, captured });
-    return true;
+    return this.store(control.key, { ...snapshot(control, control.key), captured });
   }
 
   schedule(key: string) {
