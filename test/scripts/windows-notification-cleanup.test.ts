@@ -71,7 +71,7 @@ function powerShell() {
 function prepareRegistryFixture(clsid = legacyClsid) {
   // The space checks that the launcher keeps each argument bounded.
   const root = mkdtempSync(join(tmpdir(), "ave toast registry-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const installDir = join(root, "install");
   mkdirSync(installDir);
   const launcher = stageLauncher(join(root, "launcher"));
@@ -318,7 +318,7 @@ describe.runIf(process.platform === "win32")("smoke failure recovery pair", () =
   it("runs cleanup through the wrapper beside the producing build's executable", () => {
     const fixture = prepareRegistryFixture();
     const pair = prepareNotificationRecoveryPair({ env: handedOff(fixture, fixture.launcher.pin) });
-    onTestFinished(() => rmSync(pair.directory, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(pair.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
     expectCleanupSucceeded(fixture.run("", { CleanupSha256: pair.sha256 }, pair.script));
     expect(fixture.readState()).toEqual(foreignOnly(fixture.initialState));
   });
