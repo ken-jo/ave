@@ -66,11 +66,21 @@ export function conflictsWithWindowsHomeProof(row: WindowsDaclFacts): boolean {
   return prior.currentUserSid !== row.currentUserSid || prior.elevated !== row.elevated || rules(row) !== rules(prior);
 }
 
+// Keep filesystem guards independent of the worker transport. Ordinary proof refreshes
+// (including fresh reads) must not tear down the connection.
+let retireHomeSessions: (() => void) | undefined;
+
+export function setWindowsHomeSessionRetirement(retire: () => void): void {
+  retireHomeSessions = retire;
+}
+
 // A late failure belongs to the seal that admitted the effect, even after a retry or restart.
 export function captureWindowsHomeFailure(): () => void {
   const admitted = generation;
   return () => {
-    if (admitted === generation) invalidateWindowsHomeProof();
+    if (admitted !== generation) return;
+    invalidateWindowsHomeProof();
+    retireHomeSessions?.();
   };
 }
 

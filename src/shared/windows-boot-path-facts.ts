@@ -1,5 +1,5 @@
 /// <reference lib="es2024.sharedmemory" />
-import { bindWindowsRootRequest, recordWindowsRootReply, replaceWindowsHomeProof } from "./windows-home-proof.js";
+import { bindWindowsRootRequest, recordWindowsRootReply, replaceWindowsHomeProof, setWindowsHomeSessionRetirement } from "./windows-home-proof.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { getRuntimePaths } from "../main/runtime-paths.js";
@@ -693,6 +693,8 @@ export function retireWindowsHomePathFacts(): void {
   retireWindowsDesktopPathFacts();
   runtimePathFacts?.retireRuntime();
 }
+
+setWindowsHomeSessionRetirement(retireWindowsHomePathFacts);
 
 function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
   if (!runtimePathFactsClosed && (runtimePathFacts === undefined || runtimePathFacts.canReplace)) {

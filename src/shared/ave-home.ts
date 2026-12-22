@@ -827,7 +827,7 @@ export function removeWindowsItemNoFollow(anchor: string, segments: readonly str
  */
 export function repairWindowsItemAccess(anchor: string, segments: readonly string[]): { rewritten: number; left: number; unfinished: boolean } {
   invalidateWindowsHomeProof();
-  retireWindowsDesktopPathFacts();
+  retireWindowsHomePathFacts();
   return repairWindowsHomeItem(anchor, segments, WINDOWS_HOME_INHERITANCE_BUDGET_MS);
 }
 
@@ -837,7 +837,7 @@ export function repairWindowsItemAccess(anchor: string, segments: readonly strin
  */
 export function repairWindowsHomeInheritance(home: string): Promise<WindowsHomeInheritanceRepair> {
   invalidateWindowsHomeProof();
-  retireWindowsDesktopPathFacts();
+  retireWindowsHomePathFacts();
   // One repair per home at a time: a second request joins the running one rather than racing it over the same entries.
   const key = resolve(home);
   const running = homeRepairsInFlight.get(key);

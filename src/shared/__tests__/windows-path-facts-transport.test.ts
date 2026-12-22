@@ -1634,6 +1634,61 @@ describe("Windows desktop facts lease", () => {
     }
   });
 
+  it.each(["rename", "item repair", "inheritance repair", "late failure"])(
+    "retires only the admitting home sessions on %s and reuses the replacement", async action => {
+      const { facts, home, child } = await setup(true, true);
+      const { windowsHomeProofSeal } = await import("../windows-home-proof.js");
+      const { replaceStagedFile } = await import("../../lib/atomic-file.js");
+      const { publishAveHomeAuthority } = await import("../ave-home-authority.js");
+      const runtime = new BootChild();
+      startChild(runtime);
+      const { root, allowed, reads } = serveHome(runtime);
+      const admit = () => home.assertAveHomeRootWritable(root);
+      const failure = new Error("Write failed");
+      const late = deferred<void>();
+      let pending: Promise<void> | undefined;
+      try {
+        admit();
+        admit();
+        expect(reads()).toEqual([1, 1]);
+        vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
+        if (action === "rename") {
+          expect(() => replaceStagedFile(resolve(root, "stage"), resolve(root, "target"), {
+            platform: "win32", rename: () => { throw failure; },
+          }, admit)).toThrow(failure);
+        } else if (action === "late failure") {
+          pending = publishAveHomeAuthority(admit, () => late.promise.then(() => { throw failure; }));
+          home.setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: root, sid: allowed.currentUserSid,
+            rootIdentity: `${allowed.volumeSerial}:${allowed.fileId}` });
+        } else {
+          verifyHelper.mockImplementationOnce(() => { throw failure; });
+          const unavailable = expect.objectContaining({ code: "helper-unavailable" });
+          if (action === "item repair") expect(() => home.repairWindowsItemAccess(root, ["item"])).toThrow(unavailable);
+          else await expect(home.repairWindowsHomeInheritance(root)).rejects.toThrow(unavailable);
+        }
+        expect(windowsHomeProofSeal()).toBeUndefined();
+        expect(child.killed).toBe(true);
+        expect(runtime.killed).toBe(true);
+        const next = new BootChild();
+        startChild(next);
+        const replacement = serveHome(next);
+        admit();
+        if (pending) {
+          late.resolve();
+          await expect(pending).rejects.toBe(failure);
+        }
+        admit();
+        admit();
+        expect(replacement.reads()).toEqual([1, 2]);
+        expect(next.killed).toBe(false);
+        expect(startProcess).toHaveBeenCalledTimes(3);
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        home._resetAveHomePrivacyForTest();
+        await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      }
+    });
+
   async function prepareSettingsSave() {
     const { facts, home } = await setup(false);
     const authority = await import("../ave-home-authority.js");
