@@ -125,9 +125,8 @@ for (const { name, state } of STATES) {
   const wire = JSON.stringify({ tools: tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })) });
   const catalog = registry.getToolCatalogForScope(scope).filter((entry) => entry.source === "builtin");
   const catalogText = catalog.map((entry) => `- **${entry.name}**: ${entry.description}`).join("\n");
-  // Source 5 lists every loaded tool with its description (plus browser guidance while a browser tool is loaded).
+  // Source 5 holds the browser guidance and the sources of loaded extension tools; it is absent when neither applies.
   const promptToolSection = builder.getSourceSizeBreakdown(scope).sources.find((source) => source.id === 5);
-  if (!promptToolSection) throw new Error("bench: the system prompt has no tool listing (source 5)");
   rows.push({
     state: name,
     loadedTools: tools.length,
@@ -135,8 +134,8 @@ for (const { name, state } of STATES) {
     toolTokens: estimateTokens(wire),
     deferredBuiltins: catalog.map((entry) => entry.name),
     catalogTokens: catalogText.length === 0 ? 0 : estimateTokens(catalogText),
-    promptToolSectionChars: promptToolSection.chars,
-    promptToolSectionTokens: promptToolSection.estTokens,
+    promptToolSectionChars: promptToolSection?.chars ?? 0,
+    promptToolSectionTokens: promptToolSection?.estTokens ?? 0,
   });
 }
 rmSync(scratch, { recursive: true, force: true });

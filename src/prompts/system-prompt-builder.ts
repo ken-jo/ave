@@ -266,8 +266,8 @@ export class SystemPromptBuilder {
   private scopedToolSchemas(): ToolSchemaEntry[] {
     const scope = this.toolScope;
     return scope
-      ? this.deps.toolRegistry.getToolSchemasForScope(scope, true)
-      : this.deps.toolRegistry.getToolSchemas(undefined, true);
+      ? this.deps.toolRegistry.getToolSchemasForScope(scope)
+      : this.deps.toolRegistry.getToolSchemas();
   }
 
   private renderRolePrompt(): string {
@@ -749,23 +749,21 @@ export class SystemPromptBuilder {
         // The listing follows the tool scope, which the tools array the request carries follows as well: a scope change
         // rewrites the cached tools block (first in the provider's order) whatever this section says.
         const schemas = this.scopedToolSchemas();
-        if (schemas.length === 0) return "";
         const browserEnabled = schemas.some((schema) => isBrowserToolName(schema.name));
         const isolationGuidance = schemas.some((schema) => schema.name === BROWSER_TOOL.execute)
           ? deps.getBrowserCodeIsolationGuidance?.() ?? ""
           : "";
-        return [
-          "<available-tools>",
-          t("be_systemPromptBuilder.toolSchemasAvailableIntro"),
-          t("be_systemPromptBuilder.toolSchemasSourceNote"),
+        // The tool definitions sent beside this prompt already carry every name and description. They lack only which
+        // extension or server a tool comes from.
+        const external = schemas.filter((schema) => schema.source !== "builtin");
+        const lines = [
           ...(browserEnabled ? [BROWSER_HUMAN_VERIFICATION_GUIDANCE, browserWorkflowGuidance()] : []),
           ...(isolationGuidance ? [isolationGuidance] : []),
-          "",
-          ...renderToolGroups(schemas, (s) =>
-            `- **${s.name}**: ${s.description}`,
-          ),
-          "</available-tools>",
-        ].join("\n");
+          ...(external.length > 0
+            ? [t("be_systemPromptBuilder.toolSchemasSourceNote"), "", ...renderToolGroups(external, (tool) => `- ${tool.name}`)]
+            : []),
+        ];
+        return lines.length > 0 ? ["<available-tools>", ...lines, "</available-tools>"].join("\n") : "";
       },
     });
 
