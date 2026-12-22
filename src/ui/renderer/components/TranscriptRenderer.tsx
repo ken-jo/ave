@@ -721,6 +721,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
           rowKey={control(idx, "checkpoint", entry).key}
           trigger={entry.trigger}
           messageCount={entry.removedMessages}
+          summaryCounts={entry.summaryCounts}
           compactNum={entry.compactNum}
           compactStatus={entry.compactStatus}
           truncatedDir={entry.truncatedDir}
@@ -1384,6 +1385,7 @@ export function CheckpointDivider({
   rowKey,
   trigger,
   messageCount,
+  summaryCounts,
   compactNum,
   compactStatus,
   truncatedDir,
@@ -1394,6 +1396,7 @@ export function CheckpointDivider({
   rowKey?: string;
   trigger?: CheckpointTrigger;
   messageCount: number;
+  summaryCounts?: import("../../../shared/compact-status.js").CompactSummaryCounts;
   /** Compact sequence number — enables view/branch action buttons. */
   compactNum?: number;
 
@@ -1417,6 +1420,8 @@ export function CheckpointDivider({
     || compactStatus === "reduced_insufficient_forced";
   const hasActions =
     hasBoundary && compactNum !== undefined && (onEnterView !== undefined || onBranchFrom !== undefined);
+  const summarized = summaryCounts?.summarized ?? messageCount;
+  const dropped = summaryCounts?.dropped ?? 0;
   return (
     <div
       data-transcript-row={rowKey}
@@ -1429,10 +1434,16 @@ export function CheckpointDivider({
       <div className="flex min-w-0 items-center gap-2">
         <span className={`h-px flex-1 ${variant.lineCls}`} />
         <span className={`min-w-0 text-center text-micro ${variant.textCls} font-medium`}>
-          {t("checkpointDivider.checkpoint")}{compactNum !== undefined ? ` #${compactNum}` : ""} · {t(variant.label)}{messageCount > 0 ? ` (${t("checkpointDivider.messageCount", { count: messageCount })})` : ""}
+          {t("checkpointDivider.checkpoint")}{compactNum !== undefined ? ` #${compactNum}` : ""} · {t(variant.label)}
+          {summarized > 0 ? ` (${t(summaryCounts ? "checkpointDivider.summarizedMessages" : "checkpointDivider.messageCount", { count: summarized })})` : ""}
         </span>
         <span className={`h-px flex-1 ${variant.lineCls}`} />
       </div>
+      {dropped > 0 && (
+        <div className="text-center text-micro text-muted-foreground">
+          {t("checkpointDivider.droppedMessages", { count: dropped })}
+        </div>
+      )}
       {truncatedDir !== undefined && (
         <div className="break-words text-center text-micro text-muted-foreground [overflow-wrap:anywhere]">
           {t("checkpointDivider.originalPreserved", { dir: truncatedDir })}

@@ -92,6 +92,7 @@ export function historyToEntries(
           kind: "checkpoint",
           removedMessages: m.checkpointMeta.removedMessages,
           freedTokens: m.checkpointMeta.freedTokens,
+          ...(m.checkpointMeta.summaryCounts !== undefined ? { summaryCounts: m.checkpointMeta.summaryCounts } : {}),
           ...(m.checkpointMeta.compactNum !== undefined
             ? { compactNum: m.checkpointMeta.compactNum }
             : {}),

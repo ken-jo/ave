@@ -165,8 +165,8 @@ function displayMessage(raw: unknown, ordinal: number) {
   const message = serializeHistoryMessage(raw as unknown as GenericMessage, ordinal);
   if (message.toolCalls) message.toolCalls = message.toolCalls.map(({ id, name }) => ({ id, name }));
   if (message.checkpointMeta) {
-    const { removedMessages, freedTokens, compactNum, contextTokensAfter, trigger, compactStatus } = message.checkpointMeta;
-    message.checkpointMeta = { removedMessages, freedTokens, compactNum, contextTokensAfter, trigger, compactStatus };
+    const { removedMessages, freedTokens, compactNum, contextTokensAfter, trigger, compactStatus, summaryCounts } = message.checkpointMeta;
+    message.checkpointMeta = { removedMessages, freedTokens, compactNum, contextTokensAfter, trigger, compactStatus, summaryCounts };
   }
   if (message.turnSummary) {
     const { endedByEndTurn, turnDurationMs, toolCount, cumulativeToolMs, tokensIn, freshInputTokens, tokensOut } = message.turnSummary;

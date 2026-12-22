@@ -72,6 +72,25 @@ it("isolates document, group, cursor direction and request identity, including c
   expect(await client().invoke("read", req)).toMatchObject({ error: "stale" });
 });
 
+it("carries saved summary counts through the reopened transcript page", async () => {
+  await fixture().sessions.saveSession(SESSION_ID, [
+    {
+      role: "user", content: "recap", meta: {
+        compactBoundary: true,
+        checkpointMeta: { removedMessages: 7, freedTokens: 100, summaryCounts: { summarized: 4, dropped: 3 } },
+      },
+    },
+    question("continue"),
+  ]);
+  const view = client();
+  const page = decode(await view.invoke("read", { ...await view.open(), range: latest, requestId: randomId() }));
+  expect(page.entries).toEqual(expect.arrayContaining([expect.objectContaining({
+    message: expect.objectContaining({
+      checkpointMeta: expect.objectContaining({ summaryCounts: { summarized: 4, dropped: 3 } }),
+    }),
+  })]));
+});
+
 function liveClient() {
   const { write, sessions } = fixture();
   write([question("q")]);

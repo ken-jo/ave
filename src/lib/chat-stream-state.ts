@@ -95,6 +95,7 @@ export type ChatStreamEvent = {
 
 
 
+  summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
   compactStatus?: "summarized" | "content_truncated" | "noop" | "reduced_insufficient_forced";
   truncatedDir?: string;
   /** Batch provenance distinguishes child reports from ordinary queued guidance. */
@@ -280,6 +281,7 @@ export type ChatEntry =
 
 
 
+      summaryCounts?: import("../shared/compact-status.js").CompactSummaryCounts;
       compactStatus?: "summarized" | "content_truncated" | "noop" | "reduced_insufficient_forced";
       truncatedDir?: string;
     }
@@ -1473,6 +1475,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
         ...(ev.trigger ? { trigger: ev.trigger } : {}),
         ...(ev.summary ? { summary: ev.summary } : {}),
         ...(ev.compactNum !== undefined ? { compactNum: ev.compactNum } : {}),
+        ...(ev.summaryCounts !== undefined ? { summaryCounts: ev.summaryCounts } : {}),
         ...(ev.compactStatus !== undefined ? { compactStatus: ev.compactStatus } : {}),
         ...(ev.truncatedDir !== undefined ? { truncatedDir: ev.truncatedDir } : {}),
       };

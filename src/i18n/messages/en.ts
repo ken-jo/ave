@@ -2075,6 +2075,8 @@ export const en = {
   "checkpointDivider.triggerManual": "Manual Cleanup",
   "checkpointDivider.checkpoint": "Checkpoint",
   "checkpointDivider.messageCount": "{count} messages",
+  "checkpointDivider.summarizedMessages": "{count} messages summarized",
+  "checkpointDivider.droppedMessages": "Messages left out of this summary: {count}",
   "checkpointDivider.originalPreserved": "Original preserved: {dir}",
   "checkpointDivider.viewAriaLabel": "View checkpoint #{num}",
   "checkpointDivider.viewButton": "View this point",

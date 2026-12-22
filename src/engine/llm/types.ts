@@ -287,6 +287,7 @@ export interface MessageMeta {
    * Trigger union matches CheckpointTrigger in `src/lib/chat-stream-state.ts`.
    */
   checkpointMeta?: {
+    summaryCounts?: import("../../shared/compact-status.js").CompactSummaryCounts;
     removedMessages: number;
     freedTokens: number;
     /** Post-compact context-fill SOT attached to the compact boundary. */
