@@ -764,8 +764,19 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
     const view = renderCore(<TranscriptRenderer currentSessionId="s1"
       entries={entries} streaming={false} workGroupsForceOpen />);
     const chips = view.getAllByTestId("permission-review-status-card");
-    // With no unique source group, the recorded call id is all the display has.
-    expect(chips.map(chip => chip.dataset.variant)).toEqual(overlap ? ["attached", "attached"] : ["attached"]);
+    expect(chips.map(chip => chip.dataset.variant)).toEqual([overlap ? "standalone" : "attached"]);
+  });
+
+  it("moves an unaddressed verdict off the call when a second turn reuses its id", () => {
+    const first = [userEntry("first"), toolGroup(), review("t1", { groupId: "" }), assistant("done")];
+    const show = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s1"
+      entries={entries} streaming={false} workGroupsForceOpen /></TooltipProvider>;
+    const view = render(show(first));
+    const chip = () => view.getByTestId("permission-review-status-card");
+    expect(chip()).toHaveAttribute("data-variant", "attached");
+    const next = applyToolStart([...first, userEntry("next")], { groupId: "later", toolUseId: "t1", name: "x" });
+    view.rerender(show([...next, assistant("done")]));
+    expect(chip()).toHaveAttribute("data-variant", "standalone");
   });
 
   it("checks the original group of each call in a merged display row", () => {

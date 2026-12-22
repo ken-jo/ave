@@ -182,7 +182,7 @@ function objectRevision(value: object) {
 interface TurnTools {
   reviews: Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>;
   attached: Set<PermissionReviewEntry>;
-  toolUseIdsWithRow: Set<string>;
+  callCounts: Map<string, number>;
   pageTrail: ReadonlyMap<string, string>;
 }
 
@@ -353,8 +353,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     const byCall = new Map<string, Map<string, PermissionReviewEntry>>();
     const reviews = new Map<ToolGroupEntry, Map<string, PermissionReviewEntry>>();
     const attached = new Set<PermissionReviewEntry>();
-    const toolUseIdsWithRow = new Set<string>();
+    const callCounts = new Map<string, number>();
     for (const entry of toolEntries) {
+      if (entry.kind === "tool_group") {
+        for (const { toolUseId } of entry.tools) callCounts.set(toolUseId, (callCounts.get(toolUseId) ?? 0) + 1);
+      }
       if (entry.kind !== "permission_review") continue;
       const groups = byCall.get(entry.toolUseId) ?? new Map<string, PermissionReviewEntry>();
       groups.set(entry.groupId, entry);
@@ -363,29 +366,26 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     for (const group of toolEntries) {
       if (group.kind !== "tool_group") continue;
       for (const { toolUseId, sourceGroupId } of group.tools) {
-        toolUseIdsWithRow.add(toolUseId);
         const candidates = byCall.get(toolUseId);
         if (!candidates) continue;
-        // A merged display row can represent several source groups. Legacy
-        // records without a source group retain their id-only display.
+        // A replay without a verified source needs a unique call across all turns.
         const address = sourceGroupId ?? (group.groupIds.length > 1 ? undefined : group.groupId);
-        const unaddressed = candidates.get("");
-        const review = address ? candidates.get(address) ?? unaddressed : [...candidates.values()].at(-1);
+        const exact = address ? candidates.get(address) : undefined;
+        const review = exact ?? (callCounts.get(toolUseId) === 1 ? candidates.get("") : undefined);
         if (!review) continue;
-        if (unaddressed) attached.add(unaddressed);
         attached.add(review);
         const calls = reviews.get(group) ?? new Map<string, PermissionReviewEntry>();
         calls.set(toolUseId, review);
         reviews.set(group, calls);
       }
     }
-    return { reviews, attached, toolUseIdsWithRow, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
+    return { reviews, attached, callCounts, pageTrail: browserPageTrail(toolEntries, performance.timeOrigin) };
   }, [toolEntries]);
   const sandboxModesByToolUseId = useMemo(() => toolSandboxModes(terminalObservation.commands), [terminalObservation.commands]);
 
   const hasSteering = entries.some(entry => entry.kind === "user" && entry.steering);
   const renderTurn = useCallback((inputs: TurnInputs): RenderedTurn => {
-  const { reviews, attached, toolUseIdsWithRow, pageTrail } = inputs.tools;
+  const { reviews, attached, callCounts, pageTrail } = inputs.tools;
   const { turn, last, firstRecord, summary, currentMatch, matches, stars } = inputs;
   const { start, entries: activeEntries, classes: entryClassMap } = turn;
   const end = start + activeEntries.length;
@@ -403,11 +403,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   };
   const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
-  // A permission review belongs to one tool call, so it renders ON that tool's
-  // row (ToolGroupCard) whenever the row exists — main chat and the sub-agent
-  // panel both come through here, so both surfaces show the same thing. A
-  // standalone card is left only for verdicts with no row: a review still in
-  // flight before tool_start, a pending approval, or a tool that never ran.
+  // A verdict stays standalone until its call can be identified.
   const rendersOnToolRow = (candidate: PermissionReviewEntry): boolean =>
     attached.has(candidate);
 
@@ -1040,7 +1036,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   }
   if (last) {
     const refusedCommands = terminalObservation.commands.filter((command) =>
-      command.route?.kind === "not-run" && !toolUseIdsWithRow.has(command.toolUseId));
+      command.route?.kind === "not-run" && !callCounts.has(command.toolUseId));
     if (refusedCommands.length > 0 || terminalObservation.error) {
       rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }
