@@ -1,10 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, unlink, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, type BaseWindow, clipboard, ClipboardItem, shell } from "electron";
-import type * as Ffi from "koffi";
 import { COPY_FILE_BYTES, type TranscriptTransfer, type TransferResult } from "../shared/transcript-blocks.js";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY } from "../shared/ave-home.js";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
@@ -45,48 +43,8 @@ export async function expireTranscriptCopies() {
   }
 }
 
-function publishDrop(path: string, window: BaseWindow) {
-  const native = typeof require === "function" ? require : createRequire(import.meta.url);
-  const ffi: typeof Ffi = native("koffi");
-  const kernel = ffi.load("kernel32.dll");
-  const user = ffi.load("user32.dll");
-  const allocate = kernel.func("void * __stdcall GlobalAlloc(uint32_t, size_t)");
-  const lock = kernel.func("void * __stdcall GlobalLock(void *)");
-  const unlock = kernel.func("int __stdcall GlobalUnlock(void *)");
-  const release = kernel.func("void * __stdcall GlobalFree(void *)");
-  const begin = user.func("int __stdcall OpenClipboard(uintptr_t)");
-  const empty = user.func("int __stdcall EmptyClipboard()");
-  const set = user.func("void * __stdcall SetClipboardData(uint32_t, void *)");
-  const close = user.func("int __stdcall CloseClipboard()");
-  // DROPFILES, wide names, double terminator. Ownership passes only on success.
-  const names = Buffer.from(`${path}\0\0`, "utf16le");
-  const size = names.length + 20;
-  const handle = allocate(0x42, size);
-  if (!handle) return false;
-  let transferred = false;
-  try {
-    const address = lock(handle);
-    if (!address) return false;
-    try {
-      const bytes = Buffer.from(ffi.view(address, size));
-      bytes.writeUInt32LE(20);
-      bytes.writeUInt32LE(1, 16);
-      names.copy(bytes, 20);
-    } finally { unlock(handle); }
-    if (!begin(window.getNativeWindowHandle().readBigUInt64LE())) return false;
-    try {
-      transferred = !!empty() && !!set(15, handle);
-      return transferred;
-    } finally { close(); }
-  } finally { if (!transferred) release(handle); }
-}
-
-async function publish(path: string, window: BaseWindow) {
-  if (process.platform === "win32") return publishDrop(path, window);
-  const uri = pathToFileURL(path).href;
-  const format = process.platform === "darwin" ? "public.file-url" : "text/uri-list";
-  const mime = `electron application/osclipboard;format="${format}"`;
-  await clipboard.write([new ClipboardItem({ [mime]: new Blob([format === "text/uri-list" ? `${uri}\r\n` : uri]) })]);
+async function publish(path: string) {
+  await clipboard.write([new ClipboardItem({ "text/uri-list": pathToFileURL(path).href })]);
   return true;
 }
 
@@ -124,7 +82,7 @@ export async function transferTranscript(
     let sent = false;
     try {
       try { await fd.writeFile(request.text, "utf8"); } finally { await fd.close(); }
-      if (!active() || !await publishFile(path, window)) return refused;
+      if (!active() || !await publishFile(path)) return refused;
       sent = true;
       files.set(receipt, { session: request.sessionId, created: Date.now() });
       receipts.set(document, files);
