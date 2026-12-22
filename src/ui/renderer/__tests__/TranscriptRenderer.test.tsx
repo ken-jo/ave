@@ -69,6 +69,40 @@ describe("transcript file locations", () => {
     expect(view.getByRole("button", { name: "src/example.ts:3-5" })).toBe(button);
   });
 
+  it.each(["pending", "saved"])("keeps focus on the first %s prompt when an identical copy is appended", state => {
+    const pending = appendUserEntry([], text);
+    const rows = state === "pending" ? pending : applyUserMessageFrame(pending, { text, messageId: "saved" });
+    const show = (entries: ChatEntry[]) => <TooltipProvider>
+      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
+    </TooltipProvider>;
+    const view = render(show(rows));
+    const first = view.getByRole("button", { name: "src/example.ts:3-5" });
+    first.focus();
+    view.rerender(show([...rows, assistant("Reply"), ...structuredClone(rows)]));
+    const locations = view.getAllByRole("button", { name: "src/example.ts:3-5" });
+    expect(locations).toHaveLength(2);
+    expect(locations[0]).toBe(first);
+    expect(first).toHaveFocus();
+  });
+
+  it("keeps a focused location when acknowledgement and older history arrive together", () => {
+    const pending = appendUserEntry([], text);
+    const show = (entries: ChatEntry[]) => <TooltipProvider>
+      <TranscriptRenderer entries={entries} streaming currentSessionId="s1" onPreviewTarget={vi.fn()} />
+    </TooltipProvider>;
+    const view = render(show(pending));
+    const button = view.getByRole("button", { name: "src/example.ts:3-5" });
+    button.focus();
+    const saved = applyUserMessageFrame(pending, { text, messageId: "saved" });
+    const moved: ChatEntry[] = [{ kind: "user", text: "Earlier", messageId: "before" }, assistant("Reply"), ...saved];
+    view.rerender(show(moved));
+    expect(view.getByRole("button", { name: "src/example.ts:3-5" })).toBe(button);
+    expect(button).toHaveFocus();
+    view.rerender(show([...moved.slice(0, 2), ...structuredClone(saved), assistant("Next"), ...structuredClone(saved)]));
+    expect(view.getAllByRole("button", { name: "src/example.ts:3-5" })[0]).toBe(button);
+    expect(button).toHaveFocus();
+  });
+
   it("opens a persisted location through the preview callback after reload", () => {
     const onPreviewTarget = vi.fn();
     const view = renderCore(<TranscriptRenderer entries={[userEntry(text)]} streaming={false} currentSessionId="s1" onPreviewTarget={onPreviewTarget} />);

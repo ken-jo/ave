@@ -245,6 +245,29 @@ describe("transcript view ownership", () => {
     expect(element(container, "textarea")).toHaveValue(first.text);
   });
 
+  it.each(["unique", "duplicate"])("retains a dragged %s message and its selection through a history prepend", kind => {
+    const view = new TranscriptView(document, identity);
+    const tree = (entries: ChatEntry[]) => <Timeline view={view} entries={entries} />;
+    const earlier = kind === "duplicate" ? { ...prompt } : { ...prompt, messageId: "earlier", text: "Before" };
+    const rows = kind === "duplicate" ? [prompt, answer, { ...prompt }, { ...answer }] : [prompt, answer];
+    const { container, rerender } = render(tree(rows));
+    const bubble = (index: number) => element(container, `[data-chat-entry-index="${index}"] [data-testid="user-message-bubble"]`);
+    const source = bubble(0);
+    const text = source.querySelector(".select-text")?.firstChild;
+    const selection = document.getSelection();
+    if (!text || !selection) throw new Error("Missing drag source");
+    const reply = element(container, '[data-chat-entry-index="1"] p');
+    selection.setBaseAndExtent(text, 1, text, 4);
+    fireEvent(document, new Event("selectionchange"));
+    fireEvent.dragStart(source);
+    rerender(tree([earlier, answer, ...structuredClone(rows)]));
+    expect(bubble(2)).toBe(source);
+    expect(element(container, '[data-chat-entry-index="3"] p')).toBe(reply);
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.toString()).toBe("ead");
+    fireEvent.dragEnd(source);
+  });
+
   it("keeps a backward UTF-16 selection across an append and rejects a changed prefix", async () => {
     const view = new TranscriptView(document, identity);
     const tree = (text?: string) => <Timeline view={view} entries={text ? [prompt, { ...answer, text }] : []} />;

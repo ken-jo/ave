@@ -522,7 +522,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       if (entry.injectHint === "sub-agent") {
         rendered.push(
           <div
-            key={idx}
+            key={turn.messageKey}
             data-chat-entry-index={idx}
             ref={transcriptRow({ view, key: identity, prompt: entry.text })}
             data-transcript-row={identity}
@@ -577,7 +577,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         const sentAtLabel = formatHhMm(entry.createdAt, locale);
         rendered.push(
           <div
-            key={idx}
+            key={turn.messageKey}
             data-chat-entry-index={idx}
             ref={transcriptRow({ view, key: identity, prompt: entry.text })}
             data-transcript-row={identity}
@@ -975,7 +975,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
         // would leak intermediate narration in the modes meant to hide it.
         if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={idx} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!stars?.has(idx)}
@@ -1007,7 +1007,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={idx} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={JSON.stringify([turn.messageKey, "answer", idx - start])} data-chat-entry-index={idx} data-transcript-row={control(idx, "answer", entry).key} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!stars?.has(idx)}

@@ -21,6 +21,7 @@ import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { classifyTurnEntries, isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
+import { rowIdentity } from "../state/transcript-view.js";
 import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "../components/TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "../components/BrowserToolPageLine.js";
@@ -253,6 +254,8 @@ export function TranscriptRenderer({
   // wrong runtime output (footers / actions silently vanish) with no type error.
   const summaryByTurnStart = turnSummaryByTurnStart;
   const [editor, setEditor] = useState<number>();
+  const previousMessages = useRef<{ row: ChatEntry; key: string }[]>([]);
+  const serial = useRef(0);
   const latest = useRef({ entries, currentSessionId, actions, edit, viewMode });
   useLayoutEffect(() => {
     latest.current = { entries, currentSessionId, actions, edit, viewMode };
@@ -320,8 +323,40 @@ export function TranscriptRenderer({
   const latestPrompt = activeEntries[lastTurnStartIdx];
   const latestPromptIsSteering = latestPrompt?.kind === "user" && latestPrompt.steering === true;
 
-  // One backward pass instead of a scan from the top per work group: this memo re-runs on every streamed token, and a
-  // per-group `findIndex` made a long session quadratic in its length on each token.
+  // Keep an independent flat list for the key-path comparison. Search it
+  // directly so the reference does not depend on the turn cache or its maps.
+  const available = previousMessages.current.slice();
+  const identities = new Map<number, string>();
+  const messages: { index: number; row: ChatEntry; key: string }[] = [];
+  for (let index = 0; index < activeEntries.length; index++) {
+    const row = activeEntries[index];
+    if (!index || isTurnStartEntry(row)) messages.push({ index, row, key: "" });
+  }
+  const order = messages.slice();
+  if (available[0]?.row !== activeEntries[0]) {
+    // A rebuilt history can add indistinguishable copies before the old rows.
+    available.reverse();
+    order.reverse();
+  }
+  function retain(matches: (old: ChatEntry, row: ChatEntry) => boolean) {
+    for (const message of order) {
+      if (message.key) continue;
+      const index = available.findIndex(item => matches(item.row, message.row));
+      if (index >= 0) message.key = available.splice(index, 1)[0].key;
+    }
+  }
+  retain((old, row) => old === row);
+  retain((old, row) => old.kind === "user" && row.kind === "user"
+    ? old.text === row.text && old.messageId === row.messageId && (old.messageId !== undefined || old.createdAt === row.createdAt)
+    : rowIdentity(old, 0) === rowIdentity(row, 0));
+  retain((old, row) => old.kind === "user" && old.awaitingHostId === true && row.kind === "user"
+    && row.messageId !== undefined && old.createdAt === row.createdAt && old.text === row.text);
+  for (const message of messages) {
+    if (!message.key) message.key = `message-${serial.current++}`;
+    identities.set(message.index, message.key);
+  }
+  previousMessages.current = messages;
+
   const nextTurnStartAfter = new Int32Array(activeEntries.length + 1);
   nextTurnStartAfter[activeEntries.length] = -1;
   for (let k = activeEntries.length - 1; k >= 0; k--) {
@@ -398,8 +433,11 @@ export function TranscriptRenderer({
     }
   };
   let i = 0;
+  let start = 0;
   while (i < activeEntries.length) {
     const entry = activeEntries[i];
+    if (identities.has(i)) start = i;
+    const identity = identities.get(start);
     if (!entry) { i++; continue; }
     if ((entry.kind === "user" || entry.kind === "assistant") && entry.createdAt !== undefined) pushScheduleRecordsThrough(entry.createdAt);
     // Capture idx by value — closures in this loop must not close over mutable `i`
@@ -440,7 +478,7 @@ export function TranscriptRenderer({
       if (entry.injectHint === "sub-agent") {
         rendered.push(
           <div
-            key={idx}
+            key={identity}
             data-chat-entry-index={idx}
             data-testid="subagent-report-entry"
             className={`mr-auto w-fit min-w-0 max-w-[85%] ${userGapCls}`}
@@ -492,7 +530,7 @@ export function TranscriptRenderer({
         rendered.push(
           // biome-ignore lint/a11y/noStaticElementInteractions: Keep the reference identical to the original renderer.
           <div
-            key={idx}
+            key={identity}
             data-chat-entry-index={idx}
             className={`group relative ml-auto w-fit min-w-0 max-w-[75%] ${userGapCls}`}
             onContextMenu={(event) =>
@@ -891,7 +929,7 @@ export function TranscriptRenderer({
         // would leak intermediate narration in the modes meant to hide it.
         if (shouldShowAssistantEntry(entry, "live", processingDisplayLevel)) {
           rendered.push(
-            <div key={idx} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
+            <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`min-w-0 w-full max-w-full overflow-x-hidden rounded-lg${ringCls ? ` ${ringCls}` : ""}`}>
               <AssistantCard
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
@@ -924,7 +962,7 @@ export function TranscriptRenderer({
             }
           : {};
       rendered.push(
-          <div key={idx} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
+          <div key={JSON.stringify([identity, "answer", idx - start])} data-chat-entry-index={idx} className={`${ringCls} min-w-0 w-full max-w-full overflow-x-hidden rounded-lg`}>
           <AssistantCard
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
