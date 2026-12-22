@@ -23,7 +23,7 @@ import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } fr
 import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord, type MxcWorkerImagePin } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { ManagedPythonUnverifiedError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcStartPathsMeasurable, createMxcStartAuthorization, type MxcStartAuthorization } from "./mxc-start-authorization.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { createWindowsPinScope } from "../shared/windows-boot-path-facts.js";
@@ -232,6 +232,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         this.failureReceipt = true;
         if (frame.code === "image-path-unverified") throw new MxcImagePathUnverifiedError();
         if (frame.code === "install-acl-weak") throw new MxcInstallAclWeakError();
+        if (frame.code === "dependency-seal-mismatch") throw new DependencySealMismatchError();
         if (frame.code === "managed-python-unverified") throw new ManagedPythonUnverifiedError();
         if (isMxcApprovedReadHoldRefusal(frame.code)) {
           throw new PluginDirectoryReadGrantError(frame.code);

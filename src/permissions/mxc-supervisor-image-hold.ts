@@ -1,6 +1,3 @@
-import { readdirSync } from "node:fs";
-import { treeDigest } from "../marketplace/resolve/tree-digest.js";
-import { isMxcSealedDependencyPin, type MxcSealedDependencyPin } from "./mxc-extension-protocol.js";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { win32 as winPath } from "node:path";
@@ -133,7 +130,7 @@ export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
   return directory.slice(0, 3);
 }
 
-function heldImageDigest(kernel: Ffi.LibraryHandle, handle: NativeHandle): string {
+export function readMxcImageSha256(kernel: Ffi.LibraryHandle, handle: NativeHandle): string {
   const read = kernel.func("int __stdcall ReadFile(intptr_t, void *, uint32_t, void *, void *)");
   const hash = createHash("sha256");
   const bytes = Buffer.alloc(64 * 1024);
@@ -149,28 +146,29 @@ function heldImageDigest(kernel: Ffi.LibraryHandle, handle: NativeHandle): strin
 }
 
 function assertHeldImageDigest(kernel: Ffi.LibraryHandle, handle: NativeHandle, expected: string): void {
-  if (heldImageDigest(kernel, handle) !== expected) throw new MxcImagePathUnverifiedError();
+  if (readMxcImageSha256(kernel, handle) !== expected) throw new MxcImagePathUnverifiedError();
 }
 
-/** Use the same file modes and paths as the seal. Hash through read-only shared handles and keep them all,
- * including delayed loads. Only the executable chain goes back to the host as image identity evidence. */
-function holdDependencyTree(pin: MxcSealedDependencyPin, hold: (path: string, directory: boolean) => NativeHandle,
-  kernel: Ffi.LibraryHandle): void {
-  const files: { path: string; executable: boolean; sha256: string }[] = [];
-  const walk = (directory: string, prefix: string) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = prefix + entry.name;
-      const absolute = winPath.join(directory, entry.name);
-      const handle = hold(absolute, entry.isDirectory());
-      if (entry.isDirectory()) walk(absolute, `${path}/`);
-      else if (path !== ".ave-seal.json") {
-        files.push({ path, executable: pin.executables.includes(path), sha256: heldImageDigest(kernel, handle) });
-      }
-    }
+/** File facts used both for transient verification and for retained images. */
+export function mxcImageFileQueries(kernel: Ffi.LibraryHandle) {
+  const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+  const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
+  const fileIdentity = (handle: number | bigint): Buffer => {
+    const info = Buffer.alloc(24); // FILE_ID_INFO: volume serial followed by the 128-bit file ID
+    if (!attributes(handle, 18, info, info.length)) throw new MxcImagePathUnverifiedError();
+    return info;
   };
-  walk(pin.root, "");
-  if (!files.some(file => file.executable && winPath.join(pin.root, file.path) === pin.image)
-    || treeDigest(files) !== pin.treeDigest) throw new MxcImagePathUnverifiedError();
+  const info = Buffer.alloc(8);
+  const name = Buffer.alloc(32768 * 2);
+  const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = VOLUME_NAME_GUID): string => {
+    if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
+    const flags = info.readUInt32LE();
+    if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
+    const units = finalPath(handle, name, name.length / 2, volumeName);
+    if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
+    return name.toString("utf16le", 0, units * 2);
+  };
+  return { fileIdentity, ordinaryPath };
 }
 
 /** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
@@ -187,56 +185,20 @@ export function holdMxcSupervisorImage(
    * staged it, and the held image must have the pinned digest. Its only caller is `mxc-dev-staged-image.ts`. */
   devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> },
 ): MxcHeldSupervisorImage {
-  return holdImage(kernel, command, installRoot, readDacl, bootDrive,
-    { managedPythonImage, managedPythonImageSha256, expectedImageIdentity, devStaged });
-}
-
-type SealedDependency = MxcSealedDependencyPin & { readonly trustedWriters: ReadonlySet<string> };
-
-export function holdMxcSealedDependencyImage(
-  kernel: Ffi.LibraryHandle,
-  command: string,
-  installRoot: string,
-  readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
-  bootDrive: string,
-  dependency: SealedDependency,
-): MxcHeldSupervisorImage {
-  return holdImage(kernel, command, installRoot, readDacl, bootDrive, { dependency });
-}
-
-function holdImage(
-  kernel: Ffi.LibraryHandle,
-  command: string,
-  installRoot: string,
-  readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
-  bootDrive: string,
-  options: {
-    managedPythonImage?: string;
-    managedPythonImageSha256?: string;
-    expectedImageIdentity?: string;
-    devStaged?: { readonly imageSha256: string; readonly trustedWriters: ReadonlySet<string> };
-    dependency?: SealedDependency;
-  },
-): MxcHeldSupervisorImage {
-  const { managedPythonImage, managedPythonImageSha256, expectedImageIdentity, devStaged, dependency } = options;
   if (devStaged !== undefined && managedPythonImage !== undefined) throw new MxcImagePathUnverifiedError();
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
   if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
     throw new MxcImagePathUnverifiedError();
   }
-  if (dependency && !isMxcSealedDependencyPin({
-    image: dependency.image, root: dependency.root, treeDigest: dependency.treeDigest, executables: dependency.executables,
-  }, image)) throw new MxcImagePathUnverifiedError();
-  const managedImage = dependency?.image ?? managedPythonImage;
   const relative = winPath.relative(installRoot, image);
-  if (!/^[a-z]:\\/iu.test(installRoot) || (managedImage === undefined
+  if (!/^[a-z]:\\/iu.test(installRoot) || (managedPythonImage === undefined
     ? !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)
-    : image !== managedImage)) {
+    : image !== managedPythonImage)) {
     throw new MxcImagePathUnverifiedError();
   }
   const root = image.slice(0, 3);
-  if (managedImage === undefined
+  if (managedPythonImage === undefined
     && (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase())) {
     throw new MxcImagePathUnverifiedError();
   }
@@ -246,8 +208,7 @@ function holdImage(
   }
 
   const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
-  const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
-  const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
+  const { fileIdentity, ordinaryPath } = mxcImageFileQueries(kernel);
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
   const handles: { handle: number | bigint; entry: string; directory: boolean; identity: Buffer }[] = [];
   const opened: (number | bigint)[] = [];
@@ -261,26 +222,11 @@ function holdImage(
     opened.push(handle);
     return handle;
   };
-  const fileIdentity = (handle: number | bigint): Buffer => {
-    const info = Buffer.alloc(24); // FILE_ID_INFO: volume serial followed by the 128-bit file ID
-    if (!attributes(handle, 18, info, info.length)) throw new MxcImagePathUnverifiedError();
-    return info;
-  };
   try {
     let entry = root;
-    const info = Buffer.alloc(8);
-    const name = Buffer.alloc(32768 * 2);
-    const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = VOLUME_NAME_GUID): string => {
-      if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
-      const flags = info.readUInt32LE();
-      if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
-      const units = finalPath(handle, name, name.length / 2, volumeName);
-      if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
-      return name.toString("utf16le", 0, units * 2);
-    };
     // Anchor the install directory or managed image drive through the system's
     // DOS device map independently of the caller's map.
-    const anchor = managedImage === undefined ? installRoot : root;
+    const anchor = managedPythonImage === undefined ? installRoot : root;
     const volume = proveMxcFixedVolume(kernel, root, anchor, path => retain(path, true), ordinaryPath,
       fileIdentity, () => new MxcImagePathUnverifiedError());
     const verifiedRootId = volume.anchorIdentity;
@@ -294,26 +240,10 @@ function holdImage(
       handles.push(held);
       verifyOrdinary(held);
       if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
-        || (managedImage === undefined && entry.toLowerCase() === installRoot.toLowerCase()
+        || (managedPythonImage === undefined && entry.toLowerCase() === installRoot.toLowerCase()
           && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
       }
-    }
-    if (dependency) {
-      const chain = new Map(handles.map(held => [held.entry, held]));
-      const check = (handle: NativeHandle, directory: boolean) => {
-        if (hasUntrustedWriters(readDacl(handle), directory ? FOLDER_WRITE_RIGHTS : FILE_WRITE_RIGHTS,
-          dependency.trustedWriters)) throw new MxcInstallAclWeakError();
-      };
-      for (const held of handles) check(held.handle, held.directory);
-      holdDependencyTree(dependency, (path, directory) => {
-        const handle = chain.get(path)?.handle ?? retain(path, directory);
-        volume.verify(handle, path, directory);
-        check(handle, directory);
-        return handle;
-      }, kernel);
-      for (const held of handles) verifyOrdinary(held);
-      return { command, chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })), release };
     }
     if (managedPythonImage !== undefined) {
       for (const held of handles) verifyOrdinary(held);

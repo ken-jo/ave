@@ -15,6 +15,40 @@ export function mxcFixtureBootstrapSha256(resources: string): string {
   return createHash("sha256").update(readFileSync(helper)).digest("hex");
 }
 
+// The machine fixture stages app.asar as a physical directory, even under an archive-aware test runner.
+export function withoutAsar<T>(run: () => T): T {
+  const host = process as { noAsar?: boolean };
+  const previous = host.noAsar;
+  host.noAsar = true;
+  try { return run(); } finally { host.noAsar = previous; }
+}
+
+function supervisorDirectory(resources: string): string {
+  return join(resources, "app.asar", "dist", "src", "main");
+}
+
+async function buildFixtureSupervisor(outdir: string): Promise<string> {
+  await buildMainBoundaryBundle({
+    entryPoints: { "mxc-extension-supervisor": "src/permissions/mxc-extension-supervisor.ts" },
+    outdir,
+    splitting: false,
+  });
+  return join(outdir, "mxc-extension-supervisor.mjs");
+}
+
+/** A protected installation can still run a different revision of the supervisor protocol. */
+export async function verifyMxcFixtureSupervisor(resources: string, scratch: string): Promise<void> {
+  const expected = readFileSync(await buildFixtureSupervisor(scratch));
+  const installed = withoutAsar(() => readFileSync(join(supervisorDirectory(resources), "mxc-extension-supervisor.js")));
+  if (!installed.equals(expected)) {
+    const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    throw new Error(
+      `The provisioned supervisor bundle differs from this checkout (expected sha256 ${digest(expected)}, found ${digest(installed)}). `
+      + "Stage a payload from this checkout with stage-mxc-native-fixture-payload.ps1, then run provision-mxc-native-fixture.ps1 -Payload <staged payload> elevated.",
+    );
+  }
+}
+
 /** Stage the packaged supervisor layout beneath a fixture-owned machine installation. */
 export async function stageMxcSupervisor(install: string, executable: string): Promise<string> {
   const arch = process.arch;
@@ -25,7 +59,7 @@ export async function stageMxcSupervisor(install: string, executable: string): P
   if (!existsSync(builtBootstrap)) throw new Error(`Missing built ave-job.exe at ${builtBootstrap}. Run bun run build:windows-job first.`);
   const resources = join(install, "resources");
   const app = join(resources, "app.asar");
-  const entryDir = join(app, "dist", "src", "main");
+  const entryDir = supervisorDirectory(resources);
   const modules = join(resources, "app.asar.unpacked", "node_modules");
   const command = join(install, "node.exe");
   const icacls = (path: string, ...args: string[]): void => {
@@ -50,12 +84,7 @@ export async function stageMxcSupervisor(install: string, executable: string): P
   for (const relative of Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[arch] })) {
     copy(join(checkout, "node_modules", relative), join(modules, relative));
   }
-  await buildMainBoundaryBundle({
-    entryPoints: { "mxc-extension-supervisor": "src/permissions/mxc-extension-supervisor.ts" },
-    outdir: entryDir,
-    splitting: false,
-  });
-  renameSync(join(entryDir, "mxc-extension-supervisor.mjs"), join(entryDir, "mxc-extension-supervisor.js"));
+  renameSync(await buildFixtureSupervisor(entryDir), join(entryDir, "mxc-extension-supervisor.js"));
   writeFileSync(join(app, "package.json"), '{"type":"module"}');
   recordMxcSupervisorRuntime(resources, arch, command);
   return resources;
