@@ -4,7 +4,7 @@ import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, type TestContext, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, type TestContext, vi } from "vitest";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -148,7 +148,6 @@ async function withApprovedServer(context: TestContext, id: string, run: (server
   const sourceResources = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
   configureHostResources(sourceResources);
   const mxc = await requireMxcCapability(context.skip);
-  protectAveHomeFixture(aveHome());
   await initializeAveHomeFixture(aveHome());
   setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
   const executable = process.execPath;
@@ -258,6 +257,9 @@ afterEach(() => {
 });
 
 describe.runIf(process.platform === "win32")("a local MCP server approved in Settings", () => {
+  // Once: a repeat would take SYSTEM off the profiles that earlier cases created, and Windows then refuses the container.
+  beforeAll(() => protectAveHomeFixture(aveHome()));
+
   it("starts confined from an ordinary user folder with its own HOME", { timeout: 240_000 }, async context => {
     await withApprovedServer(context, "settings-start", async ({ manager, id, command, entry, install, sibling, home, ask }) => {
       expect(isWindowsPathAtOrUnder(command, install)).toBe(false);
