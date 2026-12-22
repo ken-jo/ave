@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
+import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
@@ -346,6 +347,22 @@ describe("after-turn composer submissions", () => {
     expect(count).toHaveTextContent("50/50");
     expect(count).toHaveClass("border-warning");
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
+  });
+
+  it("drops the full notice once the queue has room again, without another queue action", async () => {
+    const queue = new ConversationInputQueue();
+    for (let index = 0; index < CONVERSATION_INPUT_MAX_ROWS; index++) queue.add(`queued ${index}`, "queue");
+    let push: (state: ConversationInputState) => void = () => undefined;
+    const reply = (revision: number) => ({ ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision });
+    render(<BusyComposer command={async () => reply(1)} subscribe={(listener) => { push = listener; return () => undefined; }} />);
+    await act(async () => undefined);
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(field, { target: { value: "keep this draft" } });
+    fireEvent.keyDown(field, { key: "Enter", altKey: true });
+    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
+    queue.remove(requiredFixture(queue.snapshot().rows[0]).id);
+    await act(async () => push(reply(2)));
+    expect(screen.queryByText(t("messageQueuePanel.fullNotice"))).toBeNull();
   });
 
   it("keeps an oversized draft and its refusal beside the existing Restore action", async () => {

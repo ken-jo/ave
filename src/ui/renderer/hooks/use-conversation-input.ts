@@ -100,7 +100,7 @@ export function useConversationInput({
   const renderedQueueRevision = useRef(0);
   const attachmentRef = useRef<{ sessionId: string }>(null);
   const draftRef = useRef({ currentSessionId, draftIdentity, appSource, attachments, question });
-  const [notice, setNotice] = useState<string | { draft: typeof draftRef.current; error?: string; mode?: "steer" }>();
+  const [notice, setNotice] = useState<string | { draft: typeof draftRef.current; error?: string; mode?: "steer" } | { fullAtRows: number }>();
   const previousDraft = draftRef.current;
   if (previousDraft.currentSessionId !== currentSessionId || previousDraft.draftIdentity !== draftIdentity
     || previousDraft.appSource !== appSource || previousDraft.attachments !== attachments || previousDraft.question !== question) {
@@ -156,12 +156,18 @@ export function useConversationInput({
 
   useLayoutEffect(() => { renderedQueueRevision.current = state?.revision ?? 0; }, [state]);
 
+  // A row left, so the queue has room again: the full notice no longer holds.
+  const rowCount = state?.snapshot.rows.length ?? 0;
+  useEffect(() => {
+    setNotice(current => typeof current === "object" && "fullAtRows" in current && rowCount < current.fullAtRows ? undefined : current);
+  }, [rowCount]);
+
   const mutate = useCallback(async (mutation: ConversationInputMutation, intent?: UserKeyboardIntentSnapshot, onRefusal?: (error: string) => boolean) => {
     if (mutation.kind !== "clear" && isSubmitLocked?.()) return false;
     const generation = stateRef.current?.snapshot.generation;
     const attachment = attachmentRef.current;
     const refuse = (error: string) => {
-      if (!onRefusal?.(error) && attachmentRef.current === attachment) setNotice(queueRefusalMessage(error));
+      if (!onRefusal?.(error) && attachmentRef.current === attachment) setNotice(error === "queue-full" ? { fullAtRows: stateRef.current?.snapshot.rows.length ?? 0 } : queueRefusalMessage(error));
       return false;
     };
     if (!generation || !command) return refuse("session-changed");
@@ -276,7 +282,7 @@ export function useConversationInput({
       return;
     }
     if (queueIsFull()) {
-      setNotice(queueRefusalMessage("queue-full"));
+      setNotice({ fullAtRows: stateRef.current?.snapshot.rows.length ?? 0 });
       return;
     }
     if (!command || !stateRef.current) {
@@ -364,7 +370,7 @@ export function useConversationInput({
       return;
     }
     if (text && queueIsFull()) {
-      setNotice(queueRefusalMessage("queue-full"));
+      setNotice({ fullAtRows: stateRef.current?.snapshot.rows.length ?? 0 });
       return;
     }
     if (text) submittedDrafts.current.add(draft);
@@ -446,7 +452,8 @@ export function useConversationInput({
     // Over the limit, the live-region notice is the fixed refusal, so it is announced once on crossing, not per keystroke;
     // the changing figure is `queueDraftOverLimit.count`, drawn outside the live region.
     notice: queueDraftOverLimit ? queueRefusalMessage("too-long") : (typeof notice === "object"
-      ? (notice.draft === draftRef.current ? queueRefusalMessage(notice.error ?? "too-long", notice.mode) : undefined)
+      ? "fullAtRows" in notice ? queueRefusalMessage("queue-full")
+        : (notice.draft === draftRef.current ? queueRefusalMessage(notice.error ?? "too-long", notice.mode) : undefined)
       : notice),
     /** The mid-turn draft is over the row limit: the live count and the disabled actions' reason; else undefined. */
     queueDraftOverLimit,
