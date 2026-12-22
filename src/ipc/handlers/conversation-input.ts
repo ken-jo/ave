@@ -23,47 +23,57 @@ export function createConversationInputSteerer(
     if (!active || !loop.hasActiveTurn()) return;
     const turnId = turnIds.get(active) ?? createDlpSafeUuid();
     turnIds.set(active, turnId);
-    queue.tryClaim(claim => {
-      const source = queueAppSource(claim.rows);
-      const input = formatQueueInject(claim.rows);
-      try {
-        if (parseFileMentionReferences(input).length > 0) {
-          queue.refuseSteering(claim.requestId, "file-reference-unsupported");
+    let next = "all" as "all" | "one" | "none";
+    while (next !== "none") {
+      const single = next === "one";
+      next = "none" as typeof next;
+      queue.tryClaim(claim => {
+        const source = queueAppSource(claim.rows);
+        const input = formatQueueInject(claim.rows);
+        try {
+          if (parseFileMentionReferences(input).length > 0) {
+            queue.refuseSteering(claim.requestId, "file-reference-unsupported");
+            return true;
+          }
+        } catch {
+          queue.refuse(claim.requestId, "file-reference-invalid");
           return true;
         }
-      } catch {
-        queue.refuse(claim.requestId, "file-reference-invalid");
+        const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source), "model");
+        if (text === undefined) return false;
+        const display = formatQueueDisplay(claim.rows);
+        const displayText = display === undefined ? undefined : sanitize(display, "display");
+        const handoffId = claim.requestId;
+        const result = loop.queueGuidanceWithDisposition(text, {
+          ...(source === undefined ? { steering: true as const } : {}),
+          ...(displayText === undefined ? {} : { displayText }),
+          onInjected: () => {
+            queue.settleHandoff(turnId, handoffId, true);
+            reconcile();
+          },
+          onDropped: () => {
+            const restored = queue.settleHandoff(turnId, handoffId, false);
+            reconcile();
+            if (restored.size === claim.rows.length) return "restored";
+            if (restored.size === 0) return;
+            const dropped = claim.rows.filter(row => !restored.has(row.id));
+            return { displayText: sanitize(formatQueueDisplay(dropped) ?? dropped[0].text, "display") };
+          },
+        });
+        if (result === "queued") {
+          queue.handOff(claim.requestId, handoffId);
+          logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
+        } else if (result === "too-long" && claim.rows.length > 1) {
+          // Each row may fit alone.
+          next = "one";
+          return false;
+        } else {
+          queue.refuseSteering(claim.requestId, result);
+          if (result === "too-long") next = "all";
+        }
         return true;
-      }
-      const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source), "model");
-      if (text === undefined) return false;
-      const display = formatQueueDisplay(claim.rows);
-      const displayText = display === undefined ? undefined : sanitize(display, "display");
-      const handoffId = claim.requestId;
-      const result = loop.queueGuidanceWithDisposition(text, {
-        ...(source === undefined ? { steering: true as const } : {}),
-        ...(displayText === undefined ? {} : { displayText }),
-        onInjected: () => {
-          queue.settleHandoff(turnId, handoffId, true);
-          reconcile();
-        },
-        onDropped: () => {
-          const restored = queue.settleHandoff(turnId, handoffId, false);
-          reconcile();
-          if (restored.size === claim.rows.length) return "restored";
-          if (restored.size === 0) return;
-          const dropped = claim.rows.filter(row => !restored.has(row.id));
-          return { displayText: sanitize(formatQueueDisplay(dropped) ?? dropped[0].text, "display") };
-        },
-      });
-      if (result === "queued") {
-        queue.handOff(claim.requestId, handoffId);
-        logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(loop.getSessionId(), "session") });
-      } else {
-        queue.refuseSteering(claim.requestId, result);
-      }
-      return true;
-    }, { turnId });
+      }, { turnId, single });
+    }
   };
 }
 

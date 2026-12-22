@@ -1,7 +1,74 @@
 import { describe, expect, it, vi } from "vitest";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
 import { pastedAttachmentSpans } from "../../shared/file-mention-reference.js";
+import { createConversationInputSteerer } from "../../ipc/handlers/conversation-input.js";
+import type { ConversationLoop } from "../conversation-loop.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../conversation-input-queue.js";
+
+describe("steering a running turn", () => {
+  const long = "x".repeat(8_001);
+
+  function runningTurn(refusal?: string) {
+    const queue = new ConversationInputQueue();
+    const accepted: string[] = [];
+    const inject: (() => void)[] = [];
+    const active = Promise.resolve();
+    const queueGuidanceWithDisposition: ConversationLoop["queueGuidanceWithDisposition"] = (text, options) => {
+      if (text.length > 8_000) return "too-long";
+      if (refusal !== undefined) return refusal as "queue-full";
+      accepted.push(text);
+      inject.push(() => options.onInjected?.());
+      return "queued";
+    };
+    const loop = { hasActiveTurn: () => true, getSessionId: () => "session", queueGuidanceWithDisposition };
+    const steerer = createConversationInputSteerer(loop as unknown as ConversationLoop, () => active, input => input, () => steerer(queue));
+    const steer = () => steerer(queue);
+    const add = (text: string) => {
+      const id = queue.add(text, "steer");
+      if (id === undefined) throw new Error("Row was not added");
+      steer();
+      return id;
+    };
+    const refusals = () => queue.snapshot().rows.map(row => row.delivery.state === "pending" ? row.delivery.steerRefusal : row.delivery.state);
+    return { queue, accepted, inject, steer, add, refusals };
+  }
+
+  it("lets a short steer pass one that is too long, and tries that one again after an edit", () => {
+    const { queue, accepted, inject, steer, add, refusals } = runningTurn();
+    const refused = add(long);
+    expect(refusals()).toEqual(["too-long"]);
+    add("stop, do not touch config");
+    expect(accepted).toEqual(["stop, do not touch config"]);
+    expect(refusals()).toEqual(["too-long", "handed-off"]);
+    inject[0]();
+    expect(queue.snapshot().rows.map(row => row.id)).toEqual([refused]);
+    expect(refusals()).toEqual(["too-long"]);
+
+    expect(queue.edit(refused, "shorter")).toBeUndefined();
+    steer();
+    expect(accepted.at(-1)).toBe("shorter");
+  });
+
+  it("sends waiting steers one by one when only their joined text is too long", () => {
+    const { queue, accepted, inject, steer } = runningTurn();
+    const texts = ["a".repeat(5_000), long, "b".repeat(5_000)];
+    for (const text of texts) queue.add(text, "steer");
+    steer();
+    expect(accepted).toEqual([texts[0]]);
+    inject[0]();
+    expect(accepted).toEqual([texts[0], texts[2]]);
+    inject[1]();
+    expect(queue.snapshot().rows.map(row => row.text)).toEqual([long]);
+  });
+
+  it("holds later steers for the turn after any other refusal", () => {
+    const { accepted, add, refusals } = runningTurn("queue-full");
+    add("first");
+    add("second");
+    expect(accepted).toEqual([]);
+    expect(refusals()).toEqual(["queue-full", undefined]);
+  });
+});
 
 describe("conversation input queue claims", () => {
   it("preserves FIFO and distinguishes identical rows by ID", () => {

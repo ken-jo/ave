@@ -126,7 +126,7 @@ export class ConversationInputQueue {
   /** The adapter checks authorization, holds and readiness, then acquires its lease in this call. */
   tryClaim(
     acquire: (claim: ConversationInputClaim) => boolean,
-    intent: { readonly ids?: ReadonlySet<string>; readonly turnId?: string } = {},
+    intent: { readonly ids?: ReadonlySet<string>; readonly turnId?: string; readonly single?: boolean } = {},
   ): boolean {
     if (this.retired || this.claim || (this.paused && intent.ids === undefined)) return false;
     this.prune();
@@ -136,9 +136,11 @@ export class ConversationInputQueue {
     const eligible = intent.ids === undefined
       ? this.rows.filter(row => row.delivery.state === "pending")
       : this.rows.filter(row => this.isEditable(row) && intent.ids?.has(row.id));
-    const steering = eligible.filter(row => row.mode === "steer");
+    // A message too long for the running turn waits for its end; the steers after it still go to the turn.
+    const steering = eligible.filter(row => row.mode === "steer"
+      && !(intent.turnId !== undefined && row.delivery.state === "pending" && row.delivery.steerRefusal === "too-long"));
     const rows = intent.ids !== undefined || steering.length > 0 || intent.turnId !== undefined
-      ? groupQueueItems(intent.ids !== undefined ? eligible : steering)[0]
+      ? groupQueueItems(intent.ids !== undefined ? eligible : steering)[0]?.slice(0, intent.single ? 1 : undefined)
       : eligible.slice(0, 1);
     if (!rows?.length) return false;
 
@@ -185,7 +187,7 @@ export class ConversationInputQueue {
   refuseSteering(requestId: string, reason: string): void {
     const turnId = this.claim?.requestId === requestId ? this.claim.turnId : undefined;
     if (turnId === undefined) return;
-    this.lastRefusedSteeringTurn = turnId;
+    if (reason !== "too-long") this.lastRefusedSteeringTurn = turnId;
     this.finishClaim(requestId, { state: "pending", steerRefusal: reason });
   }
 
