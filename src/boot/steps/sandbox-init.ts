@@ -34,7 +34,7 @@ import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../
 import { checkSandboxSweepRoot } from "../../shared/ave-home-test-guard.js";
 import { removeOwnedPluginTree } from "../../plugins/installed-entry-fs.js";
 import { AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE, aveHome, aveHomeBoundaryFailure, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, sealAveHomeHelperUnavailable, setAveHomePrivacyAtBoot, setAveHomePrivacyRefusalReporter } from "../../shared/ave-home.js";
-import { isAveHomeTrustPendingAtBoot } from "../../shared/ave-home-trust.js";
+import { hasMcpIsolationRequestAtBoot, isAveHomeTrustPendingAtBoot } from "../../shared/ave-home-trust.js";
 import type { ProcessRunStateProbe } from "../../permissions/windows-process-start-time.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { isWindowsPathKindHelperUnavailable } from "../../shared/windows-path-kind-errors.js";
@@ -169,7 +169,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     const homeTrustPending = isAveHomeTrustPendingAtBoot();
     const shellRequested = (features?.osToolSandbox ?? false) || shellExplicitEnv || homeTrustPending;
     const workerRequested = (features?.pluginWorkerConfinement ?? false) || workerExplicitEnv || homeTrustPending;
-    const mcpRequested = !workerRequested && await import("../../mcp/holder-demand.js")
+    const mcpRequested = !workerRequested && hasMcpIsolationRequestAtBoot() && await import("../../mcp/holder-demand.js")
       .then(({ hasMcpHolderDemand }) => hasMcpHolderDemand(key => settingsService.getEncryptedSecret(key)))
       .catch(() => {
         log.warn("boot: MCP holder demand could not be verified");

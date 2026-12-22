@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import {
-  getExtensionBackendPlan, getMcpHolderReadiness, isExtensionConfinementForcedAtBoot,
+  getExtensionBackendPlan, getMcpHolderReadiness, getWindowsSandboxSubstrate, isExtensionConfinementForcedAtBoot,
   isPluginWorkerConfinementRequestedAtBoot,
 } from "../permissions/sandbox-capability.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
@@ -31,11 +31,23 @@ export function decideStdioRoute(override: boolean | undefined, boundary: StdioB
   return forced || holder === "rejected" ? "denied" : "approval";
 }
 
+function hostInterlock(): string | undefined {
+  if (getWindowsSandboxSubstrate()?.admittedAncestorBackend === "mxc") return "mcp-confined-ancestor: Parent requires isolation";
+  if (isAveHomeTrustPendingAtBoot() || getAveHomePrivacyFailure() !== undefined) return "mcp-home-interlock: Home privacy is unverified";
+  if (isExtensionConfinementForcedAtBoot()) return "mcp-isolation-forced: Extension isolation is forced locally";
+  return undefined;
+}
+
+export function assertHostRouteAllowed(): void {
+  const reason = hostInterlock();
+  if (reason) throw new Error(reason);
+}
+
 export function stdioRoute(override: boolean | undefined, owner: boolean): McpLaunchRoute {
   return decideStdioRoute(override, {
     global: isPluginWorkerConfinementRequestedAtBoot(),
     forced: isExtensionConfinementForcedAtBoot(),
-    interlocked: getExtensionBackendPlan()?.reason === "ancestor-already-admitted" || isAveHomeTrustPendingAtBoot() || getAveHomePrivacyFailure() !== undefined,
+    interlocked: override === false && hostInterlock() !== undefined,
     holder: getExtensionBackendPlan()?.readiness === "rejected" ? "rejected" : getMcpHolderReadiness(),
     owner,
   });

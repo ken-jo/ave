@@ -25,6 +25,7 @@ import {
   evaluateAveHomeTrustAtBoot,
   getAveHomeTrustReview,
   isAveHomeTrustPendingAtBoot,
+  hasMcpIsolationRequestAtBoot,
   readAveHomeEntrySync,
   readAveHomeInputSync,
   recordAveHomeInputWriteSync,
@@ -44,6 +45,21 @@ import { registerAveHomeTrustFixture, SERVERS } from "./ave-home-trust-fixture.j
 const { home, put, boot, manifestKey, manifest } = registerAveHomeTrustFixture();
 
 describe("home content trust manifest", () => {
+  it("derives MCP holder intent from the trusted boot scan only", () => {
+    const dir = home();
+    boot(dir);
+    const path = join(dir, "mcp", "servers.json");
+    mkdirSync(dirname(path), { recursive: true });
+    for (const sandboxEnabled of [undefined, false, true]) {
+      writeUtf8FileAtomicSync(path, JSON.stringify({ servers: [{ id: "notes", command: "notes", sandboxEnabled }] }));
+      expect(boot(dir).pending).toBe(false);
+      expect(hasMcpIsolationRequestAtBoot()).toBe(sandboxEnabled === true);
+    }
+    put(dir, "mcp/servers.json", JSON.stringify({ servers: [{ id: "changed", sandboxEnabled: true }] }));
+    expect(boot(dir).pending).toBe(true);
+    expect(hasMcpIsolationRequestAtBoot()).toBe(false);
+  });
+
   it("keeps boot confinement tied to covered home documents", () => {
     const dir = home();
     put(dir, "agents.custom.md", "# instructions");

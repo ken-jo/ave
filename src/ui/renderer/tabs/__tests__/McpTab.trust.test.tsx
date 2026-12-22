@@ -77,6 +77,23 @@ describe("McpTab server trust", () => {
     }
   });
 
+  it.each([
+    ["en", "mcp-isolation-forced", "A local setting requires extension isolation."],
+    ["ko", "mcp-isolation-forced", "로컬 설정에서 확장 프로그램 격리를 강제하고 있습니다."],
+    ["en", "mcp-confined-ancestor", "The parent process requires isolation."],
+    ["ko", "mcp-confined-ancestor", "상위 프로세스의 격리를 유지해야 합니다."],
+  ])("explains %s refusal for %s", async (locale, code, reason) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const mcp = install(true);
+      mcp.startServer.mockRejectedValueOnce(new Error(`${code}: refused`));
+      render(<McpTab />);
+      fireEvent.click(await screen.findByRole("button", { name: t("mcpTab.reconnect") }));
+      expect(await screen.findByText(reason)).toBeVisible();
+    } finally { setLocale(previous); }
+  });
+
   it("offers undo after remove and restores through main without reading secrets", async () => {
     const mcp = install(true);
     render(<McpTab />);
@@ -92,18 +109,19 @@ it("reviews the host choice and displays the effective route", async () => {
   const state = await mcp.getManagementState();
   const summary = state.servers[config.id];
   const image = { path: "/opt/notes", identity: "c".repeat(64) };
-  Object.assign(summary, { route: "unconfined", image });
+  Object.assign(summary, { route: "unconfined", image, offReviewId: "review" });
   mcp.getManagementState.mockResolvedValue(state);
   render(<McpTab />);
   const control = await screen.findByRole("combobox", { name: t("mcpTab.confinement") });
   expect(control).toHaveValue("inherit");
   expect(screen.getByText(t("mcpTab.unconfined"))).toBeVisible();
   fireEvent.change(control, { target: { value: "off" } });
-  expect(screen.getByText(t("mcpTab.offReview"))).toBeVisible();
+  expect(await screen.findByText(t("mcpTab.offReview"))).toBeVisible();
+  expect(mcp.getManagementState).toHaveBeenCalledWith(config.id);
   expect(screen.getByText(image.path)).toBeVisible();
   expect(mcp.startServer).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: t("mcpTab.confirmOff") }));
-  await waitFor(() => expect(mcp.startServer).toHaveBeenCalledWith(config.id, fingerprint, { mode: "off", image: image.identity }));
+  await waitFor(() => expect(mcp.startServer).toHaveBeenCalledWith(config.id, fingerprint, { mode: "off", image: image.identity, reviewId: "review" }));
   expect(screen.getByText(t("mcpTab.unconfined"))).toBeVisible();
 });
 

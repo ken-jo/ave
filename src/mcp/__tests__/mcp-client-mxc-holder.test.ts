@@ -87,7 +87,8 @@ const { windowsExtensionKey } = await import("../../permissions/windows-extensio
 const { ToolRegistry } = await import("../../tools/registry.js");
 const { unusedNetworkFetch } = await import("../../__tests__/support/network-fetch-stubs.js");
 const { governanceWithPolicy, buildPolicy, stdioApproval } = await import("./test-helpers.js");
-const { __resetWrappedMcpServersForTest, isMcpServerWrapped } = await import("../../permissions/sandbox-capability.js");
+const { windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-plan.js");
+const { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate, __resetWrappedMcpServersForTest, isMcpServerWrapped } = await import("../../permissions/sandbox-capability.js");
 const { MxcHolderQuarantinedError } = await import("../../sandbox/wrap-bundled-command.js");
 const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
 const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
@@ -164,6 +165,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setProcessPlatform(REAL_PLATFORM);
+  __resetWindowsSandboxSubstrateForTest();
   __resetWrappedMcpServersForTest();
 });
 
@@ -676,3 +678,20 @@ describe("MCP transport selection", () => {
     expect(state.holderSpawn).not.toHaveBeenCalled();
   });
 });
+
+it.each(["checking", "unavailable", "rejected", "create failure"] as const)(
+  "never starts an ordinary process for mandatory isolation on %s", async stateName => {
+    const ready = stateName === "create failure";
+    const checking = stateName === "checking";
+    const substrate = windowsSubstrateFor({ windowsBuild: null, shellRequested: false, workerRequested: false, mcpRequested: true,
+      mxc: { state: "checking" }, extensionMxc: checking ? { state: "checking" } : ready ? { state: "available" }
+        : { state: "unavailable", reason: stateName === "rejected" ? "request-rejected" : "runtime-unavailable" } }, "proxy-only");
+    setWindowsSandboxSubstrate(substrate, undefined, undefined, checking ? true : undefined, ready);
+    state.selected = false;
+    state.holderSpawn.mockRejectedValueOnce(new Error("Native creation refused"));
+    await expect(client({ sandboxEnabled: true }).connect()).rejects.toThrow(ready ? "Native creation refused" : "mcp-policy-refused");
+    expect(state.holderSpawn).toHaveBeenCalledTimes(ready ? 1 : 0);
+    expect(state.startTrusted).not.toHaveBeenCalled();
+    expect(state.jobHelperSpawn).not.toHaveBeenCalled();
+    expect(state.posixWrap).not.toHaveBeenCalled();
+  });

@@ -53,6 +53,7 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;
   return {
     mxc: input.mxc,
+    ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
     windowsBuild: input.windowsBuild,
     shells,
     extensions,

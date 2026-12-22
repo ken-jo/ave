@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { decideStdioRoute } from "../stdio-route.js";
+import { windowsSubstrateFor } from "../../boot/steps/windows-sandbox-plan.js";
+import { setWindowsSandboxSubstrate, __resetWindowsSandboxSubstrateForTest } from "../../permissions/sandbox-capability.js";
+import { stdioRoute, decideStdioRoute } from "../stdio-route.js";
 import { userServerFingerprint } from "../user-server-trust.js";
 import { parseMcpSelection, bindSelectedMcpApiKey, mcpPackageLaunchFingerprint, readBoundSelectedMcpApiKey, selectedMcpPackageMatchesLaunch } from "../windows-mcp-selection.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -22,6 +24,14 @@ describe("stdio route admission", () => {
       }
     }
   }
+  it("refuses Off under an admitted container even with worker confinement off", () => {
+    const substrate = windowsSubstrateFor({ shellRequested: false, workerRequested: false, windowsBuild: null,
+      mxc: { state: "checking" }, admittedAncestorBackend: "mxc" }, "none");
+    expect(substrate.extensionPlan?.readiness).toBe("off");
+    setWindowsSandboxSubstrate(substrate);
+    try { expect(stdioRoute(false, true)).toBe("denied"); }
+    finally { __resetWindowsSandboxSubstrateForTest(); }
+  });
   it("refuses malformed routes in selected launches", () => {
     for (const server of [{ transport: "http", sandboxEnabled: false }, { transport: "stdio", sandboxEnabled: 1 }]) {
       expect(() => parseMcpSelection({ version: 2, credentials: {}, packages: {}, servers: [{ id: "demo", ...server }] })).toThrow();

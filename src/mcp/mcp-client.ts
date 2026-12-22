@@ -1,5 +1,5 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
-import { requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
+import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { validMcpRoute } from "./user-server-trust.js";
 import { assertAveHomePrivacyForConfinement } from "../shared/ave-home.js";
 import { assertWindowsExtensionStartIntegrity } from "../permissions/windows-extension-start-integrity.js";
@@ -65,7 +65,7 @@ import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
 import { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
-export { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
+export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
@@ -426,6 +426,7 @@ export class McpClient {
   private readonly bufferedResponses = new Map<number, JsonRpcResponse>();
   private healthTimer: NodeJS.Timeout | null = null;
   private transport: McpTransport | null = null;
+  private closingHost?: Promise<void>;
   /** Protocol era resolved at connect: "final" (the current 2026-07-28 stateless revision, per-request `_meta`) or "legacy" (the documented dual-era exception for an EXTERNAL
    * pre-final server). Defaults to "final" so the initial `server/discover` probe carries the stateless `_meta`; flips to "legacy" only when the probe signals a pre-final server. */
   private mode: "final" | "legacy" = "final";
@@ -632,6 +633,7 @@ export class McpClient {
     } catch (err) {
       this.state.status = "error";
       this.state.lastError = errorMessage(err);
+      if (this.config.sandboxEnabled !== undefined) this.clearDiscoveredSurfaces();
       await closing;
       // A cancelled asynchronous open can acquire its transport after
       // disconnect took ownership. Close again after acquisition has settled.
@@ -1682,6 +1684,13 @@ export class McpClient {
   }
 
   private async closeTransport(waitForExit = false): Promise<void> {
+    if (this.config.sandboxEnabled !== false) return this.releaseTransport(waitForExit);
+    // Stop and startup failure can race for the same transport. Both must observe its exit proof.
+    this.closingHost ??= this.releaseTransport(true).finally(() => { this.closingHost = undefined; });
+    return this.closingHost;
+  }
+
+  private async releaseTransport(waitForExit: boolean): Promise<void> {
     const transport = this.transport;
     if (!transport) return;
     this.transport = null;
@@ -1971,18 +1980,17 @@ class StdioTransport implements McpTransport {
 
   private readonly assertLaunchCurrent = (): void => {
     this.admitStart?.();
-    if (this.config.sandboxEnabled === undefined) return;
     this.startSignal?.throwIfAborted();
     if (this.closedExternally || isSandboxGateUndecidedAtBoot()) throw new Error("MCP start retired");
     this.assertWindowsLaunchAllowed?.();
+    if (this.config.sandboxEnabled === undefined) return;
     this.marketplacePackage?.assertCurrent();
     if (!this.config.sandboxEnabled) {
       requireLocalOwner(this.hostChoice?.owner);
+      assertHostRouteAllowed();
       assertAveHomePrivacyForConfinement();
       assertWindowsExtensionStartIntegrity("ordinary-host");
-    }
-    const route = stdioRoute(this.config.sandboxEnabled, true);
-    if (route !== (this.config.sandboxEnabled ? "contained" : "unconfined")) {
+    } else if (stdioRoute(true, true) !== "contained") {
       throw new Error("mcp-policy-refused: Requested MCP route is unavailable");
     }
   };
@@ -1999,7 +2007,7 @@ class StdioTransport implements McpTransport {
     const startKey = mcpStdioStartKey(this.config.id);
     const start = this.config.sandboxEnabled === false ? undefined
       : { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
-    if (start) assertExtensionStartAllowed({ start: { ...start, spend: process.platform !== "win32" } });
+    if (start) assertExtensionStartAllowed({ start: { ...start, spend: false } });
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
@@ -2046,7 +2054,7 @@ class StdioTransport implements McpTransport {
       if (!start) assertHostCreate();
       else {
         this.assertLaunchCurrent();
-        if (process.platform === "win32") assertExtensionStartAllowed({ start: { ...start, spend: true } });
+        assertExtensionStartAllowed({ start: { ...start, spend: true } });
       }
       return spawn(executable, spawnCommand.args, {
         stdio: ["pipe", "pipe", "pipe"],

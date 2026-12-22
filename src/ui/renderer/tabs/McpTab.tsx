@@ -8,7 +8,7 @@ import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Separator } from "../../../components/ui/separator.js";
 import { Textarea } from "../../../components/ui/textarea.js";
-import type { McpLaunchRoute, McpManagementState, McpRouteChange } from "../../../mcp/types.js";
+import type { McpLaunchRoute, McpManagementState, McpSettingsRouteChange } from "../../../mcp/types.js";
 import type { McpAuthErrorCode, McpServerConfig, McpServerConfigDto, McpServerState } from "../types.js";
 import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
@@ -271,7 +271,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
   const [configPath, setConfigPath] = useState(heldSnapshot?.[2] ?? "");
   const [form, setForm] = useState(EMPTY_FORM);
   const [management, setManagement] = useState<McpManagementState | null>(heldSnapshot?.[3] ?? null);
-  const [review, setReview] = useState<{ id: string; fingerprint: string; mode?: McpRouteChange["mode"]; image?: string } | null>(null);
+  const [review, setReview] = useState<{ id: string; fingerprint: string; mode?: McpSettingsRouteChange["mode"]; image?: string; reviewId?: string } | null>(null);
   const [startingServerId, setStartingServerId] = useState<string | null>(null);
   const startingServerIdRef = useRef<string | null>(null);
   const [removedServerId, setRemovedServerId] = useState<string | null>(null);
@@ -437,6 +437,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
     if (message.includes("mcp-api-key-required:")) return t("mcpTab.missingApiKey");
     if (message.includes("mcp-trust-stale:")) return t("mcpTab.trustStale");
     if (message.includes("mcp-trust-required:")) return t("mcpTab.trustRequired");
+    if (message.includes("mcp-isolation-forced:")) return t("mcpTab.isolationForced");
+    if (message.includes("mcp-confined-ancestor:")) return t("mcpTab.confinedAncestor");
+    if (message.includes("mcp-home-interlock:")) return t("mcpTab.homeInterlock");
     if (message.includes("mcp-policy-refused:") || message.includes("runtime approval not admitted by policy")) return t("mcpTab.policyRefused");
     if (message.includes("mcp-undo-unavailable:")) return t("mcpTab.undoUnavailable");
     if (message.includes("mcp-server-missing:")) return t("mcpTab.serverMissing");
@@ -444,7 +447,24 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
     return t(fallbackKey);
   }, [t]);
 
-  const handleStart = useCallback(async (id: string, fingerprint?: string, change?: McpRouteChange) => {
+  const handleReview = async (id: string, launch: McpManagementState["servers"][string], mode?: McpSettingsRouteChange["mode"]) => {
+    const pending = { id, fingerprint: launch.fingerprint, mode, image: launch.image?.identity };
+    setReview(pending);
+    if (mode !== "off" || !launch.image) return;
+    try {
+      const current = (await window.ave.mcp.getManagementState(id)).servers[id];
+      if (!current?.offReviewId || current.fingerprint !== pending.fingerprint || current.image?.identity !== pending.image) {
+        throw new Error("mcp-trust-stale: Reopen the server review");
+      }
+      setReview(value => value === pending ? { ...pending, reviewId: current.offReviewId } : value);
+    } catch (error) {
+      setReview(value => value === pending ? null : value);
+      showBanner("error", managementError(error));
+      await fetchAll();
+    }
+  };
+
+  const handleStart = useCallback(async (id: string, fingerprint?: string, change?: McpSettingsRouteChange) => {
     if (startingServerIdRef.current !== null) return;
     startingServerIdRef.current = id;
     setStartingServerId(id);
@@ -456,6 +476,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
       setReview(null);
       await fetchAll();
     } catch (error) {
+      setReview(null);
       showBanner("error", managementError(error));
       await fetchAll();
     } finally {
@@ -756,8 +777,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                             <NativeSelect id={`mcp-route-${id}`} aria-label={t("mcpTab.confinement")}
                               disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined}
                               value={mode ?? (cfg.sandboxEnabled === undefined ? "inherit" : cfg.sandboxEnabled ? "on" : "off")}
-                              onChange={event => setReview({ id, fingerprint: launch.fingerprint, image: launch.image?.identity,
-                                mode: event.target.value as McpRouteChange["mode"] })}>
+                              onChange={event => void handleReview(id, launch, event.target.value as McpSettingsRouteChange["mode"])}>
                               <NativeSelectOption value="inherit">{t("mcpTab.inherit")}</NativeSelectOption>
                               <NativeSelectOption value="on">{t("mcpTab.on")}</NativeSelectOption>
                               <NativeSelectOption value="off">{t("mcpTab.off")}</NativeSelectOption>
@@ -830,8 +850,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         )}
                         {!cfg?.bundled && launch && status !== "connected" && <Button variant="outline" size="sm"
                           className="h-6 text-micro px-2" disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined || cfg?.auth === "api-key" && hasApiKey === false}
-                          onClick={() => launch.trusted ? void handleStart(id) : setReview({ id, fingerprint: launch.fingerprint,
-                            ...(cfg?.sandboxEnabled === false ? { mode: "off", image: launch.image?.identity } : {}) })}>
+                          onClick={() => launch.trusted ? void handleStart(id) : void handleReview(id, launch, cfg?.sandboxEnabled === false ? "off" : undefined)}>
                           {t(launch.trusted ? "mcpTab.reconnect" : "mcpTab.reviewAndStart")}
                         </Button>}
                         {cfg?.auth === "api-key" && hasApiKey === true && <Button size="sm" variant="outline" className="h-6 text-micro px-2"
@@ -869,10 +888,11 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         ? [cfg.command, ...launch.arguments.map((argument) => JSON.stringify(argument))].join(" ") : cfg.url}</code>
                       <p className="text-micro">{t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}</p>
                       <div className="flex flex-wrap gap-2">
-                        <Button size="sm" disabled={policyBlocked || startingServerId !== null || (mode === "off" && !currentReview.image)}
+                        <Button size="sm" disabled={policyBlocked || startingServerId !== null || (mode === "off" && !currentReview.reviewId)}
                           onClick={() => {
                             if (mode === "off") {
-                              if (currentReview.image) void handleStart(id, currentReview.fingerprint, { mode, image: currentReview.image });
+                              if (currentReview.image && currentReview.reviewId) void handleStart(id, currentReview.fingerprint,
+                                { mode, image: currentReview.image, reviewId: currentReview.reviewId });
                             } else void handleStart(id, currentReview.fingerprint, mode ? { mode } : undefined);
                           }}>{t(mode === "off" ? "mcpTab.confirmOff" : mode ? "mcpTab.saveRoute" : "mcpTab.trustAndStart")}</Button>
                         <Button size="sm" variant="outline" onClick={() => setReview(null)}>{t("common.cancel")}</Button>

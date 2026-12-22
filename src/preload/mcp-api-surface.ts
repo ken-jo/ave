@@ -2,7 +2,7 @@
 import { ipcRenderer } from "electron";
 import { ipcUserKeyboardIntent } from "./user-activation.js";
 import { CHANNELS } from "../contract/app-contract.js";
-import type { McpRouteChange, McpServerConfig } from "../mcp/types.js";
+import type { McpSettingsRouteChange, McpServerConfig } from "../mcp/types.js";
 import type { AveMcpApi } from "../ui/renderer/types.js";
 
 export const mcpApiSurface = {
@@ -11,8 +11,9 @@ export const mcpApiSurface = {
   authenticate: async (id: string) => ipcRenderer.invoke(CHANNELS.mcp.authenticate, id),
   getConfigs: async () => ipcRenderer.invoke(CHANNELS.mcp.configGet),
   getConfigPath: async () => ipcRenderer.invoke(CHANNELS.mcp.configPath),
-  getManagementState: async () => ipcRenderer.invoke(CHANNELS.mcp.managementState),
-  startServer: async (id: string, approvedFingerprint?: string, change?: McpRouteChange) =>
+  getManagementState: async (reviewOff?: string) => ipcRenderer.invoke(CHANNELS.mcp.managementState,
+    ...(reviewOff === undefined ? [] : [reviewOff, ipcUserKeyboardIntent()])),
+  startServer: async (id: string, approvedFingerprint?: string, change?: McpSettingsRouteChange) =>
     ipcRenderer.invoke(CHANNELS.mcp.startServer, id, approvedFingerprint, ipcUserKeyboardIntent(), ...(change === undefined ? [] : [change])),
   undoRemove: async (id: string) => ipcRenderer.invoke(CHANNELS.mcp.undoRemove, id, ipcUserKeyboardIntent()),
   clearApiKey: async (id: string) => ipcRenderer.invoke(CHANNELS.mcp.clearApiKey, id, ipcUserKeyboardIntent()),

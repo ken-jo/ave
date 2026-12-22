@@ -420,10 +420,13 @@ export type McpUiToolCallOutcome =
   | { ok: false; error: string; message?: string };
 
 export type McpRouteChange = { mode: "on" | "inherit" } | { mode: "off"; image: string };
+export type McpSettingsRouteChange = Exclude<McpRouteChange, { mode: "off" }>
+  | (Extract<McpRouteChange, { mode: "off" }> & { reviewId: string });
 export type McpLaunchRoute = "contained" | "unconfined" | "checking" | "restart" | "denied" | "approval";
 
 interface McpServerLaunchSummary {
   route?: McpLaunchRoute;
+  offReviewId?: string;
   image?: { path: string; identity: string };
   fingerprint: string;
   trusted: boolean;

@@ -41,7 +41,7 @@ import { FileLockReleaseError } from "../lib/with-file-lock.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
-import { bindAveHomeAuthority, bindAveHomeFiles, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { type AveHomeAuthorityEffect, bindAveHomeAuthority, bindAveHomeFiles, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
 import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
 import { t } from "../i18n/index.js";
@@ -53,7 +53,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
 import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from "../shared/mcp-error-code.js";
 import { assertServerCurrent, bindConfigRevision, normalizedServers } from "./server-config.js";
-import { requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
+import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
 import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute } from "./user-server-trust.js";
 import {
@@ -222,6 +222,7 @@ export class McpManager {
   private readonly bundledOAuthClients = new Map<McpClient, McpOAuthSession>();
   private readonly bundledClientLeases = new Map<McpClient, { count: number; onDrain?: () => Promise<void> }>();
   private readonly retiredBundledClients = new WeakSet<McpClient>();
+  private readonly hostClients = new WeakSet<McpClient>();
   private readonly retiredUserClients = new WeakSet<McpClient>();
   private oauthStoreWork: Promise<void> = Promise.resolve();
   /** Unreadable credential indexes pause cleanup until a successful rebuild. */
@@ -632,9 +633,8 @@ export class McpManager {
     const selection: McpSelection = { credentials, packages, legacyRetirement };
     const document = { version: 2, servers: this.persistedConfigs(servers), ...selection };
     parseMcpSelection(document);
-    beforeWrite?.();
     try {
-      await writeAuthorityFileAtomicAtPath(this.configPath, JSON.stringify(document, null, 2));
+      await this.writeConfigDocument(JSON.stringify(document, null, 2), beforeWrite);
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       log.warn({ err: error }, "MCP selection committed before the durability check failed");
@@ -772,7 +772,9 @@ export class McpManager {
     const needsKey = config.auth === "api-key" && !config.apiKey;
     if (!windowsSelection && needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
     const stageWindows = process.platform === "win32";
-    const approval = await this.installUserServerApproval(config, stageWindows, image?.identity);
+    // The receipt and the eventual create must name the same selected credential revision.
+    const selected = windowsSelection ? readMcpSelectionSync(this.configPath, config) : undefined;
+    const approval = await this.installUserServerApproval(config, stageWindows, selected, image?.identity);
     if (image) requireLocalOwner(owner);
     if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
     let existing = this.clients.get(config.id);
@@ -782,13 +784,13 @@ export class McpManager {
     }
 
     if (existing && !stageWindows) {
-      await existing.disconnect(explicit);
+      await existing.disconnect(explicit || this.hostClients.has(existing));
+      if (this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
       this.clients.delete(config.id);
     }
 
     // A marketplace-installed server's package files must still be the ones its install record vouches for.
     const launchFingerprint = windowsSelection ? mcpLaunchFingerprint(config) : undefined;
-    const selected = windowsSelection ? await readMcpSelection(this.configPath, config) : undefined;
     const marketplacePackage = config.transport === "stdio" || windowsSelection
       ? await verifyInstalledMcpFiles(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected)
       : undefined;
@@ -816,11 +818,13 @@ export class McpManager {
       this.admitConfigEffect();
       if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       checkRetry?.();
-      if (explicit) {
+      if (config.transport === "stdio") {
         checkPolicy?.();
-        if (!selected) assertServerCurrent(this.configPath, config);
+        if (!selected && (!stageWindows || explicit)) assertServerCurrent(this.configPath, config);
         marketplacePackage?.assertCurrent();
         if (config.sandboxEnabled === false) {
+          requireLocalOwner(owner);
+          assertHostRouteAllowed();
           if (image?.identity !== reviewedHostImage(config).identity) throw new Error("mcp-trust-stale: Server executable changed");
         }
       }
@@ -829,7 +833,7 @@ export class McpManager {
         this.assertSelectedLaunchCurrent(config, selected);
       }
     } : undefined;
-    runMcpAdmittedTurn(() => undefined, admitStart);
+    if (stageWindows) runMcpAdmittedTurn(() => undefined, admitStart);
     const previousOAuth = this.oauthSessions.get(config.id);
     const stageOAuth = stageWindows && (existing !== undefined || authenticated !== undefined);
     const oauthSession = stageOAuth ? (authenticated ?? this.prepareUserOAuthSession(config, previousOAuth)) : this.oauthSessionFor(config);
@@ -880,10 +884,13 @@ export class McpManager {
       marketplacePackage,
       windowsLifecycle,
     );
-    if (!stageWindows) this.clients.set(config.id, client);
+    if (image) this.hostClients.add(client);
+    if (!stageWindows) {
+      if (this.clients.has(config.id)) throw new Error("MCP connection retired");
+      this.clients.set(config.id, client);
+    }
     let finalizePublication: Promise<void> | undefined;
     try {
-      runMcpAdmittedTurn(() => undefined, admitStart);
       if (explicit) await client.connect(undefined, { requireVerifiedCleanup: true,
         ...(image && owner ? { hostChoice: { owner, image: image.identity } } : {}) });
       else await client.connect();
@@ -904,7 +911,7 @@ export class McpManager {
       if (stageWindows) {
         oauthSession?.assertCandidateCurrent();
         if (existing && this.retiredUserClients.has(existing)) existing = undefined;
-        finalizePublication = this.publishUserConnection(config, client, existing, registry, approval, () => {
+        finalizePublication = this.publishUserConnection(config, client, existing, registry, approval, admitStart, () => {
           let saved: Promise<void> | undefined;
           if (stageOAuth) {
             if (oauthSession) this.oauthSessions.set(config.id, { fingerprint: JSON.stringify(config), session: oauthSession });
@@ -930,7 +937,10 @@ export class McpManager {
       // Connected: whatever waited for this server id is answered.
       if (this.unconfinedStarts.delete(config.id)) dropExtensionStart(mcpStdioStartKey(config.id));
     } catch (err) {
-      if (this.clients.get(config.id) === client) this.clients.delete(config.id);
+      if (this.clients.get(config.id) === client) {
+        if (image) await client.disconnect(true);
+        if (this.clients.get(config.id) === client) this.clients.delete(config.id);
+      }
       if (stageWindows) {
         if (stageOAuth && oauthSession !== previousOAuth?.session && !authenticated) oauthSession?.dispose();
         await client.disconnect().catch((error: unknown) => {
@@ -966,7 +976,7 @@ export class McpManager {
 
   private publishUserConnection(
     config: McpServerConfig, client: McpClient, existing: McpClient | undefined, registry: ToolRegistry,
-    approval: ReturnType<typeof userServerApproval> | undefined, publishSession: () => Promise<void>,
+    approval: ReturnType<typeof userServerApproval> | undefined, admitStart: AveHomeAuthorityEffect | undefined, publishSession: () => Promise<void>,
   ): Promise<void> {
     if (this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
     const admission = approval ? this.governance.prepareRuntimeApprovals([config.id], [approval]) : undefined;
@@ -980,7 +990,7 @@ export class McpManager {
         client.setPublicationTargets(this.toolRegistry, this.governance);
         this.clients.set(config.id, client);
         return publishSession();
-      }, this.admitConfigEffect);
+      }, admitStart);
     } finally {
       replacement.cancel();
     }
@@ -2092,28 +2102,32 @@ export class McpManager {
     } catch (error) {
       pendingCleanupError = error instanceof Error ? error : new Error(String(error));
     }
-    const ids = Array.from(this.clients.keys());
-    const promises: Promise<void>[] = [];
-    for (const [id, client] of this.clients) {
-      promises.push(
-        client.disconnect().catch((err) => {
-      log.error(`${id} shutdown failed: %s`, err);
-        }),
-      );
-    }
-    await Promise.all(promises);
-    this.clients.clear();
+    const closing = [...this.clients];
+    await Promise.all(closing.map(async ([id, client]) => {
+      const host = this.hostClients.has(client);
+      try {
+        if (host) await client.disconnect(true);
+        else await client.disconnect();
+      } catch (error) {
+        log.error(`${id} shutdown failed: %s`, error);
+        if (host) {
+          pendingCleanupError ??= error instanceof Error ? error : new Error(String(error));
+          return;
+        }
+      }
+      if (this.clients.get(id) === client) this.clients.delete(id);
+    }));
     for (const id of this.bundledOwners.keys()) this.governance.unregisterRuntimeApproval?.(id);
     this.bundledOwners.clear();
     this.bundledStableIds.clear();
     this.activeBundledServerIds.clear();
     this.bundledDegraded.clear();
     // Notify after teardown; shutdown notification is best-effort.
-    for (const id of ids) {
-      this.onServerDisconnected?.(id);
+    for (const [id] of closing) {
+      if (!this.clients.has(id)) this.onServerDisconnected?.(id);
     }
-    log.info("All MCP servers disconnected");
     if (pendingCleanupError) throw pendingCleanupError;
+    log.info("All MCP servers disconnected");
   }
 
   /** Derive a private per-server write root from a safe single-segment id.
@@ -2148,8 +2162,9 @@ export class McpManager {
 
     const client = this.clients.get(serverId);
     if (client) {
-      if (verifyExit) await client.disconnect(true);
+      if (verifyExit || this.hostClients.has(client)) await client.disconnect(true);
       else await client.disconnect();
+      if (this.clients.get(serverId) !== client) throw new Error("MCP connection retired");
       this.clients.delete(serverId);
     }
 
@@ -2385,15 +2400,14 @@ export class McpManager {
     const attemptedSecrets: string[] = [];
     let configSaved = false;
     let writeRejected = false;
-    const recheck = () => {
+    const validate = beforeWrite && (() => {
       writeRejected = true;
-      beforeWrite?.();
+      beforeWrite();
       writeRejected = false;
-    };
+    });
     try {
       if (configFirst && configs !== undefined) {
-        recheck();
-        await this.saveConfigs(configs);
+        await this.saveConfigs(configs, validate);
         configSaved = true;
       }
       for (const [key, value] of changes) {
@@ -2402,8 +2416,7 @@ export class McpManager {
         await writeSecret(key, value);
       }
       if (!configFirst && configs !== undefined) {
-        recheck();
-        await this.saveConfigs(configs);
+        await this.saveConfigs(configs, validate);
       }
       await afterSave?.();
     } catch (error) {
@@ -2441,7 +2454,7 @@ export class McpManager {
     }
   }
 
-  private async installUserServerApproval(config: McpServerConfig, stage: boolean, image?: string): Promise<ReturnType<typeof userServerApproval> | undefined> {
+  private async installUserServerApproval(config: McpServerConfig, stage: boolean, selected: McpSelection | undefined, image?: string): Promise<ReturnType<typeof userServerApproval> | undefined> {
     const approval = this.governance.getApproval(config.id);
     const managed = approval && approval.userConfigFingerprint === undefined;
     if (managed && config.sandboxEnabled === undefined) {
@@ -2449,7 +2462,7 @@ export class McpManager {
       return;
     }
     const fingerprint = userServerFingerprint(config);
-    const stored = await this.readUserServerTrust(config);
+    const stored = selected ? await this.readSelectedSecret(selected, userServerTrustSecretId(config.id)) : await this.readUserServerTrust(config);
     if (stored !== (image ? `host:${image}` : fingerprint)) {
       if (!stage) this.governance.unregisterRuntimeApproval(config.id);
       throw new Error("mcp-trust-required: Review the server command and arguments before starting");
@@ -2504,11 +2517,11 @@ export class McpManager {
   async startServer(serverId: string, approvedFingerprint?: string, change?: McpRouteChange, owner?: () => boolean): Promise<McpConfigMutationResult> {
     return this.withConfigLock(async () => {
       const config = await this.withConfigFileLock(async () => {
+        const checkRevision = change && bindConfigRevision(this.configPath);
         const servers = await this.loadConfigForWrite();
         const found = servers.find((server) => server.id === serverId);
         if (!found) throw new Error("mcp-server-missing: Server configuration does not exist");
-        if (change) {
-          requireLocalOwner(owner);
+        if (change && checkRevision) {
           if (found.transport !== "stdio") throw new Error("invalid-mcp-route: Expected a local server");
           if (approvedFingerprint !== userServerFingerprint(found)) throw new Error("mcp-trust-stale: Server configuration changed");
           const next = { ...found };
@@ -2516,7 +2529,6 @@ export class McpManager {
           else next.sandboxEnabled = change.mode === "on";
           if (!this.governance.validateUserConfig(next).valid) throw new Error("mcp-policy-refused: Server trust is refused by policy");
           const checkPolicy = this.governance.bindLaunchPolicy();
-          const checkRevision = bindConfigRevision(this.configPath);
           const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath, found) : undefined;
           if (selection && !selectedMcpPackageMatchesLaunch(selection, found)) throw new Error("mcp-trust-stale: Server package changed");
           const revision = selection?.packages[serverId];
@@ -2524,23 +2536,26 @@ export class McpManager {
           if (selection && found.apiKey) changes.set(serverApiKeySecretId(serverId), found.apiKey);
           const assertReviewCurrent = () => {
             checkRevision();
-            assertServerCurrent(this.configPath, found);
             checkPolicy();
             requireLocalOwner(owner);
             if (change.mode === "off") {
-              if (stdioRoute(false, true) !== "unconfined") throw new Error("mcp-policy-refused: Isolation is required");
+              assertHostRouteAllowed();
               if (change.image !== reviewedHostImage(next).identity) throw new Error("mcp-trust-stale: Server executable changed");
             }
           };
-          assertReviewCurrent();
-          this.forgetUnconfinedStart(serverId);
-          this.retireOAuth(serverId);
-          await this.withServerLifecycleLock(serverId, () => this.killServer(serverId, true));
-          assertReviewCurrent();
+          await this.withServerLifecycleLock(serverId, () => {
+            assertReviewCurrent();
+            this.forgetUnconfinedStart(serverId);
+            this.retireOAuth(serverId);
+            return this.killServer(serverId, true);
+          });
           changes.set(userServerTrustSecretId(serverId), change.mode === "off" ? `host:${change.image}` : userServerFingerprint(next));
           logPermissionEvent("mcp_server_trust_requested", { serverId: permissionLogId(serverId), route: change.mode });
           await this.commitServerMutation(servers.map(server => server === found ? next : server), changes, undefined,
-            revision && { id: serverId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(next, revision) } }, assertReviewCurrent);
+            revision && { id: serverId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(next, revision) } }, () => {
+              assertReviewCurrent();
+              if (this.clients.has(serverId)) throw new Error("mcp-trust-stale: A server started during review");
+            });
           return next;
         }
         if (approvedFingerprint !== undefined) {
@@ -2798,10 +2813,11 @@ export class McpManager {
     this.forgetUnconfinedStart(id);
     const existingClient = this.clients.get(id);
     if (existingClient && process.platform !== "win32") {
-      await existingClient.disconnect().catch((err) => {
-      log.warn(`setApiKey: existing client disconnect failed (${id}): %s`, err);
+      if (this.hostClients.has(existingClient)) await existingClient.disconnect(true);
+      else await existingClient.disconnect().catch((err) => {
+        log.warn(`setApiKey: existing client disconnect failed (${id}): %s`, err);
       });
-      this.clients.delete(id);
+      if (this.clients.get(id) === existingClient) this.clients.delete(id);
     }
 
     try {
@@ -2912,10 +2928,9 @@ export class McpManager {
       this.oauthSessions.delete(serverId);
       const client = this.clients.get(serverId);
       if (client) {
-        await client.disconnect().catch((e) =>
-      log.warn(`removeConfig disconnect failed (${serverId}): %s`, e),
-        );
-        this.clients.delete(serverId);
+        if (this.hostClients.has(client)) await client.disconnect(true);
+        else await client.disconnect().catch((e) => log.warn(`removeConfig disconnect failed (${serverId}): %s`, e));
+        if (this.clients.get(serverId) === client) this.clients.delete(serverId);
       }
       this.toolRegistry.unregisterByMcp(serverId);
       this.onServerDisconnected?.(serverId);
@@ -2956,8 +2971,13 @@ export class McpManager {
   }
 
   /** Shared atomic writes provide exclusive staging, fsync and Windows transient-lock retries. */
-  private async saveConfigs(configs: McpServerConfig[]): Promise<void> {
-    await writeAuthorityFileAtomicAtPath(this.configPath, this.serializedConfigs(configs));
+  private saveConfigs(configs: McpServerConfig[], validate?: () => void): Promise<void> {
+    return this.writeConfigDocument(this.serializedConfigs(configs), validate);
+  }
+
+  private writeConfigDocument(body: string, validate?: () => void): Promise<void> {
+    // Selection validation runs after fsync, in the same synchronous turn as each rename attempt.
+    return writeAuthorityFileAtomicAtPath(this.configPath, body, validate && { validate, publish() {} });
   }
 
   private toConfigDto(config: McpServerConfig): McpServerConfigDto {

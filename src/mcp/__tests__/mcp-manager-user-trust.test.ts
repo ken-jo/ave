@@ -1,3 +1,6 @@
+import * as selection from "../windows-mcp-selection.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../permissions/sandbox-capability.js";
 import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { hasMcpHolderDemand } from "../holder-demand.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
@@ -17,7 +20,11 @@ vi.mock("../mcp-client.js", () => ({
     connect = connect;
     disconnect = disconnect;
     setPublicationTargets() {}
-    constructor(config: McpServerConfig) { constructed.push(config); }
+    constructor(config: McpServerConfig, ...rest: unknown[]) {
+      constructed.push(config);
+      this.admit = rest[6] as () => void;
+    }
+    readonly admit: () => void;
     getState() { return { id: "local-notes", status: "connected", registeredTools: [] }; }
   },
   scrubSecrets: (value: string) => value,
@@ -37,6 +44,8 @@ function manager() {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  disconnect.mockReset();
+  connect.mockReset();
   secrets.setSecret.mockReset().mockImplementation(async (key, value) => { stored.set(key, value); });
   secrets.deleteSecret.mockReset().mockImplementation(async (key) => { stored.delete(key); });
   constructed.length = 0;
@@ -351,6 +360,112 @@ describe("user server credential clearing", () => {
 });
 
 describe("local route review", () => {
+  const local = { ...config, command: process.execPath };
+  async function reviewOff() {
+    const owner = manager();
+    await owner.addConfig(local);
+    const { fingerprint, image } = (await owner.getManagementState()).servers[local.id];
+    if (!image) throw new Error("Expected a reviewed image");
+    return { owner, approve: (present = () => true) => owner.startServer(local.id, fingerprint, { mode: "off", image: image.identity }, present) };
+  }
+
+  it.each(["edit", "owner", "policy"])("refuses a route change after staging loses the %s check", async (cause) => {
+    const { owner, approve } = await reviewOff();
+    const original = await readFile(configPath, "utf8");
+    const edited = JSON.stringify({ servers: [{ ...local, args: ["new"] }] });
+    let present = true;
+    const open = fileSystem.open;
+    const stage = vi.spyOn(fileSystem, "open").mockImplementation(async (path, flags, mode) => {
+      const handle = await open(path, flags, mode);
+      if (String(path).startsWith(`${configPath}.`) && String(path).endsWith(".tmp")) {
+        if (cause === "edit") await writeFile(configPath, edited);
+        if (cause === "owner") present = false;
+        if (cause === "policy") {
+          await writeFile(policyPath, JSON.stringify(policy(false)));
+          (owner as unknown as { governance: { reloadPolicy(): void } }).governance.reloadPolicy();
+        }
+      }
+      return handle;
+    });
+    try {
+      await expect(approve(() => present)).rejects.toThrow(/mcp-(trust-stale|owner-required|policy-refused)/);
+      expect(await readFile(configPath, "utf8")).toBe(cause === "edit" ? edited : original);
+      expect(stored.has(userServerTrustSecretId(local.id))).toBe(false);
+      expect(connect).not.toHaveBeenCalled();
+    } finally { stage.mockRestore(); }
+  });
+
+  it("never combines a superseded trust receipt with a replacement selector", async () => {
+    const owner = manager();
+    const key = userServerTrustSecretId(local.id);
+    const document = (revision: string) => JSON.stringify({ version: 2, servers: [local], credentials: { [key]: revision }, packages: {} });
+    await writeFile(configPath, document("11111111-1111-1111-1111-111111111111"));
+    const windows = vi.spyOn(selection, "usesWindowsMcpSelection").mockReturnValue(true);
+    secrets.getSecret.mockImplementationOnce(async () => {
+      await writeFile(configPath, document("22222222-2222-2222-2222-222222222222"));
+      return userServerFingerprint(local);
+    });
+    const spawn = vi.fn();
+    connect.mockImplementationOnce(async function (this: { admit(): void }) { this.admit(); spawn(); });
+    try {
+      await expect(owner.connectServer(local)).rejects.toThrow("no longer selected");
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { windows.mockRestore(); }
+  });
+
+  it("rechecks an inherited definition inside the ordinary create callback", async () => {
+    const owner = manager();
+    await owner.addConfig(local);
+    const spawn = vi.fn();
+    connect.mockImplementationOnce(async function (this: { admit(): void }) {
+      await writeFile(configPath, JSON.stringify({ servers: [{ ...local, sandboxEnabled: true }] }));
+      this.admit();
+      spawn();
+    });
+    await expect(owner.startServer(local.id, userServerFingerprint(local))).rejects.toThrow("mcp-trust-stale");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("holds an Off predecessor across Stop until verified exit before a route edit", async () => {
+    const { owner, approve } = await reviewOff();
+    await approve();
+    const exit = deferred<void>();
+    const stopping = deferred<void>();
+    disconnect.mockImplementationOnce(async (...args: unknown[]) => {
+      stopping.resolve();
+      if (args[0] === true) await exit.promise;
+    });
+    const stop = owner.killSwitch(local.id);
+    await stopping.promise;
+    const edit = owner.startServer(local.id, userServerFingerprint({ ...local, sandboxEnabled: false }), { mode: "on" }, () => true);
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(owner.listServers()).toHaveLength(1);
+      expect(disconnect).toHaveBeenCalledWith(true);
+    } finally { exit.resolve(); await stop; await edit; }
+    expect(owner.listServers()).toHaveLength(0);
+  });
+
+  it.each(["Stop", "shutdown"])("refuses a route replacement if %s cannot prove the predecessor exited", async action => {
+    const { owner, approve } = await reviewOff();
+    await approve();
+    const before = await readFile(configPath, "utf8");
+    disconnect.mockRejectedValueOnce(new Error("exit unverified")).mockRejectedValueOnce(new Error("exit unverified"));
+    await expect(action === "Stop" ? owner.killSwitch(local.id) : owner.disconnectAll()).rejects.toThrow("exit unverified");
+    await expect(owner.startServer(local.id, userServerFingerprint({ ...local, sandboxEnabled: false }),
+      { mode: "on" }, () => true)).rejects.toThrow("exit unverified");
+    expect(owner.listServers()).toHaveLength(1);
+    expect(await readFile(configPath, "utf8")).toBe(before);
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it("identifies forced local isolation independently of organization policy", async () => {
+    const { approve } = await reviewOff();
+    setPluginWorkerConfinementRequestedAtBoot(true, true);
+    try { await expect(approve()).rejects.toThrow("mcp-isolation-forced"); }
+    finally { __resetSandboxRequestedAtBootForTest(); }
+  });
+
   it("rejects invalid or HTTP overrides at save and disk load", async () => {
     const owner = manager();
     for (const raw of [{ ...config, sandboxEnabled: "false" }, { id: "remote", transport: "http", url: "https://example.test", sandboxEnabled: true }]) {

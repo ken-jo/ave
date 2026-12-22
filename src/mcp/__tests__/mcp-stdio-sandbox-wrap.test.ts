@@ -11,7 +11,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 /** Check external stdio-worker confinement wiring, sensitive-path denial, sanitized spawn environment, and capability attribution.
  * Mocks verify wrapping and fail-closed write scope, not native backend enforcement. */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as hostPrograms from "../../shared/host-program-path.js";
@@ -39,6 +39,8 @@ vi.mock("../../permissions/os-sandbox.js", async original => ({
 }));
 
 // Module imports must come AFTER the mocks above.
+import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
+import { userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { McpClient } from "../mcp-client.js";
 import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
@@ -132,6 +134,69 @@ afterEach(() => {
 });
 
 describe("StdioTransport ordinary route", () => {
+  it.each(["linux", "darwin"] as const)("prevents an inherited spawn after On is selected during %s command resolution", async platform => {
+    setProcessPlatform(platform);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-create-")));
+    vi.stubEnv("AVE_HOME", root);
+    const path = join(root, "servers.json");
+    const config = { id: "notes", transport: "stdio" as const, command: "notes" };
+    writeFileSync(path, JSON.stringify({ servers: [config] }));
+    const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+      getSecret: async key => key === userServerTrustSecretId(config.id) ? userServerFingerprint(config) : null,
+      setSecret: vi.fn(), deleteSecret: vi.fn(),
+    });
+    const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
+      writeFileSync(path, JSON.stringify({ servers: [{ ...config, sandboxEnabled: true }] }));
+      return "/resolved/notes";
+    });
+    try {
+      await expect(manager.connectServer(config)).rejects.toThrow("mcp-trust-stale");
+      expect(lookup).toHaveBeenCalled();
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a stopped host process registered until the child closes", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "mcp-stop-")));
+    vi.stubEnv("AVE_HOME", root);
+    const path = join(root, "servers.json");
+    const config = { id: "notes", transport: "stdio" as const, command: process.execPath };
+    writeFileSync(path, JSON.stringify({ servers: [config] }));
+    const stored = new Map<string, string>();
+    const manager = makeMcpTrustManager(join(root, "policy.json"), path, {
+      getSecret: async key => stored.get(key) ?? null,
+      setSecret: async (key, value) => { stored.set(key, value); }, deleteSecret: vi.fn(),
+    });
+    const lookup = vi.spyOn(hostPrograms, "resolveHostProgram").mockReturnValue(process.execPath);
+    const child = Object.assign(new FakeChildProcess(), { pid: 12345 });
+    child.responses = handshakeResponses("notes");
+    const signal = vi.spyOn(child, "kill").mockReturnValue(true);
+    spawnMock.mockReturnValueOnce(child);
+    try {
+      const { image, fingerprint } = (await manager.getManagementState()).servers.notes;
+      if (!image) throw new Error("Expected a reviewed image");
+      await manager.startServer(config.id, fingerprint, { mode: "off", image: image.identity }, () => true);
+      const stop = manager.killSwitch(config.id);
+      await vi.waitFor(() => expect(signal).toHaveBeenCalled());
+      expect(manager.listServers()).toHaveLength(1);
+      const edit = manager.startServer(config.id, userServerFingerprint({ ...config, sandboxEnabled: false }), { mode: "on" }, () => true);
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      child.emit("close", 0, null);
+      await stop;
+      await expect(edit).resolves.toMatchObject({ pending: "restart" });
+      expect(manager.listServers()).toHaveLength(0);
+      expect(spawnMock).toHaveBeenCalledOnce();
+    } finally {
+      lookup.mockRestore();
+      child.emit("close", 0, null);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("starts the ordinary server and reports no confinement", async () => {
     const fake = new FakeChildProcess();
     fake.responses = handshakeResponses("fs");
@@ -211,7 +276,7 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
     await expect(bootClient(false).connect(undefined, { hostChoice: { owner: present, image: "stale" } })).rejects.toThrow("mcp-owner-required");
     expect(present).toHaveBeenCalledTimes(2);
     setPluginWorkerConfinementRequestedAtBoot(true, true);
-    await expect(bootClient(false).connect(undefined, { hostChoice: { owner: () => true, image: "stale" } })).rejects.toThrow("mcp-policy-refused");
+    await expect(bootClient(false).connect(undefined, { hostChoice: { owner: () => true, image: "stale" } })).rejects.toThrow("mcp-isolation-forced");
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
