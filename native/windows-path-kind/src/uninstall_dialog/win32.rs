@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc;
@@ -35,7 +36,7 @@ const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 1;
 const ERROR_IO_PENDING: u32 = 997;
-const WAIT_OBJECT_0: u32 = 0;
+const WAIT_IO_EVENT: u32 = 1; // WAIT_OBJECT_0 + index in the stop-first wait set.
 const INFINITE: u32 = u32::MAX;
 const INVALID_HANDLE: Raw = -1_isize as Raw;
 const NOTIFY_BUFFER_BYTES: usize = 8192;
@@ -471,10 +472,7 @@ impl FinishedWatcher {
 
 impl Drop for FinishedWatcher {
     fn drop(&mut self) {
-        unsafe {
-            SetEvent(self.stop_event as Raw);
-            CancelIoEx(self.dir_handle as Raw, null_mut());
-        }
+        unsafe { SetEvent(self.stop_event as Raw) };
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -482,6 +480,72 @@ impl Drop for FinishedWatcher {
             CloseHandle(self.stop_event as Raw);
             CloseHandle(self.io_event as Raw);
             CloseHandle(self.dir_handle as Raw);
+        }
+    }
+}
+
+// ReadDirectoryChangesW requires DWORD alignment.
+#[repr(align(4))]
+struct NotifyBuffer([u8; NOTIFY_BUFFER_BYTES]);
+
+// Keep both destinations exclusively borrowed until the kernel completes the read.
+// The watcher owns the handles until after this thread joins.
+struct PendingRead<'a> {
+    directory: Raw,
+    overlapped: *mut Overlapped,
+    storage: PhantomData<&'a mut (Overlapped, NotifyBuffer)>,
+}
+
+impl<'a> PendingRead<'a> {
+    fn queue(
+        directory: Raw,
+        overlapped: &'a mut Overlapped,
+        buffer: &'a mut NotifyBuffer,
+    ) -> Result<Self, u32> {
+        let overlapped = std::ptr::from_mut(overlapped);
+        let queued = unsafe {
+            ReadDirectoryChangesW(
+                directory,
+                buffer.0.as_mut_ptr(),
+                NOTIFY_BUFFER_BYTES as u32,
+                0,
+                FILE_NOTIFY_CHANGE_FILE_NAME,
+                null_mut(),
+                overlapped,
+                null_mut(),
+            )
+        };
+        if queued == 0 {
+            let error = unsafe { GetLastError() };
+            if error != ERROR_IO_PENDING {
+                return Err(error);
+            }
+        }
+        Ok(Self {
+            directory,
+            overlapped,
+            storage: PhantomData,
+        })
+    }
+
+    fn complete(mut self) -> Option<u32> {
+        let mut bytes = 0;
+        let ok = unsafe { GetOverlappedResult(self.directory, self.overlapped, &mut bytes, 1) };
+        self.overlapped = null_mut();
+        (ok != 0).then_some(bytes)
+    }
+}
+
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        if !self.overlapped.is_null() {
+            // Cancellation only requests completion. Even if the read won the
+            // race, wait for its terminal result before releasing either buffer.
+            let mut bytes = 0;
+            unsafe {
+                CancelIoEx(self.directory, self.overlapped);
+                GetOverlappedResult(self.directory, self.overlapped, &mut bytes, 1);
+            }
         }
     }
 }
@@ -495,9 +559,9 @@ fn watch_loop(
     observer_thread: u32,
     armed_tx: mpsc::SyncSender<Result<(), String>>,
 ) {
-    let mut buffer = vec![0u8; NOTIFY_BUFFER_BYTES];
+    let mut buffer = NotifyBuffer([0; NOTIFY_BUFFER_BYTES]);
     let mut armed = Some(armed_tx);
-    let waits = [io_event, stop_event];
+    let waits = [stop_event, io_event];
 
     loop {
         unsafe { ResetEvent(io_event) };
@@ -505,25 +569,16 @@ fn watch_loop(
             h_event: io_event,
             ..Overlapped::default()
         };
-        let queued = unsafe {
-            ReadDirectoryChangesW(
-                dir_handle,
-                buffer.as_mut_ptr(),
-                buffer.len() as u32,
-                0,
-                FILE_NOTIFY_CHANGE_FILE_NAME,
-                null_mut(),
-                &mut overlapped,
-                null_mut(),
-            )
-        };
-        if queued == 0 && unsafe { GetLastError() } != ERROR_IO_PENDING {
-            let err = os_error(unsafe { GetLastError() });
-            if let Some(tx) = armed.take() {
-                let _ = tx.send(Err(format!("ReadDirectoryChangesW failed: {err}")));
+        let read = match PendingRead::queue(dir_handle, &mut overlapped, &mut buffer) {
+            Ok(read) => read,
+            Err(code) => {
+                if let Some(tx) = armed.take() {
+                    let err = os_error(code);
+                    let _ = tx.send(Err(format!("ReadDirectoryChangesW failed: {err}")));
+                }
+                return;
             }
-            return;
-        }
+        };
 
         if let Some(tx) = armed.take() {
             let already_exists = Path::new(finished_path).exists();
@@ -535,19 +590,17 @@ fn watch_loop(
         }
 
         let wait_result = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) };
-        if wait_result != WAIT_OBJECT_0 {
+        if wait_result != WAIT_IO_EVENT {
             return;
         }
-        let mut bytes_returned = 0u32;
-        if unsafe { GetOverlappedResult(dir_handle, &mut overlapped, &mut bytes_returned, 0) } == 0
-        {
+        let Some(bytes_returned) = read.complete() else {
             return;
-        }
+        };
         let matched = if bytes_returned == 0 {
             // Buffer overflow: re-check sentinel existence directly.
             Path::new(finished_path).exists()
         } else {
-            notify_buffer_matches_file(&buffer, bytes_returned as usize, finished_name)
+            notify_buffer_matches_file(&buffer.0, bytes_returned as usize, finished_name)
         };
         if matched {
             unsafe { PostThreadMessageW(observer_thread, FINISHED_MESSAGE, 0, 0) };
