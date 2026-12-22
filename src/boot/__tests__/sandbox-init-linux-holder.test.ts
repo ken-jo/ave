@@ -16,6 +16,7 @@ import {
 // This file's private sandbox root, unique per process so concurrent vitest runs never remove each other's.
 const SANDBOX_ROOT_NAME = vi.hoisted(() => `ave-sandbox-init-linux-holder-sandbox-${process.pid}-${Math.random().toString(16).slice(2)}`);
 const h = vi.hoisted(() => ({
+  mcpDemand: vi.fn(async () => false),
   initialize: vi.fn(),
   closeAll: vi.fn(() => 2),
   checkDeps: vi.fn(),
@@ -36,6 +37,8 @@ const h = vi.hoisted(() => ({
     error: vi.fn(),
   },
 }));
+
+vi.mock("../../mcp/holder-demand.js", () => ({ hasMcpHolderDemand: h.mcpDemand }));
 
 vi.mock("electron", () => ({
   app: { getPath: vi.fn(() => "/tmp/ave-sandbox-init-test") },
@@ -99,6 +102,7 @@ import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxBootOutcomeForTest,
   __resetSandboxRequestedAtBootForTest,
+  getMcpHolderReadiness, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot,
   getContainerHolderInfo,
   setLinuxHolderSupport,
 } from "../../permissions/sandbox-capability.js";
@@ -139,6 +143,17 @@ afterEach(() => {
 });
 
 describe("Linux boot with the holder route on", () => {
+  it("runs the online holder canary for MCP alone without changing shell or plugin intent", async () => {
+    h.mcpDemand.mockResolvedValueOnce(true);
+    h.detectLinuxHolder.mockResolvedValue({ support: { state: "available" }, route: ROUTE });
+    await initSandboxGate(harness.context(false, false));
+    expect(h.detectLinuxHolder).toHaveBeenCalledOnce();
+    expect(h.initialize).toHaveBeenCalledOnce();
+    expect(getMcpHolderReadiness()).toBe("ready");
+    expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(false);
+    expect(isShellSandboxRequestedAtBoot()).toBe(false);
+  });
+
   it("runs the holder canary for an extensions-only boot, after the shell canary, and takes its proof", async () => {
     const order: string[] = [];
     h.detectLinuxShell.mockImplementation(async () => { order.push("shell"); return { state: "unavailable", reason: "tools-missing", detail: ["slirp4netns"] }; });

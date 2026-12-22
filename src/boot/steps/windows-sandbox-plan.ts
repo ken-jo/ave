@@ -19,6 +19,7 @@ type WindowsSandboxStart = "proxy-only" | "none";
 export interface WindowsSandboxPlanInputs {
   readonly shellRequested: boolean;
   readonly workerRequested: boolean;
+  readonly mcpRequested?: boolean;
   /** While the post-boot shell probe is checking, prepare the proxy but do not use container shells yet. */
   readonly mxc: SandboxWindowsSubstrateInfo["mxc"];
   /** Live holder capability, independently verified from the shell route. */
@@ -35,7 +36,7 @@ export interface WindowsSandboxPlan {
 
 /** Start the relay for either requested confinement scope. */
 export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSandboxPlan {
-  const start = input.shellRequested || input.workerRequested ? "proxy-only" : "none";
+  const start = input.shellRequested || input.workerRequested || input.mcpRequested ? "proxy-only" : "none";
   return { start, substrate: windowsSubstrateFor(input, start) };
 }
 

@@ -86,3 +86,39 @@ describe("McpTab server trust", () => {
     expect(await screen.findByText(config.id)).toBeVisible();
   });
 });
+
+it("reviews the host choice and displays the effective route", async () => {
+  const mcp = install(true);
+  const state = await mcp.getManagementState();
+  const summary = state.servers[config.id];
+  const image = { path: "/opt/notes", identity: "c".repeat(64) };
+  Object.assign(summary, { route: "unconfined", image });
+  mcp.getManagementState.mockResolvedValue(state);
+  render(<McpTab />);
+  const control = await screen.findByRole("combobox", { name: t("mcpTab.confinement") });
+  expect(control).toHaveValue("inherit");
+  expect(screen.getByText(t("mcpTab.unconfined"))).toBeVisible();
+  fireEvent.change(control, { target: { value: "off" } });
+  expect(screen.getByText(t("mcpTab.offReview"))).toBeVisible();
+  expect(screen.getByText(image.path)).toBeVisible();
+  expect(mcp.startServer).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: t("mcpTab.confirmOff") }));
+  await waitFor(() => expect(mcp.startServer).toHaveBeenCalledWith(config.id, fingerprint, { mode: "off", image: image.identity }));
+  expect(screen.getByText(t("mcpTab.unconfined"))).toBeVisible();
+});
+
+it.each([["restart", "mcpTab.restartRequired"], ["checking", "mcpTab.checking"]] as const)("shows %s while a required route is pending", async (route, label) => {
+  const mcp = install(true);
+  const state = await mcp.getManagementState();
+  Object.assign(state.servers[config.id], { route: "unconfined" });
+  mcp.getManagementState.mockResolvedValue(state);
+  mcp.startServer.mockImplementation(async () => {
+    Object.assign(state.servers[config.id], { route });
+    return { connected: false, pending: route };
+  });
+  render(<McpTab />);
+  fireEvent.change(await screen.findByRole("combobox", { name: t("mcpTab.confinement") }), { target: { value: "on" } });
+  fireEvent.click(screen.getByRole("button", { name: t("mcpTab.saveRoute") }));
+  await waitFor(() => expect(mcp.startServer).toHaveBeenCalledWith(config.id, fingerprint, { mode: "on" }));
+  await waitFor(() => expect(screen.getAllByText(t(label)).length).toBeGreaterThan(0));
+});

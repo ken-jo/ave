@@ -166,6 +166,13 @@ function sanitizeNotificationContextRef(value: unknown): NotificationContextRef 
   return Object.keys(contextRef).length > 0 ? contextRef : undefined;
 }
 
+function isMcpRouteChange(value: unknown): value is import("../../mcp/types.js").McpRouteChange {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "mode")) return false;
+  const { mode, image } = value as Record<string, unknown>;
+  if (mode === "on" || mode === "inherit") return Object.keys(value).length === 1;
+  return mode === "off" && Object.keys(value).length === 2 && typeof image === "string" && /^[a-f0-9]{64}$/u.test(image);
+}
+
 function mcpServerLogId(serverId: unknown): string | undefined {
   return isUsableMcpServerId(serverId) && maskSensitiveData(serverId).detections.length === 0 ? serverId : undefined;
 }
@@ -908,20 +915,27 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!admitHostRendererSender(event, CHANNELS.mcp.managementState)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.getManagementState();
   });
-  ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown) => {
+  ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown, change?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
       auditUnauthorized(CHANNELS.mcp.startServer);
       return UNAUTHORIZED_FRAME;
     }
-    if (!hasUserKeyboardIntent(intent)
-      || !securitySettingsGestures.consume(event.sender, { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint } })) {
+    if (change !== undefined && (!isMcpRouteChange(change) || approvedFingerprint === undefined)) {
+      throw new Error("invalid-mcp-route: Invalid server confinement setting");
+    }
+    const operation = { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint, change } };
+    const proof = hasUserKeyboardIntent(intent) && securitySettingsGestures.consume(event.sender, operation);
+    if (!proof) {
       logPermissionEvent("mcp_server_start_refused", { sessionId: permissionLogId("mcp"), action: permissionLogId("mcp_server_start_refused") }, "warn");
       throw new Error("user-keyboard-required: A native user gesture is required");
     }
     if (!isUsableMcpServerId(serverId) || approvedFingerprint !== undefined && (typeof approvedFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(approvedFingerprint))) {
       throw new Error("invalid-mcp-start: Invalid server start request");
     }
-    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined);
+    const frame = event.senderFrame;
+    const owner = () => !event.sender.isDestroyed() && event.sender.isFocused() && event.sender.mainFrame === frame
+      && validateHostRendererSender(event) && securitySettingsGestures.matches(event.sender, proof, operation);
+    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined, change, owner);
   });
   ipcMain.handle(CHANNELS.mcp.undoRemove, async (event, serverId: unknown, intent?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {

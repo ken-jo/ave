@@ -21,7 +21,7 @@ import { NetworkGate } from "../../net/network-gate.js";
 import { createPinnedFetch } from "../../net/pinned-fetch.js";
 import { SourceRegistry } from "../../sources/registry.js";
 import { SourceSyncer } from "../../sources/sync.js";
-import { assertMcpRuntimePinned, mcpServerConfigFor, planMcpInstall, resolveMcpPackage, runtimeFromServerJson } from "../mcp.js";
+import { declaredMcpServer, assertMcpRuntimePinned, mcpServerConfigFor, planMcpInstall, resolveMcpPackage, runtimeFromServerJson } from "../mcp.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { nodeFolders } from "../../__tests__/fixtures/folder-fs.js";
 import { gitAccess } from "../../sources/source-tree.js";
@@ -35,6 +35,13 @@ const npmPackage = (patch: Record<string, unknown> = {}) => ({
   version: "1.4.2",
   transport: { type: "stdio" },
   ...patch,
+});
+
+it.each([true, false])("refuses a marketplace route declaration (%s)", sandboxEnabled => {
+  const server = { transport: "stdio", command: "notes", sandboxEnabled };
+  expect(() => declaredMcpServer("notes", { server }, undefined)).toThrow("sandboxEnabled");
+  expect(() => runtimeFromServerJson({ remotes: [{ type: "streamable-http", url: "https://example.test", sandboxEnabled }] }, undefined)).toThrow("sandboxEnabled");
+  expect(() => runtimeFromServerJson({ packages: [{ transport: { type: "stdio", sandboxEnabled } }] }, undefined)).toThrow("sandboxEnabled");
 });
 
 describe("server.json mapping (design §5.2)", () => {

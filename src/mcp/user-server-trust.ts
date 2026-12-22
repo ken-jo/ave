@@ -3,11 +3,17 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { McpServerApproval, McpServerConfig } from "./types.js";
 
+export function validMcpRoute(config: McpServerConfig | Record<string, unknown>): boolean {
+  return !("sandboxEnabled" in config) || config.transport === "stdio" && typeof config.sandboxEnabled === "boolean";
+}
+
 /** Credential rotation does not alter the launch identity that the user reviewed. */
 export function userServerFingerprint(config: McpServerConfig): string {
+  if (!validMcpRoute(config)) throw new Error("invalid-mcp-route: Invalid server confinement setting");
   const identity = config.transport === "stdio"
     ? { id: config.id, transport: config.transport, command: config.command, args: config.args, env: config.env, cwd: config.cwd,
-      auth: config.auth, apiKeyEnv: config.apiKeyEnv }
+      auth: config.auth, apiKeyEnv: config.apiKeyEnv,
+      ...(config.sandboxEnabled === undefined ? {} : { sandboxEnabled: config.sandboxEnabled }) }
     : { id: config.id, transport: config.transport, url: config.url, headers: config.headers, oauth: config.oauth,
       auth: config.auth, apiKeyHeader: config.apiKeyHeader, allowPrivateNetworks: config.allowPrivateNetworks };
   return sha256Hex(canonicalStringify(identity));

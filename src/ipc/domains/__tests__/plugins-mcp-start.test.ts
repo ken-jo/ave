@@ -32,7 +32,7 @@ async function register() {
   const { registerPluginsHandlers } = await import("../plugins.js");
   registerPluginsHandlers({ pluginRuntime: { subscribePluginStateChange: vi.fn(() => () => undefined) },
     mcpManager: { startServer, undoRemove, clearApiKey, clearBundledApiKey, bundledCredentialRefForConfigId } } as unknown as IpcDeps);
-  const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame });
+  const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false, isFocused: () => true });
   securitySettingsGestures.observe(contents as never);
   return { contents, event: { sender: contents, senderFrame: contents.mainFrame } };
 }
@@ -47,9 +47,22 @@ describe("MCP server start authority", () => {
     expect(startServer).not.toHaveBeenCalled();
     contents.emit("before-mouse-event", {}, { type: "mouseUp" });
     await expect(start(event, "local-notes", "a".repeat(64), activeIntent)).resolves.toEqual({ connected: true });
-    expect(startServer).toHaveBeenCalledExactlyOnceWith("local-notes", "a".repeat(64));
+    expect(startServer).toHaveBeenCalledExactlyOnceWith("local-notes", "a".repeat(64), undefined, expect.any(Function));
     await expect(start(event, "local-notes", undefined, activeIntent)).rejects.toThrow("user-keyboard-required");
     expect(permissionEvents().filter((entry) => entry.event === "mcp_server_start_refused")).toHaveLength(2);
+  });
+
+  it("binds a route change to the live main frame and invalidates the receipt on blur", async () => {
+    const { contents, event } = await register();
+    const start = getHandler(CHANNELS.mcp.startServer);
+    const fingerprint = "a".repeat(64);
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await expect(start(event, "notes", fingerprint, activeIntent, { mode: "off" })).rejects.toThrow("invalid-mcp-route");
+    await start(event, "notes", fingerprint, activeIntent, { mode: "off", image: "b".repeat(64) });
+    const owner = vi.mocked(startServer).mock.calls[0].at(-1) as unknown as () => boolean;
+    expect(owner()).toBe(true);
+    contents.emit("blur");
+    expect(owner()).toBe(false);
   });
 
   it("refuses a stale native input although the renderer asserts an active intent", async () => {

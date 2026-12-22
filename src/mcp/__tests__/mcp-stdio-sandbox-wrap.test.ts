@@ -178,10 +178,11 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
     __resetSandboxRequestedAtBootForTest();
   });
 
-  function bootClient(): McpClient {
+  function bootClient(sandboxEnabled?: boolean): McpClient {
     const gov = governanceWithPolicy(buildPolicy([stdioApproval("fs", "ave-mcp-fs")]));
     return new McpClient(
-      { id: "fs", transport: "stdio", command: "ave-mcp-fs", sandboxRoot: join(aveHome(), "mcp", "fs", "sandbox") },
+      { id: "fs", transport: "stdio", command: "ave-mcp-fs", sandboxRoot: join(aveHome(), "mcp", "fs", "sandbox"),
+        ...(sandboxEnabled === undefined ? {} : { sandboxEnabled }) },
       gov,
       new ToolRegistry(),
       unusedNetworkFetch,
@@ -201,6 +202,18 @@ describe("StdioTransport — boot sandbox gate undecided (fail closed)", () => {
 
     },
   );
+
+  it("never takes a host exception for a required holder or a withdrawn local choice", async () => {
+    setPluginWorkerConfinementRequestedAtBoot(false);
+    await expect(bootClient(true).connect()).rejects.toThrow("mcp-policy-refused");
+    await expect(bootClient(false).connect()).rejects.toThrow("mcp-owner-required");
+    const present = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    await expect(bootClient(false).connect(undefined, { hostChoice: { owner: present, image: "stale" } })).rejects.toThrow("mcp-owner-required");
+    expect(present).toHaveBeenCalledTimes(2);
+    setPluginWorkerConfinementRequestedAtBoot(true, true);
+    await expect(bootClient(false).connect(undefined, { hostChoice: { owner: () => true, image: "stale" } })).rejects.toThrow("mcp-policy-refused");
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
 
   it("connects plain once the gate recorded gate-off", async () => {
     markSandboxGatePendingAtBoot();

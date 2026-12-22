@@ -1,4 +1,5 @@
 import { watchPermissionEvents } from "../../__tests__/support/permission-events.js";
+import { hasMcpHolderDemand } from "../holder-demand.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -59,7 +60,7 @@ describe("user server launch trust", () => {
     expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ servers: [config] });
     expect(await owner.getManagementState()).toEqual({ policyPath, policyStatus: "absent", userServersAllowed: true, managedServerIds: [], hasApiKey: { [config.id]: false }, servers: {
       [config.id]: { fingerprint: userServerFingerprint(config), trusted: false, arguments: config.args,
-        argumentCount: 2, environmentKeys: ["PROFILE"] } } });
+        route: "unconfined", argumentCount: 2, environmentKeys: ["PROFILE"] } } });
     await expect(owner.startServer(config.id)).rejects.toThrow("mcp-trust-required");
   });
 
@@ -346,5 +347,95 @@ describe("user server credential clearing", () => {
       expect(disconnect).not.toHaveBeenCalled();
       expect(owner.listServers()).toMatchObject([{ id: keyed.id, status: "connected" }]);
     } finally { rename.mockRestore(); }
+  });
+});
+
+describe("local route review", () => {
+  it("rejects invalid or HTTP overrides at save and disk load", async () => {
+    const owner = manager();
+    for (const raw of [{ ...config, sandboxEnabled: "false" }, { id: "remote", transport: "http", url: "https://example.test", sandboxEnabled: true }]) {
+      await expect(owner.addConfig(raw as unknown as McpServerConfig)).rejects.toThrow();
+      await writeFile(configPath, JSON.stringify({ servers: [raw] }));
+      expect(await owner.loadFromConfig()).toEqual([]);
+    }
+  });
+  it("saves a required route without a holder and rejects a concurrent stale edit", async () => {
+    const owner = manager();
+    await owner.addConfig(config);
+    const approve = () => owner.startServer(config.id, userServerFingerprint(config), { mode: "on" }, () => true);
+    const outcomes = await Promise.allSettled([approve(), approve()]);
+    expect(outcomes[0]).toEqual({ status: "fulfilled", value: { connected: false, pending: "restart" } });
+    expect(outcomes[1]).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("mcp-trust-stale") }) });
+    expect(connect).not.toHaveBeenCalled();
+    expect((await owner.loadFromConfig())[0]).toMatchObject({ sandboxEnabled: true });
+  });
+  it("derives boot demand only from an approved exact required route without writing credentials", async () => {
+    const owner = manager();
+    await owner.addConfig(config);
+    const demand = () => hasMcpHolderDemand(secrets.getSecret, configPath);
+    expect(await demand()).toBe(false);
+    await owner.startServer(config.id, userServerFingerprint(config), { mode: "on" }, () => true);
+    const original = await readFile(configPath, "utf8");
+    secrets.setSecret.mockClear();
+    expect(await demand()).toBe(true);
+    expect(await readFile(configPath, "utf8")).toBe(original);
+    const modified = { ...config, sandboxEnabled: true, args: ["changed"] };
+    await writeFile(configPath, JSON.stringify({ servers: [modified] }));
+    expect(await demand()).toBe(false);
+    expect(secrets.setSecret).not.toHaveBeenCalled();
+  });
+  it("never accepts a plaintext copy of a saved host choice", async () => {
+    const owner = manager();
+    const local = { ...config, command: process.execPath };
+    await owner.addConfig(local);
+    const { fingerprint, image } = (await owner.getManagementState()).servers[local.id];
+    if (!image) throw new Error("Expected a reviewed image");
+    await owner.startServer(local.id, fingerprint, { mode: "off", image: image.identity }, () => true);
+    const reopened = makeMcpTrustManager(policyPath, configPath, { ...secrets, getEncryptedSecret: async () => null });
+    expect((await reopened.getManagementState()).servers[local.id].trusted).toBe(false);
+    await expect(reopened.startServer(local.id, undefined, undefined, () => true)).rejects.toThrow("mcp-trust-required");
+  });
+  it("retires an unconfined server on key rotation and waits for the next local start", async () => {
+    const owner = manager();
+    const keyed: McpServerConfig = { ...config, command: process.execPath, auth: "api-key", apiKeyEnv: "NOTES_API_KEY", apiKey: "throwaway-original" };
+    await owner.addConfig(keyed);
+    const { fingerprint, image } = (await owner.getManagementState()).servers[keyed.id];
+    if (!image) throw new Error("Expected a reviewed image");
+    await owner.startServer(keyed.id, fingerprint, { mode: "off", image: image.identity }, () => true);
+    await expect(owner.setApiKey(keyed.id, "throwaway-replacement")).resolves.toEqual({ connected: false, warning: "mcp-owner-required" });
+    expect(disconnect).toHaveBeenCalledWith(true);
+    expect(connect).toHaveBeenCalledTimes(1);
+    await expect(owner.startServer(keyed.id, undefined, undefined, () => true)).resolves.toEqual({ connected: true });
+    expect(constructed.at(-1)?.apiKey).toBe("throwaway-replacement");
+  });
+  it("keeps a concurrent file edit when the route receipt is being saved", async () => {
+    const owner = manager();
+    await owner.addConfig(config);
+    const edited = { ...config, args: ["changed"] };
+    secrets.setSecret.mockImplementationOnce(async (key, value) => {
+      stored.set(key, value);
+      await writeFile(configPath, JSON.stringify({ servers: [edited] }));
+    });
+    await expect(owner.startServer(config.id, userServerFingerprint(config), { mode: "on" }, () => true)).rejects.toThrow();
+    expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ servers: [edited] });
+    expect(stored.has(userServerTrustSecretId(config.id))).toBe(false);
+  });
+  it("requires the separate host review and a live local start, including after restart", async () => {
+    const owner = manager();
+    const local = { ...config, command: process.execPath };
+    await owner.addConfig(local);
+    const { fingerprint, image } = (await owner.getManagementState()).servers[local.id];
+    if (!image) throw new Error("Expected a reviewed image");
+    expect(image.path).toBeTruthy();
+    await expect(owner.startServer(local.id, fingerprint, { mode: "off", image: image.identity }, () => false)).rejects.toThrow("mcp-owner-required");
+    await owner.startServer(local.id, fingerprint, { mode: "off", image: image.identity }, () => true);
+    const restarted = manager();
+    const saved = (await restarted.loadFromConfig())[0];
+    expect(saved.sandboxEnabled).toBe(false);
+    await expect(restarted.connectServer(saved)).rejects.toThrow("mcp-owner-required");
+    await expect(restarted.startServer(local.id, undefined, undefined, () => true)).resolves.toEqual({ connected: true });
+    expect(connect).toHaveBeenCalledTimes(2);
+    await writeFile(configPath, JSON.stringify({ servers: [{ ...saved, args: [] }] }));
+    await expect(restarted.startServer(local.id, undefined, undefined, () => true)).rejects.toThrow("mcp-trust-required");
   });
 });

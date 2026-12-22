@@ -124,7 +124,13 @@ function keyValues(list: unknown, what: string, nameOk: (name: string) => boolea
 const envNameOk = isSafeMcpEnvironmentName;
 const headerNameOk = (name: string) => name.length <= MAX_NAME_LEN && HTTP_HEADER_NAME_RE.test(name) && !RESERVED_HEADERS.has(name.toLowerCase());
 
+function rejectDeclaredRoute(source: object): void {
+  if ("sandboxEnabled" in source) throw refuse("Only local Settings can select sandboxEnabled");
+}
+
 function packageRuntime(pkg: Record<string, unknown>): McpRuntimeSpec {
+  rejectDeclaredRoute(pkg);
+  if (isRecord(pkg.transport)) rejectDeclaredRoute(pkg.transport);
   const registryType = pkg.registryType;
   if (typeof registryType !== "string" || !Object.hasOwn(DEFAULT_REGISTRIES, registryType)) {
     throw refuse(`server.json package registry ${String(registryType)} is not supported (npm, pypi or oci)`);
@@ -186,6 +192,7 @@ function imageRegistryHost(image: string): string | null {
 }
 
 function remoteRuntime(remote: Record<string, unknown>): McpRuntimeSpec {
+  rejectDeclaredRoute(remote);
   if (remote.type !== "streamable-http") throw refuse(`server.json remote type ${String(remote.type)} is not supported (streamable-http only)`);
   const url = stringOrUndefined(remote.url, "remote url");
   if (!url || !/^https:\/\/\S+$/u.test(url)) throw refuse("server.json remote url must be https");
@@ -201,6 +208,7 @@ function remoteRuntime(remote: Record<string, unknown>): McpRuntimeSpec {
 
 export function runtimeFromServerJson(document: unknown, select: { package?: number; remote?: number } | undefined): McpRuntimeSpec {
   if (!isRecord(document)) throw refuse("server.json is not an object");
+  rejectDeclaredRoute(document);
   const packages = Array.isArray(document.packages) ? document.packages : [];
   const remotes = Array.isArray(document.remotes) ? document.remotes : [];
   if (select?.package !== undefined && select.remote !== undefined) throw refuse("select names both a package and a remote");
@@ -221,6 +229,7 @@ export function runtimeFromServerJson(document: unknown, select: { package?: num
 }
 
 function runtimeFromDescriptor(server: Record<string, unknown>): McpRuntimeSpec {
+  rejectDeclaredRoute(server);
   if (server.transport === "stdio") {
     const spec: McpRuntimeSpec = { transport: "stdio", command: server.command as string };
     if (Array.isArray(server.args) && server.args.length > 0) spec.args = [...(server.args as string[])];
@@ -399,6 +408,7 @@ export function mcpServerConfigFor(resolved: ResolvedMcpServer, dirs: McpServerD
 }
 
 export function mcpRuntimeConfig(name: string, runtime: McpRuntimeSpec, dirs: McpServerDirs): McpServerConfig {
+  rejectDeclaredRoute(runtime);
   if (runtime.transport !== "stdio") return buildMcpServerConfig(name, { ...runtime });
   const values = { PLUGIN_DIR: dirs.installDir, DATA_DIR: dirs.dataDir, NODE: dirs.nodePath } as const;
   // One pass with a function replacer: a filled-in path is never rescanned for

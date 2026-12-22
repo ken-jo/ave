@@ -102,6 +102,10 @@ export function parseClaudeDesktopConfig(raw: string): ClaudeDesktopImportResult
       continue;
     }
     const entry = raw as Record<string, unknown>;
+    if ("sandboxEnabled" in entry) {
+      result.errors.push({ id, reason: "Configure confinement in Settings" });
+      continue;
+    }
     const command = entry.command;
     if (typeof command !== "string" || command.trim().length === 0) {
       result.errors.push({ id, reason: "missing or invalid `command`" });

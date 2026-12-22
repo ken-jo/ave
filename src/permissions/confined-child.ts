@@ -122,6 +122,7 @@ export interface ConfinedChildSpawn {
 /** Native holders use owned streams and completion, never a fabricated ChildProcess. */
 export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
+  readonly requiresMcpHolder?: true;
   readonly approvedDirectoryReads?: readonly PluginDirectoryReadGrant[];
   readonly assertDirectoryReadAuthorityCurrent?: () => void;
   readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
@@ -358,10 +359,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const linux = process.platform === "linux";
   const windows = process.platform === "win32";
   const hostOffline = windows && spec.egressOwner.pluginId === undefined && spec.egressOwner.network === "offline";
-  const windowsHostOwned = windows && (userHookOwner || hostOffline);
+  const mcpHolder = spec.requiresMcpHolder && spec.egressOwner.role === "mcp-server" && !spec.parent && getExtensionBackendPlan()?.selectedBackend !== "mxc";
+  const windowsHostOwned = windows && (userHookOwner || hostOffline || mcpHolder);
   if (!linux) {
     assertExtensionStartAllowed(hostOffline ? { backend: "mxc", hostOwned: true }
-      : userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
+      : userHookOwner ? { backend: "mxc", userHook: true } : mcpHolder ? { backend: "mxc", mcpServer: true } : { backend: "mxc" });
   }
   assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
   const currentPlan = windowsHostOwned ? getWindowsHolderBackendPlan : getExtensionBackendPlan;
@@ -378,9 +380,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const linuxAdmission = linux ? await import("./holder-admission-linux.js") : undefined;
   const backend = linux ? linuxRoute : plan;
   // A macOS user hook follows the shell setting: the holder route this run proved admits it with extensions off.
-  const userHookOnHolderRoute = darwin && userHookOwner && isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
+  const independentHolder = darwin && (userHookOwner || mcpHolder) && isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
   const extensionReady = plan !== undefined && plan.selectedBackend === "mxc" && plan.readiness === "ready";
-  if (!linux && (plan === undefined || !(extensionReady || userHookOnHolderRoute)
+  if (!linux && (plan === undefined || !(extensionReady || independentHolder)
     || (darwin ? !isMacExtensionPlan(plan) : process.platform !== "win32" || isMacExtensionPlan(plan)))) {
     throw new MxcProcessContractError("Extension container backend is not ready");
   }

@@ -1,5 +1,9 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
-import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
+import { requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
+import { validMcpRoute } from "./user-server-trust.js";
+import { assertAveHomePrivacyForConfinement } from "../shared/ave-home.js";
+import { assertWindowsExtensionStartIntegrity } from "../permissions/windows-extension-start-integrity.js";
+import { startWindowsExtensionJob, windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtensionMxcAdmission, type WindowsExtensionLocalEvidence } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
@@ -60,12 +64,14 @@ import {
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
-import { resolveBundledUvBinaryPath, type BundledUvRuntimeOptions } from "../main/uv-runtime.js";
+import { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
+export { resolveStdioSpawnCommand, type StdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
-import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
+import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
+import { assertExtensionStartAllowed, getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,
@@ -459,10 +465,11 @@ export class McpClient {
     };
   }
 
-  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean }): Promise<void> {
+  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean; hostChoice?: { owner: () => boolean; image: string } }): Promise<void> {
     signal?.throwIfAborted();
     const verifyCleanup = signal !== undefined || options?.requireVerifiedCleanup === true;
 
+    if (!validMcpRoute(this.config)) throw new Error("invalid-mcp-route: Invalid server confinement setting");
     const validation = this.governance.validateServer(this.config);
     if (!validation.valid) {
       this.state.status = "error";
@@ -505,7 +512,7 @@ export class McpClient {
             openWindowsExtensionAttempt(key, this.windowsLifecycle),
             admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject, this.marketplacePackage, this.localWindowsEvidence)
+            }, this.windowsProject, this.marketplacePackage, this.localWindowsEvidence, options?.hostChoice)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, portableHttp, startup?.signal));
 
@@ -599,6 +606,7 @@ export class McpClient {
       }
 
       // ToolRegistry에 등록 (네임스페이스 적용)
+      if (this.config.sandboxEnabled !== undefined) admitSpawn?.();
       this.registerTools(tools);
 
       // Discover user-controlled prompts (non-fatal; gated advertised + approved).
@@ -609,6 +617,7 @@ export class McpClient {
       await this.discoverSkills();
 
       signal?.throwIfAborted();
+      if (this.config.sandboxEnabled !== undefined) admitSpawn?.();
       this.state.status = "connected";
       this.state.connectedAt = new Date().toISOString();
 
@@ -1820,6 +1829,7 @@ class StdioTransport implements McpTransport {
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
+    private readonly hostChoice?: { owner: () => boolean; image: string },
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1860,6 +1870,21 @@ class StdioTransport implements McpTransport {
       LANG: process.env.LANG,
     }, holderEnv);
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
+    if (this.config.sandboxEnabled !== undefined) {
+      this.assertLaunchCurrent();
+      if (this.config.sandboxEnabled) {
+        const holder = await this.prepareContained(spawnCommand, this.safeLaunchEnvironment(holderEnv), holderEnv, {});
+        this.attachContained(holder);
+        if (this.closedExternally) {
+          await this.close(true);
+          throw new Error("MCP transport is closing");
+        }
+        return;
+      }
+      await terminatingContainedMcpServers.get(this.config.id);
+      this.assertContainedNotQuarantined();
+      return this.openOrdinary(spawnCommand, baseEnv, false);
+    }
     const identity = mcpStdioStartIdentity(this.config);
     const startKey = mcpStdioStartKey(this.config.id);
     return startWindowsExtension(cwd === undefined || this.windowsProject === null ? undefined : {
@@ -1946,6 +1971,20 @@ class StdioTransport implements McpTransport {
 
   private readonly assertLaunchCurrent = (): void => {
     this.admitStart?.();
+    if (this.config.sandboxEnabled === undefined) return;
+    this.startSignal?.throwIfAborted();
+    if (this.closedExternally || isSandboxGateUndecidedAtBoot()) throw new Error("MCP start retired");
+    this.assertWindowsLaunchAllowed?.();
+    this.marketplacePackage?.assertCurrent();
+    if (!this.config.sandboxEnabled) {
+      requireLocalOwner(this.hostChoice?.owner);
+      assertAveHomePrivacyForConfinement();
+      assertWindowsExtensionStartIntegrity("ordinary-host");
+    }
+    const route = stdioRoute(this.config.sandboxEnabled, true);
+    if (route !== (this.config.sandboxEnabled ? "contained" : "unconfined")) {
+      throw new Error("mcp-policy-refused: Requested MCP route is unavailable");
+    }
   };
 
   private async openOrdinary(
@@ -1958,12 +1997,43 @@ class StdioTransport implements McpTransport {
     }
     // One crossing for this server start: it takes the consent waiting for it, if any, and spends it.
     const startKey = mcpStdioStartKey(this.config.id);
-    const start = { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
-    assertExtensionStartAllowed({ start: { ...start, spend: process.platform !== "win32" } });
+    const start = this.config.sandboxEnabled === false ? undefined
+      : { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
+    if (start) assertExtensionStartAllowed({ start: { ...start, spend: process.platform !== "win32" } });
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
     const executable = resolveHostProgram(spawnCommand.command, baseEnv);
+    const assertHostCreate = () => {
+      this.assertLaunchCurrent();
+      assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
+      if (this.hostChoice?.image !== reviewedHostImage(this.config, executable).identity) {
+        throw new Error("mcp-trust-stale: Server executable changed");
+      }
+      const denied = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
+      if ([executable, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
+        throw new Error("mcp-policy-refused: Server path is denied");
+      }
+    };
+    if (!start && process.platform === "win32") {
+      const cwd = this.config.cwd ?? this.config.sandboxRoot;
+      if (!cwd) throw new Error("MCP host start requires a working directory");
+      this.attempt.enterHost();
+      this.attempt.assertPrepare("host", true);
+      assertHostCreate();
+      const job = await startWindowsExtensionJob({
+        attempt: this.attempt, cwd, image: executable, args: spawnCommand.args,
+        environment: Object.fromEntries(Object.entries(baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+        signal: this.startSignal ?? new AbortController().signal,
+        beforeCreate: () => this.attempt.handoff("host"), assertCreate: assertHostCreate,
+      });
+      this.attachContained(windowsExtensionJobHolder(job));
+      if (this.closedExternally) {
+        await this.close(true);
+        throw new Error("MCP transport is closing");
+      }
+      return;
+    }
     this.attempt.assertPrepare("legacy", true);
     if (this.attempt.needsHandoff("legacy")) {
       this.admitStart?.();
@@ -1973,8 +2043,11 @@ class StdioTransport implements McpTransport {
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
     this.process = this.attempt.createChild("legacy", () => {
-      this.assertLaunchCurrent();
-      if (process.platform === "win32") assertExtensionStartAllowed({ start: { ...start, spend: true } });
+      if (!start) assertHostCreate();
+      else {
+        this.assertLaunchCurrent();
+        if (process.platform === "win32") assertExtensionStartAllowed({ start: { ...start, spend: true } });
+      }
       return spawn(executable, spawnCommand.args, {
         stdio: ["pipe", "pipe", "pipe"],
         // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
@@ -2018,6 +2091,7 @@ class StdioTransport implements McpTransport {
     const ownedReads = dataOnlyDirectory === undefined ? payload : [...payload, dataOnlyDirectory];
     return await spawnMxcBundledHolder({
       label,
+      ...(this.config.sandboxEnabled === true ? { requiresMcpHolder: true } : {}),
       command: spawnCommand.command,
       args: spawnCommand.args,
       baseEnv,
@@ -2032,11 +2106,11 @@ class StdioTransport implements McpTransport {
       ...(process.platform === "win32" ? {
         ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
         ...(admission.allowExternalImageLimitation ? { allowExternalImageLimitation: true } : {}),
-        ...(this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
+        ...(this.config.sandboxEnabled === true || this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
         windowsAttempt: this.attempt,
         ...(admission.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
         ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),
-      } : this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
+      } : this.config.sandboxEnabled === true || this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
     });
   }
 
@@ -2586,32 +2660,6 @@ function hasAuthorization(headers: Record<string, string>): boolean {
 /** Strip likely secret material from error bodies before surfacing them in logs or UI, then bound the length; this variant is for a short UI/error surface, not a full log line. Re-exported from `shared/dlp.ts` rather than implemented
  * here: a caller wanting a bounded error string should not have to import a transport module to get one, and two copies of "scrub then slice" would drift on the slice. The name is kept because every existing MCP call site uses it. */
 export const scrubSecrets = scrubShortError;
-
-/** stdio spawn-command resolution for MCP servers; one caller (`connectStdio` below), no other consumer. A stdio server config's `command` sometimes arrives as an inline `uvx <package>` invocation (from marketplace manifests
- * copy-pasted from upstream MCP server docs). `uvx` is not guaranteed to be on PATH inside the packaged app, so this rewrites it to Ave's bundled `uv` binary via `uv tool run`, which is equivalent but does not depend on an ambient install. */
-export interface StdioSpawnCommand {
-  command: string;
-  args: string[];
-}
-
-export function resolveStdioSpawnCommand(command: string, args: string[] = [], uvOptions: BundledUvRuntimeOptions = {}): StdioSpawnCommand {
-  const uvxInlineArgs = parseUvxCommand(command);
-  if (!uvxInlineArgs) {
-    return { command, args };
-  }
-  return {
-    command: resolveBundledUvBinaryPath(uvOptions),
-    args: ["tool", "run", ...uvxInlineArgs, ...args],
-  };
-}
-
-function parseUvxCommand(command: string): string[] | null {
-  const parts = command.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return null;
-  const executable = parts[0];
-  if (executable !== "uvx" && executable !== "uvx.exe") return null;
-  return parts.slice(1);
-}
 
 /** Derive protocol and method headers from the body; mirror name/URI and server-declared parameters with validated, header-safe encoding.
  * Reject malformed parameter annotations; normalize header names and omit the version header only for legacy requests without body metadata. */

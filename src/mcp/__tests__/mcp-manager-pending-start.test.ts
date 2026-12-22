@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 
 const mockConnect = vi.fn();
@@ -220,6 +220,24 @@ describe("an MCP server start that nothing confines", () => {
     await expect(manager.connectServer({ ...stdio, ...change } as McpServerConfig)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
     await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
     expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a pending answer when a disk edit now requires a holder", async () => {
+    const manager = await makeManager();
+    const server = { id: "files", transport: "stdio", command: "node" } as const;
+    const file = manager.getConfigPath();
+    try {
+      await writeFile(file, JSON.stringify({ servers: [server] }));
+      mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"));
+      await expect(manager.connectServer(server)).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
+      await writeFile(file, JSON.stringify({ servers: [{ ...server, sandboxEnabled: true }] }));
+      setExtensionStartAsker({ ask: answerEachStart(() => "yes"), notify: vi.fn() });
+      await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
+      expect(mockConnect).toHaveBeenCalledTimes(1);
+      expect(takeExtensionStartGrant(mcpStdioStartKey(server.id))).toBeUndefined();
+    } finally {
+      await rm(file, { force: true });
+    }
   });
 
   it("does not spend a yes on a command edited while the approved start was on its way", async () => {
