@@ -232,7 +232,7 @@ async function setup() {
     gate.resolveFromDesktopRenderer(card.id, allowOnceCardAnswer(card), testSurface(owner));
     expect(execute).toHaveBeenCalledOnce();
   };
-  const bindMainHost = (loop: ConversationLoop, grouped: boolean): void => {
+  const bindMainHost = async (loop: ConversationLoop, grouped: boolean): Promise<void> => {
     const primary = grouped ? createConversationLoop(deps as Parameters<typeof createConversationLoop>[0]) : loop;
     sessions.add(primary.sessionId);
     registerChatHandlers({
@@ -242,7 +242,7 @@ async function setup() {
     if (grouped) {
       const listCommands = handlers.get(CHANNELS.chat.listCustomCommands);
       if (!listCommands) throw new Error("Chat group ownership channel was not registered");
-      listCommands(ownerEvent, "approval-tile");
+      await listCommands(ownerEvent, "approval-tile");
     }
     expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(owner));
   };
@@ -328,7 +328,7 @@ describe("production run construction approval ownership", () => {
       case "createConversationLoop": {
         expect(["conversationLoop", "groupLoop"]).toContain(path.binding);
         const loop = createConversationLoop(f.deps as Parameters<typeof createConversationLoop>[0]);
-        f.bindMainHost(loop, path.binding === "groupLoop");
+        await f.bindMainHost(loop, path.binding === "groupLoop");
         await f.proveOwnerApproval(f.start(loop));
         break;
       }

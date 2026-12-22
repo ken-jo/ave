@@ -8,6 +8,7 @@ import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { FireOptions, NotificationService } from "../main/notification-service.js";
 import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
+import { errorMessage } from "../shared/error-message.js";
 import { createLoopbackCalls, loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 
@@ -113,6 +114,11 @@ export async function postNotice(service: Pick<NotificationService, "deliver">, 
 
 const protocolLog = createLogger("core-protocol");
 export const desktopCalls = createLoopbackCalls(true, (method, bytes) => protocolLog.debug({ method, bytes }, "Loopback frame"));
+
+/** A notice whose failed delivery is only logged. It arrives after its sender returned, so a throw would have no caller to reach. */
+export const desktopNotice: typeof loopbackNotice = (sender, method, receive) => loopbackNotice(sender, method, (params) => {
+  try { receive(params); } catch (error) { protocolLog.warn({ method, err: errorMessage(error) }, "Notice could not be delivered"); }
+});
 
 export function desktopCardPresenters(native: ApprovalCardPresenters, calls = desktopCalls): ApprovalCardPresenters {
   const visible = new Map<string, () => void>();

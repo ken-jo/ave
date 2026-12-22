@@ -11,9 +11,8 @@ import { isWebSearchProvider } from "../../data/settings-normalization.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { app, ipcMain } from "electron";
 import { getIsPackaged } from "../../boot/dev-flags.js";
-import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { desktopCalls, desktopNotice, wireObject } from "../../boot/desktop-loopback.js";
 import type { JsonObject } from "../../core-protocol/json.js";
-import { loopbackNotice } from "../../core-protocol/loopback-method.js";
 import { createCoreChannels, createCoreCommands } from "../core-command.js";
 import { clearedSettings, restoreClearedSettings } from "../settings-clearing.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
@@ -157,7 +156,7 @@ export async function broadcastSettingsSnapshot(
     return;
   }
   if (localeLoaded) setLocale(nextLocale);
-  loopbackNotice("core", "settings/changed", ({ snapshot: changed }) => broadcastToAppWindows(deps, SETTINGS.updated, changed))({
+  desktopNotice("core", "settings/changed", ({ snapshot: changed }) => broadcastToAppWindows(deps, SETTINGS.updated, changed))({
     snapshot: wireObject(rendererSnapshot),
   });
 }
@@ -354,7 +353,7 @@ function llmSecretKeyForDeleteInput(deps: IpcDeps, vendor: unknown): string | un
 }
 
 /** Main brings the global shortcut and the login item in line with what the core saved. */
-const announceStartup = loopbackNotice("core", "app/startup", ({ shortcuts, launchAtStartup, launchMinimized }) => {
+const announceStartup = desktopNotice("core", "app/startup", ({ shortcuts, launchAtStartup, launchMinimized }) => {
   // Registration failure is surfaced inside reconcileGlobalShortcuts (No-Fallback: notified, not swallowed).
   reconcileGlobalShortcuts(shortcuts as unknown as ShortcutSettings);
   const launchInput = { launchAtStartup, launchMinimized };
@@ -393,7 +392,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   let activeChatRuntimeTransitionRevision = 0;
   // Handler-start ownership prevents a slow verify/model lookup from applying an older subscription choice after a newer provider/API selection.
   let activeChatRuntimeSelectionIntentRevision = 0;
-  const announceSubscription = loopbackNotice("core", "subscription/changed", event =>
+  const announceSubscription = desktopNotice("core", "subscription/changed", event =>
     broadcastToAppWindows(deps, CHANNELS.settings.subscriptionRuntimeStatusUpdated, event));
   const publishSubscriptionRuntimeStatusUpdated = (provider: SubscriptionRuntimeId): void => {
     const event: SubscriptionRuntimeStatusUpdatedEvent = {
