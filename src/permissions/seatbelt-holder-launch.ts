@@ -266,6 +266,7 @@ export interface StartSeatbeltHolderOptions {
   readonly launchers: SeatbeltHolderLaunchers;
   /** The digest admitted for this launch; the recheck refuses a record that differs from it. */
   readonly admittedDigest: string;
+  readonly verifyBeforeLaunch?: () => Promise<void>;
   /** The row-2 recheck. It runs synchronously after the group is registered and before the release byte. */
   readonly assertStillValid: () => void;
   readonly egress?: SeatbeltHolderEgress;
@@ -339,6 +340,7 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
     cwd: launch.cwd, env: { ...launch.env }, stdio: ["pipe", "pipe", "pipe", "ignore", "pipe"],
   }, {
     label: options.label,
+    ...(options.verifyBeforeLaunch ? { verifyBeforeLaunch: options.verifyBeforeLaunch } : {}),
     onSpawn: (started) => {
       spawned = started;
       observed = observeManagedProcessGroup(started, options.resources);

@@ -1,6 +1,7 @@
 import { win32 } from "node:path";
 import type * as Ffi from "koffi";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { treeDigest } from "../../marketplace/resolve/tree-digest.js";
 import { PluginDependencyError } from "../../plugins/dependencies/errors.js";
 import { dependencySealKey } from "../../plugins/dependencies/declaration.js";
@@ -15,16 +16,20 @@ vi.mock("../../plugins/dependencies/host.js", () => ({ pluginDependencyStore: ()
 vi.mock("../../shared/ave-home.js", () => ({ aveHome: () => "C:\\home", AVE_HOME_RUNTIME_DIRECTORY: "runtime" }));
 const artifact = { archive: "zip" as const, url: "https://example.org/tool.zip", size: 4, sha256: "a".repeat(64),
   executables: { tool: "bin/tool.exe" } };
-const declaration = { id: "tool", license: "MIT", sourceUrl: artifact.url, artifacts: { "win32-x64": artifact } };
+const platform = `win32-${process.arch}`;
+const declaration = { id: "tool", license: "MIT", sourceUrl: artifact.url, artifacts: { [platform]: artifact } };
 const sealKey = dependencySealKey(artifact);
 const root = win32.join("C:\\home\\runtime\\plugin-deps\\sample\\tool", sealKey);
 const image = win32.join(root, "bin", "tool.exe");
 const dll = win32.join(root, "bin", "codec.DLL");
 const digest = treeDigest([{ path: "bin/tool.exe", executable: true, data: Buffer.from("image") },
   { path: "bin/codec.DLL", executable: false, data: Buffer.from("codec") }]);
-const record = { archiveSha256: artifact.sha256, dependencyId: "tool", sealKey, platform: "win32-x64", executables: artifact.executables, treeDigest: digest };
+const record = { archiveSha256: artifact.sha256, dependencyId: "tool", sealKey, platform, executables: artifact.executables, treeDigest: digest };
 
-describe.runIf(process.platform === "win32" && process.arch === "x64")("sealed dependency worker", () => {
+describe.runIf(process.arch === "x64" || process.arch === "arm64")("sealed dependency worker", () => {
+  const host = process.platform;
+  beforeAll(() => setProcessPlatform("win32"));
+  afterAll(() => setProcessPlatform(host));
   const manifest = { runtimeDependencies: [declaration], requires: { minAppVersion: "0.17.0" } };
   const command = { dependency: "tool", executable: "tool" };
 

@@ -15,7 +15,7 @@ import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders } from "./mxc-linux-placeholders.js";
 import {
-  isLinuxLauncherExitUnverified, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
+  isLinuxLauncherExitUnverified, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder, type LinuxSealedHolderImage,
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { createLinuxPrivateSockets, type LinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
@@ -144,11 +144,12 @@ export async function startLinuxContainerHolder(input: {
   readonly commandId: string;
   /** Row 2's grant checks (the captured write envelope) on the rows ranked under the lock. */
   readonly assertGrants: (grants: PosixFilesystemGrants) => void;
+  readonly sealed?: LinuxSealedHolderImage;
   /** Row 2's synchronous recheck, the executable identity included. It runs again inside the gate. */
   readonly recheck: () => void;
   readonly signal: AbortSignal;
 }): Promise<LinuxHolder> {
-  const { route, rows, staging } = input;
+  const { route, rows, staging, sealed } = input;
   const hold = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
   let claim: ReturnType<typeof claimMxcWatchedRows> | undefined;
   const heldGitRoots: (Awaited<ReturnType<typeof prepareHolderGitCleanup>>[number] & { release(): void })[] = [];
@@ -204,7 +205,7 @@ export async function startLinuxContainerHolder(input: {
     const requestBytes = await readFile(requestPath);
     // The bytes the launcher read are the ones Ave wrote (review #758 P3-4); the digest below only fixes them from here on.
     if (!requestBytes.equals(written)) throw new MxcHolderStartRefusedError("request-rejected", "the staged request changed before the launcher's call was checked");
-    const executable = input.argv[0] as string;
+    const executable = sealed ?? input.argv[0];
     // What the gate compares: the request as staged, the checked call and the executable, read again at that moment.
     const digest = (): string => linuxHolderLaunchDigest({ request: requestBytes, call, executable });
     const admitted = digest();
@@ -219,6 +220,7 @@ export async function startLinuxContainerHolder(input: {
     const holder = await startLinuxHolder(call, {
       label: input.label, bwrap: route.bwrap, cwd: request.process.cwd, admittedDigest: admitted, currentDigest: digest,
       online: input.proxySocket !== "offline",
+      ...(sealed ? { verifyBeforeLaunch: sealed.worker.verifyBeforeLaunch } : {}),
       assertStillValid: () => {
         const check = (): void => {
           input.recheck();

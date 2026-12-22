@@ -38,11 +38,11 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
 import { assertMxcDescendantOutsideParent, type MxcConfinedChildSpawn } from "./confined-child.js";
 import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
-import { ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { PluginManifestFields, PluginWorkerSpec } from "../plugins/public-contract.js";
-import type { WindowsDependencyWorker } from "./sealed-dependency-worker.js";
+import type { PosixDependencyWorker, WindowsDependencyWorker } from "./sealed-dependency-worker.js";
 import { selectManagedPythonWorker, type ManagedPythonBinding } from "./managed-python-worker.js";
-import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
+import { assertOutsideDependencyStore, isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
 import { liveMxcPluginChildHolder } from "./mxc-holder-lifetime.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -252,6 +252,8 @@ export function delegateWindowsWorker<T>(holder: MxcConfinedChildSpawn | undefin
   return runWithWindowsMxcWorkerParent(holder, () => start(effective), managedPython, directoryReadGrants);
 }
 
+const posixWorkerDependency = new AsyncLocalStorage<PosixDependencyWorker>();
+
 export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<PluginManifestFields, "runtimeDependencies" | "requires">, spec: PluginWorkerSpec,
   start: (resolved: PluginWorkerSpec & { command: string }) => Promise<T>): Promise<T> {
   const command = spec.command;
@@ -259,6 +261,10 @@ export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<Plug
   const { resolveDependencyCommand } = await import("./sealed-dependency-worker.js");
   const binding = await resolveDependencyCommand(safeSegment(pluginId, "pluginId"), manifest, command);
   const launch = () => start({ ...spec, command: binding.pin.image });
+  if ("verifyBeforeLaunch" in binding) {
+    assertConfiguredLauncherEnvironment(definedEnv(spec.env));
+    return posixWorkerDependency.run(binding, launch);
+  }
   const parent = windowsWorkerParent.getStore();
   return runWithWindowsMxcWorkerParent(parent?.holder, launch, undefined, parent?.directoryReadGrants, binding);
 }
@@ -289,6 +295,11 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   if (dependency) {
     if (!contained || !boundParent?.holder || managedPython) throw new MxcProcessContractError("Expected a confined dependency worker");
     dependency.assertBound(spec.pluginId, spec.command);
+  }
+  const sealed = process.platform === "win32" ? undefined : posixWorkerDependency.getStore();
+  if (sealed) {
+    if (!contained) throw new MxcProcessContractError("Expected a confined dependency worker");
+    sealed.assertBound(spec.pluginId, spec.command);
   }
   const directoryReadGrants = boundParent?.directoryReadGrants;
   const approvedReads = directoryReadGrants === undefined ? [] :
@@ -358,12 +369,13 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     directoryReadGrants?.assertCurrent();
     return await spawnContainedWorker(spec, { plugin: safePlugin, worker: safeWorker }, control, label, args, stateDir, parent,
       reserveWrappedWorker(safePlugin, safeWorker),
-      directoryReadGrants?.grants.filter(grant => approvedReads.includes(grant.canonicalPath)) ?? [], directoryReadGrants);
+      directoryReadGrants?.grants.filter(grant => approvedReads.includes(grant.canonicalPath)) ?? [], directoryReadGrants, sealed);
   }
 
   assertManagedChildProcessAdmissionOpen(`worker:${safePlugin}:${safeWorker}`);
   // A bare name resolves on PATH only, never in the inherited host cwd.
   const executable = resolveHostProgram(spec.command, baseEnv);
+  if (process.platform === "darwin" || process.platform === "linux") assertOutsideDependencyStore([executable]);
   if (process.platform === "win32") {
     if (liveMxcPluginChildHolder(safePlugin) !== undefined) throw new MxcProcessContractError("A container worker requires its container entry");
     assertExtensionStartAllowed({ holder: "worker", start: { ...start, spend: true } });
@@ -402,6 +414,7 @@ async function spawnContainedWorker(
   releaseWorkerReservation: (keepReserved?: boolean) => void,
   approvedDirectoryReads: readonly PluginDirectoryReadGrant[],
   directoryReadGrants?: PluginDirectoryReadGrantSnapshot,
+  posixDependency?: PosixDependencyWorker,
 ): Promise<SpawnedWorker> {
   const holderEnv = { ...definedEnv(spec.env), ...(stateDir !== undefined ? { [WORKER_STATE_DIR_ENV]: stateDir } : {}) };
   const stateGrant = stateDir !== undefined ? [stateDir] : [];
@@ -412,6 +425,7 @@ async function spawnContainedWorker(
     holder = await spawnMxcBundledHolder({
       ...(managedPython !== undefined ? { managedPython } : {}),
       ...(dependency === undefined ? {} : { dependency }),
+      ...(posixDependency ? { posixDependency } : {}),
       label,
       command: spec.command,
       args,
@@ -434,6 +448,15 @@ async function spawnContainedWorker(
     const unverified = error instanceof MxcProcessCleanupError;
     releaseWorkerReservation(unverified);
     if (unverified) void released?.then(() => releaseWorkerReservation());
+    if (unverified && posixDependency) {
+      // Gate and lifetime cleanup each wrap the original refusal first. Keep quarantine above,
+      // then report only the original seal refusal to the plugin.
+      let refusal: unknown = error;
+      while (refusal instanceof MxcProcessCleanupError) {
+        refusal = refusal.cause instanceof AggregateError ? refusal.cause.errors[0] : refusal.cause;
+      }
+      if (refusal instanceof DependencySealMismatchError) throw refusal;
+    }
     throw error;
   }
   const events = new EventEmitter();
