@@ -46,8 +46,10 @@ function caseInsensitivePattern(path: string): string {
 
 const MAX_GIT_METADATA_BYTES = 65_536;
 const MAX_GIT_METADATA_TOTAL_BYTES = 1_048_576;
-// A repository whose submodule or linked worktree controls pass this has that whole folder denied instead. It leaves room for the
-// other controls below MAX_GIT_DISCOVERY_POLICY_BYTES.
+// One allowance for all submodule stores and linked worktrees of the write roots: names looked at and files read, and bytes of rows.
+// A `modules` or `worktrees` folder that no longer fits is denied whole. The bytes leave room for the other controls below
+// MAX_GIT_DISCOVERY_POLICY_BYTES.
+const MAX_GIT_STORES_LOOKUPS = 800;
 const MAX_GIT_STORES_POLICY_BYTES = 24_576;
 const MAX_GIT_DISCOVERY_POLICY_BYTES = 32_768;
 // Reserve space in the POSIX exec budget for profile expansion, mount arguments, other rules and environment.
@@ -92,7 +94,10 @@ const MAC_GIT_CONTROL_GLOBS = GIT_CONTROL_ENTRIES.flatMap(entry => [
   // A worktree of a submodule.
   `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern("worktrees")}/*/${caseInsensitivePattern("ave.id")}`,
   `/**/${caseInsensitivePattern(".git/worktrees")}/*/${caseInsensitivePattern("modules")}/**/${caseInsensitivePattern("worktrees")}/*/${caseInsensitivePattern("ave.id")}`);
-interface GitMetadataBudget { metadataBytes: number }
+interface GitMetadataBudget { metadataBytes: number; lookups: number; rowBytes: number }
+function gitMetadataBudget(): GitMetadataBudget {
+  return { metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES, lookups: MAX_GIT_STORES_LOOKUPS, rowBytes: MAX_GIT_STORES_POLICY_BYTES };
+}
 interface GitControlEntryIdentity {
   readonly dev: number | bigint;
   readonly ino: number | bigint;
@@ -123,6 +128,16 @@ interface GitControls {
   readonly budget: GitMetadataBudget;
   readonly stores: Map<string, GitControlEntryIdentity | undefined>;
   readonly containers: Map<string, ReadonlySet<string>>;
+  /** The `modules` and `worktrees` folders still to read, each already denied whole. */
+  readonly unread: GitContainer[];
+  /** False when no inherited hook path depends on the store it is used from. */
+  readonly inheritedPerStore: boolean;
+}
+interface GitContainer {
+  readonly path: string;
+  readonly name: "modules" | "worktrees";
+  /** The folder above it stays denied whole: only what the configuration below points to is still needed. */
+  readonly covered: boolean;
 }
 // The host anchors a run's admin folder with ave.id and keeps a repository's pins in ave-pins (work-board workspace-layout.ts).
 // As in git rev-parse --git-common-dir, only a store whose commondir resolves to the common dir holding it in worktrees/ is an admin folder.
@@ -334,6 +349,7 @@ function isMissingPath(error: unknown): boolean {
 function readGitMetadata(path: string, budget: GitMetadataBudget): string | undefined {
   let fd: number;
   let entry: BigIntStats | undefined;
+  budget.lookups -= 1;
   try {
     if (constants.O_NOFOLLOW === undefined) {
       // Windows file IDs are 64-bit; Number stats can round two IDs together.
@@ -558,7 +574,7 @@ function hasGitHead(directory: string): boolean {
 
 // Filesystem-only classification; a bare layout deliberately remains a non-worktree root.
 export function findNonRepositoryWriteRoots(writeRoots: readonly string[]): string[] {
-  return classifyNonRepositoryWriteRoots(writeRoots, { metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES });
+  return classifyNonRepositoryWriteRoots(writeRoots, gitMetadataBudget());
 }
 
 function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: GitMetadataBudget): string[] {
@@ -583,28 +599,30 @@ function classifyNonRepositoryWriteRoots(writeRoots: readonly string[], budget: 
   });
 }
 
-// The stores of a repository's submodules, by HEAD, and links among them. Submodule names may contain slashes, so folders without
-// a HEAD are searched. Nothing is looked up behind a link: it can lead to a share.
-function* moduleStores(container: string, controls: GitControls): Generator<{ path: string; link: boolean }> {
+function gitStoresAllowanceSpent({ lookups, rowBytes, metadataBytes }: GitMetadataBudget): boolean {
+  return lookups <= 0 || rowBytes <= 0 || metadataBytes < MAX_GIT_METADATA_TOTAL_BYTES / 2;
+}
+
+function* gitContainerNames(container: string, { containers, budget }: GitControls): Generator<{ path: string; kind: GitControlEntryIdentity["kind"] }> {
+  budget.lookups -= 1;
   const names = readdirSync(container);
-  controls.containers.set(container, new Set(names));
+  containers.set(container, new Set(names));
   for (const name of names) {
+    if (gitStoresAllowanceSpent(budget)) return;
+    budget.lookups -= 1;
     const path = join(container, name);
     const kind = gitEntryIdentity(path)?.kind;
-    if (kind === "link") yield { path, link: true };
-    else if (kind === "directory") {
-      if (hasGitHead(path)) yield { path, link: false };
-      else yield* moduleStores(path, controls);
-    }
+    if (kind === "directory" || kind === "link") yield { path, kind };
   }
 }
 
-function worktreeAdmins(container: string, { containers }: GitControls): { path: string; link: boolean }[] {
-  const names = readdirSync(container);
-  containers.set(container, new Set(names));
-  return names.map(name => join(container, name))
-    .map(path => ({ path, kind: gitEntryIdentity(path)?.kind }))
-    .filter(({ kind }) => kind === "directory" || kind === "link").map(({ path, kind }) => ({ path, link: kind === "link" }));
+// The stores of a repository's submodules, by HEAD, and links among them. Submodule names may contain slashes, so folders without
+// a HEAD are searched. Nothing is looked up behind a link: it can lead to a share.
+function* moduleStores(container: string, controls: GitControls): ReturnType<typeof gitContainerNames> {
+  for (const entry of gitContainerNames(container, controls)) {
+    if (entry.kind === "link" || hasGitHead(entry.path)) yield entry;
+    else yield* moduleStores(entry.path, controls);
+  }
 }
 
 function policyBytes(paths: Iterable<string>): number {
@@ -618,62 +636,96 @@ function addLinkedGitEntry(path: string, { paths, routingPins }: GitControls): v
   paths.add(path);
 }
 
-// macOS: the stores below `container`, at any depth, to be held in place by name. Links among them are held here.
-function* linkedOrPinnedStores(container: string, name: string, controls: GitControls): Generator<string> {
-  for (const { path, link } of name === "modules" ? moduleStores(container, controls) : worktreeAdmins(container, controls)) {
-    if (link) { addLinkedGitEntry(path, controls); continue; }
-    yield path;
-    for (const inner of ["modules", "worktrees"]) {
-      const nested = join(path, inner);
-      const kind = gitEntryIdentity(nested)?.kind;
-      if (kind === "link") addLinkedGitEntry(nested, controls);
-      else if (kind === "directory") yield* linkedOrPinnedStores(nested, inner, controls);
-    }
+// What the configuration of one store points to.
+function addGitStoreTargets(directory: string, { loaderPaths, routingPins, budget, inheritedPerStore }: GitControls): void {
+  const contexts = [directory, dirname(directory)];
+  if (inheritedPerStore) addInheritedGitConfigHookPaths(contexts, loaderPaths, routingPins, budget);
+  for (const name of ["config", "config.worktree"]) {
+    const file = join(directory, name);
+    const kind = gitEntryIdentity(file)?.kind;
+    if (kind === undefined || kind === "file" && !/hookspath|include/iu.test(readGitMetadata(file, budget) ?? "")) continue;
+    addConfiguredGitHookPaths(file, contexts, loaderPaths, routingPins, budget, new Set(), 0, false);
   }
 }
 
 // One metadata directory, the submodule stores it holds and its linked worktrees.
 function addGitStoreControls(directory: string, controls: GitControls): void {
-  const { paths, routingPins, loaderPaths, budget, stores } = controls;
+  const { paths, budget, stores } = controls;
   if (stores.has(directory)) return;
   stores.set(directory, gitEntryIdentity(directory));
-  const contexts = [directory, dirname(directory)];
-  addInheritedGitConfigHookPaths(contexts, loaderPaths, routingPins, budget);
-  for (const name of ["config", "config.worktree"]) addConfiguredGitHookPaths(join(directory, name), contexts, loaderPaths, routingPins, budget, new Set(), 0, false);
+  addGitStoreTargets(directory, controls);
   for (const entry of storeControlEntries(directory, budget)) paths.add(join(directory, entry));
-  for (const name of ["modules", "worktrees"] as const) addGitContainerControls(join(directory, name), name, controls);
+  for (const name of ["worktrees", "modules"] as const) addGitContainer(join(directory, name), name, controls);
 }
 
 // A linked worktree this policy does not start from. Git reads everything else from the common directory.
 function addSiblingWorktreeControls(admin: string, controls: GitControls): void {
+  addGitStoreTargets(admin, controls);
   for (const entry of ["gitdir", "commondir", "config.worktree"]) controls.paths.add(join(admin, entry));
   const anchor = join(admin, "ave.id");
   if (gitEntryIdentity(anchor) !== undefined) controls.paths.add(anchor);
-  addGitContainerControls(join(admin, "modules"), "modules", controls);
+  addGitContainer(join(admin, "modules"), "modules", controls);
 }
 
-function addGitContainerControls(container: string, name: "modules" | "worktrees", controls: GitControls): void {
-  const { paths, routingPins } = controls;
-  const kind = gitEntryIdentity(container)?.kind;
-  if (kind !== "directory") {
-    if (kind === "link") addLinkedGitEntry(container, controls);
-    else paths.add(container);
-    return;
+function addGitContainer(path: string, name: GitContainer["name"], controls: GitControls): void {
+  if (gitEntryIdentity(path)?.kind === "link") { addLinkedGitEntry(path, controls); return; }
+  controls.paths.add(path);
+  if (gitEntryIdentity(path)?.kind === "directory") controls.unread.push({ path, name, covered: false });
+}
+
+// Replace the deny of a whole folder by the controls below it, when they fit.
+function readGitContainer({ path: container, name, covered }: GitContainer, controls: GitControls): void {
+  const { paths, routingPins, loaderPaths, budget, containers, unread } = controls;
+  // The macOS rules name both folders' controls below any folder called .git. The stores are held in place by path.
+  const named = process.platform === "darwin" && /\/\.git\//iu.test(container);
+  const rows = new Set<string>();
+  const pins = new Set<string>();
+  const inner = { ...controls, containers: new Map<string, ReadonlySet<string>>(), unread: [] as GitContainer[] };
+  let bytes = 0;
+  let fits = !covered;
+  for (const { path, kind } of name === "modules" ? moduleStores(container, inner) : gitContainerNames(container, inner)) {
+    const own = { ...inner, paths: new Set<string>(), loaderPaths: new Set<string>() };
+    if (kind === "link") addLinkedGitEntry(path, own);
+    else if (named || !fits) {
+      pins.add(path);
+      bytes += Buffer.byteLength(JSON.stringify({ path, literal: true }));
+      addGitStoreTargets(path, own);
+      for (const nested of ["worktrees", "modules"] as const) {
+        if (gitEntryIdentity(join(path, nested)) !== undefined) addGitContainer(join(path, nested), nested, own);
+      }
+    } else if (name === "modules") addGitStoreControls(path, own);
+    else addSiblingWorktreeControls(path, own);
+    // The configuration files are controls themselves; what they point to is held also when this folder stays denied whole.
+    for (const file of ["config", "config.worktree"]) own.loaderPaths.delete(join(path, file));
+    for (const target of own.loaderPaths) if (!loaderPaths.has(target)) { loaderPaths.add(target); budget.rowBytes -= Buffer.byteLength(target); }
+    for (const row of own.paths) rows.add(row);
+    bytes += policyBytes(own.paths);
+    fits &&= bytes <= budget.rowBytes;
   }
-  // The macOS rules name both folders' controls, and the folders that lead to them, below any folder called .git.
-  if (process.platform === "darwin" && /\/\.git\//iu.test(container)) {
-    const pins = [...linkedOrPinnedStores(container, name, controls)];
-    if (policyBytes(pins) <= MAX_GIT_STORES_POLICY_BYTES) for (const path of pins) routingPins.add(path);
-    return;
+  fits &&= !gitStoresAllowanceSpent(budget);
+  for (const nested of inner.unread) unread.push({ ...nested, covered: !fits });
+  if (!fits) return;
+  budget.rowBytes += Buffer.byteLength(container) - bytes;
+  paths.delete(container);
+  for (const row of rows) paths.add(row);
+  for (const pin of pins) routingPins.add(pin);
+  for (const [path, names] of inner.containers) containers.set(path, names);
+}
+
+function readGitContainers(controls: GitControls): void {
+  const { unread, routingPins, budget } = controls;
+  if (unread.length === 0) return;
+  const [one, other] = [unread[0]!.path, dirname(unread[0]!.path)].map(directory => {
+    const targets = new Set<string>();
+    addInheritedGitConfigHookPaths([directory], targets, routingPins, budget);
+    return [...targets].join("\0");
+  });
+  const perStore = { ...controls, inheritedPerStore: one !== other };
+  // The list grows while it is read: outer folders first.
+  for (const container of unread) {
+    if (gitStoresAllowanceSpent(budget)) return;
+    readGitContainer(container, perStore);
   }
-  const inner = { ...controls, paths: new Set<string>() };
-  for (const { path, link } of name === "modules" ? moduleStores(container, controls) : worktreeAdmins(container, controls)) {
-    if (link) addLinkedGitEntry(path, inner);
-    else if (name === "modules") addGitStoreControls(path, inner);
-    else addSiblingWorktreeControls(path, inner);
-    if (policyBytes(paths) + policyBytes(inner.paths) > MAX_GIT_STORES_POLICY_BYTES) { paths.add(container); return; }
-  }
-  for (const path of inner.paths) paths.add(path);
 }
 
 export class SandboxGitWriteRootChangedError extends Error {
@@ -799,7 +851,7 @@ export function buildMandatorySandboxWritePolicy(
     dirname(projectRulesDirectory(aveHome())),
     ...(userDataDir === undefined ? [] : [settingsFilePath(userDataDir)]),
   ]);
-  const budget = { metadataBytes: MAX_GIT_METADATA_TOTAL_BYTES };
+  const budget = gitMetadataBudget();
   const mandatoryPaths = new Set(paths);
   const routingPins = new Set<string>();
   const roots = [...new Set(rootSnapshots.map(root => root.physical))];
@@ -830,7 +882,7 @@ export function buildMandatorySandboxWritePolicy(
   const markers = new Map<string, GitControlEntryIdentity | undefined>();
   const markerStores = new Map<string, readonly string[]>();
   const stores = new Map<string, GitControlEntryIdentity | undefined>();
-  const controls: GitControls = { paths: discovered, routingPins: discoveredRoutingPins, loaderPaths: paths, budget, stores, containers: new Map() };
+  const controls: GitControls = { paths: discovered, routingPins: discoveredRoutingPins, loaderPaths: paths, budget, stores, containers: new Map(), unread: [], inheritedPerStore: true };
   for (const root of roots) {
     const marker = join(root, ".git");
     // A root no local route proves loses its write grant.
@@ -840,6 +892,7 @@ export function buildMandatorySandboxWritePolicy(
     markers.set(marker, gitEntryIdentity(marker));
     markerStores.set(marker, own);
   }
+  readGitContainers(controls);
   if (process.platform === "linux") {
     // Missing Git binds manufacture host mountpoints and can change repository interpretation. The post-command owner handles newly created controls.
     for (const path of discovered) if (gitEntryIdentity(path) === undefined) { discovered.delete(path); absent.add(path); }

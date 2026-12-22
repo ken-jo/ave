@@ -1469,6 +1469,56 @@ describe("mandatory sandbox control-file writes", () => {
       expect(many.rows.filter(row => typeof row === "string" && row.startsWith(join(common, "worktrees", sep)))).toEqual([]);
     });
 
+    it.each(platforms)("holds what the configuration of a submodule or linked worktree points to on %s", platform => {
+      const common = head(join(root, ".git"));
+      const admin = head(join(common, "worktrees", "linked"));
+      writeFileSync(join(admin, "commondir"), "../..\n");
+      const places = [
+        [head(join(common, "modules", "sub")), "config"], [head(join(common, "modules", "group", "sub")), "config.worktree"],
+        [head(join(common, "modules", "sub", "modules", "deep")), "config"],
+        [head(join(admin, "modules", "sub")), "config"], [admin, "config.worktree"],
+      ] as const;
+      const target = (kind: string, index: number) => join(root, `${kind}-${index}`);
+      for (const [index, [directory, file]] of places.entries()) {
+        writeFileSync(target("included", index), `[core]\n hooksPath = ${JSON.stringify(target("inner", index))}\n`);
+        writeFileSync(join(directory, file), `[core]\n hooksPath = ${JSON.stringify(target("hooks", index))}\n[include]\n path = ${JSON.stringify(target("included", index))}\n`);
+      }
+      const targets = places.flatMap((_, index) => ["hooks", "included", "inner"].map(kind => target(kind, index)));
+      const policy = build(platform, [root]);
+      expect(policy.allowWrite).toEqual([root]);
+      expect(policy.rows).toEqual(expect.arrayContaining(targets));
+      // Also where the submodule folder no longer fits and is denied whole.
+      for (let index = 0; index < 120; index++) head(join(common, "modules", `${index}-${"x".repeat(200)}`));
+      const large = build(platform, [root]);
+      expect(large.allowWrite).toEqual([root]);
+      expect(large.rows).toEqual(expect.arrayContaining([join(common, "modules"), ...targets]));
+    });
+
+    it.each(platforms)("reads a bounded part of 40 linked worktrees with 30 submodules each on %s", platform => {
+      const common = head(join(root, ".git"));
+      const stores: string[] = [];
+      for (let index = 0; index < 40; index++) {
+        const admin = head(join(common, "worktrees", `w${index}`));
+        writeFileSync(join(admin, "commondir"), "../..\n");
+        for (let inner = 0; inner < 30; inner++) {
+          const store = head(join(admin, "modules", `library-${inner}`));
+          writeFileSync(join(store, "config"), "[core]\n bare = false\n");
+          stores.push(store);
+        }
+      }
+      writeFileSync(join(root, ".gitconfig"), `[user]\n name = x\n${"# comment\n".repeat(600)}`);
+      vi.mocked(filesystem.readSync).mockClear();
+      const policy = build(platform, [root]);
+      expect(vi.mocked(filesystem.readSync).mock.calls.length).toBeLessThan(2_000);
+      expect(policy.allowWrite).toEqual([root]);
+      // Every linked worktree stays usable; a store is either held by its own rows or lies in a folder denied whole.
+      expect(policy.rows).not.toContain(join(common, "worktrees"));
+      const pins = new Set(policy.routingPins);
+      for (const store of stores) {
+        expect(policy.rows.includes(dirname(store)) || policy.rows.includes(join(store, "config")) || pins.has(store), store).toBe(true);
+      }
+    });
+
     it.each(["linux", "win32"] as const)("denies the whole submodule folder instead of the project when it holds too many controls on %s", platform => {
       const marker = head(join(root, ".git"));
       for (let index = 0; index < 300; index++) head(join(marker, "modules", `${index}-${"x".repeat(100)}`));

@@ -27,10 +27,11 @@ const EGRESS_SOCKET_DIRECTORY_FILTER = '(regex #"/srt-sock-[^/]*(/|$)")';
 const anyCase = (text: string): string => text.replace(/[a-z]/gu, letter => `[${letter}${letter.toUpperCase()}]`);
 const GIT_STORES = `/\\.${anyCase("git")}(/(${anyCase("modules")}|${anyCase("worktrees")})/[^/]+)*`;
 const GIT_SUBMODULE = `${GIT_STORES}/${anyCase("modules")}/[^/]+`;
-const GIT_REMOVED_FOLDERS = "refs|logs|objects|reftable|rebase-merge|rebase-apply|sequencer|rr-cache|lfs|fsmonitor--daemon|NOTES_MERGE_WORKTREE";
+// Folders Git removes itself: what lies below the first group, and the second group with its contents.
+const GIT_REMOVED_FOLDERS = "(refs|logs|objects|reftable|rr-cache|lfs)/|(rebase-merge|rebase-apply|sequencer|fsmonitor--daemon|NOTES_MERGE_WORKTREE)(/|$)";
 const GIT_FOLDER_MOVE_RULES = [
   `(deny file-write-create file-write-unlink (regex #"${GIT_STORES}(/(${anyCase("modules")}|${anyCase("worktrees")})|/${anyCase("objects")}(/${anyCase("info")})?)?$"))`,
-  `(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"${GIT_SUBMODULE}/.+$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(${GIT_REMOVED_FOLDERS})(/|$)"))))`,
+  `(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"${GIT_SUBMODULE}/.+$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(${GIT_REMOVED_FOLDERS})"))))`,
   `(deny file-write-create file-write-unlink (require-all (regex #"${GIT_SUBMODULE}/(.+/)?${anyCase("objects")}(/${anyCase("info")})?$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(refs|logs)/"))))`,
 ];
 export const GIT_METADATA_RULES = [

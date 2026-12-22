@@ -40,6 +40,11 @@ describe("protected Git metadata diagnostics", () => {
       .toContain("`.git` metadata is protected; rerun outside the sandbox after approval");
   });
 
+  it.each([["modules/sub", true], ["worktrees\\\\linked", true], ["refs/heads", false]])("names a folder denied whole as a reason for .git/%s: %s", async (folder, named) => {
+    const output = await annotateWithSandboxViolations("command", `fatal: Unable to create '/p/.git/${folder}/index.lock': Operation not permitted`);
+    expect(output.includes("With many linked worktrees or submodules")).toBe(named);
+  });
+
   it.each(["git status succeeded",".git/HEAD changed", "ordinary: Permission denied"])("preserves unrelated output: %s", async message => {
     expect(await annotateWithSandboxViolations("command", message)).toBe(message);
   });

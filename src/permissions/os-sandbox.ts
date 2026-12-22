@@ -2473,6 +2473,8 @@ export async function annotateWithSandboxViolations(
     && /destination path .*already exists and is not an empty directory/iu.test(annotated);
   if (deniedMetadata || blockedCloneDestination) {
     return `${annotated}\n\`.git\` metadata is protected; rerun outside the sandbox after approval\n`
+      + (/\.git[\\/](?:modules|worktrees)\b/iu.test(annotated)
+        ? "With many linked worktrees or submodules, the whole `.git/worktrees` or `.git/modules` folder is read-only.\n" : "")
       + 'Use the existing shell request with executionMode: "host" and a justification; host approval is required.';
   }
   return annotated;

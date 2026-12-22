@@ -1035,8 +1035,8 @@ be created during execution and is quarantined after confirmed exit:
 | Path relative to a repository metadata directory | Write policy |
 | --- | --- |
 | `hooks/**`, `config`, `config.worktree` | Protected configuration and executable hooks. |
-| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. The submodule stores of a linked worktree, `worktrees/*/modules/**`, are protected the same way. On Linux and Windows a repository with many submodules has its whole `modules` folder denied. |
-| `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery, for every linked worktree. On Linux and Windows a repository with very many has its whole `worktrees` folder denied. |
+| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. The submodule stores of a linked worktree, `worktrees/*/modules/**`, are protected the same way. What their configuration points to is held as for the repository itself. All submodule stores and linked worktrees share one limit on rows and reads; a `modules` folder that does not fit is denied whole. Configuration left unread at the limit adds no hook or include rows. |
+| `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery, for every linked worktree. With very many, the whole `worktrees` folder is denied. |
 | `commondir`, `gitdir` and a checkout's regular `.git` pointer file | Protected routing entries, including already resolved control targets. |
 | `objects/info/alternates`, `objects/info/http-alternates` | Protected object-store paths and alternate URLs. |
 | `worktrees/*/ave.id`, `ave-pins` | Protected anchors and pins by which a template run holds its worktree registrations. |

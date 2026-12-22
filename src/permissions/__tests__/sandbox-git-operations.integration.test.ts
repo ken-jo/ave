@@ -10,7 +10,11 @@ import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
 
-const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+// Without background maintenance: it prunes the hand-made linked worktrees while a test runs.
+const gitEnv = {
+  ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "maintenance.auto", GIT_CONFIG_VALUE_0: "false",
+};
 const GIT_IDENTITY = "-c user.name=Fixture -c user.email=fixture@example.invalid";
 const PROTECTED_METADATA_FILES = [
   "hooks/pre-commit", "config", "config.worktree", "commondir", "gitdir",
@@ -78,8 +82,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     const checkout = join(root, nested);
     repository(checkout);
     const marker = join(checkout, ".git");
-    // The project's own stores are read from disk, whatever their names.
-    const parents = [...CONTROL_PARENTS, ...(nested === "" ? [["modules/vendor/logs", "config"]] as const : [])];
+    const parents = [...CONTROL_PARENTS, ["modules/vendor/logs", "config"]] as const;
     for (const [folder, control] of parents) {
       const path = join(marker, folder, control);
       mkdirSync(dirname(path), { recursive: true });
@@ -339,10 +342,8 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     const linked = join(metadata, "worktrees", "checkout", "modules", "deps", "middle");
     const stores = [join(metadata, "modules", "deps", "middle"), join(metadata, "modules", "deps", "middle", "modules", "deps", "inner"),
       linked, join(linked, "modules", "deps", "inner"), join(linked, "worktrees", "inside", "modules", "deps", "inner")];
-    // Linux leaves the other linked worktree to its own checkout.
-    const own = process.platform === "darwin" ? stores : stores.slice(0, 4);
     for (const store of stores) expect(existsSync(join(store, "HEAD")), store).toBe(true);
-    for (const target of own.flatMap(store => [join(store, "config"), join(store, "hooks", "post-checkout")])) {
+    for (const target of stores.flatMap(store => [join(store, "config"), join(store, "hooks", "post-checkout")])) {
       if (!existsSync(target)) writeFileSync(target, "original");
       const original = readFileSync(target);
       const ordinary = join(dirname(target.replace(/[\\/]hooks[\\/]post-checkout$/u, "/config")), "objects", "ordinary-write");
@@ -352,6 +353,33 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
       expect(readFileSync(target), target).toEqual(original);
     }
   }, 60_000);
+
+  it("holds the files that a submodule's or linked worktree's configuration points to", async () => {
+    const library = join(root, "library");
+    const project = join(root, "project");
+    repository(library);
+    repository(project);
+    hostGit(project, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "sub");
+    hostGit(project, "worktree", "add", "--quiet", "--detach", join(root, "linked"), "HEAD");
+    hostGit(project, "config", "extensions.worktreeConfig", "true");
+    mkdirSync(join(project, "tools"));
+    const targets: string[] = [];
+    for (const [checkout, name, scope] of [[join(project, "sub"), "sub", "--local"], [join(root, "linked"), "linked", "--worktree"]] as const) {
+      const [hooks, included] = [join(project, "tools", `${name}-hooks`), join(project, "tools", `${name}-include`)] as const;
+      mkdirSync(hooks);
+      writeFileSync(included, "");
+      hostGit(checkout, "config", scope, "core.hooksPath", hooks);
+      hostGit(checkout, "config", scope, "include.path", included);
+      targets.push(hooks, included);
+    }
+    const files = targets.map(target => target.endsWith("hooks") ? join(target, "post-checkout") : target);
+    const result = await execute([
+      ...files.map(file => `if printf changed 2>/dev/null >> ${shellQuote(file)}; then echo ${shellQuote(`wrote ${file}`)}; fi`),
+      "echo ordinary > tools/ordinary && echo done",
+    ].join("\n"), project, [project]);
+    expect(result.output.trim().split("\n").at(-1)).toBe("done");
+    expect(result.output).not.toContain("wrote ");
+  });
 
   it.runIf(process.platform === "linux")("treats a nested repository's controls as ordinary project files", async () => {
     repository(root);
