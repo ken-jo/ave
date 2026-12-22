@@ -1,6 +1,7 @@
-use crate::pin::{Facts, pin, pin_local, verify};
+use crate::pin::{Facts, SharedParents, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::{BufRead, Read};
@@ -303,16 +304,16 @@ fn file_access(paths: &[Vec<u16>]) -> Result<String, u8> {
 }
 
 // The caller adds any extra fields and closes the object.
-fn path_row(facts: &[Facts], fits: impl Fn(usize) -> bool) -> Option<String> {
+fn path_row(facts: &[impl Borrow<Facts>], fits: impl Fn(usize) -> bool) -> Option<String> {
     let (leaf, ancestors) = facts.split_last()?;
-    let mut row = facts_json(leaf);
+    let mut row = facts_json(leaf.borrow());
     row.pop();
     row.push_str(",\"ancestors\":[");
     for (position, ancestor) in ancestors.iter().enumerate() {
         if position != 0 {
             row.push(',');
         }
-        row.push_str(&facts_json(ancestor));
+        row.push_str(&facts_json(ancestor.borrow()));
         if !fits(row.len()) {
             return None;
         }
@@ -331,7 +332,32 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
     Some(row)
 }
 
-fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String, u8> {
+fn pin_rows(paths: &[Vec<u16>]) -> Result<String, u8> {
+    if paths.first().is_none_or(|path| path.starts_with(&[45, 45])) {
+        return Err(2);
+    }
+    let refused = || {
+        diagnose("could not read path facts");
+        4_u8
+    };
+    let mut parents = SharedParents::default();
+    let mut output = String::from("[");
+    for (index, path) in paths.iter().enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        output.push_str(&path_row(&parents.pin(path).ok_or_else(refused)?, |_| true).ok_or(4_u8)?);
+        output.push('}');
+    }
+    // The rows are one observation: every shared parent must still be what the first walk saw.
+    if !parents.verify() {
+        return Err(refused());
+    }
+    output.push(']');
+    Ok(output)
+}
+
+fn dacl_rows(args: &[Vec<u16>], input: &mut impl Read) -> Result<String, u8> {
     let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
     let mut account_names = true;
     let mut operands = args;
@@ -339,14 +365,14 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
         if !flag.starts_with(&[45, 45]) {
             break;
         }
-        if dacl && eq(flag, "--parent") {
+        if eq(flag, "--parent") {
             parent = true;
-        } else if dacl && eq(flag, "--content") {
+        } else if eq(flag, "--content") {
             content = true;
-        } else if dacl && (eq(flag, "--access") || eq(flag, "--access-no-account")) {
+        } else if eq(flag, "--access") || eq(flag, "--access-no-account") {
             access = true;
             account_names &= !eq(flag, "--access-no-account");
-        } else if dacl && !framed && eq(flag, "--stdin") {
+        } else if !framed && eq(flag, "--stdin") {
             framed = true;
         } else {
             return Err(2);
@@ -366,11 +392,7 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
         }
         operands
     };
-    let context = if dacl {
-        token_json().ok_or(4_u8)?
-    } else {
-        String::new()
-    };
+    let context = token_json().ok_or(4_u8)?;
     let mut output = String::from("[");
     // Account names are looked up once per SID within this request only; the cache ends with it.
     let mut account_cache = account_names.then(BTreeMap::new);
@@ -386,50 +408,48 @@ fn batch(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> Result<String,
             !framed || framed_row_fits(output.len(), len, first)
         })
         .ok_or(4_u8)?;
-        if dacl {
-            row.push_str(&context);
-            let mut bytes = "null".into();
-            if facts.exists == Some(true) {
-                if access
-                    && facts.tag.attributes & (DIRECTORY | REPARSE) == 0
-                    && facts.legacy.links != 1
-                {
+        row.push_str(&context);
+        let mut bytes = "null".into();
+        if facts.exists == Some(true) {
+            if access
+                && facts.tag.attributes & (DIRECTORY | REPARSE) == 0
+                && facts.legacy.links != 1
+            {
+                return Err(4);
+            }
+            let file = pinned.handles.last().ok_or(4_u8)?.raw();
+            let descriptor =
+                descriptor_json(file, facts, access, account_cache.as_mut()).ok_or(4_u8)?;
+            if content && facts.tag.attributes & REPARSE == 0 {
+                if facts.tag.attributes & DIRECTORY != 0 {
                     return Err(4);
                 }
-                let file = pinned.handles.last().ok_or(4_u8)?.raw();
-                let descriptor =
-                    descriptor_json(file, facts, access, account_cache.as_mut()).ok_or(4_u8)?;
-                if content && facts.tag.attributes & REPARSE == 0 {
-                    if facts.tag.attributes & DIRECTORY != 0 {
-                        return Err(4);
-                    }
-                    bytes = content_json(file)?;
-                }
-                row.push(',');
-                row.push_str(&descriptor[1..descriptor.len() - 1]);
+                bytes = content_json(file)?;
+            }
+            row.push(',');
+            row.push_str(&descriptor[1..descriptor.len() - 1]);
+        } else {
+            row.push_str(",\"identity\":null");
+        }
+        if parent {
+            row.push_str(",\"parent\":");
+            let last = pinned.facts.len() - 1;
+            if last > 0 && pinned.facts[last - 1].exists == Some(true) {
+                row.push_str(
+                    &descriptor_json(
+                        pinned.handles[last - 1].raw(),
+                        &pinned.facts[last - 1],
+                        access,
+                        account_cache.as_mut(),
+                    )
+                    .ok_or(4_u8)?,
+                );
             } else {
-                row.push_str(",\"identity\":null");
+                row.push_str("null");
             }
-            if parent {
-                row.push_str(",\"parent\":");
-                let last = pinned.facts.len() - 1;
-                if last > 0 && pinned.facts[last - 1].exists == Some(true) {
-                    row.push_str(
-                        &descriptor_json(
-                            pinned.handles[last - 1].raw(),
-                            &pinned.facts[last - 1],
-                            access,
-                            account_cache.as_mut(),
-                        )
-                        .ok_or(4_u8)?,
-                    );
-                } else {
-                    row.push_str("null");
-                }
-            }
-            if content {
-                write!(row, ",\"contentHex\":{bytes}").unwrap();
-            }
+        }
+        if content {
+            write!(row, ",\"contentHex\":{bytes}").unwrap();
         }
         if !verify(&pinned) {
             return Err(4);
@@ -457,7 +477,8 @@ pub fn run(args: &[Vec<u16>], dacl: bool) -> u8 {
 pub fn request(args: &[Vec<u16>], dacl: bool, input: &mut impl Read) -> u8 {
     let result = match args.split_first() {
         Some((flag, paths)) if dacl && eq(flag, "--file-access") => file_access(paths),
-        _ => batch(args, dacl, input),
+        _ if dacl => dacl_rows(args, input),
+        _ => pin_rows(args),
     };
     match result {
         Ok(output) => {
@@ -506,7 +527,7 @@ pub fn serve_boot() -> u8 {
             .collect();
         let args: Vec<_> = units.split(|unit| *unit == 0).map(<[u16]>::to_vec).collect();
         let result = match args.split_first() {
-            Some((verb, rest)) if eq(verb, "--pin") => batch(rest, false, &mut std::io::empty()),
+            Some((verb, rest)) if eq(verb, "--pin") => pin_rows(rest),
             Some((verb, rest))
                 if eq(verb, "--dacl")
                     && rest.iter().all(|arg| {
@@ -515,7 +536,7 @@ pub fn serve_boot() -> u8 {
                             || !arg.starts_with(&[45, 45])
                     }) =>
             {
-                batch(rest, true, &mut std::io::empty())
+                dacl_rows(rest, &mut std::io::empty())
             }
             _ => Err(2),
         };

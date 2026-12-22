@@ -1,6 +1,8 @@
 use crate::windows::*;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ptr::null_mut;
+use std::rc::Rc;
 
 const SEPARATOR: u16 = b'\\' as u16;
 const MOUNT_POINT: u32 = 0xa0000003;
@@ -103,6 +105,21 @@ pub fn child_name<'a>(above: &[u16], component: &'a [u16]) -> &'a [u16] {
     &component[above.len() + usize::from(above.last() != Some(&SEPARATOR))..]
 }
 
+fn final_path(handle: Raw, flags: u32) -> Result<Vec<u16>, u32> {
+    let mut path = vec![0; 512];
+    let mut length = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, flags) } as usize;
+    // A buffer that is too small reports the size to ask for.
+    if length >= path.len() && length <= 32768 {
+        path.resize(length + 1, 0);
+        length = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, flags) } as usize;
+    }
+    if length == 0 || length >= path.len() {
+        return Err(last_error());
+    }
+    path.truncate(length);
+    Ok(path)
+}
+
 pub(crate) fn read_facts(handle: Raw) -> Result<Facts, u32> {
     read_facts_with(handle, false)
 }
@@ -140,19 +157,7 @@ fn read_facts_with(handle: Raw, capture: bool) -> Result<Facts, u32> {
     }
 
     // Use the opened NT name, independent of DOS drive letters and normalization.
-    let name_flags = if capture { 2 | 8 } else { 0 };
-    let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, name_flags) };
-    if length == 0 || length > 32768 {
-        return Err(last_error());
-    }
-    let mut canonical = vec![0; length as usize + 1];
-    let written = unsafe {
-        GetFinalPathNameByHandleW(handle, canonical.as_mut_ptr(), canonical.len() as u32, name_flags)
-    } as usize;
-    if written == 0 || written >= canonical.len() {
-        return Err(last_error());
-    }
-    canonical.truncate(written);
+    let canonical = final_path(handle, if capture { 2 | 8 } else { 0 })?;
     Ok(Facts {
         exists: Some(true),
         canonical,
@@ -240,36 +245,24 @@ pub fn verify_capture(pinned: &PinnedPath) -> bool {
 }
 
 fn verify_with(pinned: &PinnedPath, capture: bool) -> bool {
-    pinned
-        .handles
-        .iter()
-        .zip(&pinned.facts)
-        .all(|(handle, previous)| {
-            read_facts_with(handle.raw(), capture).is_ok_and(|current| {
-                current.id == previous.id
-                    && current.legacy_only == previous.legacy_only
-                    && (!current.legacy_only || (current.legacy.volume == previous.legacy.volume
-                        && current.legacy.index() == previous.legacy.index()))
-                    && current.tag == previous.tag
-                    && current.canonical == previous.canonical
-            })
-        })
+    pinned.handles.iter().zip(&pinned.facts).all(|(handle, previous)| unchanged(handle, previous, capture))
+}
+
+fn unchanged(handle: &Handle, previous: &Facts, capture: bool) -> bool {
+    read_facts_with(handle.raw(), capture).is_ok_and(|current| {
+        current.id == previous.id
+            && current.legacy_only == previous.legacy_only
+            && (!current.legacy_only || (current.legacy.volume == previous.legacy.volume
+                && current.legacy.index() == previous.legacy.index()))
+            && current.tag == previous.tag
+            && current.canonical == previous.canonical
+    })
 }
 
 /// The normalized on-disk name of the final component behind `handle`.
 pub fn final_name(handle: Raw) -> Result<Vec<u16>, u32> {
     // VOLUME_NAME_NT with FILE_NAME_NORMALIZED expands short names without DOS drive letters.
-    let flags = 2;
-    let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, flags) };
-    if length == 0 || length > 32768 {
-        return Err(last_error());
-    }
-    let mut path = vec![0; length as usize + 1];
-    let written = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, flags) } as usize;
-    if written == 0 || written >= path.len() {
-        return Err(last_error());
-    }
-    path.truncate(written);
+    let mut path = final_path(handle, 2)?;
     let start = path.iter().rposition(|unit| *unit == 92).map_or(0, |at| at + 1);
     Ok(path.split_off(start))
 }
@@ -281,6 +274,44 @@ pub fn redirects(tag: Tag) -> bool {
 pub fn pin(input: &[u16], content: bool) -> Option<PinnedPath> {
     let components = components(input)?;
     pin_components(&components, content, false, false, open_root)
+}
+
+/// The parent directories of one batched request, opened once and kept open until it ends.
+#[derive(Default)]
+pub struct SharedParents(BTreeMap<Vec<u16>, (Handle, Rc<Facts>)>);
+
+impl SharedParents {
+    /// Facts from the root to the leaf. The caller must `verify` after the last path and before it answers.
+    pub fn pin(&mut self, input: &[u16]) -> Option<Vec<Rc<Facts>>> {
+        let components = components(input)?;
+        let (_, parents) = components.split_last()?;
+        let (mut facts, mut above) = (vec![], None);
+        for (handle, known) in parents.iter().map_while(|parent| self.0.get(parent)) {
+            facts.push(known.clone());
+            above = Some(handle.raw());
+        }
+        let known = facts.len();
+        let mut walked = walk_components(&components, known, above, false, false, false, open_root)?;
+        // Only an unbroken run of plain directories is shared; a link or placeholder is looked at again for every path.
+        let plain = walked.facts.iter().zip(&walked.handles).zip(&parents[known..])
+            .take_while(|((facts, _), _)| facts.tag.attributes & (DIRECTORY | REPARSE) == DIRECTORY)
+            .count();
+        let shared = walked.handles.drain(..plain).zip(walked.facts.drain(..plain));
+        for (parent, (handle, found)) in parents[known..].iter().zip(shared) {
+            let found = Rc::new(found);
+            facts.push(found.clone());
+            self.0.insert(parent.clone(), (handle, found));
+        }
+        if !verify(&walked) {
+            return None;
+        }
+        facts.extend(walked.facts.into_iter().map(Rc::new));
+        Some(facts)
+    }
+
+    pub fn verify(&self) -> bool {
+        self.0.values().all(|(handle, facts)| unchanged(handle, facts, false))
+    }
 }
 
 pub fn pin_local(input: &[u16], content: bool) -> Option<PinnedPath> {
@@ -476,6 +507,19 @@ fn pin_components(
     capture: bool,
     open: impl Fn(&[u16], u32, u32) -> Result<Handle, u32>,
 ) -> Option<PinnedPath> {
+    walk_components(components, 0, None, content, hold, capture, open).filter(|pinned| verify_with(pinned, capture))
+}
+
+/// Opens the components from `start` on, the first of them below `above`. The caller verifies the result.
+fn walk_components(
+    components: &[Vec<u16>],
+    start: usize,
+    above: Option<Raw>,
+    content: bool,
+    hold: bool,
+    capture: bool,
+    open: impl Fn(&[u16], u32, u32) -> Result<Handle, u32>,
+) -> Option<PinnedPath> {
     // Hold permits writes and traversal while denying delete sharing on every component.
     let (access, share) = if hold {
         (TRAVERSE, SHARE_READ | SHARE_WRITE)
@@ -488,7 +532,7 @@ fn pin_components(
     };
     let mut blocked = false;
     let mut missing = false;
-    for (index, component) in components.iter().enumerate() {
+    for (index, component) in components.iter().enumerate().skip(start) {
         if blocked || missing {
             pinned.facts.push(Facts {
                 exists: missing.then_some(false),
@@ -503,7 +547,7 @@ fn pin_components(
             open(component, access, share)
         } else {
             open_relative(
-                pinned.handles.last()?.raw(),
+                pinned.handles.last().map(Handle::raw).or(above)?,
                 child_name(&components[index - 1], component),
                 access,
                 share,
@@ -542,7 +586,7 @@ fn pin_components(
         pinned.handles.push(handle);
         pinned.facts.push(facts);
     }
-    verify_with(&pinned, capture).then_some(pinned)
+    Some(pinned)
 }
 
 #[cfg(feature = "fixture")]
@@ -666,7 +710,6 @@ mod tests {
     #[test]
     fn hold_refuses_missing_paths_and_files_and_rechecks_the_issued_directory() {
         let current = std::env::current_dir().unwrap();
-        let wide = |path: &std::path::Path| path.as_os_str().encode_wide().collect::<Vec<_>>();
         let (held, leaf) = hold(&wide(&current)).unwrap();
         assert!(leaf_still_pinned(&held, &leaf));
         assert!(hold(&wide(&current.join("Cargo.toml"))).is_none());
@@ -677,6 +720,96 @@ mod tests {
         assert!(hold(&wide(&current.join("missing").join("directory"))).is_none());
         assert!(open_root(&leaf, DELETE, SHARE_ALL).is_err());
         assert!(open_root(&leaf, WRITE_DATA, SHARE_ALL).is_ok());
+    }
+
+    struct Tree(std::path::PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("shared-parents-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("parent")).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = crate::faults::remove_fixture_tree(&self.0);
+        }
+    }
+
+    fn wide(path: &std::path::Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().collect()
+    }
+
+    fn junction(link: &std::path::Path, target: &std::path::Path) {
+        let native = |path: &std::path::Path| path.to_string_lossy().replace('/', r"\");
+        let made = std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J"])
+            .arg(native(link)).arg(native(target)).output().unwrap();
+        assert!(made.status.success());
+    }
+
+    #[test]
+    fn shared_parents_refuse_a_parent_renamed_or_replaced_by_a_junction_during_the_request() {
+        for replace in [false, true] {
+            let tree = Tree::new(if replace { "junction" } else { "rename" });
+            let (parent, moved) = (tree.0.join("parent"), tree.0.join("moved"));
+            for name in ["first", "second"] {
+                std::fs::write(parent.join(name), name).unwrap();
+            }
+            let mut parents = SharedParents::default();
+            let first = parents.pin(&wide(&parent.join("first"))).unwrap();
+            assert!(parents.verify());
+            crate::faults::move_fixture_entry(&parent, &moved).unwrap();
+            if replace {
+                junction(&parent, &moved);
+            }
+            // The next path still walks the directory opened first, never what now has its name.
+            let second = parents.pin(&wide(&parent.join("second"))).unwrap();
+            assert!(Rc::ptr_eq(&first[first.len() - 2], &second[second.len() - 2]));
+            assert!(!parents.verify());
+            if replace {
+                crate::faults::remove_fixture_directory(&parent).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn shared_parents_look_again_at_missing_and_redirecting_components() {
+        let tree = Tree::new("again");
+        let (late, link) = (tree.0.join("late"), tree.0.join("link"));
+        let mut parents = SharedParents::default();
+        let leaf = |parents: &mut SharedParents, path: &std::path::Path| parents.pin(&wide(path)).unwrap().pop().unwrap().exists;
+        assert_eq!(leaf(&mut parents, &late.join("child")), Some(false));
+        std::fs::create_dir_all(late.join("child")).unwrap();
+        assert_eq!(leaf(&mut parents, &late.join("child")), Some(true));
+        junction(&link, &late);
+        assert_eq!(leaf(&mut parents, &link.join("child")), None);
+        crate::faults::remove_fixture_directory(&link).unwrap();
+        std::fs::create_dir_all(link.join("child")).unwrap();
+        assert_eq!(leaf(&mut parents, &link.join("child")), Some(true));
+        assert!(parents.verify());
+    }
+
+    #[test]
+    fn a_path_longer_than_the_first_buffer_keeps_its_whole_name() {
+        let tree = Tree::new("long");
+        let root = std::fs::canonicalize(&tree.0).unwrap();
+        for length in [500 - wide(&root).len(), 700] {
+            // Each side of the first buffer, then well past it.
+            for extra in 0..24 {
+                let mut path = root.clone();
+                let mut left = length + extra;
+                while left > 0 {
+                    let part = left.min(200);
+                    path.push("x".repeat(part));
+                    left -= part;
+                }
+                std::fs::create_dir_all(&path).unwrap();
+                let handle = open_root(&wide(&path)[4..], READ_ATTRIBUTES, SHARE_ALL).unwrap();
+                assert_eq!(read_facts(handle.raw()).unwrap().canonical, wide(&path));
+            }
+        }
     }
 
     #[test]
