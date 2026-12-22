@@ -309,10 +309,11 @@ function exactSeatbeltDenyGlob(root: string): string {
   return `${real.slice(0, -1)}[${real.slice(-1)}]`;
 }
 
-// Plugin storage: the plugins root, agent plugin data, and installed agent plugin packages.
+// Plugin storage: the plugins root, agent plugin data, installed agent plugin packages and, on Windows, local package generations.
 function pluginOwnedReadRoots(): string[] {
   const home = aveHome();
-  return [resolvePluginPaths().pluginsRoot, agentPluginDataRoot(), join(home, "packages", "agent-plugin")];
+  return [resolvePluginPaths().pluginsRoot, agentPluginDataRoot(), join(home, "packages", "agent-plugin"),
+    ...(process.platform === "win32" ? [join(home, "runtime", "local-generations")] : [])];
 }
 
 // Grant only the outermost approved envelope: nested junctions can be swapped before ACL stamping, which follows targets. Host-created roots rely on protected parents; chosen roots rely on user consent and unwritable parents. Shared-account grants provide no inter-plugin isolation, and overlapping chosen roots remain a limitation.

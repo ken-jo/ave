@@ -43,6 +43,8 @@ export const AVE_HOME_READ_REALLOWS: readonly AveHomeReadReallow[] = Object.free
   { segments: ["mcp-data", artifactSlug], why: "a marketplace MCP server's persistent `$DATA_DIR`, read by that server alone" },
   { segments: ["runtime", "plugin-deps", artifactSlug, name => /^[a-z][a-z0-9_]{0,31}$/u.test(name),
     name => /^[a-f0-9]{64}$/u.test(name)], requiresDependency: true, why: "one sealed dependency, granted read-only to its owning plugin's worker" },
+  { segments: ["runtime", "local-generations", name => /^[a-f0-9]{64}$/u.test(name)], platforms: ["win32"],
+    why: "a local package's sealed generation, granted read-only to its own hooks and servers; holders elsewhere are not held to this list" },
   { segments: ["runtime", "uv"], why: "host-managed uv, granted to programs inside it and to declaring plugins" },
   { segments: ["runtime", "python-envs"], why: "host-managed Python environments, granted the same way" },
   { segments: ["runtime", "venv"], why: "the default host-managed venv, granted to a program inside it" },

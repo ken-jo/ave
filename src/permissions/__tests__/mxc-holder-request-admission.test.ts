@@ -551,6 +551,69 @@ describe("Windows extension holder request admission", () => {
     expectAdmitted(PLUGIN_MATCH);
   });
 
+  describe("a package's own generation", () => {
+    const RUNTIME = win32.join(AVE_HOME, "runtime");
+    const GENERATIONS = win32.join(RUNTIME, "local-generations");
+    const GENERATION = win32.join(GENERATIONS, "a".repeat(64), "component-0");
+    const SIBLING = win32.join(GENERATIONS, "b".repeat(64), "component-0");
+    const PACKAGES = win32.join(AVE_HOME, "packages");
+    const INSTALLED = win32.join(PACKAGES, "agent-plugin", "a".repeat(64));
+    const inPackageStorage = (path: string) => [RUNTIME, PACKAGES].some((root) => isWindowsPathAtOrUnder(path, root));
+
+    beforeEach(() => {
+      for (const root of [GENERATION, SIBLING, INSTALLED]) writeFixture(win32.join(root, "hook.exe"));
+      writeFixture(win32.join(RUNTIME, "example-tool", "tool.exe"));
+    });
+
+    const expectOwnGenerationOnly = (generation = GENERATION) => {
+      if (outcome instanceof Error) throw outcome;
+      assertMxcExtensionRequest(outcome);
+      expect(outcome.filesystem.readonlyPaths.filter(inPackageStorage)).toEqual([generation]);
+      expect(outcome.filesystem.readwritePaths.filter(inPackageStorage)).toEqual([]);
+    };
+
+    it.each([["a local", GENERATION], ["an installed", INSTALLED]])("is the only package storage %s package's hook reads, never writes", async (_label, generation) => {
+      const command = win32.join(generation, "hook.exe");
+      const result = await runOneHookScript({
+        id: "local:pre", hookType: "pre", command: [command], hookPath: command, configDir: generation, source: "config",
+        pluginOwner: { pluginId: "local-agent-plugin/sample", pluginVersion: "1.0.0", activationId: "a", generationId: "a".repeat(64), localId: "0", fingerprint: "fixture" },
+        confinement: { kind: "bundled", pluginId: "local-agent-plugin/sample", dataDir: PLUGIN_DATA, generationRoot: generation },
+      }, HOOK_PAYLOAD, { cwd: WORKSPACE });
+      expect(captured, result.reason).toHaveLength(1);
+      expectOwnGenerationOnly(generation);
+    });
+
+    it("is the only package storage a local package's MCP server reads, never writes", async () => {
+      const id = "local-fixture";
+      const command = win32.join(GENERATION, "hook.exe");
+      const client = new McpClient({ id, transport: "stdio", command, cwd: GENERATION, bundledPayloadRoot: GENERATION },
+        governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), new ToolRegistry(), unusedNetworkFetch);
+      try {
+        await expect(client.connect()).rejects.toThrow(STOP_AT_REQUEST.message);
+        expectOwnGenerationOnly();
+      } finally {
+        await client.disconnect();
+      }
+    });
+
+    it.each([
+      ["a sibling generation", { allowRead: [GENERATION, SIBLING] }, /outside this holder's owned roots/],
+      ["the folder of all generations", { allowRead: [GENERATION, GENERATIONS] }, /reaches another holder/],
+      ["a write to its own generation", { allowRead: [GENERATION], allowWrite: [GENERATION] }, /outside this holder's (?:owned|captured write) roots/],
+    ] as const)("refuses a holder that asks for %s", (_label, grants, refusal) => {
+      expect(() => withLocalityDecision(() => admitMxcExtensionFilesystem({ allowWrite: [], ...grants },
+        { readRoots: [GENERATION], writeRoots: [], hostStorageRoots: [] }))).toThrow(refusal);
+    });
+
+    it("cannot be declared by another plugin's worker", async () => {
+      driveFixture.parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
+      await expect(runWithWindowsMxcWorkerParent(driveFixture.parent, () => spawnWorker({
+        pluginId: "sample", workerId: "fixture", command: IMAGE, allowReadPaths: [PLUGIN, GENERATION], control: "output-only-v1",
+      }))).rejects.toThrow(/beyond the plugin's own roots/);
+      expect(captured).toEqual([]);
+    });
+  });
+
   it.each([undefined, WORKSPACE, SYSTEM32])("checks user script hook admission with fixture root %s", async root => {
     if (root === WORKSPACE) oversizedRoot = root;
     const command = root === SYSTEM32 ? SYSTEM_IMAGE : IMAGE;

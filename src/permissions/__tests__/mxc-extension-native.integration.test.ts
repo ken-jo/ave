@@ -196,6 +196,23 @@ function runMxcRequest(env: Record<string, string>, request: unknown): {
   }
 }
 
+function finishedHolder(request: Parameters<typeof mxcRequestDigest>[0]): OwnedMxcExtensionProcess {
+  const owned: OwnedMxcExtensionProcess = {
+    workerStatus: { state: "unknown" },
+    id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    completion: new Promise(() => {}),
+    diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
+    startEvidence: { requestDigest: mxcRequestDigest(request), evidence: {
+      installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
+      uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
+    } },
+    fenceInput: vi.fn(),
+    retryDisposal: async () => owned.dispose(),
+    dispose: async () => {},
+  };
+  return owned;
+}
+
 const MCP_DATA_SERVER = [
   'const fs = require("node:fs"), p = require("node:path");',
   'const [own, sibling] = process.argv.slice(2);',
@@ -892,19 +909,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         expect(refusals.renameIn).toBe("EPERM");
         expect(role === "plugin-child" ? ["EPERM"] : ["EPERM", "EBUSY"]).toContain(refusals.rootRename);
         expect(protectedPaths.some(existsSync)).toBe(false);
-        const owned: OwnedMxcExtensionProcess = {
-          workerStatus: { state: "unknown" },
-          id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-          completion: new Promise(() => {}),
-          diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
-          startEvidence: { requestDigest: mxcRequestDigest(request), evidence: {
-            installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
-            uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
-          } },
-          fenceInput: vi.fn(),
-          retryDisposal: async () => owned.dispose(),
-          dispose: async () => {},
-        };
+        const owned = finishedHolder(request);
         options.onOwned?.(owned);
         return owned;
       });
@@ -935,6 +940,77 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(existsSync(observedStaging)).toBe(false);
     },
   );
+
+  it("runs a local package's hook from its own read-only generation with the others and the rest of runtime closed",
+    { timeout: 120_000 }, async (context) => {
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      await requireMxcCapability(context.skip);
+      establishMxcRuntimeRoot();
+      publishVerifiedLauncher();
+      await prepareNativeHolderHome();
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-local-hook-")));
+      fixtureBootstrap.path = join(root, "ave-job.exe");
+      copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), fixtureBootstrap.path);
+      const runtime = join(aveHome(), "runtime");
+      const generations = join(runtime, "local-generations");
+      const own = join(generations, "a".repeat(64), "component-0");
+      const sibling = join(generations, "b".repeat(64), "component-0");
+      const other = join(runtime, "example-tool");
+      const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
+      const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
+      const start = vi.mocked(spawnMxcExtensionProcess);
+      let release: (() => Promise<void>) | undefined;
+      try {
+        for (const directory of [own, sibling, other]) {
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(join(directory, "known.txt"), "fixture");
+        }
+        const entry = join(own, "hook.cjs");
+        writeFileSync(entry, `
+const { readFileSync, readdirSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const [own, sibling, other, generations] = process.argv.slice(2);
+const denied = (action) => { try { action(); return false; } catch (error) { return ["EPERM", "EACCES"].includes(error.code); } };
+writeFileSync(join(process.env.HOME, "result.json"), JSON.stringify({
+  own: readFileSync(join(own, "known.txt"), "utf8"),
+  create: denied(() => writeFileSync(join(own, "new.txt"), "x")),
+  modify: denied(() => writeFileSync(join(own, "known.txt"), "x")),
+  sibling: denied(() => readFileSync(join(sibling, "known.txt"))),
+  other: denied(() => readFileSync(join(other, "known.txt"))),
+  list: denied(() => readdirSync(generations)),
+}));
+`);
+        const systemRoot = windowsSystemRoot();
+        const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
+        let observed: unknown;
+        start.mockReset().mockImplementationOnce(async (request, options) => {
+          options.beforeSpawn();
+          const home = request.environment?.HOME;
+          if (home === undefined) throw new Error("The admitted holder request has no HOME");
+          const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
+          expect(result).toMatchObject({ exitCode: 0 });
+          observed = JSON.parse(readFileSync(join(home, "result.json"), "utf8"));
+          const owned = finishedHolder(request);
+          options.onOwned?.(owned);
+          return owned;
+        });
+        const holder = await spawnMxcBundledHolder({
+          label: "hook:local-example", command: realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node")),
+          args: [entry, own, sibling, other, generations], baseEnv, holderEnv: {}, cwd: own,
+          allowRead: [own], ownedReadRoots: [own], allowWrite: [],
+          egressOwner: { kind: "worker", role: "hook", pluginId: "local-example" },
+        });
+        release = holder.release;
+        expect(observed).toEqual({ own: "fixture", create: true, modify: true, sibling: true, other: true, list: true });
+        expect(readdirSync(own).sort()).toEqual(["hook.cjs", "known.txt"]);
+      } finally {
+        await release?.();
+        start.mockReset();
+        getPlan.mockRestore();
+        fixtureBootstrap.path = "";
+        for (const directory of [root, generations, other]) rmSync(directory, { recursive: true, force: true });
+      }
+    });
 
   it("initializes a marketplace MCP server over owned stdio with its own read-only data", { timeout: 120_000 }, async (context) => {
     const trace = traceMxcNativeSupervisor("marketplace-mcp");
