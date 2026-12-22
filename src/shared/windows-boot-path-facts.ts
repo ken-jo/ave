@@ -313,6 +313,12 @@ class WindowsBootPathFactsSession {
     }
   }
 
+  retireRuntime(): void {
+    // Keep ownership until the worker drains. Reads meanwhile take the verified one-shot path.
+    this.refused = true;
+    this.stop(0, false);
+  }
+
   // End boot-scope admission while keeping this connection alive for the desktop.
   transferToDesktop(): boolean {
     const connection = this.connection;
@@ -604,6 +610,11 @@ export function readWindowsDesktopPathFacts<T>(executable: string, args: readonl
   const result = decode(reply.bytes);
   observation.lease = lease;
   return result;
+}
+
+export function retireWindowsHomePathFacts(): void {
+  retireWindowsDesktopPathFacts();
+  runtimePathFacts?.retireRuntime();
 }
 
 function ensureRuntimeSession(entry: string): WindowsBootPathFactsSession | undefined {
