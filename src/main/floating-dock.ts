@@ -8,7 +8,7 @@ export type { DetachReason };
 // Dock width, in device-independent pixels. The host's, not a parameter.
 export const DOCK_WIDTH = 360;
 
-// Height of the host's own header + activity line, above every slot.
+// Height reserved for host chrome above the slots.
 export const DOCK_CHROME_HEIGHT = 76;
 
 // Floor for a slot. Below this a card cannot paint anything.
@@ -66,18 +66,6 @@ export interface DockBounds {
   readonly height: number;
 }
 
-// What the host shows in its own line, above every plugin slot.
-export interface DockActivity {
-  // Always label activity with its conversation title or explicit window-work identity; one dock line serves multiple conversations.
-  readonly conversation: string;
-  // One line: what the app is doing right now.
-  readonly summary: string;
-  // `null` when the work has no measurable progress.
-  readonly progress?: number | null;
-  // Optional second line — the task's own title, a file name, a step.
-  readonly detail?: string;
-}
-
 // Something the window told the service about, rather than the other way.
 export type DockSurfaceEvent =
   | { readonly kind: "dock-closed" }
@@ -99,8 +87,6 @@ export interface FloatingDockSurface {
   // Replace one slot's header title (the UI language changed).
   retitleSlot(panelId: string, title: string): void;
   unmountSlot(panelId: string): void;
-  // Push the host's own activity line.
-  setActivity(activity: DockActivity | null): void;
   // The user closed the dock, or a slot's renderer died. Registered once by the service at construction.
   onSurfaceEvent(listener: (event: DockSurfaceEvent) => void): void;
 }
@@ -158,7 +144,6 @@ export class FloatingDock {
   readonly #surface: FloatingDockSurface;
   // Insertion-ordered; the dock renders slots in this order.
   readonly #slots = new Map<string, Slot>();
-  #activity: DockActivity | null = null;
   #visible = false;
 
   constructor(surface: FloatingDockSurface, private readonly publish: (update: DockSlotUpdate) => void) {
@@ -179,17 +164,6 @@ export class FloatingDock {
     let total = DOCK_CHROME_HEIGHT;
     for (const slot of this.#slots.values()) total += slot.height;
     return total;
-  }
-
-  // Publish what the app is doing. `null` clears the line. The host's own content, and the reason the dock is useful with no plugin attached at all.
-  setActivity(activity: DockActivity | null): void {
-    this.#activity = activity;
-    if (activity === null && this.#slots.size === 0) {
-      this.#teardown();
-      return;
-    }
-    this.#ensureVisible();
-    this.#surface.setActivity(activity);
   }
 
   attach(resolved: ResolvedFloatingSurface, requestedHeight?: number): { panelId: string; height: number } {
@@ -241,8 +215,6 @@ export class FloatingDock {
   // Detach everything and take the window down. App shutdown.
   shutdown(): void {
     for (const slot of [...this.#slots.values()]) this.#settle(slot, "host-shutdown");
-    this.#activity = null;
-    this.#teardown();
   }
 
   #applyResize(slot: Slot, next: number): number {
@@ -267,7 +239,7 @@ export class FloatingDock {
     this.#slots.delete(slot.panelId);
     this.#surface.unmountSlot(slot.panelId);
     this.publish({ panelId: slot.panelId, reason });
-    if (this.#slots.size === 0 && this.#activity === null) {
+    if (this.#slots.size === 0) {
       this.#teardown();
       return;
     }
@@ -278,8 +250,6 @@ export class FloatingDock {
     if (event.kind === "dock-closed") {
       // The user dismissed the whole dock. Every attachment goes with it, and each plugin hears why — a recorder whose window vanished has an orphaned session to clean up.
       for (const slot of [...this.#slots.values()]) this.#settle(slot, "user-closed");
-      this.#activity = null;
-      this.#teardown();
       return;
     }
     const slot = this.#slots.get(event.panelId);

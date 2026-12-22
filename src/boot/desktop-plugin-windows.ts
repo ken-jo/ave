@@ -89,7 +89,7 @@ export function desktopPluginWindows(native: NativePluginWindows) {
   const deadlineMs = Number.MAX_SAFE_INTEGER;
   return {
     auth: async (options: AuthOptions, signal: AbortSignal) =>
-      await openAuth({ deadlineMs: options.timeoutMs ?? deadlineMs, options: wireObject(options) }, signal) as unknown as AuthResult,
+      await openAuth({ deadlineMs, options: wireObject(options) }, signal) as unknown as AuthResult,
     link: (options: OpenLinkWindowOptions, signal: AbortSignal) => openLink({ deadlineMs, options: wireObject(options) }, signal),
     viewer: (options: ViewerOptions, signal: AbortSignal) => viewer({ deadlineMs, options: wireObject(options) }, signal),
     async clear(partition: string, signal: AbortSignal | undefined, admit: () => void | Promise<void>) {

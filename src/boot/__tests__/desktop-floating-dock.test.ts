@@ -15,7 +15,7 @@ function setup() {
   const surface = {
     workArea: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
     show: vi.fn(), setBounds: vi.fn(), hide: vi.fn(), mountSlot: vi.fn<FloatingDockSurface["mountSlot"]>(), resizeSlot: vi.fn(),
-    retitleSlot: vi.fn(), unmountSlot: vi.fn(), setActivity: vi.fn(), setAppearance: vi.fn(),
+    retitleSlot: vi.fn(), unmountSlot: vi.fn(), setAppearance: vi.fn(),
     onSurfaceEvent: (listener) => { dispatch = listener; },
   } satisfies FloatingDockSurface & { setAppearance: () => void };
   const { port, resize } = desktopFloatingDock(() => surface, calls);

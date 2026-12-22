@@ -12,7 +12,6 @@ import {
   clampSlotHeight,
   dockBounds,
   maxDockHeight,
-  type DockActivity,
   type DockBounds,
   type DockSurfaceEvent,
   type FloatingDockSurface,
@@ -34,7 +33,6 @@ function stubSurface(workArea: WorkArea = WORK_AREA) {
   const calls: string[] = [];
   const mounted: Array<{ panelId: string; surface: ResolvedFloatingSurface; height: number }> = [];
   const bounds: DockBounds[] = [];
-  const activities: Array<DockActivity | null> = [];
   const area = { current: workArea };
   let emit: ((event: DockSurfaceEvent) => void) | undefined;
 
@@ -56,7 +54,6 @@ function stubSurface(workArea: WorkArea = WORK_AREA) {
     resizeSlot: (panelId, height) => calls.push(`resize:${panelId}:${height}`),
     retitleSlot: (panelId, title) => calls.push(`retitle:${panelId}:${title}`),
     unmountSlot: (panelId) => calls.push(`unmount:${panelId}`),
-    setActivity: (a) => activities.push(a),
     onSurfaceEvent: (listener) => {
       emit = listener;
     },
@@ -67,7 +64,6 @@ function stubSurface(workArea: WorkArea = WORK_AREA) {
     calls,
     mounted,
     bounds,
-    activities,
     area,
     fire: (event: DockSurfaceEvent) => emit?.(event),
   };
@@ -165,44 +161,6 @@ describe("dockBounds", () => {
 
   it("keeps the width fixed regardless of the height", async () => {
     expect(dockBounds(700, WORK_AREA).width).toBe(DOCK_WIDTH);
-  });
-});
-
-describe("FloatingDock activity", () => {
-  it("shows the window on the first activity and hides it when cleared", async () => {
-    const { stub, dock } = createDock();
-
-    dock.setActivity({ conversation: "Quarterly report", summary: "Indexing 3 documents" });
-    expect(dock.visible).toBe(true);
-    // The line says WHOSE work it is. One line, up to four conversations: an unlabelled line cannot be attributed, and the next one to arrive replaces it
-    // without the user knowing what it replaced.
-    expect(stub.activities[stub.activities.length - 1]).toMatchObject({
-      conversation: "Quarterly report",
-      summary: "Indexing 3 documents",
-    });
-
-    dock.setActivity(null);
-    // A window floating above every other application with nothing in it is clutter the user did not ask for.
-    expect(dock.visible).toBe(false);
-    expect(stub.calls).toContain("hide");
-  });
-
-  it("keeps the dock up when activity clears but a panel is still attached", async () => {
-    const { dock } = createDock();
-    dock.setActivity({ conversation: "Quarterly report", summary: "working" });
-    dock.attach(SURFACE);
-
-    dock.setActivity(null);
-
-    expect(dock.visible).toBe(true);
-  });
-
-  it("shows the window for an attachment even with no activity at all", async () => {
-    const { dock } = createDock();
-
-    dock.attach(SURFACE);
-
-    expect(dock.visible).toBe(true);
   });
 });
 
@@ -349,7 +307,6 @@ describe("FloatingDock slot lifetime", () => {
 
   it("detaches everything and takes the window down on shutdown", async () => {
     const { dock, publish } = createDock();
-    dock.setActivity({ conversation: "Quarterly report", summary: "working" });
     const handle = dock.attach(SURFACE);
 
     dock.shutdown();

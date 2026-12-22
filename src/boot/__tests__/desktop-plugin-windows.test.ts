@@ -6,6 +6,20 @@ import type { DeviceCodePresentation } from "../../auth/oauth-device-code.js";
 import { desktopDeviceCode, desktopOAuthLogin } from "../desktop-device-code.js";
 
 describe("desktop window authority", () => {
+  it("reports the native login expiry when the plugin supplies a timeout", async () => {
+    const parent = { isDestroyed: () => false } as never;
+    const timeoutMs = 1000;
+    const message = `openAuthWindow: login timeout after ${timeoutMs}ms`;
+    const windows = createPluginWindowsFixture({
+      mainWindow: () => parent,
+      auth: async (_parent, options) => new Promise((_, reject) => {
+        setTimeout(() => reject(new AuthWindowEndedError("timeout", message)), options.timeoutMs);
+      }),
+    });
+    const options = { url: "https://login.example.test", cookieHosts: ["login.example.test"], completionUrlPatterns: ["https://login.example.test/done"], timeoutMs };
+    await expect(windows.auth(options, new AbortController().signal)).rejects.toThrow(message);
+  });
+
   it("round-trips cookie reads, native picker selections and void window commands", async () => {
     const parent = { isDestroyed: () => false } as never;
     const jar = { name: "sid", value: "session", domain: ".example.test", path: "/" };

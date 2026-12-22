@@ -11,7 +11,6 @@ import { getLocale, onLocaleChange } from "../i18n/index.js";
 import { preloadPreferences } from "./preload-bundles.js";
 import { configureMcpAppWebviewAttach } from "./webview-attach.js";
 import type {
-  DockActivity,
   DockBounds,
   DockSurfaceEvent,
   FloatingDockSurface,
@@ -193,10 +192,6 @@ export class ElectronFloatingDockSurface implements FloatingDockSurface {
 
   unmountSlot(panelId: string): void {
     this.#post(CHANNELS.dock.unmount, { panelId });
-  }
-
-  setActivity(activity: DockActivity | null): void {
-    this.#post(CHANNELS.dock.activity, activity);
   }
 
   // Whether `event.sender` is this dock's window. The dock's IPC uses it.

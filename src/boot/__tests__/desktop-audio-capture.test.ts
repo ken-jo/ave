@@ -50,10 +50,11 @@ describe("desktop audio capture", () => {
     }
   });
 
-  it("encodes the native device list, capture receipt, PCM and end event", async () => {
+  it("delivers native PCM after the start request is revoked", async () => {
     const service = new AudioCaptureService(new ElectronAudioCaptureSurface());
     const capture = desktopAudioCapture(() => service);
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
+    const { signal } = controller;
     const devices = [{ deviceId: "built-in", label: "Internal microphone" }];
     const listing = capture.list(signal);
     await vi.waitFor(() => expect(native.send).toHaveBeenCalledOnce());
@@ -72,6 +73,9 @@ describe("desktop audio capture", () => {
     const end = vi.fn();
     handle.onFrame(frame);
     handle.onEnd(end);
+    controller.abort(new Error("permission-revoked: unrelated rule saved"));
+    expect(service.busy).toBe(true);
+    expect(end).not.toHaveBeenCalled();
     native.on.get(channels.frame)?.(event, { seq: 1, samples: new Float32Array([0.5]), peak: 0.5 });
     await vi.waitFor(() => expect(frame).toHaveBeenCalledWith({ seq: 1, pcm: new Uint8Array([0, 64]), peak: 0.5 }));
     await handle.stop();

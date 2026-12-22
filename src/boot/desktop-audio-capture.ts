@@ -39,17 +39,17 @@ export function desktopAudioCapture(service: () => AudioCaptureService) {
           active.throwIfAborted();
         }
         native = capture;
-        const cancel = () => { void capture.stop().catch(() => {}); };
-        active.addEventListener("abort", cancel, { once: true });
         capture.onFrame(frame => notify({ event: { ...frame, kind: "frame", pcm: Buffer.from(frame.pcm).toString("base64") } }));
         capture.onEnd(end => {
-          active.removeEventListener("abort", cancel);
           native = undefined;
           notify({ event: wireObject({ ...end, kind: "end" }) });
         });
         return { captureId: capture.captureId, opened: capture.opened };
       });
-      const capture = await start({ deadlineMs, options: wireObject(options) }, signal);
+      const capture = await start({ deadlineMs, options: wireObject(options) }, signal).catch(async error => {
+        await native?.stop().catch(() => { /* Preserve the startup failure. */ });
+        throw error;
+      });
       return {
         ...capture, stop: async () => { if (!ended) await stop({ deadlineMs }); },
         onFrame: listener => { if (!ended) frames.add(listener); return () => { frames.delete(listener); }; },

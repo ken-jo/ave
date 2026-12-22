@@ -643,12 +643,6 @@ conversation's sidebar row (and, for a hidden pane, the maximize control)
 carries the pending-answer dot; opening the row draws the card with its
 action, in the pane that then holds the conversation.
 
-**The dock's activity line.** The floating dock holds ONE activity line while
-the window can hold four conversations, so `DockActivity` names the conversation
-and the dock draws that name above the summary. Required rather than optional:
-an unlabelled line cannot be attributed, and the next line to arrive replaces it
-without the user knowing what it replaced.
-
 ### The controls: split and drop
 
 `useChatGroups` owns `split()`, `close()`, `dropOnEdge()` and `adopt()`, all
