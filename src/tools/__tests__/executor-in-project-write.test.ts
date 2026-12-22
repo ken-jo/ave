@@ -139,6 +139,7 @@ describe("checkpointed project file writes", () => {
       const path = join(project, "scheduled.txt");
       await remember(path, "persistent", "llm-tool-arg");
       const engine = new RoutineEngine({ createConversationLoop: () => ({
+        deps: { settingsService: { get: () => ({ piiRedactEnabled: false }) } },
         startRoutineConversation: async () => sessionId,
         runTurn: () => turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), async () => {
           const result = await write(path, { trustOrigin: "plugin-emitted" });
