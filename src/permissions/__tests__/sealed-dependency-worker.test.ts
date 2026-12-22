@@ -86,8 +86,20 @@ const listing = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async original => ({ ...await original<typeof import("node:fs")>(), readdirSync: listing }));
 
 describe("sealed dependency verification at launch", () => {
-  it.each(["valid", "junction", "symlink", "untrusted", "changed image", "changed sibling", "missing image",
-    "replaced before verification", "replaced during walk"])("checks the installed tree for %s", scenario => {
+  it.each([
+    { scenario: "valid" },
+    { scenario: "junction" },
+    { scenario: "symlink" },
+    { scenario: "untrusted" },
+    { scenario: "missing image" },
+    { scenario: "changed image", changed: image },
+    { scenario: "changed sibling", changed: dll },
+    { scenario: "replaced before verification", replacement: "before" },
+    { scenario: "replaced during walk", replacement: "during" },
+    { scenario: "restored during walk", replacement: "transient" },
+    { scenario: "changed replacement before verification", replacement: "before", changed: image },
+    { scenario: "changed replacement during walk", replacement: "during", changed: image },
+  ])("checks the installed tree for $scenario", ({ scenario, replacement, changed }) => {
     const names = new Map<number, string>();
     const closed: number[] = [];
     const read = new Set<number>();
@@ -113,8 +125,8 @@ describe("sealed dependency verification at launch", () => {
         const path = names.get(id);
         if (kind === 18) {
           out.writeUInt32LE(1);
-          if (path === image && ((authorized && scenario === "replaced before verification")
-            || (walking && scenario === "replaced during walk"))) out.writeUInt32LE(2, 8);
+          const replaced = replacement === "before" || (walking ? replacement === "during" : replacement === "transient");
+          if (path === image && authorized && replaced) out.writeUInt32LE(2, 8);
         } else if (kind === 9) {
           const link = (scenario === "junction" && path === root) || (scenario === "symlink" && path === dll);
           out.writeUInt32LE((path === image || path === dll ? 0x81 : 0x10) | (link ? 0x400 : 0));
@@ -129,7 +141,7 @@ describe("sealed dependency verification at launch", () => {
         expect(authorized).toBe(true);
         const executable = names.get(id) === image;
         const data = Buffer.from(executable ? "image" : "codec");
-        if (tampered && scenario === (executable ? "changed image" : "changed sibling")) data[data.length - 1] ^= 1;
+        if (tampered && names.get(id) === changed) data[data.length - 1] ^= 1;
         count.writeUInt32LE(read.has(id) ? 0 : data.copy(bytes));
         read.add(id);
         return 1;
@@ -152,18 +164,15 @@ describe("sealed dependency verification at launch", () => {
     if (scenario === "valid") {
       verify();
       expect([...read].map(id => names.get(id))).toEqual([image, dll]);
-    } else if (scenario.startsWith("changed") || scenario === "missing image") {
-      if (scenario.startsWith("changed")) {
-        verify();
-        tampered = true;
-      }
+    } else if (changed || scenario === "missing image") {
+      if (changed && !replacement) verify();
+      tampered = !!changed;
       expect(verify).toThrow(expect.objectContaining({
         code: "dependency-seal-mismatch", message: "The installed worker dependency does not match its seal.",
       }));
       if (tampered) expect([...read].map(id => names.get(id))).toEqual([image, dll]);
     } else {
       expect(verify).toThrow(expect.objectContaining({ code: "image-path-unverified" }));
-      if (scenario.startsWith("replaced")) expect(read.size).toBe(0);
     }
     expect(closed).toEqual([...names.keys()]);
   });

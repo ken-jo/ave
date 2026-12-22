@@ -61,7 +61,8 @@ export function inspectMxcSealedDependency(
   const chain = measureChain(checkVolume());
   const verifyBeforeLaunch = () => {
     const volume = checkVolume();
-    if (measureChain(volume).some((entry, index) => entry.identity !== chain[index].identity)) throw new MxcImagePathUnverifiedError();
+    // Keep both identity checks binding, but let a completed digest mismatch explain a content change.
+    let identityChanged = measureChain(volume).some((entry, index) => entry.identity !== chain[index].identity);
     const files: { path: string; executable: boolean; sha256: string }[] = [];
     const walk = (directory: string, prefix: string) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -70,7 +71,7 @@ export function inspectMxcSealedDependency(
         inspect(volume, absolute, entry.isDirectory(), handle => {
           if (!entry.isDirectory() && path !== ".ave-seal.json") {
             if (absolute === pin.image && fileIdentity(handle).toString("hex") !== chain.at(-1)?.identity) {
-              throw new MxcImagePathUnverifiedError();
+              identityChanged = true;
             }
             files.push({ path, executable: pin.executables.includes(path), sha256: readMxcImageSha256(kernel, handle) });
           }
@@ -81,6 +82,7 @@ export function inspectMxcSealedDependency(
     walk(pin.root, "");
     if (!files.some(file => file.executable && win32.join(pin.root, file.path) === pin.image)
       || treeDigest(files) !== pin.treeDigest) throw new DependencySealMismatchError();
+    if (identityChanged) throw new MxcImagePathUnverifiedError();
   };
   return { chain, verifyBeforeLaunch };
 }
