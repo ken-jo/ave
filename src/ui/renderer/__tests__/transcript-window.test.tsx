@@ -89,6 +89,18 @@ describe("transcript window", () => {
     expect(transcriptFinder("needle", false, "tools", true)(makeTurn(90, turn.entries))).toEqual([91, 92, 93]);
   });
 
+  it("ranks visible results without ranking compacted stub bookkeeping", () => {
+    const turn = makeTurn(0, [
+      { kind: "tool_group", groupId: "stub", groupIds: ["stub"], status: "done",
+        tools: [{ name: "read", status: "done", toolUseId: "stub", displayOrder: 0,
+          result: "[tool_result truncated by host: originalBytes=1234]" }] },
+      { kind: "tool_group", groupId: "plain", groupIds: ["plain"], status: "done",
+        tools: [{ name: "read", status: "done", toolUseId: "plain", displayOrder: 0,
+          result: "The response includes originalBytes metadata." }] },
+    ]);
+    expect(transcriptFinder("originalBytes", true, "full", true)(turn)).toEqual([1]);
+  });
+
   it("copies a reverse selection across evictions without bisecting emoji or crossing revisions", () => {
     const turns = ["하나😀", "둘\n[masked]", "셋👍"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
     const rows = new Map(turns.map((revision, index) => [index, { revision, text: ["하나😀", "둘\n[masked]", "셋👍"][index] }]));

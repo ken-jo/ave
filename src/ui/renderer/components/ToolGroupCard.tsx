@@ -20,6 +20,7 @@ import type { RenderHtmlPayload } from "../types.js";
 import { HtmlPreview } from "./HtmlPreview.js";
 import { FileEditDiff } from "./FileEditDiff.js";
 import { McpAppView } from "./McpAppView.js";
+import { isToolResultStubContent } from "../../../shared/tool-result-stub.js";
 import { CompactedToolResult } from "./CompactedToolResult.js";
 import { ToolPayloadBlock } from "./ToolPayloadBlock.js";
 import { DocumentToolLink } from "./DocumentToolLink.js";
@@ -280,14 +281,6 @@ function WorkflowOutputRefusal({ tool }: { tool: ToolItem }) {
   return message === key ? null : <p className="px-3 py-1 text-destructive" role="status">{message}</p>;
 }
 
-function isToolResultStub(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    (value.startsWith("[tool_result stripped:") ||
-      value.startsWith("[tool_result truncated by host"))
-  );
-}
-
 /** Single-tool inline indicator — no collapsible wrapper */
 function SingleToolInline({
   control,
@@ -323,9 +316,7 @@ function SingleToolInline({
 
   // Stub result — render collapsible CompactedToolResult instead of raw block. Compaction marks tool_results by role+length,
   // independent of error status, so error tool_results can also be stubs.
-  const isStubResult = !isRunning && isToolResultStub(tool.result);
-
-  if (isStubResult && sessionId) {
+  if (!isRunning && typeof tool.result === "string" && isToolResultStubContent(tool.result) && sessionId) {
     return (
       <>
         <CompactedToolResult
@@ -334,7 +325,7 @@ function SingleToolInline({
           toolUseId={tool.toolUseId}
           toolName={getToolCallLabel(tool.name, tool.input)}
           input={tool.input}
-          compactedResultText={tool.result as string}
+          compactedResultText={tool.result}
           sessionId={sessionId}
         />
         <AttachedPermissionReview review={review} className="px-3 pb-1.5" />
@@ -608,7 +599,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                           {tool.status === "error" ? t("toolGroupCard.error") : t("toolGroupCard.result")}
                         </div>
                         {/* Stub results render as collapsible CompactedToolResult. */}
-                        {isToolResultStub(tool.result) && sessionId ? (
+                        {typeof tool.result === "string" && isToolResultStubContent(tool.result) && sessionId ? (
                           <CompactedToolResult
                             key={control.calls?.[index]?.capture?.key}
                             control={control.calls?.[index]?.capture}

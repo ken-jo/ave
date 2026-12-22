@@ -1,5 +1,6 @@
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ProcessingDisplayLevel } from "../../../shared/processing-display-level.js";
+import { isToolResultStubContent } from "../../../shared/tool-result-stub.js";
 import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
 import { formatToolPayloadValue } from "../utils/tool-payload-format.js";
@@ -45,7 +46,8 @@ export function searchBlockEnd(turns: TranscriptTurn[], start: number, extended:
 export function matchingResult(entry: Extract<ChatEntry, { kind: "tool_group" }>, query: string, sensitive: boolean) {
   const needle = sensitive ? query : query.toLowerCase();
   for (const tool of entry.tools.toSorted((a, b) => a.displayOrder - b.displayOrder)) {
-    if (tool.result === undefined) continue;
+    if (tool.result === undefined || tool.status === "running"
+      || (typeof tool.result === "string" && isToolResultStubContent(tool.result))) continue;
     const text = formatToolPayloadValue(tool.result);
     if ((sensitive ? text : text.toLowerCase()).includes(needle)) return text;
   }
