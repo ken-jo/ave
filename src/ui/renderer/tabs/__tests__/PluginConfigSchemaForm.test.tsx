@@ -136,8 +136,8 @@ describe("PluginConfigSchemaForm validation and secret persistence", () => {
     const name = screen.getByRole("textbox");
     const saveName = screen.getByTestId("pcfg:settings-extension:name:save");
     const saveToken = screen.getByTestId("pcfg:settings-extension:token:save");
-    const waits = [toggle, requiredFixture(document.getElementById("pcfg:settings-extension:effort")), saveName, saveToken,
-      screen.getByTestId("pcfg:settings-extension:token:delete")];
+    const effort = requiredFixture(document.getElementById("pcfg:settings-extension:effort"));
+    const waits = [saveName, saveToken, screen.getByTestId("pcfg:settings-extension:token:delete")];
     fireEvent.change(name, { target: { value: "typed" } });
     fireEvent.change(screen.getByTestId("pcfg:settings-extension:token:input"), { target: { value: "typed-secret" } });
     for (const control of waits) expect(control).toBeEnabled();
@@ -146,6 +146,11 @@ describe("PluginConfigSchemaForm validation and secret persistence", () => {
       expect(control).toBeDisabled();
       fireEvent.click(control);
     }
+    for (const control of [toggle, effort]) expect(control).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(toggle);
+    fireEvent.change(effort, { target: { value: "high" } });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(effort).toHaveValue("low");
     fireEvent.keyDown(name, { key: "Enter" });
     expect(saveName).toHaveTextContent(t("pluginConfigSchemaForm.save"));
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ sync: true, effort: "low", name: "old" });
@@ -157,6 +162,23 @@ describe("PluginConfigSchemaForm validation and secret persistence", () => {
     expect(name).toHaveValue("typed");
     fireEvent.click(saveName);
     await waitFor(() => expect(onSave).toHaveBeenLastCalledWith({ sync: false, effort: "low", name: "typed" }));
+  });
+
+  it.each(["sync", "effort"])("keeps the keyboard focus on %s while its own save runs", async (key) => {
+    const { onSave } = form({ properties: { sync: { type: "boolean" }, effort: { type: "string", enum: ["low", "high"] } } }, { sync: false, effort: "low" });
+    let answer!: () => void;
+    onSave.mockImplementationOnce(() => new Promise<undefined>((resolve) => { answer = () => resolve(undefined); }));
+    const control = requiredFixture(document.getElementById(`pcfg:settings-extension:${key}`));
+    control.focus();
+    if (key === "sync") fireEvent.click(control);
+    else fireEvent.change(control, { target: { value: "high" } });
+    expect(onSave).toHaveBeenCalledOnce();
+    // A browser takes the focus from a control that becomes disabled; the test DOM does not.
+    expect(control).toBeEnabled();
+    expect(control).toHaveFocus();
+    answer();
+    await waitFor(() => expect(control).toHaveAttribute("aria-disabled", "false"));
+    expect(control).toHaveFocus();
   });
 
   it("keeps a failed secret draft and reports the failure inline", async () => {

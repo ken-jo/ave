@@ -15,6 +15,8 @@ import {
   normalizePermissionSettings,
   writePermissionSettings,
 } from "../permission-settings-store.js";
+import { PermissionManager } from "../permission-manager.js";
+import { permissionModeReviewerOverride, setPermissionModeReviewerOverride } from "../permission-mode-apply.js";
 import { PermissionTestResources } from "./test-resources.js";
 
 // Only ever named in a fault; `normalizePermissionSettings` reads no file.
@@ -264,6 +266,48 @@ describe("dispatchPermissionReviewerCommand — persistence", () => {
     });
     expect(readPermissionSettings(path).permissions.reviewer.mode).toBe("llm");
     expect(rewire).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a reviewer choice that cannot be saved", () => {
+  /** A malformed file is reported and never overwritten, so a change to it cannot be saved. */
+  function malformedSettings() {
+    const path = tmpSettingsPath();
+    writeFileSync(path, "{ not json");
+    return path;
+  }
+
+  it.each([{ verb: "mode", value: "disabled" }, { verb: "fallback", value: "rule" }] as const)("reports the failure for $verb instead of claiming success", async (command) => {
+    const path = malformedSettings();
+    const result = await dispatchPermissionReviewerCommand(command, path);
+    expect(result).toEqual({ ok: false, error: expect.any(String) });
+    expect(readFileSync(path, "utf8")).toBe("{ not json");
+  });
+
+  it("keeps the session's reviewer choice and leaves the running reviewer alone", async () => {
+    const manager = new PermissionManager();
+    setPermissionModeReviewerOverride(manager, "disabled");
+    const rewire = vi.fn(async () => {});
+
+    const result = await dispatchPermissionReviewerCommandWithRewire({ verb: "mode", value: "llm" }, rewire, malformedSettings(), manager);
+
+    expect(result.ok).toBe(false);
+    expect(permissionModeReviewerOverride(manager)).toBe("disabled");
+    expect(rewire).not.toHaveBeenCalled();
+  });
+
+  it("restores the session's reviewer choice when the new reviewer cannot start", async () => {
+    const path = tmpSettingsPath();
+    await setReviewerSettingsPersist({ mode: "disabled" }, path);
+    const manager = new PermissionManager();
+    setPermissionModeReviewerOverride(manager, "disabled");
+    const rewire = vi.fn(async () => { throw new Error("no provider configured"); });
+
+    const result = await dispatchPermissionReviewerCommandWithRewire({ verb: "mode", value: "llm" }, rewire, path, manager);
+
+    expect(result).toEqual({ ok: false, error: expect.stringContaining("reviewer rollback failed: no provider configured") });
+    expect(permissionModeReviewerOverride(manager)).toBe("disabled");
+    expect(readPermissionSettings(path).permissions.reviewer.mode).toBe("disabled");
   });
 });
 

@@ -1072,8 +1072,6 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     respondAskUserQuestion: vi.fn(async () => ({ ok: true })),
     listPendingAskUserQuestions: vi.fn(async () => overrides.pendingQuestions ?? []),
 
-    submitFeedback: vi.fn(async () => ({ ok: true })),
-
     ...(overrides.sideChat ? {
       sideChat: {
         // A pane's turn lands in that pane's own conversation, as main keeps it.

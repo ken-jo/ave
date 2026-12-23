@@ -18,7 +18,7 @@ import { endTurnScript } from "./conversation-loop-test-helpers.js";
 
 /** Records every request's tools exactly as the provider receives them: names and serialized bytes. */
 class RecordingProvider implements LLMProvider {
-  readonly vendor = "openai" as const;
+  vendor: LLMProvider["vendor"] = "openai";
   private index = 0;
   readonly requests: Array<{ names: string[]; bytes: string }> = [];
   readonly messages: StreamTurnParams["messages"][] = [];
@@ -62,6 +62,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
   headless?: boolean;
   withSearch?: boolean;
   approvalSurface?: "interactive" | "unavailable";
+  claudeModel?: string;
 } = {}): ConversationLoop {
   const toolRegistry = new ToolRegistry();
   // The surface-gated tool registers first, so a test can see it is sent last.
@@ -80,7 +81,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
   }
   const loop = new ConversationLoop({
     settingsService: {
-      get: (key: string) => (key === "experimental" ? {} : fakeLlmSettings()),
+      get: (key: string) => (key === "experimental" ? {} : fakeLlmSettings(opts.claudeModel ? { provider: "claude", model: opts.claudeModel } : {})),
       getSecret: () => "test-key",
     },
     systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource() }),
@@ -329,6 +330,30 @@ describe("surface-gated builtin deferral", () => {
 
     expect(provider.request(2).bytes).toBe(provider.request(1).bytes);
     expect(provider.request(2).names).toContain("surface_act");
+  });
+});
+
+describe("signed thinking when a search loads a tool in the middle of a turn", () => {
+  it.each([
+    // Checks each block against the tool list it followed, so a grown list would fail the request.
+    ["claude-opus-5-5", []],
+    // Checks nothing, and the open round's block must go back with its result.
+    ["claude-haiku-4-5", ["sig-search"]],
+  ])("%s: sends only blocks that are still valid", async (claudeModel, afterLoad) => {
+    const signed = (id: string, name: string, input: Record<string, unknown> = {}): StreamEvent[] => toolRound(id, name, input)
+      .map((event) => event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: id, signature: `sig-${id}` }] } : event);
+    const provider = new RecordingProvider([
+      signed("read", "plain_read"), signed("search", TOOL_SEARCH_TOOL_NAME, { query: "select:surface_act" }), signed("act", "surface_act"),
+      ...endTurnScript("ok"),
+    ]);
+    provider.vendor = "claude";
+    const loop = makeLoop(provider, { open: false, executed: 0 }, { claudeModel });
+    await loop.runTurn("hello", undefined, undefined, userKeyboardTurn());
+
+    const signatures = provider.messages.map((rows) => rows.flatMap((row) =>
+      row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []));
+    expect(provider.request(2).names).toContain("surface_act");
+    expect(signatures).toEqual([[], ["sig-read"], afterLoad, [...afterLoad, "sig-act"]]);
   });
 });
 

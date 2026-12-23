@@ -1057,6 +1057,25 @@ describe("reviewer outcome provenance and base-cache safety", () => {
     expect(complete).toHaveBeenCalledTimes(6);
   });
 
+  it("asks the user when the reviewer itself fails, and reviews the next call again", async () => {
+    const classify = vi.fn(async (): Promise<RiskVerdict> => ({ level: "low", reason: "harmless" }));
+    classify.mockRejectedValueOnce(new Error("reviewer crashed"));
+    const pm = new PermissionManager(tmpFile("permissions.json"));
+    pm.setMode("auto");
+    setReviewerForTest(pm, {
+      classifier: { classify }, cache: resources.makeVerdictCache(tmpFile("reviewer-cache.jsonl")),
+      recentlyDenied: makeRecentlyDeniedStore(tmpFile("recently-denied.jsonl")),
+    });
+    const review = async () => {
+      const permission = pm.checkDetailed("bash", "builtin", "shell", undefined, { sessionId: input.sessionId, trustOrigin: input.trustOrigin });
+      const result = await pm.dispatchReviewer("bash", { ...input, invocationId: randomUUID(), permissionDecision: permission }, undefined, { lane: "foreground-auto" });
+      return { result, decision: pm.resolveReviewedPermission(permission, result).decision };
+    };
+    expect(await review()).toMatchObject({ decision: "ask", result: { outcome: "error", verdict: { level: "high" } } });
+    expect(await review()).toMatchObject({ decision: "allow", result: { outcome: "fresh", verdict: { level: "low" } } });
+    expect(classify).toHaveBeenCalledTimes(2);
+  });
+
   it("does not cache a valid fresh verdict when the caller aborts before return", async () => {
     const abortController = new AbortController();
     const classify = vi.fn(async () => {

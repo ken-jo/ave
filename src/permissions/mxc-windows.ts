@@ -1505,8 +1505,11 @@ export interface MxcProtectedReadScan {
   readonly signal?: AbortSignal;
   readonly gitLayouts?: readonly Readonly<{ marker: string; gitdir: string; common: string }>[];
   readonly requiredPaths?: readonly string[];
-  readonly ordinaryReadRoot?: string;
+  /** Named targets outside the project. The folders among them share a small entry limit of their own. */
+  readonly namedReads?: readonly string[];
 }
+
+const MXC_NAMED_READ_LIMIT = 1_000;
 
 export class MxcProtectedReadCoverageError extends Error {
   constructor(cause: unknown) {
@@ -1516,12 +1519,9 @@ export class MxcProtectedReadCoverageError extends Error {
 
 function scanProtectedReadRows(
   grants: readonly AdmittedObligation[], masks: readonly AdmittedObligation[], spend: () => void,
-  gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>,
-  ordinaryReadRoot?: string,
+  gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>, list: (directory: string) => Iterable<MxcDirectoryEntry>,
 ): { readonly denies: readonly AdmittedObligation[]; readonly classes: ReadonlyMap<string, string> } {
   const matchSensitive = createSensitivePathMatcher("read", undefined, path => path, { inspectKeyMaterial: false });
-  const matchRepositorySensitive = ordinaryReadRoot === undefined ? matchSensitive : createSensitivePathMatcher("read", undefined, path => path,
-    { includeKeyMaterial: false, includeEnvironmentFiles: false, inspectKeyMaterial: false });
   const controls = [...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES];
   const gitControls: readonly string[] = [...GIT_CONTROL_ENTRIES, "info/attributes", "ave.id", "ave-pins"];
   const classes = new Map<string, string>();
@@ -1550,20 +1550,20 @@ function scanProtectedReadRows(
       if (kind === "file" && stats.nlink !== 1) throw new Error("File link equivalence is unverified");
       if (kind === "file" && name === ".git" && !knownMarkers.has(key)) throw new Error("Git marker routing is unverified");
       seen.set(key, { path, kind });
-      const ordinaryRead = ordinaryReadRoot !== undefined && isWindowsPathAtOrUnder(path, ordinaryReadRoot);
-      const matched = (ordinaryRead ? matchRepositorySensitive(path) : matchSensitive(path)) ?? protectedControlEntryFor(path, value => value)
+      const matched = matchSensitive(path) ?? protectedControlEntryFor(path, value => value)
         ?? controls.find(entry => normalized.includes(`/${entry}/`));
       if (matched !== undefined) classes.set(path, matched);
       if (name === "head" && kind === "file") contexts.add(winPath.dirname(path));
     }
-    return kind === "directory";
+    // One deny row covers a matched folder. A readable hard link to a file below it still refuses by its link count.
+    return kind === "directory" && !classes.has(path);
   };
   for (const grant of grants) {
     spend();
     if (grant.kind === "missing") throw new Error("Unverified vacant read grant");
     visit(grant.target, grant.kind === "dir" ? "directory" : "file");
   }
-  expandPatternDenies([], [], () => true, directory => listMxcPatternDirectory(directory, true), true, undefined, {
+  expandPatternDenies([], [], () => true, list, true, undefined, {
     roots: grants.filter(grant => grant.kind === "dir" && !coveredByMask(grant.target)).map(grant => grant.target),
     spend,
     visit: (directory, entry) => visit(winPath.join(directory, entry.name), entry.kind),
@@ -1634,7 +1634,7 @@ export function rankMxcFilesystem(
         assertWithinDeadline();
       };
       const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs,
-        retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths, scan.ordinaryReadRoot);
+        retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths, scan.namedReads);
       assertWithinDeadline();
       return ranked;
     } catch (error) {
@@ -1661,7 +1661,7 @@ function rankAdmittedMxcFilesystem(
   spend?: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]> = [],
   requiredPaths: readonly string[] = [],
-  ordinaryReadRoot?: string,
+  namedReads: readonly string[] = [],
 ): MxcFilesystemGrants {
   requireEnforceable(set);
   if (set.scope.principal !== "mxc") throw new TypeError("Filesystem obligations were issued for another principal");
@@ -1709,6 +1709,21 @@ function rankAdmittedMxcFilesystem(
     if (unrepresentable !== undefined) throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: unrepresentable.target }));
   }
   const discoveryReach = [...baseAllows, ...markerReads];
+  const strictLister = (): ((directory: string) => Iterable<MxcDirectoryEntry>) => {
+    let named = 0;
+    return directory => {
+      const entries = listMxcPatternDirectory(directory, true);
+      if (!namedReads.some(path => isWindowsPathAtOrUnder(directory, path))
+        || baseAllows.some(grant => grant.polarity.access === "write" && isWindowsPathAtOrUnder(directory, grant.target))) return entries;
+      return (function* () {
+        for (const entry of entries) {
+          if (++named > MXC_NAMED_READ_LIMIT) throw new Error(`The named folder holds more than ${MXC_NAMED_READ_LIMIT} entries`);
+          yield entry;
+        }
+      })();
+    };
+  };
+  const listForPatterns = spend === undefined ? (directory: string) => listMxcPatternDirectory(directory) : strictLister();
   let patterns: CanonicalPatternDeny[] = [];
   let patternOutcomes: ReadonlyMap<string, PatternOutcome> = new Map();
   const patternDenies = requestedPatterns.length === 0 ? [] : withLocalityDecision(() => {
@@ -1744,7 +1759,7 @@ function rankAdmittedMxcFilesystem(
           // Without a fresh identity match, use the usual directory checks.
         }
       }
-      return listMxcPatternDirectory(directory, spend !== undefined);
+      return listForPatterns(directory);
     }, true,
     path => {
       spend?.();
@@ -1788,7 +1803,7 @@ function rankAdmittedMxcFilesystem(
   // absent names held above: there is no content to scan, and a name that appears is found through its folder, stays under the deny on `.git`, or meets its watch.
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
     [...writes, ...reads].filter(entry => (entry.origin.source !== "git-discovery" || entry.kind !== "missing") && !heldAbsent.includes(entry)),
-    denied, spend, gitLayouts, ordinaryReadRoot,
+    denied, spend, gitLayouts, strictLister(),
   );
   const coveredVacantMarkers = new Set<AdmittedObligation>();
   if (protectedReads !== undefined) {

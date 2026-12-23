@@ -1,4 +1,5 @@
 // Capture signatures per stream step and echo them verbatim; aggregate responses can lose them.
+import { unusedNetworkFetch } from "../../../../__tests__/support/network-fetch-stubs.js";
 import { describe, it, expect, vi } from "vitest";
 import { collectStreamEvents as collect, streamFromArray as fromArray } from "./test-helpers.js";
 import type { StreamEvent } from "../../types.js";
@@ -8,7 +9,6 @@ import {
 } from "../adapter.js";
 import { claudeRequestShape } from "../../../../shared/model-host-policy.js";
 import { catalogModelFor } from "../../../../shared/context-budget.js";
-import { extractSignatureSafely } from "../signature-shim.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
 
 describe("Claude helpers — budget → thinking effort mapping", () => {
@@ -18,31 +18,6 @@ describe("Claude helpers — budget → thinking effort mapping", () => {
     expect(claudeRequestShape(catalogModelFor("claude", "claude-sonnet-5-5")?.model).adaptiveThinking).toBe(true);
     expect(claudeRequestShape(catalogModelFor("claude", "claude-sonnet-99")?.model).adaptiveThinking).toBe(false);
   });});
-
-describe("signature-shim — extractSignatureSafely", () => {
-  it("returns signature when present", () => {
-    expect(
-      extractSignatureSafely({
-        providerMetadata: { anthropic: { signature: "abc123" } },
-      }),
-    ).toBe("abc123");
-  });
-
-  it("returns null and warns when signature is missing (#12433 edge)", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(extractSignatureSafely({})).toBeNull();
-    expect(
-      extractSignatureSafely({ providerMetadata: { anthropic: {} } }),
-    ).toBeNull();
-    expect(
-      extractSignatureSafely({
-        providerMetadata: { anthropic: { signature: "" } },
-      }),
-    ).toBeNull();
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
-  });
-});
 
 describe("message-mapper — thinkingBlocks → assistant.reasoning parts (P3)", () => {
   it("prepends reasoning parts BEFORE text and tool-call parts, carrying signatures", () => {
@@ -128,17 +103,19 @@ describe("stream-mapper — Claude signature capture per-step", () => {
     warn.mockRestore();
   });
 
-  it("accumulates reasoning per block id and attaches signature on reasoning-end", async () => {
+  it("accumulates reasoning per block id and attaches the signature of its last delta", async () => {
     const canned = [
       { type: "start" },
       { type: "reasoning-start", id: "r1" },
       { type: "reasoning-delta", id: "r1", text: "hmm " },
       { type: "reasoning-delta", id: "r1", text: "ok" },
       {
-        type: "reasoning-end",
+        type: "reasoning-delta",
         id: "r1",
+        text: "",
         providerMetadata: { anthropic: { signature: "sig-block-1" } },
       },
+      { type: "reasoning-end", id: "r1" },
       { type: "text-delta", id: "t1", text: "answer" },
       {
         type: "finish",
@@ -162,10 +139,12 @@ describe("stream-mapper — Claude signature capture per-step", () => {
       { type: "reasoning-start", id: "r1" },
       { type: "reasoning-delta", id: "r1", text: "step-1" },
       {
-        type: "reasoning-end",
+        type: "reasoning-delta",
         id: "r1",
+        text: "",
         providerMetadata: { anthropic: { signature: "sig-1" } },
       },
+      { type: "reasoning-end", id: "r1" },
       {
         type: "tool-call",
         toolCallId: "call_a",
@@ -175,10 +154,12 @@ describe("stream-mapper — Claude signature capture per-step", () => {
       { type: "reasoning-start", id: "r2" },
       { type: "reasoning-delta", id: "r2", text: "step-2" },
       {
-        type: "reasoning-end",
+        type: "reasoning-delta",
         id: "r2",
+        text: "",
         providerMetadata: { anthropic: { signature: "sig-2" } },
       },
+      { type: "reasoning-end", id: "r2" },
       {
         type: "finish",
         finishReason: "tool-calls",
@@ -190,7 +171,7 @@ describe("stream-mapper — Claude signature capture per-step", () => {
     if (last?.type === "message_complete") {
       expect(last.thinkingBlocks).toEqual([
         { thinking: "step-1", signature: "sig-1" },
-        { thinking: "step-2", signature: "sig-2" },
+        { thinking: "step-2", signature: "sig-2", callsBefore: 1 },
       ]);
       expect(last.stopReason).toBe("tool_use");
     }
@@ -239,7 +220,7 @@ describe("stream-mapper — Claude signature capture per-step", () => {
       expect(last.thinkingBlocks).toBeUndefined();
     }
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("[signature-shim]"),
+      expect.stringContaining("reasoning block missing signature"),
     );
     warn.mockRestore();
   });
@@ -396,7 +377,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -452,7 +433,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -492,7 +473,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -535,7 +516,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -568,21 +549,21 @@ describe("Claude — L4 signature byte-equality round-trip", () => {
       { type: "reasoning-start", id: "r1" },
       { type: "reasoning-delta", id: "r1", text: "plan A" },
       {
-        type: "reasoning-end",
+        type: "reasoning-delta",
         id: "r1",
-        providerMetadata: {
-          anthropic: { signature: "SIG_AAA_BYTE_EQUAL_01" },
-        },
+        text: "",
+        providerMetadata: { anthropic: { signature: "SIG_AAA_BYTE_EQUAL_01" } },
       },
+      { type: "reasoning-end", id: "r1" },
       { type: "reasoning-start", id: "r2" },
       { type: "reasoning-delta", id: "r2", text: "plan B" },
       {
-        type: "reasoning-end",
+        type: "reasoning-delta",
         id: "r2",
-        providerMetadata: {
-          anthropic: { signature: "SIG_BBB_BYTE_EQUAL_02" },
-        },
+        text: "",
+        providerMetadata: { anthropic: { signature: "SIG_BBB_BYTE_EQUAL_02" } },
       },
+      { type: "reasoning-end", id: "r2" },
       {
         type: "tool-call",
         toolCallId: "tc1",

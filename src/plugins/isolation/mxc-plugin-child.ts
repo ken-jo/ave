@@ -66,6 +66,7 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
   capturePluginStderr(owned.stderr, pluginId, sensitiveValues);
   let cleanup: Promise<void> | undefined;
   let terminating = false;
+  let exitCode: number | undefined;
   const terminatingHandlers = new Set<() => void>();
   let fault: string | undefined;
   let resolveExit!: (reason: string) => void;
@@ -87,17 +88,26 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
   const stop = (reason: string): Promise<void> => {
     if (cleanup) return cleanup;
     terminating = true;
+    const startedAt = performance.now();
     log.debug("terminating native child %s: %s", pluginId, reason);
     // Publish cleanup before a listener can reenter termination.
     cleanup = release(reason);
     settleFirstRelease(cleanup);
+    const outcome = () => ({ pluginId, code: exitCode ?? null, elapsedMs: Math.round(performance.now() - startedAt) });
+    cleanup.then(
+      () => log.info(outcome(), "contained plugin process ended"),
+      (error: unknown) => log.warn({ ...outcome(), error: errorMessage(error) }, "contained plugin process end is not confirmed"),
+    );
     for (const handler of terminatingHandlers) handler();
     return cleanup;
   };
   // A failed completion is a fault, never death evidence. Disposal must still
   // confirm termination before onGone, release, or replacement can proceed.
   void owned.completion.then(
-    (result) => stop(`Plugin child exited code=${result.exitCode} timedOut=${result.timedOut}`),
+    (result) => {
+      exitCode = result.exitCode;
+      return stop(`Plugin child exited code=${result.exitCode} timedOut=${result.timedOut}`);
+    },
     (error: unknown) => { reportFault(error); return stop("Plugin child terminated after a stream fault"); },
   ).catch(reportFault);
   void firstRelease.catch(reportFault);

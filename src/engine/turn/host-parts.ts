@@ -3,7 +3,7 @@
 // Freezing per-turn context into history follows VS Code Copilot's RenderedUserMessageMetadata
 // (extensions/copilot/src/extension/intents/node/agentIntent.ts); the diff follows Codex CLI's world-state rendering.
 import { createHash } from "node:crypto";
-import type { GenericMessage, MessageMeta, UserContentPart } from "../llm/types.js";
+import type { GenericMessage, MessageMeta, ToolSchema, UserContentPart } from "../llm/types.js";
 
 /** Project stored host parts into request rows. Pure over the rows and idempotent: projected rows carry no host parts. */
 export function projectHostParts(rows: readonly GenericMessage[]): GenericMessage[] {
@@ -85,12 +85,15 @@ export function hostPartsPatch(
   };
 }
 
-/** The SHA-256 the system prompt is recorded by in row metadata (MessageMeta.systemPromptSha256). */
-export function systemPromptSha256(systemPrompt: string): string {
-  return createHash("sha256").update(systemPrompt).digest("hex");
+/**
+ * The SHA-256 of what every request puts before the conversation, the system prompt and the tool definitions, recorded in
+ * row metadata (MessageMeta.systemPromptSha256).
+ */
+export function systemPromptSha256(systemPrompt: string, tools: readonly ToolSchema[] | undefined): string {
+  return createHash("sha256").update(JSON.stringify([systemPrompt, tools ?? []])).digest("hex");
 }
 
-/** The system prompt hash the latest stamped row in history was sent with, if any row carries one. */
+/** The hash the latest stamped row in history was sent with, if any row carries one. */
 export function latestSystemPromptSha256(rows: readonly GenericMessage[]): string | undefined {
   for (let index = rows.length - 1; index >= 0; index--) {
     const stamped = rows[index]?.meta?.systemPromptSha256;

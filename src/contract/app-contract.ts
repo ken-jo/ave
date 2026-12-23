@@ -217,9 +217,6 @@ export const CHANNELS = {
     add: "ave:starred:add",
     remove: "ave:starred:remove",
   },
-  feedback: {
-    submit: "ave:feedback:submit",
-  },
   askUserQuestion: {
     respond: "ave:ask-user-question:respond",
     // The questions still waiting, read by a renderer that (re)loaded after

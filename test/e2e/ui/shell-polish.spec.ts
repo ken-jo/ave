@@ -158,9 +158,9 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
     const marks = await page.evaluate(() => (window as unknown as { __treeMarks: Record<string, number> }).__treeMarks);
     test.info().annotations.push({ type: 'restore-shift', description: `first rows ${marks.first?.toFixed(0)}ms, selected seventh ${marks.selected?.toFixed(0)}ms, late by ${((marks.selected ?? 0) - (marks.first ?? 0)).toFixed(0)}ms` });
 
-    // ── Item 4: a count on the bell.
+    // ── Item 4: the unread mark on the notices button.
     await sendRendererEvent(app, page, CHANNELS.plugins.installResult, { slug: 'shell-polish-notice', success: true });
-    await expect(page.getByTestId('notification-bell-count')).toHaveText('1');
+    await expect(page.getByTestId('notification-bell-unread')).toBeVisible();
 
     for (const config of CONFIGS) {
       if (config.glass && !glassAvailable) continue;
@@ -206,8 +206,8 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
       await page.getByTestId('sidebar-project-home').click();
       await expect(plate).toHaveCSS('visibility', 'hidden');
 
-      // Item 4: the whole badge is on screen and nothing clips it; points inside it reach the bell, not something above.
-      const badge = await page.getByTestId('notification-bell-count').evaluate((element) => {
+      // Item 4: the whole badge is on screen and nothing clips it; points inside it reach the button, not something above.
+      const badge = await page.getByTestId('notification-bell-unread').evaluate((element) => {
         const box = element.getBoundingClientRect();
         const clippedBy = [];
         for (let parent = element.parentElement; parent; parent = parent.parentElement) {
@@ -216,7 +216,7 @@ test('rail, recent section and bell badge hold in github light and dark, glass o
           const outer = parent.getBoundingClientRect();
           if (box.top < outer.top || box.left < outer.left || box.bottom > outer.bottom || box.right > outer.right) clippedBy.push(parent.getAttribute('data-testid') ?? parent.className.slice(0, 60));
         }
-        // The badge passes clicks to the bell (pointer-events: none), which hit testing skips; take hits for this probe only, so
+        // The badge passes clicks to the button (pointer-events: none), which hit testing skips; take hits for this probe only, so
         // a point that lands on anything painted above the badge shows up as a miss.
         const cx = (box.left + box.right) / 2, cy = (box.top + box.bottom) / 2, r = box.height / 2 - 1.5;
         const before = element.style.pointerEvents;

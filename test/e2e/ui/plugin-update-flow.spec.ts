@@ -40,37 +40,41 @@ async function injectUpdatesAvailable(app: ElectronApplication, page: Page, upda
   await sendRendererEvent(app, page, 'marketplace:updates-available', updates);
 }
 
-function pill(page: Page) {
-  return page.getByTestId('marketplace-update-action');
+/** The updates' row in the title band's status indicator, whose list this opens. */
+async function updateRow(page: Page) {
+  const popover = page.getByTestId('toolbar-status-indicator-popover');
+  if (!(await popover.isVisible())) await page.getByTestId('toolbar-status-indicator').click({ timeout: 10_000 });
+  await expect(popover).toBeVisible();
+  return popover.locator('[data-status="extension-updates"]');
 }
 
 test.skip(!existsSync(MAIN_ENTRY), 'dist/src/main/main.js not built; run bun run build first');
 
-test.describe('update pill → review (design §15.6)', () => {
-  test('several updates open the Installed view, and nothing installs from the pill', async ({ app, mainWindow }) => {
+test.describe('update status → review (design §15.6)', () => {
+  test('several updates open the Installed view, and nothing installs from the band', async ({ app, mainWindow }) => {
     await injectUpdatesAvailable(app, mainWindow, [meeting, proofread]);
-    await expect(pill(mainWindow)).toBeVisible({ timeout: 10_000 });
-    await expect(pill(mainWindow)).toHaveAttribute('title', /Meeting → 1\.1\.0/);
-    await expect(pill(mainWindow)).toHaveAttribute('title', /Proofread → 0\.3\.0/);
+    await expect(await updateRow(mainWindow)).toBeVisible({ timeout: 10_000 });
+    await expect(await updateRow(mainWindow)).toContainText(/Meeting → 1\.1\.0/);
+    await expect(await updateRow(mainWindow)).toContainText(/Proofread → 0\.3\.0/);
 
     await forceWideMainWindow(app, mainWindow);
-    await pill(mainWindow).click();
+    await (await updateRow(mainWindow)).getByTestId('marketplace-update-action').click();
 
     await expect(mainWindow.getByTestId('git-marketplace')).toBeVisible({ timeout: 15_000 });
     await expect(mainWindow.getByTestId('git-marketplace:installed')).toHaveAttribute('aria-selected', 'true');
     await expect(liveByTestId(mainWindow, 'git-marketplace:sheet')).toHaveCount(0);
     // Opening review does not install or clear the update indicator.
-    await expect(pill(mainWindow)).toBeVisible();
+    await expect(await updateRow(mainWindow)).toBeVisible();
 
     await closeInlineSettings(app, mainWindow);
   });
 
   test('one update opens its package sheet', async ({ app, mainWindow }) => {
     await injectUpdatesAvailable(app, mainWindow, [meeting]);
-    await expect(pill(mainWindow)).toBeVisible({ timeout: 10_000 });
+    await expect(await updateRow(mainWindow)).toBeVisible({ timeout: 10_000 });
 
     await forceWideMainWindow(app, mainWindow);
-    await pill(mainWindow).click();
+    await (await updateRow(mainWindow)).getByTestId('marketplace-update-action').click();
 
     await expect(liveByTestId(mainWindow, 'git-marketplace:sheet')).toBeVisible({ timeout: 15_000 });
     await mainWindow.getByTestId('git-marketplace:sheet:close').click();
@@ -79,20 +83,20 @@ test.describe('update pill → review (design §15.6)', () => {
 
   test('counts only the updates that need the user (design §18.7.5)', async ({ app, mainWindow }) => {
     await injectUpdatesAvailable(app, mainWindow, [meeting, { ...proofread, state: 'applied' }]);
-    await expect(pill(mainWindow)).toBeVisible({ timeout: 10_000 });
-    await expect(pill(mainWindow)).toHaveAttribute('title', /Meeting → 1\.1\.0/);
-    await expect(pill(mainWindow)).not.toHaveAttribute('title', /Proofread/);
+    await expect(await updateRow(mainWindow)).toBeVisible({ timeout: 10_000 });
+    await expect(await updateRow(mainWindow)).toContainText(/Meeting → 1\.1\.0/);
+    await expect(await updateRow(mainWindow)).not.toContainText(/Proofread/);
 
     await injectUpdatesAvailable(app, mainWindow, [{ ...meeting, state: 'waiting' }, { ...proofread, state: 'automatic' }]);
-    await expect(pill(mainWindow)).toHaveCount(0);
+    await expect(await updateRow(mainWindow)).toHaveCount(0);
   });
 
-  test('skip hides the pill and records the skipped versions', async ({ app, mainWindow }) => {
+  test('skip removes the row and records the skipped versions', async ({ app, mainWindow }) => {
     await injectUpdatesAvailable(app, mainWindow, [meeting, proofread]);
-    await expect(pill(mainWindow)).toBeVisible({ timeout: 10_000 });
+    await expect(await updateRow(mainWindow)).toBeVisible({ timeout: 10_000 });
 
-    await mainWindow.getByTestId('marketplace-update-skip').click();
-    await expect(pill(mainWindow)).toHaveCount(0);
+    await (await updateRow(mainWindow)).getByTestId('marketplace-update-skip').click();
+    await expect(await updateRow(mainWindow)).toHaveCount(0);
 
     await expect
       .poll(async () =>
@@ -105,8 +109,8 @@ test.describe('update pill → review (design §15.6)', () => {
       .toEqual({ meeting: '1.1.0', 'skill:proofread': '0.3.0' });
 
     await injectUpdatesAvailable(app, mainWindow, [meeting]);
-    await expect(pill(mainWindow)).toHaveCount(0);
+    await expect(await updateRow(mainWindow)).toHaveCount(0);
     await injectUpdatesAvailable(app, mainWindow, [{ ...meeting, to: '1.2.0' }]);
-    await expect(pill(mainWindow)).toBeVisible();
+    await expect(await updateRow(mainWindow)).toBeVisible();
   });
 });

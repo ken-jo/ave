@@ -1582,6 +1582,13 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(hkcuAfterStop).toBeGreaterThan(appStop);
     expect(ownershipAssertion).toBeGreaterThan(hkcuAfterStop);
     expect(normalUninstall).toBeGreaterThan(ownershipAssertion);
+    const unpackedStart = runPass.indexOf('"win-unpacked"');
+    const recheck = runPass.lastIndexOf(
+      "await assertRuntimeNotificationArtifacts(state.machineInstall)",
+    );
+    expect(unpackedStart).toBeGreaterThan(ownershipAssertion);
+    expect(recheck).toBeGreaterThan(unpackedStart);
+    expect(normalUninstall).toBeGreaterThan(recheck);
     expect(runPass).not.toContain(
       "cleanupOwnedRuntimeNotificationArtifacts(state.machineInstall)",
     );
@@ -2212,4 +2219,15 @@ describe("NSIS app-running macro parity", () => {
     ];
     expect(macroBody(readRepoFile("build/installer.nsh"), "customCheckAppRunning")).toEqual(expected);
   });
+});
+
+it("names setup's own exit code and message when Git was not placed", () => {
+  const installDir = mkdtempSync(join(tmpdir(), "ave-git-failure-"));
+  try {
+    writeFileSync(join(installDir, "git-install-failure.txt"), "exit 2\r\nAve git: download failed: (504) Gateway Timeout.\r\n");
+    expect(() => assertHostedGitPlacement({ installDir }))
+      .toThrow("Setup did not install Git: exit 2\r\nAve git: download failed: (504) Gateway Timeout.");
+  } finally {
+    rmSync(installDir, { recursive: true });
+  }
 });

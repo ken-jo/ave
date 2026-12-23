@@ -176,7 +176,7 @@ describe("host terminal history chokepoint", () => {
     await inTurn((turn) => {
       expect(bounded.getUserQuoteTexts("s1")).toEqual(["delete the build folder"]);
       // Both user images and the tool image go: the user row by count, the tool result through the declared restore.
-      expect(applyRequestImageBound(bounded, 3)).toBe(3);
+      expect(applyRequestImageBound(bounded, 3, { keepOpenToolRound: false })).toBe(3);
       const [user, , tool] = bounded.getMessages();
       expect(user?.meta?.withheldImages).toBe(2);
       expect(user?.content).toHaveLength(3);

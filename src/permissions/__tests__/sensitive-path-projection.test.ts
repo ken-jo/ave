@@ -1,7 +1,8 @@
 // Host guards and sandbox floors project one sensitive-path table; no secret may be readable through either. Saved history deliberately permits builtin reads only. Put the test target inside allowed scope so directory policy cannot hide a missing hard deny.
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 
 import { configureHostResources } from "../../main/host-resources.js";
 import { assertReadableFilePath } from "../../tools/file-read-core.js";
@@ -22,7 +23,7 @@ import {
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
 const FAKE_AVE_HOME = join(tmpdir(), "ave-projection-test-home", ".ave");
-const HOME = homedir();
+const HOME = withTemporaryPolicyHome();
 const CWD = join(tmpdir(), "ave-projection-test-cwd");
 
 function anchorRoot(anchor: SensitiveEntry["anchor"]): string {

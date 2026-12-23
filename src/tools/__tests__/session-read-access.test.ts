@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep, resolve } from "node:path";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST } from "../../permissions/approval-gate.js";
@@ -43,6 +44,8 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   await cleanupTmpDir(root);
 });
+
+withTemporaryPolicyHome();
 
 describe("configured saved-session access", () => {
   it("reads and discovers real history through the public file surfaces outside the project", async () => {

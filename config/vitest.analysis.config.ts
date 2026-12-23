@@ -77,6 +77,15 @@ export default defineConfig({
       if (isAveHomeGuardSeam(id)) return `export * from ${JSON.stringify(AVE_HOME_GUARD)};\n`;
       return null;
     },
+  }, {
+    // Vite rewrites `new URL(…, import.meta.url)` for browser environments, so the jsdom project would measure host
+    // code at other positions than the node project and coverage would count its branches twice.
+    name: "host-url-source",
+    configResolved({ plugins }) {
+      const rewrite = plugins.find(({ name }) => name === "vite:asset-import-meta-url");
+      if (!rewrite) throw new Error("Vite no longer has the plugin vite:asset-import-meta-url");
+      rewrite.applyToEnvironment = () => false;
+    },
   }],
   test: {
     // Dependency directories can be shared by worktrees with different lockfiles.
