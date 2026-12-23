@@ -16,6 +16,7 @@ const mockedElectron = vi.hoisted(() => ({
     commandLine: {
       appendSwitch: vi.fn(),
       appendArgument: vi.fn(),
+      hasSwitch: vi.fn((_name: string) => false),
     },
     on: vi.fn(),
     setActivationPolicy: vi.fn(),
@@ -40,6 +41,11 @@ vi.mock("electron", () => ({
   app: mockedElectron.app,
   protocol: mockedElectron.protocol,
   shell: mockedElectron.shell,
+}));
+const marker = vi.hoisted(() => ({ state: "absent" }));
+vi.mock("../ave-protocol-registration.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../ave-protocol-registration.js")>(),
+  getPackagedWindowsProtocolMarkerState: () => marker.state,
 }));
 vi.mock("../ensure-workspace-cwd.js", () => ({
   ensureWorkspaceCwd: mockedElectron.ensureWorkspaceCwd,
@@ -134,6 +140,27 @@ describe("runEarlyBootEnv", () => {
     } finally { mockedElectron.app.isPackaged = false; }
     expect(mockedElectron.app.setAppUserModelId).toHaveBeenLastCalledWith("ai.agent-connector.ave");
     expect(mockedElectron.app.setToastActivatorCLSID).toHaveBeenLastCalledWith("{62FD3EFB-B3D2-4235-9402-6979F52C0286}");
+  });
+
+  it.each([
+    { start: "another AVE_HOME", home: "C:\\Temp\\ave-copy", userDataDir: false, installed: false, off: true },
+    { start: "--user-data-dir", home: undefined, userDataDir: true, installed: false, off: true },
+    { start: "another AVE_HOME, installed copy", home: "C:\\Temp\\ave-copy", userDataDir: true, installed: true, off: false },
+    { start: "the normal profile", home: undefined, userDataDir: false, installed: false, off: false },
+  ])("turns page notifications off in a packaged Windows start only for an isolated copy: $start", ({ home, userDataDir, installed, off }) => {
+    marker.state = installed ? "present" : "absent";
+    setProcessPlatform("win32");
+    vi.stubEnv("AVE_HOME", home);
+    mockedElectron.app.commandLine.hasSwitch.mockImplementation((name) => name === "user-data-dir" && userDataDir);
+    mockedElectron.app.isPackaged = true;
+    try {
+      runEarlyBootEnv();
+    } finally {
+      mockedElectron.app.isPackaged = false;
+      marker.state = "absent";
+      mockedElectron.app.commandLine.hasSwitch.mockReset().mockReturnValue(false);
+    }
+    expect(appended.some(({ name }) => name === "disable-notifications")).toBe(off);
   });
 
   it("exits a packaged Windows boot before notification setup while uninstall cleanup holds the user's lock", () => {
