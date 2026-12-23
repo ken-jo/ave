@@ -223,13 +223,10 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     });
   });
 
-  it("answers no variable read beside the folder of a held shell", async () => {
-    const release = holdJobShellToFolder(SESSION, project);
-    try { expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject(refused); }
-    finally { release(); }
-  });
-
-  it("does not start a shell that is held to its folder after the repository was found for it", async () => {
+  it.each([
+    ["a literal read in the folder", "Get-Content notes.txt"],
+    ["a variable read beside it", "$p='..\\docs\\a.md'; Get-Content $p"],
+  ])("does not start a shell that is held to its folder after the repository was found for it: %s", async (_label, command) => {
     let release: (() => void) | undefined;
     const discover = discovery.discoverEnclosingRepository;
     vi.spyOn(discovery, "discoverEnclosingRepository").mockImplementation(async (...args) => {
@@ -237,8 +234,9 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       release ??= holdJobShellToFolder(SESSION, project);
       return repository;
     });
-    try { expect(await run("Get-Content notes.txt")).toMatchObject(refused); }
-    finally { release?.(); }
+    try {
+      expect(await run(command)).toMatchObject({ ...refused, content: expect.stringContaining("A shell held to its folder cannot take the repository around it") });
+    } finally { release?.(); }
     expect(release).toBeDefined();
   });
 
