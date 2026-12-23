@@ -7330,6 +7330,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "unifiedSearchPanel.sectionCurrentConversation": "현재 대화",
   "unifiedSearchPanel.metaCurrentSession": "현재 세션",
   "unifiedSearchPanel.sectionHistory": "대화 기록",
+  "unifiedSearchPanel.sectionConversationContent": "대화 내용",
   "unifiedSearchPanel.labelConversationContent": "대화 내용 · {date}",
   "unifiedSearchPanel.labelSessionTitle": "세션 제목",
   "unifiedSearchPanel.sectionStarred": "핀",
@@ -7343,6 +7344,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "unifiedSearchPanel.noResults": "검색 결과가 없습니다.",
   "unifiedSearchPanel.noItems": "검색할 항목이 없습니다.",
   "unifiedSearchPanel.searching": "검색 중",
+  "conversationSearch.searching": "대화를 아직 검색하고 있습니다.",
+  "conversationSearch.found": "찾은 대화: {count}개",
   "conversationSearch.busy": "대화를 저장하는 중이라 지금은 검색할 수 없습니다. 잠시 후 자동으로 다시 검색합니다.",
   "conversationSearch.unavailable": "지금은 대화를 검색할 수 없습니다. 자동으로 다시 시도합니다.",
 

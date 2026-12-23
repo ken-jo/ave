@@ -1,9 +1,10 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { UnifiedSearchPanel, type UnifiedSearchPanelProps } from "../UnifiedSearchPanel.js";
 import { makeMockAveApi, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 
 function asApi(mock: MockAveApi): AveApi {
   return mock as unknown as AveApi;
@@ -182,4 +183,39 @@ describe("UnifiedSearchPanel", () => {
       await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text));
       expect(screen.queryByText("검색 결과가 없습니다.")).toBeNull();
     });
+
+  it("adds late conversations below everything else, keeping the focused result and its place", async () => {
+    const props = defaultProps();
+    const conversations = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(conversations.promise);
+    render(<UnifiedSearchPanel {...props} />);
+    const note = (await screen.findByText("검색 메모리")).closest("button");
+    if (!note) throw new Error("Missing note result");
+    await waitFor(() => expect(props.api.memorySearchSessions).toHaveBeenCalled());
+    expect(screen.getByRole("status").textContent).toBe("대화를 아직 검색하고 있습니다.");
+    expect(within(screen.getByTestId("unified-search-section-대화 내용")).getByText("검색 중")).toBeTruthy();
+    note.focus();
+    const before = screen.getAllByRole("button");
+
+    conversations.resolve([{ sessionId: "sess-2", matchedMessage: "늦은 대화", timestamp: "2026-05-11T00:00:00.000Z" }]);
+    const late = (await screen.findByText("늦은 대화")).closest("button");
+    expect(document.activeElement).toBe(note);
+    expect(screen.getAllByRole("button")).toEqual([...before, late]);
+    expect(screen.getByRole("status").textContent).toBe("찾은 대화: 1개");
+    fireEvent.click(note);
+    expect(props.onOpenMemoryView).toHaveBeenCalledOnce();
+    expect(props.onLoadSession).not.toHaveBeenCalled();
+  });
+
+  it("does not claim that nothing was found while conversations are still being searched", async () => {
+    const props = defaultProps({ query: "nothing else matches", conversationMatches: [], sessions: [], starred: [] });
+    const conversations = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchEntries).mockResolvedValue([]);
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(conversations.promise);
+    render(<UnifiedSearchPanel {...props} />);
+    await waitFor(() => expect(props.api.memorySearchSessions).toHaveBeenCalled());
+    expect(screen.queryByText("검색 결과가 없습니다.")).toBeNull();
+    conversations.resolve([]);
+    expect(await screen.findByText("검색 결과가 없습니다.")).toBeTruthy();
+  });
 });

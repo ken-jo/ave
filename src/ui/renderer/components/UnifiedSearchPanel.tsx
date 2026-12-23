@@ -127,6 +127,7 @@ export function UnifiedSearchPanel({
     noteResults,
     sessionResults,
     sessionGap,
+    sessionsLoading,
     loading: memoryLoading,
     reset: resetMemorySearch,
   } = useMemorySearch(api, project);
@@ -221,6 +222,7 @@ export function UnifiedSearchPanel({
   const noResults =
     progress === undefined &&
     !memoryLoading &&
+    !sessionsLoading &&
     !routinesLoading &&
     sessionGap === undefined &&
     conversationResults.length === 0 &&
@@ -330,19 +332,9 @@ export function UnifiedSearchPanel({
 
             <SearchSection
               title={t("unifiedSearchPanel.sectionHistory")}
-              count={sessionResults.length + sessionResultsByTitle.length}
+              count={sessionResultsByTitle.length}
               icon={<Clock3 className="h-3.5 w-3.5" />}
             >
-              {sessionResults.map((session) => (
-                <SearchResultButton
-                  key={`memory-session:${session.sessionId}:${session.timestamp}`}
-                  label={t("unifiedSearchPanel.labelConversationContent", { date: formatMediumDateTime(session.timestamp, locale) })}
-                  meta={shortSessionId(session.sessionId)}
-                  onClick={() => handleLoadSession(session.sessionId)}
-                >
-                  {highlightText(previewText(session.matchedMessage), trimmedQuery, { caseSensitive }) ?? previewText(session.matchedMessage)}
-                </SearchResultButton>
-              ))}
               {sessionResultsByTitle.map((session) => (
                 <SearchResultButton
                   key={`session-title:${session.id}`}
@@ -413,7 +405,25 @@ export function UnifiedSearchPanel({
               ))}
             </SearchSection>
 
-            <ConversationSearchStatus gap={sessionGap} />
+            {/* Last, because it is answered last: nothing above it moves. */}
+            <SearchSection
+              title={t("unifiedSearchPanel.sectionConversationContent")}
+              count={sessionResults.length}
+              icon={<Clock3 className="h-3.5 w-3.5" />}
+              loading={sessionsLoading}
+            >
+              {sessionResults.map((session) => (
+                <SearchResultButton
+                  key={`memory-session:${session.sessionId}:${session.timestamp}`}
+                  label={t("unifiedSearchPanel.labelConversationContent", { date: formatMediumDateTime(session.timestamp, locale) })}
+                  meta={shortSessionId(session.sessionId)}
+                  onClick={() => handleLoadSession(session.sessionId)}
+                >
+                  {highlightText(previewText(session.matchedMessage), trimmedQuery, { caseSensitive }) ?? previewText(session.matchedMessage)}
+                </SearchResultButton>
+              ))}
+            </SearchSection>
+            <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} />
 
             {noResults && (
               <EmptyState align="center" className="px-3 py-8" title={trimmedQuery ? t("unifiedSearchPanel.noResults") : t("unifiedSearchPanel.noItems")} />

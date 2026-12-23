@@ -150,7 +150,7 @@ type PanelToast =
 
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
   const { t, locale } = useTranslation();
-  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, loading, refresh } = useMemorySearch(api, project);
+  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, loading, refresh } = useMemorySearch(api, project);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -516,7 +516,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </div>
           </TabsContent>
           <TabsContent value="sessions" className="mt-2 flex-1 min-h-0 overflow-hidden rounded-lg border">
-            {sessionResults.length > 0 && !loading && (
+            {sessionResults.length > 0 && !sessionsLoading && (
               <div className="flex items-center rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
                 <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("memorySearchPanel.sessionsTab")}
@@ -525,8 +525,8 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             )}
             <ScrollArea className="h-full pr-2">
               <div className="flex flex-col gap-2 p-3">
-                <ConversationSearchStatus gap={sessionGap} />
-                {loading ? (
+                <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} />
+                {sessionsLoading ? (
                   <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
                 ) : sessionGap ? null : sessionResults.length === 0 ? (
                   <EmptyState className="px-0 py-4" title={query === "" ? t("memorySearchPanel.noSessionsEmpty") : t("memorySearchPanel.noResults")} />

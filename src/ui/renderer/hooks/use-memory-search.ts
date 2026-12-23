@@ -98,6 +98,7 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
   const [sessionCatalog, setSessionCatalog] = useState<SessionResult[]>([]);
   const [noteResults, setNoteResults] = useState<NoteResult[]>([]);
   const [found, setFound] = useState<{ key: string; sessions: SessionResult[]; gap: SessionSearchGap | undefined }>();
+  const [notesAnswered, setNotesAnswered] = useState<string>();
   const [loading, setLoading] = useState(false);
   const aliveRef = useRef(true);
   const refreshId = useRef(0);
@@ -183,11 +184,14 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
         if (!aliveRef.current || cancelled) return;
         setNoteResults([]);
       } finally {
-        if (aliveRef.current && !cancelled) setLoading(false);
+        if (aliveRef.current && !cancelled) {
+          setLoading(false);
+          setNotesAnswered(searchKey);
+        }
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, api, noteCatalog, project]);
+  }, [query, api, noteCatalog, project, searchKey]);
 
   useEffect(() => {
     if (query.trim() === "") return;
@@ -220,12 +224,14 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
   }, []);
 
   const searching = query.trim() !== "";
-  const current = found?.key === searchKey ? found : undefined;
+  // Conversations wait for the notes, so that a list never grows above one that is already being read.
+  const current = found?.key === searchKey && notesAnswered === searchKey ? found : undefined;
   return {
     query, setQuery, summaries, catalogRevision, noteCatalog, noteResults,
     sessionResults: searching ? current?.sessions ?? NO_SESSIONS : sessionCatalog,
     /** Why conversations have no answer yet; the search repeats itself unless indexing is off. */
     sessionGap: searching ? current?.gap : undefined,
-    loading: loading || (searching && !current), refresh, reset,
+    sessionsLoading: searching ? !current : loading,
+    loading, refresh, reset,
   };
 }

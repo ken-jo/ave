@@ -7328,6 +7328,7 @@ export const en = {
   "unifiedSearchPanel.sectionCurrentConversation": "Current Conversation",
   "unifiedSearchPanel.metaCurrentSession": "Current session",
   "unifiedSearchPanel.sectionHistory": "Conversation History",
+  "unifiedSearchPanel.sectionConversationContent": "Conversation Contents",
   "unifiedSearchPanel.labelConversationContent": "Conversation · {date}",
   "unifiedSearchPanel.labelSessionTitle": "Session Title",
   "unifiedSearchPanel.sectionStarred": "Pinned",
@@ -7341,6 +7342,8 @@ export const en = {
   "unifiedSearchPanel.noResults": "No search results found.",
   "unifiedSearchPanel.noItems": "No items to search.",
   "unifiedSearchPanel.searching": "Searching",
+  "conversationSearch.searching": "Still searching conversations.",
+  "conversationSearch.found": "Conversations found: {count}",
   "conversationSearch.busy": "Conversations are being saved and can't be searched right now. Ave will search them again in a moment.",
   "conversationSearch.unavailable": "Conversations can't be searched right now. Ave keeps trying.",
 

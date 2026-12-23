@@ -3,14 +3,16 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useMemorySearch } from "../hooks/use-memory-search.js";
 import type { AveApi } from "../types.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 
 function Harness({ api }: { api: AveApi }) {
-  const { query, setQuery, noteResults, sessionResults, sessionGap, loading } = useMemorySearch(api);
+  const { query, setQuery, noteResults, sessionResults, sessionGap, sessionsLoading, loading } = useMemorySearch(api);
 
   return (
     <div>
       <input aria-label="query" value={query} onChange={(e) => setQuery(e.target.value)} />
       <div data-testid="loading">{String(loading)}</div>
+      <div data-testid="sessions-loading">{String(sessionsLoading)}</div>
       <div data-testid="notes">{noteResults.map((note) => note.title).join(",")}</div>
       <div data-testid="gap">{sessionGap}</div>
       <div data-testid="sessions">{sessionResults.map((session) => session.sessionId).join(",")}</div>
@@ -149,7 +151,7 @@ describe("useMemorySearch", () => {
     render(<Harness api={searchApi(search)} />);
     type("word");
     await pass(200);
-    expect([shown("gap"), shown("loading")]).toEqual([unanswered, "false"]);
+    expect([shown("gap"), shown("sessions-loading")]).toEqual([unanswered, "false"]);
     await pass(2_000);
     expect(shown("gap")).toBe(unanswered);
     await pass(10_000);
@@ -191,5 +193,67 @@ describe("useMemorySearch", () => {
     const calls = search.mock.calls.length;
     await pass(60_000);
     expect(search).toHaveBeenCalledTimes(calls);
+  });
+
+  it("shows notes while conversations are still being searched", async () => {
+    vi.useFakeTimers();
+    const conversations = deferred<unknown>();
+    const api = Object.assign(searchApi(vi.fn(() => conversations.promise)), {
+      memorySearchEntries: vi.fn().mockResolvedValue([{ title: "note", excerpt: "" }]),
+    });
+    render(<Harness api={api} />);
+    await pass(1);
+    type("word");
+    await pass(200);
+    expect([shown("notes"), shown("loading"), shown("sessions-loading")]).toEqual(["note", "false", "true"]);
+    conversations.resolve(found("found"));
+    await pass(1);
+    expect([shown("sessions"), shown("sessions-loading")]).toEqual(["found", "false"]);
+  });
+
+  it("holds conversations back until the notes are answered", async () => {
+    vi.useFakeTimers();
+    const notes = deferred<unknown>();
+    render(<Harness api={Object.assign(searchApi(vi.fn().mockResolvedValue(found("found"))), { memorySearchEntries: vi.fn(() => notes.promise) })} />);
+    await pass(1);
+    type("word");
+    await pass(200);
+    expect([shown("sessions"), shown("sessions-loading")]).toEqual(["", "true"]);
+    notes.resolve([]);
+    await pass(1);
+    expect([shown("sessions"), shown("sessions-loading")]).toEqual(["found", "false"]);
+  });
+
+  it("drops the conversations of an older query that answer late", async () => {
+    vi.useFakeTimers();
+    const answers = { old: deferred<unknown>(), new: deferred<unknown>() };
+    render(<Harness api={searchApi(vi.fn((query: "old" | "new") => answers[query].promise))} />);
+    await pass(1);
+    type("old");
+    await pass(200);
+    type("new");
+    await pass(200);
+    answers.old.resolve(found("old"));
+    await pass(1);
+    expect([shown("sessions"), shown("sessions-loading")]).toEqual(["", "true"]);
+    answers.new.resolve(found("new"));
+    await pass(1);
+    expect(shown("sessions")).toBe("new");
+  });
+
+  it("keeps the conversations it found when a saved memory reloads the notes", async () => {
+    vi.useFakeTimers();
+    let notify!: Parameters<AveApi["onMemorySaveResult"]>[0];
+    const search = vi.fn().mockResolvedValue(found("found"));
+    render(<Harness api={Object.assign(searchApi(search), {
+      onMemorySaveResult: vi.fn((handler: typeof notify) => { notify = handler; return () => {}; }),
+    })} />);
+    await pass(1);
+    type("word");
+    await pass(200);
+    notify({ sessionId: "session", result: { status: "saved", op: "created", entry: { id: "new", filename: "new.md", title: "New", scope: "global" } } });
+    await pass(1_000);
+    expect([shown("sessions"), shown("sessions-loading")]).toEqual(["found", "false"]);
+    expect(search).toHaveBeenCalledTimes(1);
   });
 });

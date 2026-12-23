@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import type { MxcRawIpUdpArrival } from "../mxc-raw-ip-udp.js";
 import type { MxcEarlyStartAnswer } from "../mxc-start-watch.js";
@@ -26,7 +26,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 
 const STARTED = { state: "available", windowsBuild: "10.0.26300" } as const;
 const UDP_WARNING = "raw-ip-reachable (udp)";
-const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function answerOf(args: readonly string[], code = 0) {
   if (args[0] !== "--config-base64") return { code: 0, stdout: "192.0.2.2:49152", stderr: "" };
@@ -120,7 +119,7 @@ describe("container start answer before the packet watch ends", () => {
     });
     expect(await answerBeforeWatchEnds(check)).toBe(STARTED);
     const next = answerBeforeWatchEnds(check);
-    await tick();
+    await afterQueuedCallbacks();
     expect(check).toHaveBeenCalledTimes(1);
     watchEnd.resolve();
     expect(await next).toBe(STARTED);
@@ -145,7 +144,7 @@ describe("container start answer before the packet watch ends", () => {
       const settled = vi.fn();
       const recheck = evidence.recheckWindowsContainerBackendAfterShellFailure().then(settled);
       await vi.waitFor(() => expect(h.udp).toHaveBeenCalledTimes(2));
-      await tick();
+      await afterQueuedCallbacks();
       expect(settled).not.toHaveBeenCalled();
       arrival.resolve("absent");
       await recheck;
