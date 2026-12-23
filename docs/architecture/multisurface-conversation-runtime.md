@@ -433,7 +433,9 @@ ask: `PermissionManager` refuses every call whose real target lies outside, afte
 links and `..` are resolved. Its shell runs only in the container, which closes
 the home folder, other projects, temporary folders and added disks and leaves the
 system's own files and the tools on `PATH`; where there is no container, a job has
-no shell. The container closes the content of files: a program that lists open
+no shell. A job never reads more than an ordinary conversation's shell in the same
+folder: on Windows that one cannot start programs installed inside the home
+folder, so neither can a job. The container closes the content of files: a program that lists open
 files or running processes still names some elsewhere. What Ave itself reads for
 the job keeps to the folder too: the project instructions and their `@` imports
 come from the folder alone, also when a repository lies around it. Tools that read by rules of their own are not offered: extensions, MCP
