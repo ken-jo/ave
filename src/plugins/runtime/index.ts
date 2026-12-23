@@ -2525,14 +2525,32 @@ abstract class PluginRuntimeState {
   }
 
   /** The predecessor's stop, which includes its verified exit, succeeded after its limit: use the running successor. */
-  private recoverFromLateStop(pluginId: string, instance: RuntimePlugin): void {
+  private recoverFromLateStop(pluginId: string, instance: RuntimePlugin): boolean {
     const late = this.lateStops.get(pluginId);
-    if (late?.instance !== instance) return;
+    if (late?.instance !== instance) return false;
     this.lateStops.delete(pluginId);
-    if (this.isShuttingDown() || this.plugins.get(pluginId) !== late.running || this.inactivePluginIds.has(pluginId)) return;
+    if (this.isShuttingDown() || this.plugins.get(pluginId) !== late.running || this.inactivePluginIds.has(pluginId)) return false;
     for (const id of [pluginId, ...(this.knownInstallAliases.get(pluginId) ?? [])]) this.quarantinedPluginLifecycles.delete(id);
     this.failedPluginIds.delete(pluginId);
     log.info(`${pluginId} recovered: its previous process ended after the stop limit`);
+    this.onRuntimeUpdated?.(pluginId);
+    return true;
+  }
+
+  /** The predecessor ended after its last stop attempt. Calls to the successor are closed by then, so replace it. */
+  private async restartAfterLateStop(pluginId: string, instance: RuntimePlugin): Promise<void> {
+    if (!this.recoverFromLateStop(pluginId, instance)) return;
+    const closed = this.plugins.get(pluginId);
+    let failure = "restart after a late stop failed";
+    try {
+      const result = await this.restartPlugin(pluginId);
+      if (result === "started" || result === "deferred") return;
+    } catch (error) {
+      failure += `: ${errorMessage(error)}`;
+    }
+    if (this.isShuttingDown() || this.plugins.get(pluginId) !== closed || this.inactivePluginIds.has(pluginId)) return;
+    log.error(`${pluginId} ${failure}`);
+    this.quarantinePluginLifecycle(pluginId, failure);
     this.onRuntimeUpdated?.(pluginId);
   }
 
@@ -2693,6 +2711,9 @@ abstract class PluginRuntimeState {
         }
       } else if (!settled && quarantineOnTimeout) {
         this.quarantineLateStop(pluginId, (err as Error).message, instance);
+        if (retirementAttempt?.finalAttempt) {
+          void stop.then(() => this.restartAfterLateStop(pluginId, instance), () => undefined);
+        }
       } else if (settled) {
         this.quarantinePluginLifecycle(pluginId, (err as Error).message);
       }

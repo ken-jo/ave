@@ -165,17 +165,50 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(card(runtime)?.loadStatus).toBe("loaded");
   });
 
-  it("stays failed when the old process never ends, and refuses the save that waited for it", async () => {
-    const { runtime, confirm } = await startWithLateStop();
+  /** Outlive every stop attempt: the save that waited is refused, and the extension stays failed. */
+  async function outliveAttempts() {
+    const late = await startWithLateStop();
+    const { runtime } = late;
+    runtime.setConfigOverride(ID, { note: "saved while blocked" });
     const save = expect(runtime.restartPlugin(ID)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
     await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
     await save;
-    // Dispatch to the successor closed with the failed retirement, so a still later end cannot make it usable.
-    confirm();
-    await nextAttempt();
+    vi.useRealTimers();
     expect(card(runtime)?.loadStatus).toBe("failed");
     expect(updated).not.toHaveBeenCalled();
-  });
+    return late;
+  }
+
+  it("starts again with the stored options when the old process ends after the last stop attempt", async () => {
+    const { runtime, confirm } = await outliveAttempts();
+    const blocked = runtime.getRuntimeGenerationProjection(ID)?.instance;
+    confirm();
+    await vi.waitFor(async () => {
+      expect(runtime.getRuntimeGenerationProjection(ID)?.instance).not.toBe(blocked);
+      await expect(runtime.call("late_stop_note")).resolves.toBe("saved while blocked");
+    }, { timeout: 10_000 });
+    expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true });
+    expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
+  }, 20_000);
+
+  it("stays failed when the start after a very late end does not succeed", async () => {
+    const { runtime, confirm } = await outliveAttempts();
+    const restart = vi.spyOn(runtime, "restartPlugin").mockResolvedValueOnce("failed");
+    confirm();
+    await vi.waitFor(() => expect(updated).toHaveBeenCalledTimes(2));
+    expect(restart).toHaveBeenCalledOnce();
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", lifecycleQuarantined: { grantsRetained: false } });
+  }, 20_000);
+
+  it("starts nothing when Ave quits before a very late end", async () => {
+    const { runtime, confirm } = await outliveAttempts();
+    const restart = vi.spyOn(runtime, "restartPlugin");
+    const quit = runtime.stopAll();
+    confirm();
+    await quit;
+    expect(restart).not.toHaveBeenCalled();
+    expect(updated).not.toHaveBeenCalled();
+  }, 20_000);
 
   type State = {
     plugins: Map<string, object>;
