@@ -10,7 +10,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import type { EgressRelayRoute } from "../../permissions/egress-relay/relay.js";
 import { basicAuthorization } from "../../permissions/upstream-proxy.js";
-import { refusedBy } from "../../main/proxy-door.js";
+import { DoorRefusal, refusedBy, signIn } from "../../main/proxy-door.js";
 import { MarketplaceError } from "../errors.js";
 
 type ProxyKind = "DIRECT" | "PROXY" | "HTTPS" | "SOCKS5" | "SOCKS4";
@@ -182,14 +182,26 @@ function authority(host: string, port: number): string {
   return `${name}:${port}`;
 }
 
+/** One request through the entered proxy; it waits while another one finds out whether the password is right. */
+async function askEntered<T extends { status: number }>(proxy: EnteredProxy, host: string, signal: AbortSignal | undefined, ask: () => Promise<T>): Promise<T> {
+  try {
+    return await raceWithAbort(signIn(proxy, ask), signal);
+  } catch (error) {
+    throw error instanceof DoorRefusal ? enteredProxyFailure(host, error) : error;
+  }
+}
+
 async function connectTunnel(socket: Socket, host: string, port: number, entry: string, signal: AbortSignal | undefined, entered?: EnteredProxy): Promise<void> {
   const target = authority(host, port);
-  const signIn = entered?.auth ? `Proxy-Authorization: ${basicAuthorization(entered.auth)}\r\n` : "";
-  socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${signIn}\r\n`);
-  const head = (await readBytes(socket, "head", signal)).toString("latin1");
-  const status = /^HTTP\/1\.[01] (\d{3})/u.exec(head);
-  if (status?.[1] === "200") return;
-  if (entered) throw enteredProxyFailure(host, refusedBy(entered, Number(status?.[1] ?? 0)));
+  const password = entered?.auth ? `Proxy-Authorization: ${basicAuthorization(entered.auth)}\r\n` : "";
+  const ask = async () => {
+    socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${password}\r\n`);
+    const head = (await readBytes(socket, "head", signal)).toString("latin1");
+    return { head, status: Number(/^HTTP\/1\.[01] (\d{3})/u.exec(head)?.[1] ?? 0) };
+  };
+  const { head, status } = await (entered ? askEntered(entered, host, signal, ask) : ask());
+  if (status === 200) return;
+  if (entered) throw enteredProxyFailure(host, refusedBy(entered, status));
   throw proxyFailure(host, entry, `the proxy refused the tunnel to ${target}: ${head.split("\r\n")[0] ?? ""}`);
 }
 
@@ -380,8 +392,15 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
       socket.destroy();
       throw error;
     }
-    const response = await exchange(socket, url, absoluteForm, init, absoluteForm ? usedProxy?.auth : undefined);
-    if (absoluteForm && usedProxy && response.status === 407) {
+    if (!absoluteForm || !usedProxy) return exchange(socket, url, absoluteForm, init);
+    let response: Response;
+    try {
+      response = await askEntered(usedProxy, url.hostname, signal, () => exchange(socket, url, absoluteForm, init, usedProxy.auth));
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    }
+    if (response.status === 407) {
       await response.body?.cancel();
       throw enteredProxyFailure(url.hostname, refusedBy(usedProxy, 407));
     }

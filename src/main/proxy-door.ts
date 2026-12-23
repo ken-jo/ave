@@ -75,7 +75,7 @@ export async function closeProxyDoor(): Promise<void> {
 }
 
 /** What the program is told; never a password. */
-class DoorRefusal extends Error {
+export class DoorRefusal extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
@@ -164,7 +164,7 @@ let accepted: string | undefined;
 let firstAttempt: Promise<void> | undefined;
 
 /** Sends one request with the password. Until the proxy has accepted it once the others wait for that answer: many refusals at once can lock an account. */
-async function signIn<T extends { status: number }>(route: ProxyRoute, send: () => Promise<T>): Promise<T> {
+export async function signIn<T extends { status: number }>(route: ProxyRoute, send: () => Promise<T>): Promise<T> {
   const { auth } = route;
   if (!auth) return send();
   const password = `${proxyOrigin({ scheme: route.kind, host: route.host, port: route.port })} ${basicAuthorization(auth)}`;

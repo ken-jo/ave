@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { passwordProxy, proxySettingFake, recordingTarget } from "../../../__tests__/support/password-proxy.js";
+import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget } from "../../../__tests__/support/password-proxy.js";
 import { createNodeBootHost } from "../../../boot/node-host-runtime.js";
 import { enteredProxyRoutes } from "../../../main/proxy-door.js";
 import { clearRejectedProxyCredentials } from "../../../permissions/upstream-proxy.js";
@@ -20,7 +20,7 @@ afterEach(async () => {
 /** The headless host, which has no proxy of the computer to ask. */
 async function fixture(password?: string) {
   const target = await recordingTarget();
-  const proxy = await passwordProxy(target.port);
+  const proxy = await passwordProxy(target.port, PROXY_USER, 100);
   const directory = mkdtempSync(join(tmpdir(), "entered-proxy-"));
   const host = await createNodeBootHost({ userDataPath: join(directory, "profile"), resourcePath: directory, isPackaged: false });
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }), target.close, proxy.close, () => host.close?.());
@@ -47,7 +47,10 @@ describe("marketplace downloads through the proxy entered in Ave", () => {
 
   it.each(["http://pkg.test/a", "https://pkg.test/a"])("sends a refused password once and says what to correct: %s", async (url) => {
     const { target, proxy, fetch } = await fixture("wrong-one");
-    for (const _attempt of [1, 2, 3]) await expect(fetch(url, {}, everyAnswer)).rejects.toMatchObject(FAILED);
+    const failed = async () => { await expect(fetch(url, {}, everyAnswer)).rejects.toMatchObject(FAILED); };
+    // Many at once, as when an extension's dependencies are downloaded, and again later.
+    await Promise.all(Array.from({ length: 20 }, failed));
+    await failed();
     expect(proxy.asked.map(({ carried }) => carried)).toEqual(["wrong"]);
     expect([...target.direct, ...target.proxied]).toEqual([]);
   });
