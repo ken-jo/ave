@@ -22,19 +22,25 @@ interface CopyLayout {
   // The file every live copy has; a `.stale` copy may already have lost it.
   readonly primary: string;
   readonly files: ReadonlySet<string>;
+  // On macOS a copy may hold the CLI's app bundle instead.
+  readonly bundle: boolean;
 }
 
-function layout(prefix: CopyLayout["prefix"], names: readonly [string, ...string[]]): CopyLayout {
+const BUNDLE = "claude.app";
+const BUNDLE_EXECUTABLE = `${BUNDLE}/Contents/MacOS/claude`;
+
+function layout(prefix: CopyLayout["prefix"], names: readonly [string, ...string[]], bundle = false): CopyLayout {
   return Object.freeze({
     prefix,
     primary: names[0],
     files: new Set(names),
+    bundle,
   });
 }
 
 const exe = (platform: NodeJS.Platform, name: string): string => platform === "win32" ? `${name}.exe` : name;
 // Earlier Ave versions ran Claude Code from copies like this; only their removal is left.
-const claudeLayout = (platform: NodeJS.Platform) => layout("executable", [exe(platform, "runtime")]);
+const claudeLayout = (platform: NodeJS.Platform) => layout("executable", [exe(platform, "runtime")], platform === "darwin");
 const codexLayout = (platform: NodeJS.Platform) => layout("artifact", [exe(platform, "codex"), exe(platform, "codex-code-mode-host")]);
 
 interface CopySource {
@@ -129,15 +135,47 @@ interface CopyContents {
   readonly bytes: number;
 }
 
+// The regular files below one bundle directory, or null when it is a link or holds anything but directories and regular files.
+async function bundleFiles(path: string, name = BUNDLE): Promise<{ readonly name: string; readonly bytes: number }[] | null> {
+  const stat = await fs.lstat(path);
+  if (stat.isFile()) return name === BUNDLE ? null : [{ name, bytes: stat.size }];
+  if (!stat.isDirectory()) return null;
+  const files: { readonly name: string; readonly bytes: number }[] = [];
+  for (const entry of await fs.readdir(path)) {
+    const nested = await bundleFiles(join(path, entry), `${name}/${entry}`);
+    if (!nested) return null;
+    files.push(...nested);
+  }
+  return files;
+}
+
+// Remove the directories an emptied bundle leaves; anything else that appeared in it, a link included, fails the removal and stays.
+async function removeEmptyDirectories(path: string): Promise<void> {
+  if (!(await fs.lstat(path)).isDirectory()) throw new Error("Unexpected entry in a runtime copy");
+  for (const entry of await fs.readdir(path)) await removeEmptyDirectories(join(path, entry));
+  await fs.rmdir(path);
+}
+
 // The contents of an Ave copy, or null when the entry is not exactly one: a real directory (never a link or junction) holding only regular
-// files, the layout's runtime files plus leases, with its primary file unless it is already claimed.
+// files, the layout's runtime files or its app bundle plus leases, with its primary file unless it is already claimed.
 async function copyContents(directory: string, copy: CopyLayout): Promise<CopyContents | null> {
   const stat = await fs.lstat(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
   const pids: number[] = [];
   const files: string[] = [];
   let bytes = 0;
+  let bundled = false;
   for (const entry of await fs.readdir(directory)) {
+    if (copy.bundle && entry === BUNDLE) {
+      const nested = await bundleFiles(join(directory, entry));
+      if (!nested) return null;
+      bundled = true;
+      for (const file of nested) {
+        files.push(file.name);
+        bytes += file.bytes;
+      }
+      continue;
+    }
     const lease = LEASE_NAME.exec(entry);
     if (!copy.files.has(entry) && !lease) return null;
     if (!lease && !/^(?:runtime|codex|codex-code-mode-host)(?:\.exe)?$/u.test(entry)) return null;
@@ -148,7 +186,9 @@ async function copyContents(directory: string, copy: CopyLayout): Promise<CopyCo
     if (lease) pids.push(Number(lease[1]));
     else files.push(entry);
   }
-  return files.includes(copy.primary) || directory.endsWith(".stale") ? { pids, files, bytes } : null;
+  if (bundled && files.includes(copy.primary)) return null;
+  const primary = bundled ? BUNDLE_EXECUTABLE : copy.primary;
+  return files.includes(primary) || directory.endsWith(".stale") ? { pids, files, bytes } : null;
 }
 
 // Remove one unreferenced copy file by file, never following links. The rename claims it first: Windows refuses it while any handle inside is
@@ -171,7 +211,8 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
     const recheck = await copyContents(claimed, copy).catch(() => null);
     if (!recheck || leased(directory, recheck.pids)) return restore();
   }
-  const files = [...contents.files].sort((left, right) => Number(right === copy.primary) - Number(left === copy.primary));
+  const isPrimary = (file: string): boolean => file === copy.primary || copy.bundle && file === BUNDLE_EXECUTABLE;
+  const files = [...contents.files].sort((left, right) => Number(isPrimary(right)) - Number(isPrimary(left)));
   for (const [index, file] of files.entries()) {
     const path = join(claimed, file);
     try {
@@ -184,6 +225,7 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
   for (const entry of await fs.readdir(claimed)) {
     const lease = join(claimed, entry);
     if (LEASE_NAME.test(entry)) await fs.unlink(lease);
+    else if (copy.bundle && entry === BUNDLE) await removeEmptyDirectories(join(claimed, entry));
   }
   await fs.rmdir(claimed);
   log.info({ event: "subscription_runtime_copy_removed", copy: basename(directory), bytes: contents.bytes, reason },

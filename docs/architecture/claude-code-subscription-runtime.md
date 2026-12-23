@@ -42,8 +42,9 @@ commands or select a later executable after rejecting the first runnable one.
 
 Ave starts the installed native executable where it is; it makes no copy of its
 own. Copies that earlier Ave versions left in the runtime home are removed after
-a passed check, except one that another Ave process still uses. There is no
-interpreter, package snapshot, module loader or launcher argument prefix.
+a passed check, app bundle copies on macOS included, except one that another Ave
+process still uses. There is no interpreter, package snapshot, module loader or
+launcher argument prefix.
 
 A file gets its full check when Ave sees it for the first time after an app
 start: location, native executable format, publisher, then the version and
@@ -54,9 +55,12 @@ Simultaneous callers share one check. Before every start Ave resolves the
 launcher again and compares these four values. If one differs, the full check
 runs again and the message goes on; a failed check refuses the start with the
 error of that check. A file that changes during its own check is checked once
-more. A failure that says nothing about the file, such as missing release
-metadata, is not remembered. The publisher check on Windows and macOS holds the
-file open, so an updater cannot rename it during that time, once per new file.
+more. Only two failures are remembered while the file stays the same: an
+incompatible CLI and a version below the supported minimum. Every other failure,
+such as a rejected publisher, an unsafe folder or missing release metadata, is
+checked again at the next status read or start. The publisher check on Windows
+and macOS holds the file open, so an updater cannot rename it during that time,
+once per new file.
 
 The comparison does not notice bytes replaced with the same size and
 modification time, a replacement between the comparison and the start, a folder

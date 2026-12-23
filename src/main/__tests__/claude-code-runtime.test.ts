@@ -4,9 +4,9 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import * as authenticity from "../claude-code-authenticity.js";
 import { NATIVE_LOCATION_WAIT, NATIVE_PROBE_HEAVY_TEST, normalizeFixtureAncestorPermissions, writeNativeExecutable } from "../../__tests__/support/native-executable.js";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { StreamEvent, ToolSchema } from "../../engine/llm/types.js";
@@ -31,6 +31,7 @@ import { CLAUDE_CODE_CLI_MINIMUM_VERSION, claudeCodeSubscriptionStatus } from ".
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { arrivalBeforeCompletion } from "../../__tests__/support/arrival-before-completion.js";
 import { advanceFakeClock } from "../../__tests__/support/fake-clock-wait.js";
 
@@ -1134,18 +1135,25 @@ describe("Claude chat after a restart", () => {
 describe("installed CLI check", () => {
   const SELECTION = { kind: "subscription", provider: "claude-code" } as const;
 
+  const fixtureTimestamp = new Date(1_700_000_000_000);
+
   // The real admission of an installed native file; only the publisher verifier and the CLI processes are simulated.
-  async function installed(linked = false) {
+  async function installed(linked?: "folder" | "file") {
     const authenticate = vi.spyOn(authenticity, "authenticateClaudeCodeExecutable").mockResolvedValue();
     const directories = await paths();
     normalizeFixtureAncestorPermissions(directories.runtimeHome);
     const name = process.platform === "win32" ? "claude.exe" : "claude";
-    const file = writeNativeExecutable(join(directories.runtimeHome, "installed", "1", name));
-    // Windows links the version folder, because a file link there needs a privilege.
-    const byFolder = process.platform === "win32";
+    // Every version has the same size and a whole-second time, so a test changes exactly the value it names.
+    const install = (version: string) => {
+      const path = writeNativeExecutable(join(directories.runtimeHome, "installed", version, name));
+      utimesSync(path, fixtureTimestamp, fixtureTimestamp);
+      return path;
+    };
+    const file = install("1");
+    const byFolder = linked === "folder";
     const link = join(directories.runtimeHome, byFolder ? "current" : name);
     const point = (target: string) => { symlinkSync(byFolder ? dirname(target) : target, link, byFolder ? "junction" : "file"); };
-    const unlink = () => (byFolder ? rmdirSync : unlinkSync)(link);
+    const unlink = () => (byFolder && process.platform === "win32" ? rmdirSync : unlinkSync)(link);
     if (linked) point(file);
     const executable = !linked ? file : byFolder ? join(link, name) : link;
     const h = spawnHarness((child, args) => {
@@ -1175,12 +1183,17 @@ describe("installed CLI check", () => {
       return events;
     };
     const commands = () => h.calls.map(({ args }) => args[0] === "auth" ? args[1] : "prompt");
-    return { ...directories, ...h, executable, file, point, unlink, authenticate, client, service, round, commands };
+    return { ...directories, ...h, executable, file, install, point, unlink, authenticate, client, service, round, commands };
   }
 
   const answered = expect.arrayContaining([{ type: "text_delta", text: "hello" }]);
   const change = {
-    size: (path: string) => { const stat = statSync(path); writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from([1])])); utimesSync(path, stat.atime, stat.mtime); },
+    size: (path: string) => {
+      const { atime, mtime, mtimeMs } = statSync(path);
+      writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from([1])]));
+      utimesSync(path, atime, mtime);
+      expect(statSync(path).mtimeMs).toBe(mtimeMs);
+    },
     time: (path: string) => { const { atime, mtimeMs } = statSync(path); utimesSync(path, atime, new Date(mtimeMs + 5_000)); },
   };
 
@@ -1208,10 +1221,12 @@ describe("installed CLI check", () => {
     expect(h.probes).toHaveLength(4);
   });
 
-  it("follows a link to a new version, and checks the linked file again when it changes in place", NATIVE_PROBE_HEAVY_TEST, async () => {
-    const h = await installed(true);
+  async function followsLink(linked: "folder" | "file"): Promise<void> {
+    const h = await installed(linked);
     await h.round();
-    const next = writeNativeExecutable(join(h.runtimeHome, "installed", "2", basename(h.file)));
+    // Same size and time as the first version: only the real path tells them apart.
+    const next = h.install("2");
+    expect(statSync(next)).toMatchObject({ size: statSync(h.file).size, mtimeMs: statSync(h.file).mtimeMs });
     h.unlink();
     h.point(next);
     expect(await h.round()).toEqual(answered);
@@ -1219,7 +1234,13 @@ describe("installed CLI check", () => {
     expect(await h.round()).toEqual(answered);
     expect(h.authenticate.mock.calls.map(([path]) => path)).toEqual([h.file, next, next].map((path) => realpathSync(path)));
     expect(h.spawn.mock.calls.at(-1)?.[0]).toBe(realpathSync(next));
-  });
+  }
+
+  it("follows a folder link to a new version, and checks the file behind it again when it changes in place", NATIVE_PROBE_HEAVY_TEST,
+    () => followsLink("folder"));
+
+  it.runIf(canCreateSymlinks())("follows a file link to a new version, and checks the linked file again when it changes in place", NATIVE_PROBE_HEAVY_TEST,
+    () => followsLink("file"));
 
   it("checks a file replaced between two rounds of one message and goes on", NATIVE_PROBE_HEAVY_TEST, async () => {
     const h = await installed();
@@ -1247,6 +1268,28 @@ describe("installed CLI check", () => {
     expect(await h.client.getStatus()).toMatchObject({ connection: "connected", version: "2.1.311" });
     expect(h.authenticate).toHaveBeenCalledTimes(2);
     expect(h.probes).toHaveLength(2);
+  });
+
+  it("checks a file that changes during its command probes once more before a start gets its path", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    await h.round();
+    change.time(h.executable);
+    const answers = h.spawn.getMockImplementation() ?? expect.fail("No CLI answers");
+    h.spawn.mockImplementationOnce(answers).mockImplementationOnce((...call) => { change.size(h.executable); return answers(...call); });
+    expect(await h.client.verifiedRuntime()).toBe(realpathSync(h.executable));
+    expect(h.authenticate).toHaveBeenCalledTimes(3);
+    expect(h.probes).toHaveLength(6);
+  });
+
+  it("removes a copy that an earlier version left once the installed file passed its check", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    const left = join(h.runtimeHome, `executable-${"a".repeat(64)}`);
+    writeNativeExecutable(join(left, process.platform === "win32" ? "runtime.exe" : "runtime"));
+    h.authenticate.mockRejectedValueOnce(new authenticity.ClaudeCodeAuthenticityError());
+    await expect(h.client.getStatus()).rejects.toMatchObject({ code: "claude-code-runtime-unauthenticated" });
+    expect(existsSync(left)).toBe(true);
+    await h.client.getStatus();
+    expect(existsSync(left)).toBe(false);
   });
 
   it("refuses a file that keeps changing during its checks", NATIVE_PROBE_HEAVY_TEST, async () => {
