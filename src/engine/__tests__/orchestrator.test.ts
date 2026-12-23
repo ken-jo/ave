@@ -181,7 +181,7 @@ describe("a new conversation gets its model by its task", () => {
   it("tells the judge the message, file names, open project and profile, and nothing else", async () => {
     const { openLoop } = host();
     const loop = await openLoop();
-    await send(loop, "Fix [File #1 — path: /Users/someone/secret folder/report.txt] please", undefined, {
+    await send(loop, "Fix [File #1 — path: /Users/example/secret folder/report.txt] please", undefined, {
       rolePrompt: { id: "p", name: "Writer", systemPromptAdd: "Private instructions" },
     });
     expect(asked).toHaveLength(1);
