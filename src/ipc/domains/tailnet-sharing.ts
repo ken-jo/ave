@@ -1,6 +1,5 @@
 import { TailnetOwnerIdentityError } from "../../main/tailnet-owner-identity.js";
-// Pairing and sharing mutations require live local keyboard intent and a main-owned active conversation.
-import { ipcMain } from "electron";
+// Pairing and sharing mutations require live local keyboard intent and the active conversation as the core knows it.
 import { CHANNELS } from "../../contract/app-contract.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import {
@@ -11,8 +10,8 @@ import {
   parseTailnetSharingCreatedInvitation,
   parseTailnetSharingSnapshot,
 } from "../../shared/tailnet-sharing.js";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
-import { sendToWindow } from "../safe-send.js";
+import { createCoreChannels, createCoreCommands, type CommandBody } from "../core-command.js";
+import { announceStateChange } from "../state-changes.js";
 import type { IpcDeps } from "../types.js";
 
 const DISABLED = Object.freeze({ ok: false as const, error: "tailnet-sharing-disabled" as const });
@@ -23,25 +22,18 @@ const OPERATION_REJECTED = Object.freeze({
 });
 const UNAVAILABLE = Object.freeze({ ok: false as const, error: "tailnet-sharing-unavailable" as const });
 
-// Broadcast only a refetch hint; invitation and share data remain out of events.
-function broadcastTailnetSharingChanged(deps: IpcDeps): void {
-  const mainWindow = deps.getMainWindow?.();
-  const windows = deps.getAppWindows?.() ?? [mainWindow];
-  for (const window of windows) {
-    sendToWindow(window, CHANNELS.tailnetSharing.changed, {});
-  }
-}
+type Owner = NonNullable<IpcDeps["tailnetSharingOwnerService"]>;
 
 export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   const owner = deps.tailnetSharingOwnerService;
-  if (owner) {
-    owner.subscribe(() => {
-      broadcastTailnetSharingChanged(deps);
-    });
-  }
+  const commands = createCoreCommands();
+  const { handleRead, handleChange } = createCoreChannels(commands);
+  /** Main refuses what it will not send. That the service is off is the core's answer, and it comes first. */
+  const off = commands.command(`${CHANNELS.tailnetSharing.snapshot}:off`, () => owner ? null : DISABLED);
+  const refused = async (refusal: object) => await off({}) ?? refusal;
+  owner?.subscribe(() => announceStateChange(deps, { change: "tailnetSharing" }));
 
-  ipcMain.handle(CHANNELS.tailnetSharing.snapshot, async (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.snapshot)) return UNAUTHORIZED_FRAME;
+  handleRead(CHANNELS.tailnetSharing.snapshot, async () => {
     if (!owner) return DISABLED;
     try {
       const snapshot = parseTailnetSharingSnapshot(await owner.snapshot());
@@ -52,84 +44,29 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(CHANNELS.tailnetSharing.createInvitation, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.createInvitation)) return UNAUTHORIZED_FRAME;
-    if (!owner) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTailnetSharingCreateInvitationInput(payload)) return INPUT_INVALID;
-    try {
-      const invitation = parseTailnetSharingCreatedInvitation(
-        await owner.createInvitation(payload.duration),
-      );
-      return invitation === null
-        ? OPERATION_REJECTED : { ok: true as const, invitation };
-    } catch (error) {
-      if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
-      return OPERATION_REJECTED;
-    }
-  });
+  const change = <A>(channel: string, accepts: (payload: unknown) => payload is A, run: (owner: Owner, input: A) => Promise<object | null>) =>
+    handleChange(channel, async (body: CommandBody) => {
+      if (!owner) return DISABLED;
+      try {
+        return await run(owner, body as A) ?? OPERATION_REJECTED;
+      } catch (error) {
+        if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
+        return OPERATION_REJECTED;
+      }
+    }, undefined, payload => {
+      if (!hasUserKeyboardIntentPayload(payload)) return refused(USER_KEYBOARD_REQUIRED);
+      return accepts(payload) ? undefined : refused(INPUT_INVALID);
+    });
+  const done = (accepted: boolean) => accepted ? { ok: true as const } : null;
 
-  ipcMain.handle(CHANNELS.tailnetSharing.activatePairing, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.activatePairing)) return UNAUTHORIZED_FRAME;
-    if (!owner) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTailnetSharingActivatePairingInput(payload)) return INPUT_INVALID;
-    try {
-      return await owner.activatePairing(payload.id)
-        ? { ok: true as const }
-        : OPERATION_REJECTED;
-    } catch (error) {
-      if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
-      return OPERATION_REJECTED;
-    }
+  const { createInvitation, activatePairing, createCurrentConversationShare, revokeShare, revokePairing } = CHANNELS.tailnetSharing;
+  change(createInvitation, isTailnetSharingCreateInvitationInput, async (owner, { duration }) => {
+    const invitation = parseTailnetSharingCreatedInvitation(await owner.createInvitation(duration));
+    return invitation && { ok: true as const, invitation };
   });
-
-  ipcMain.handle(CHANNELS.tailnetSharing.createCurrentConversationShare, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.createCurrentConversationShare)) return UNAUTHORIZED_FRAME;
-    if (!owner) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTailnetSharingCreateCurrentConversationShareInput(payload)) return INPUT_INVALID;
-    try {
-      return await owner.createCurrentConversationShare(
-        payload.pairingId,
-        payload.permission,
-        payload.duration,
-      )
-        ? { ok: true as const }
-        : OPERATION_REJECTED;
-    } catch (error) {
-      if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.tailnetSharing.revokeShare, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.revokeShare)) return UNAUTHORIZED_FRAME;
-    if (!owner) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTailnetSharingRevokeInput(payload)) return INPUT_INVALID;
-    try {
-      return await owner.revokeShare(payload.id)
-        ? { ok: true as const }
-        : OPERATION_REJECTED;
-    } catch (error) {
-      if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.tailnetSharing.revokePairing, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.revokePairing)) return UNAUTHORIZED_FRAME;
-    if (!owner) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTailnetSharingRevokeInput(payload)) return INPUT_INVALID;
-    try {
-      return await owner.revokePairing(payload.id)
-        ? { ok: true as const }
-        : OPERATION_REJECTED;
-    } catch (error) {
-      if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
-      return OPERATION_REJECTED;
-    }
-  });
+  change(activatePairing, isTailnetSharingActivatePairingInput, async (owner, { id }) => done(await owner.activatePairing(id)));
+  change(createCurrentConversationShare, isTailnetSharingCreateCurrentConversationShareInput, async (owner, { pairingId, permission, duration }) =>
+    done(await owner.createCurrentConversationShare(pairingId, permission, duration)));
+  change(revokeShare, isTailnetSharingRevokeInput, async (owner, { id }) => done(await owner.revokeShare(id)));
+  change(revokePairing, isTailnetSharingRevokeInput, async (owner, { id }) => done(await owner.revokePairing(id)));
 }

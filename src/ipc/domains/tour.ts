@@ -1,8 +1,4 @@
 import { randomUUID } from "node:crypto";
-
-
-
-
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender, auditUnauthorized } from "../gated.js";
 import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
@@ -24,6 +20,7 @@ import {
   type TourStateReadResult,
   type TourStateResult,
 } from "../../shared/tour-contract.js";
+import { createCoreCommands } from "../core-command.js";
 import { isRecord } from "../../shared/is-record.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../shared/first-boot-tour.js";
 import { LLM_VENDORS, llmVendorSecretKey } from "../../shared/llm-vendor-defaults.js";
@@ -41,6 +38,7 @@ import {
 } from "../../main/tour-state-store.js";
 import {
   isOnboardingProposalDisposition,
+  type OnboardingProposalDisposition,
   pendingOnboardingProposals,
   readOnboardingProposalState,
   recordOnboardingProposalAnswer,
@@ -76,7 +74,8 @@ function readLocale(value: unknown): string {
 }
 
 export function registerTourHandlers(deps: IpcDeps): void {
-
+  // The core keeps the tour's state and the proposals. Main keeps the tip slot, which lives and ends with a page.
+  const { command } = createCoreCommands();
   const readLegacyCompletion = () => deps.settingsService.get("features")?.onboardingCompleted === true;
   let priorUsageUnavailable = false;
   const readPriorUsage = async (): Promise<boolean | undefined> => {
@@ -109,11 +108,9 @@ export function registerTourHandlers(deps: IpcDeps): void {
   // Persist later answers for the next launch; a registration-local set prevents reasking during this launch.
   const answeredThisLaunch = new Set<string>();
 
-  // Stage one unanswered proposal at a time from state that includes prior answers.
-  const stagePendingProposals = async (
-    sender: WebContents,
-    locale: string,
-  ): Promise<PendingOnboardingProposal[]> => {
+  type Staged = { pending: PendingOnboardingProposal[]; card?: object };
+  // One unanswered proposal at a time, from state that includes prior answers.
+  const stagePendingProposals = async (locale: string): Promise<Staged> => {
     const pluginCards = deps.pluginRuntime.listPluginCards(deps.toolRegistry);
     const sources: OnboardingProposalSource[] = pluginCards
       .flatMap((card) =>
@@ -124,11 +121,10 @@ export function registerTourHandlers(deps: IpcDeps): void {
     const state = await readOnboardingProposalState();
     const pending = pendingOnboardingProposals(sources, state, answeredThisLaunch, locale);
     const head = pending[0];
-    if (head) {
-      sendToWebContents(
-        sender,
-        OVERLAY_V1.show,
-        {
+    return {
+      pending,
+      ...(head ? {
+        card: {
           id: `proposal:${head.key}`,
           pluginDisplayName: resolvePluginDisplayName(
             head.pluginId,
@@ -146,11 +142,35 @@ export function registerTourHandlers(deps: IpcDeps): void {
           primaryActionLabel: head.actionLabel,
           createdAt: new Date().toISOString(),
         },
-        log,
-      );
-    }
-    return pending;
+      } : {}),
+    };
   };
+  const showStaged = (sender: WebContents, reply: ({ ok: true } & Staged) | { ok: false; error: string; message: string }) => {
+    if (!reply.ok) return reply;
+    if (reply.card) sendToWebContents(sender, OVERLAY_V1.show, reply.card, log);
+    return { ok: true as const, pending: reply.pending };
+  };
+
+  const listPending = command(CHANNELS.onboarding.listPending, async ({ locale }: { locale: string }) => {
+    try {
+      return { ok: true as const, ...await stagePendingProposals(locale) };
+    } catch (err) {
+      log.error({ err: errorMessage(err) }, "list-pending failed");
+      return { ok: false as const, error: "read-failed", message: err instanceof Error ? err.message : "unknown read failure" };
+    }
+  });
+  const answer = command(CHANNELS.onboarding.answer, async (
+    { key, disposition, locale }: { key: string; disposition: OnboardingProposalDisposition; locale: string },
+  ) => {
+    try {
+      await recordOnboardingProposalAnswer(key, disposition);
+      answeredThisLaunch.add(key);
+      return { ok: true as const, ...await stagePendingProposals(locale) };
+    } catch (err) {
+      log.error({ err: errorMessage(err) }, "answer failed");
+      return { ok: false as const, error: "write-failed", message: err instanceof Error ? err.message : "unknown write failure" };
+    }
+  });
 
   ipcMain.handle(
     CHANNELS.onboarding.listPending,
@@ -168,17 +188,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
           message: "sender frame is not authorized",
         };
       }
-      try {
-        const pending = await stagePendingProposals(e.sender, readLocale(payload?.locale));
-        return { ok: true, pending };
-      } catch (err) {
-        log.error({ err: errorMessage(err) }, "list-pending failed");
-        return {
-          ok: false,
-          error: "read-failed",
-          message: err instanceof Error ? err.message : "unknown read failure",
-        };
-      }
+      return showStaged(e.sender, await listPending({ locale: readLocale(payload?.locale) }));
     },
   );
 
@@ -218,62 +228,41 @@ export function registerTourHandlers(deps: IpcDeps): void {
           message: "disposition must be accepted, never, or later",
         };
       }
-      try {
-        await recordOnboardingProposalAnswer(key, disposition);
-        answeredThisLaunch.add(key);
-        const pending = await stagePendingProposals(e.sender, readLocale(payload?.locale));
-        return { ok: true, pending };
-      } catch (err) {
-        log.error({ err: errorMessage(err) }, "answer failed");
-        return {
-          ok: false,
-          error: "write-failed",
-          message: err instanceof Error ? err.message : "unknown write failure",
-        };
-      }
+      return showStaged(e.sender, await answer({ key, disposition, locale: readLocale(payload?.locale) }));
     },
   );
 
-  ipcMain.handle(
-    CHANNELS.tour.getState,
-    async (
-      e,
-    ): Promise<TourStateReadResult> => {
-      if (!admitTourSender(e, CHANNELS.tour.getState)) {
-        return {
-          ok: false,
-          error: UNAUTHORIZED_FRAME.error,
-          message: "sender frame is not authorized",
-        };
+  const unauthorized = { ...UNAUTHORIZED_FRAME, ok: false, message: "sender frame is not authorized" } as const;
+  const getState = command(CHANNELS.tour.getState, async (): Promise<TourStateReadResult> => {
+    try {
+      const initial = await readTourState(readLegacyCompletion);
+      const priorUsage = initial.legacyCompleted || await readPriorUsage();
+      const provider = priorUsage === true ? false : await hasConfiguredProvider().catch(() => undefined);
+      if (provider === undefined) {
+        log.warn("Unable to check provider setup; automatic Welcome skipped");
       }
-      try {
-        const initial = await readTourState(readLegacyCompletion);
-        const priorUsage = initial.legacyCompleted || await readPriorUsage();
-        const provider = priorUsage === true ? false : await hasConfiguredProvider().catch(() => undefined);
-        if (provider === undefined) {
-          log.warn("Unable to check provider setup; automatic Welcome skipped");
-        }
-        const freshProfile = priorUsage === false && provider === false;
-        // A window can acknowledge Welcome while the provider probe is in flight.
-        const { state, canonicalReadable, legacyCompleted } = freshProfile && initial.canonicalReadable
-          ? await readTourState(readLegacyCompletion)
-          : initial;
-        const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
-        const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
-        const returning = priorUsage === true || provider === true || legacyCompleted;
-        const autoWelcome = freshProfile && !returning && canonicalReadable && !welcome?.seenAt && !welcomeOutcome;
-        const decision: OnboardingDecision = { welcomeOutcome, returning, autoWelcome, releaseProposals: !autoWelcome };
-        return { ok: true, state, decision };
-      } catch {
-        log.warn("Unable to read tour state");
-        return {
-          ok: false,
-          error: "read-failed",
-          message: "Unable to read tour state",
-        };
-      }
-    },
-  );
+      const freshProfile = priorUsage === false && provider === false;
+      // A window can acknowledge Welcome while the provider probe is in flight.
+      const { state, canonicalReadable, legacyCompleted } = freshProfile && initial.canonicalReadable
+        ? await readTourState(readLegacyCompletion)
+        : initial;
+      const welcome = state.scenarios[FIRST_BOOT_SCENARIO_ID];
+      const welcomeOutcome = welcome?.completedAt ? "completed" : welcome?.dismissedAt ? "dismissed" : null;
+      const returning = priorUsage === true || provider === true || legacyCompleted;
+      const autoWelcome = freshProfile && !returning && canonicalReadable && !welcome?.seenAt && !welcomeOutcome;
+      const decision: OnboardingDecision = { welcomeOutcome, returning, autoWelcome, releaseProposals: !autoWelcome };
+      return { ok: true, state, decision };
+    } catch {
+      log.warn("Unable to read tour state");
+      return {
+        ok: false,
+        error: "read-failed",
+        message: "Unable to read tour state",
+      };
+    }
+  });
+  ipcMain.handle(CHANNELS.tour.getState, (e): Promise<TourStateReadResult> | TourStateReadResult =>
+    admitTourSender(e, CHANNELS.tour.getState) ? getState({}) : unauthorized);
 
   const handleMutation = <T>(
     channel: (typeof CHANNELS.tour)[keyof typeof CHANNELS.tour],
@@ -282,7 +271,17 @@ export function registerTourHandlers(deps: IpcDeps): void {
     invalidError: string,
     invalidMessage: string,
     mutate: (value: T, readLegacy: typeof readLegacyCompletion) => Promise<TourState>,
+    /** What main does before asking, and what it tells the windows once the core has saved it. */
+    { before, saved }: { before?: (value: T) => void; saved?: (value: T, state: TourState) => void } = {},
   ): void => {
+    const save = command(channel, async ({ value }: { value: T }): Promise<TourStateResult> => {
+      try {
+        return { ok: true, state: await mutate(value, readLegacyCompletion) };
+      } catch (err) {
+        log.error({ channel, err: errorMessage(err) }, "Tour state mutation failed");
+        return { ok: false, error: "write-failed", message: "Unable to save tour state" };
+      }
+    });
     ipcMain.handle(channel, async (e, payload: unknown): Promise<TourStateResult> => {
       if (!admitTourSender(e, channel)) {
         return {
@@ -293,12 +292,10 @@ export function registerTourHandlers(deps: IpcDeps): void {
       }
       const value = isRecord(payload) ? payload[key] : undefined;
       if (!validate(value)) return { ok: false, error: invalidError, message: invalidMessage };
-      try {
-        return { ok: true, state: await mutate(value, readLegacyCompletion) };
-      } catch (err) {
-        log.error({ channel, err: errorMessage(err) }, "Tour state mutation failed");
-        return { ok: false, error: "write-failed", message: "Unable to save tour state" };
-      }
+      before?.(value);
+      const reply = await save({ value });
+      if (reply.ok) saved?.(value, reply.state);
+      return reply;
     });
   };
 
@@ -315,14 +312,10 @@ export function registerTourHandlers(deps: IpcDeps): void {
     [CHANNELS.tour.dismiss, dismissScenario],
   ] as const;
   for (const [channel, mutate] of scenarioMutations) {
-    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", async (scenarioId, readLegacy) => {
-      if (channel === CHANNELS.tour.markSeen && isAutomaticScenarioId(scenarioId)) explicitlySeen.add(scenarioId);
-      const state = await mutate(scenarioId, readLegacy);
-      if (channel === CHANNELS.tour.markSeen && isReleaseScenarioId(scenarioId)) {
-        broadcastTourEvent(CHANNELS.tour.releaseSeen, { scenarioId });
-      }
-      return state;
-    });
+    handleMutation(channel, "scenarioId", isTourScenarioId, "invalid-scenario-id", "Unknown tour scenario", mutate, channel === CHANNELS.tour.markSeen ? {
+      before: scenarioId => { if (isAutomaticScenarioId(scenarioId)) explicitlySeen.add(scenarioId); },
+      saved: scenarioId => { if (isReleaseScenarioId(scenarioId)) broadcastTourEvent(CHANNELS.tour.releaseSeen, { scenarioId }); },
+    } : {});
   }
   handleMutation(
     CHANNELS.tour.setGuideHidden,
@@ -347,11 +340,8 @@ export function registerTourHandlers(deps: IpcDeps): void {
     (value): value is boolean => typeof value === "boolean",
     "invalid-tips-enabled",
     "Tips require a boolean",
-    async (enabled, readLegacy) => {
-      const state = await setTipsEnabled(enabled, readLegacy);
-      broadcastTourEvent(CHANNELS.tour.tipsEnabledChanged, { enabled: state.tipsEnabled });
-      return state;
-    },
+    setTipsEnabled,
+    { saved: (_enabled, { tipsEnabled }) => broadcastTourEvent(CHANNELS.tour.tipsEnabledChanged, { enabled: tipsEnabled }) },
   );
 
   interface AutoTipGrant {
@@ -360,6 +350,8 @@ export function registerTourHandlers(deps: IpcDeps): void {
     token: string;
     stopWatching: () => void;
   }
+  const readTipState = command(`${CHANNELS.tour.claimAutoTip}:state`, () => readTourState(readLegacyCompletion));
+  const markTipSeen = command(`${CHANNELS.tour.ackShown}:seen`, ({ scenarioId }: { scenarioId: TourScenarioId }) => markScenarioSeen(scenarioId, readLegacyCompletion));
   let autoTipGrant: AutoTipGrant | null = null;
   let autoTipSpent = false;
   let approvalHelpReservations = 0;
@@ -368,7 +360,6 @@ export function registerTourHandlers(deps: IpcDeps): void {
     grant.stopWatching();
     if (!autoTipSpent) broadcastTourEvent(CHANNELS.tour.autoTipAvailable);
   };
-  const unauthorized = { ...UNAUTHORIZED_FRAME, ok: false, message: "sender frame is not authorized" } as const;
   const invalidToken = { ok: false, error: "invalid-auto-tip-token", message: "Invalid automatic tip token" } as const;
   const matchesGrant = (grant: AutoTipGrant, event: IpcMainInvokeEvent, payload: unknown) =>
     grant.owner === event.sender && isRecord(payload) && grant.token === payload.token;
@@ -402,7 +393,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       owner.once("destroyed", abandon);
       owner.once("render-process-gone", abandon);
       try {
-        const snapshot = await readTourState(readLegacyCompletion).catch(() => {
+        const snapshot = await readTipState({}).catch(() => {
           log.warn("Unable to read tour state");
           return null;
         });
@@ -445,7 +436,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
     autoTipSpent = true;
     clearGrant(grant);
     try {
-      return { ok: true, state: await markScenarioSeen(grant.scenarioId, readLegacyCompletion) };
+      return { ok: true, state: await markTipSeen({ scenarioId: grant.scenarioId }) };
     } catch (err) {
       log.error({ err: errorMessage(err) }, "Unable to save automatic tip history");
       return { ok: false, error: "write-failed", message: "Unable to save tour state" };

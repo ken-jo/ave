@@ -145,7 +145,7 @@ describe("Tailnet sharing owner IPC boundary", () => {
 
     expect(f.owner.createCurrentConversationShare).toHaveBeenCalledWith(PAIRING_ID, "control", "1h");
     f.emitChanged();
-    expect(f.send).toHaveBeenCalledWith(CHANNELS.tailnetSharing.changed, {});
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(CHANNELS.tailnetSharing.changed, {}));
   });
 
   it("fails closed when an owner facade tries to return a broadened snapshot or invitation", async () => {

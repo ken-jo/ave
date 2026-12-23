@@ -13,6 +13,7 @@ import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../ma
 import { isAttendedSkillMemoryOwner, registerSkillMemoryHandlers } from "./skill-memory.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { runWithSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
+import { createCoreChannels } from "../core-command.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
@@ -61,7 +62,7 @@ import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, C
 import type { IpcDeps } from "../types.js";
 import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
 import { sendToWebContents } from "../safe-send.js";
-import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
+import { sameSurface, type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
   getMainWindows,
   getPrimaryMainWindow,
@@ -1306,6 +1307,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return { ok: true, released: await lifecycle.release(document, rendererId, id, "tile closed") };
   });
 
+  const { handleCall } = createCoreChannels();
   const customCommands = groupCommand("chat.listCustomCommands", async ({ loop }) => {
     const { listCustomCommands } = await import("../../core/custom-commands.js");
     return { commands: await listCustomCommands(loop.getSessionProjectContext().projectRoot) };
@@ -1315,8 +1317,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!admitHostRendererSender(e, CHANNELS.chat.listCustomCommands)) return UNAUTHORIZED_FRAME;
     return customCommands(groupOf(e, chatGroupId, CHANNELS.chat.listCustomCommands), {});
   });
-  ipcMain.handle(CHANNELS.llm.getModelCatalog, async (e): Promise<ModelCatalogIpcResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!admitHostRendererSender(e, CHANNELS.llm.getModelCatalog)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.llm.getModelCatalog, [], async (): Promise<ModelCatalogIpcResult> => {
     try {
       const catalog = activeModelCatalog();
       return { ok: true, catalog, refreshPolicy: await readModelCatalogRefreshPolicy(getAdminPolicyPath()) };
@@ -1669,7 +1670,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   });
   const listThreads = loopbackRequest("main", "thread/list", async ({ options }) => ({ reply: wireObject(await handleChatSessions(deps, options)) }));
   ipcMain.handle(CHANNELS.chat.sessions, async (e, opts?: Partial<Record<keyof SessionListQuery, unknown>>) => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.sessions)) return { current: conversationLoop.getSessionId(), sessions: [] };
+    if (!admitHostRendererSender(e, CHANNELS.chat.sessions)) return { current: "", sessions: [] };
     return (await listThreads({ deadlineMs: TURN_DEADLINE_MS, options: wireObject(opts ?? {}) })).reply;
   });
 
@@ -2430,15 +2431,13 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       ...(subagent ? { subagent } : {}),
     };
   };
-  ipcMain.handle(CHANNELS.memory.summariesGet, async (e, opts?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.summariesGet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.summariesGet, ["opts"], async ({ opts }: { opts?: unknown }) => {
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return PROJECT_NOT_ALLOWED;
     const { readMemorySummaries } = await import("../../memory/memory-detail.js");
     return readMemorySummaries(memoryManager, project.options, memoryConversationStores(), defaultWorkspaceProject().projectRoot);
   });
-  ipcMain.handle(CHANNELS.memory.detailGet, async (e, id: unknown, opts?: unknown, contentRevision?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.detailGet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.detailGet, ["id", "opts", "contentRevision"], async ({ id, opts, contentRevision }: { id?: unknown; opts?: unknown; contentRevision?: unknown }) => {
     if (typeof id !== "string") return { ok: false, error: "invalid-input" };
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return PROJECT_NOT_ALLOWED;
@@ -2451,8 +2450,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const { readMemoryDetail } = await import("../../memory/memory-detail.js");
     return readMemoryDetail(memoryManager, id, project.options, memoryConversationStores(), source);
   });
-  ipcMain.handle(CHANNELS.memory.entriesDelete, async (e, filename: unknown, opts?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.entriesDelete)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.entriesDelete, ["filename", "opts"], async ({ filename, opts }: { filename?: unknown; opts?: unknown }) => {
     if (typeof filename !== "string") return { ok: false, error: "invalid-input" };
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return PROJECT_NOT_ALLOWED;
@@ -2466,8 +2464,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ok: false, error: "write-failed" };
     }
   });
-  ipcMain.handle(CHANNELS.memory.undo, async (e, token: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.undo)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.undo, ["token"], async ({ token }: { token?: unknown }) => {
     if (typeof token !== "string" || !UNDO_TOKEN_PATTERN.test(token)) return { ok: false, error: "invalid-input" };
     try {
       return await memorySaveNotices.undo(token);
@@ -2475,8 +2472,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ok: false, error: "write-failed" };
     }
   });
-  ipcMain.handle(CHANNELS.memory.retiredRestore, async (e, retiredFile: unknown, opts?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.retiredRestore)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.retiredRestore, ["retiredFile", "opts"], async ({ retiredFile, opts }: { retiredFile?: unknown; opts?: unknown }) => {
     if (typeof retiredFile !== "string") return { ok: false, error: "invalid-input" };
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return PROJECT_NOT_ALLOWED;
@@ -2488,8 +2484,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ok: false, error: error instanceof RetiredMemoryConflictError ? "conflict" : "write-failed" };
     }
   });
-  ipcMain.handle(CHANNELS.memory.entriesSearch, (e, query: string, opts?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.entriesSearch)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.entriesSearch, ["query", "opts"], ({ query, opts }: { query: string; opts?: unknown }) => {
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return [];
     return memoryManager.searchMemoryEntries(query, project.options).map((note) => ({
@@ -2503,18 +2498,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       ...(note.projectName ? { projectName: note.projectName } : {}),
     }));
   });
-  ipcMain.handle(CHANNELS.memory.indexGet, (e, opts?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.indexGet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.indexGet, ["opts"], ({ opts }: { opts?: unknown }) => {
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return "";
     return memoryManager.getMemoryIndex(project.options);
   });
-  ipcMain.handle(CHANNELS.memory.indexUpdateIfUnchanged, async (e, expectedContent: string, nextContent: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.indexUpdateIfUnchanged)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.indexUpdateIfUnchanged, ["expectedContent", "nextContent"], ({ expectedContent, nextContent }: { expectedContent: string; nextContent: string }) => {
     return memoryManager.updateMemoryIndexIfUnchanged(expectedContent, nextContent);
   });
-  ipcMain.handle(CHANNELS.memory.indexSectionsUpdate, async (e, sections: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.indexSectionsUpdate)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.indexSectionsUpdate, ["sections"], async ({ sections }: { sections?: unknown }) => {
     if (!sections || typeof sections !== "object" || Array.isArray(sections)) {
       return { ok: false, error: "invalid-memory-sections" };
     }
@@ -2531,47 +2523,41 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     });
     return { ok: true };
   });
-  ipcMain.handle(CHANNELS.memory.sessionsList, (e, opts?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.sessionsList)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.sessionsList, ["opts"], ({ opts }: { opts?: unknown }) => {
     const project = parseMemoryProjectOptions(opts);
     if (!project.ok) return [];
     return memoryManager.sessions.listSessionEntries(50, project.options);
   });
   if (process.platform === "win32") {
+    // The matches are released in the turn that checks the page, the project and the live policy, so this one stays in main.
     const search = createWindowsSessionsSearchHandler(memoryManager.sessions, parseMemoryProjectOptions);
     ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown) => {
       if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
       return search(e, query, opts);
     });
   } else {
-    ipcMain.handle(CHANNELS.memory.sessionsSearch, (e, query: string, opts?: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
+    handleCall(CHANNELS.memory.sessionsSearch, ["query", "opts"], ({ query, opts }: { query: string; opts?: unknown }) => {
       const project = parseMemoryProjectOptions(opts);
       if (!project.ok) return [];
       return memoryManager.sessions.searchSessions(query, project.options);
     });
   }
-  ipcMain.handle(CHANNELS.memory.agentsMdGet, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.agentsMdGet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.agentsMdGet, [], () => {
     return { ...memoryManager.getAgentsMdEditorDocument(), refreshStatus: getAgentsRefreshStatus() };
   });
-  ipcMain.handle(CHANNELS.memory.agentsMdUpdate, async (e, baseline: unknown, content: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.agentsMdUpdate)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.agentsMdUpdate, ["baseline", "content"], async ({ baseline, content }: { baseline?: unknown; content?: unknown }) => {
     if (typeof baseline !== "string" || !SHA256_HEX.test(baseline) || typeof content !== "string") {
       return { ok: false, error: "invalid-arguments" } as const;
     }
     return memoryManager.updateAgentsMdIfUnchanged(baseline, content);
   });
-  ipcMain.handle(CHANNELS.memory.userPrefsGet, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.userPrefsGet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.userPrefsGet, [], () => {
     return memoryManager.getUserPreferences();
   });
-  ipcMain.handle(CHANNELS.memory.userPrefsUpdate, async (e, content: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.userPrefsUpdate)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.userPrefsUpdate, ["content"], ({ content }: { content: string }) => {
     return memoryManager.updateUserPreferences(content);
   });
-  ipcMain.handle(CHANNELS.memory.userPrefsRefresh, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.userPrefsRefresh)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.userPrefsRefresh, [], async () => {
     if (!preferenceRefreshService) {
       return { ok: false, error: "preference-refresh-service-unavailable" };
     }
@@ -2588,8 +2574,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
   });
 
-  ipcMain.handle(CHANNELS.memory.longTermRefresh, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.memory.longTermRefresh)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.memory.longTermRefresh, [], async () => {
     if (!memoryConsolidationService) {
       return { ok: false, error: "memory-consolidation-service-unavailable" };
     }
@@ -2608,13 +2593,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
   });
 
-  ipcMain.handle(CHANNELS.starred.list, (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.starred.list)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.starred.list, [], () => {
     if (!starredStore) return [];
     return starredStore.list();
   });
-  ipcMain.handle(CHANNELS.starred.add, (e, entry: { sessionId?: string; messageIndex: number; role: string; text: string }) => {
-    if (!admitHostRendererSender(e, CHANNELS.starred.add)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.starred.add, ["entry"], ({ entry }: { entry?: { sessionId?: string; messageIndex: number; role: string; text: string } }) => {
     if (!starredStore) return { ok: false, error: "no-starred-store" };
     if (typeof entry?.messageIndex !== "number" || entry.messageIndex < -1) return { ok: false, error: "invalid-index" };
     if (typeof entry?.text !== "string") return { ok: false, error: "invalid-text" };
@@ -2622,8 +2605,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const record = starredStore.add({ sessionId, messageIndex: entry.messageIndex, role: entry.role, text: entry.text });
     return { ok: true, entry: record };
   });
-  ipcMain.handle(CHANNELS.starred.remove, (e, opts: { id?: string; sessionId?: string; messageIndex?: number }) => {
-    if (!admitHostRendererSender(e, CHANNELS.starred.remove)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.starred.remove, ["opts"], ({ opts }: { opts?: { id?: string; sessionId?: string; messageIndex?: number } }) => {
     if (!starredStore) return { ok: false, error: "no-starred-store" };
     if (opts?.id) return { ok: starredStore.remove(opts.id) };
     if (opts?.sessionId && typeof opts.messageIndex === "number") {
@@ -2632,8 +2614,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return { ok: false, error: "invalid-args" };
   });
 
-  ipcMain.handle(CHANNELS.feedback.submit, async (e, payload: { sessionId: string; messageIndex: number; rating: "up" | "down"; reason?: string }) => {
-    if (!admitHostRendererSender(e, CHANNELS.feedback.submit)) return UNAUTHORIZED_FRAME;
+  type Feedback = { sessionId?: unknown; messageIndex?: unknown; rating?: unknown };
+  /** `surface` is the app window that asked; only the one showing the conversation has it logged as a known session. */
+  const submitFeedback = sessionCommand(CHANNELS.feedback.submit, ({ payload, surface }: { payload?: Feedback; surface?: SurfaceRef }) => {
     const { sessionId, messageIndex, rating } = payload ?? {};
     if (
       typeof sessionId !== "string" ||
@@ -2644,7 +2627,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       return { ok: false, error: "invalid-args" };
     }
     const holder = activeGroupHolding(sessionId);
-    const loggedSessionId = holder && isNativeGroupFrame(e) && groupTargetContents(holder.sender ?? null) === e.sender
+    const loggedSessionId = holder && surface && sameSurface(surfaceForContents(groupTargetContents(holder.sender ?? null)), surface)
       ? permissionLogId(holder.loop.getSessionId(), "session")
       : permissionLogId(sessionId);
     logPermissionEvent("chat_feedback", { sessionId: loggedSessionId, messageIndex, rating }, "warn");
@@ -2658,6 +2641,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
     return { ok: true };
   });
+  ipcMain.handle(CHANNELS.feedback.submit, (e, payload?: Feedback) =>
+    admitHostRendererSender(e, CHANNELS.feedback.submit)
+      ? submitFeedback({ payload, surface: isNativeGroupFrame(e) ? surfaceForContents(e.sender) ?? undefined : undefined }) : UNAUTHORIZED_FRAME);
 
   // Lazy verbatim results exist only in the active session; session switching must not read stale content.
   const verbatimResult = groupCommand("chat.getVerbatimToolResult", (group, { sessionId, toolUseId }: { sessionId: string; toolUseId: string }) => {

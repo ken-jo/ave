@@ -25,7 +25,7 @@ function renderQueuePanel(hold = false, texts = ["first queued message", "second
   const store: MessageQueueView = {
     subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getItems: () => items,
-    update: (id, text) => update(() => queue.edit(id, text)),
+    update: async (id, text) => { update(() => queue.edit(id, text)); return true; },
     remove: id => update(() => queue.remove(id)),
     move: async (id, direction) => { update(() => queue.move(id, direction)); return items; },
     toggleSelect: id => update(() => queue.select(id, !items.find(row => row.id === id)?.selected)),
@@ -342,7 +342,7 @@ describe("MessageQueuePanel row modes and pause", () => {
     const store: MessageQueueView = {
       getItems: () => rows,
       subscribe: () => () => {},
-      update: (_id, _text, onStale?: () => void) => change(onStale),
+      update: async (_id, _text, onStale?: () => void) => { change(onStale); return false; },
       remove: (_id, onStale?: () => void) => change(onStale),
       move: async () => [row],
       toggleSelect: () => {},
@@ -379,7 +379,7 @@ describe("MessageQueuePanel row modes and pause", () => {
     const store: MessageQueueView = {
       subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       getItems: () => items,
-      update: (id, text) => update(() => queue.edit(id, text)),
+      update: async (id, text) => { update(() => queue.edit(id, text)); return true; },
       remove: id => update(() => queue.remove(id)),
       move: async (id, direction) => { update(() => queue.move(id, direction)); return items; },
       toggleSelect: id => update(() => queue.select(id, !items.find(row => row.id === id)?.selected)),
@@ -393,7 +393,7 @@ describe("MessageQueuePanel row modes and pause", () => {
       view.rerender(<MessageQueuePanel store={store} onSendNow={onSendNow} heldByApproval={false}
         paused={queue.snapshot().paused} onResume={onResume} />);
     });
-    return { queue, onSendNow, onResume, update };
+    return { store, queue, onSendNow, onResume, update };
   }
 
   it("labels each row with the mode it will be delivered in", () => {
@@ -425,6 +425,17 @@ describe("MessageQueuePanel row modes and pause", () => {
 
     fireEvent.click(within(second).getByRole("button", { name: "제거: send after the turn" }));
     expect(queue.snapshot().rows.map(row => row.text)).toEqual(["steer differently"]);
+  });
+
+  it("reopens the row editor with the typed text when the edit is refused", async () => {
+    const { store } = renderModes();
+    vi.spyOn(store, "update").mockResolvedValue(false);
+    const [first] = screen.getAllByTestId("message-queue-row");
+    fireEvent.click(within(first).getByRole("button", { name: "수정: steer this turn" }));
+    const input = screen.getByTestId("message-queue-row-edit");
+    fireEvent.change(input, { target: { value: "a longer text the queue has no room for" } });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(screen.getByTestId("message-queue-row-edit")).toHaveValue("a longer text the queue has no room for");
   });
 
   it("shows a paused queue with a resume action that clears the pause", () => {

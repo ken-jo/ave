@@ -18,7 +18,7 @@ export function approvalTriggerMessage(entries: readonly ChatEntry[], requestCre
     const entry = entries[index];
     if (!entry) continue;
     if (!isTurnStartEntry(entry)) continue;
-    // A guidance card from an MCP App is inserted when the guide is accepted, which can be after the request.
+    // An MCP App's guidance card is stamped on delivery, like a queued row, and bears the same bound.
     if (entry.kind === "imported_trigger" && Date.parse(entry.importedAt) > requestCreatedAt) continue;
     if (entry.kind !== "user") return undefined;
     // An interrupt send starts the next turn, which begins after the pending request; it bears the same ceiling.
