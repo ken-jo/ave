@@ -201,7 +201,12 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     enabled = true;
     const both = await run("Get-Content notes.txt", [added()]);
     for (const result of [alone, both]) expect(result).toMatchObject({ isError: false, launches: 1, content: "payload output" });
-    expect(both.filesystem).toEqual(alone.filesystem);
+    // Each command gets a fresh HOME of its own, whose name differs.
+    const opened = ({ filesystem }: typeof both) => JSON.parse(JSON.stringify(filesystem).replace(/ave-sandbox-home-[0-9a-f]+/gu, "ave-sandbox-home"));
+    expect(opened(both)).toEqual(opened(alone));
+    const { readwritePaths = [], readonlyPaths = [], deniedPaths = [] } = both.filesystem ?? {};
+    const git = join(root, ".git");
+    if ([...readwritePaths, ...readonlyPaths].some(path => git.startsWith(`${path}\\`))) expect(deniedPaths).toContain(git);
   });
 
   it("reads a linked worktree without its store", async () => {
