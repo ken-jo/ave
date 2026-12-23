@@ -1,9 +1,10 @@
 import { logPermissionEvent } from "../../lib/permission-log.js";
-import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
+import { askSavePath } from "../core-dialogs.js";
 // Diagnostics are internal and host-renderer-only; exported logs and bundle content pass through DLP.
 import { ipcMain } from "electron";
 import { t } from "../../i18n/runtime.js";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
@@ -101,25 +102,23 @@ function lineMatchesLevel(line: string, level: LogLevelFilter): boolean {
 }
 
 export function registerDiagnosticsHandlers(deps: IpcDeps): void {
-  const { settingsService, getMainWindow } = deps;
+  const { settingsService } = deps;
+  const commands = createCoreCommands();
+  const { handleCall } = createCoreChannels(commands);
 
-  ipcMain.handle(
+  const exportBundle = commands.command(
     CHANNELS.diagnostics.export,
-    async (e, opts?: { dateFrom?: string; dateTo?: string; includeCrashDumps?: boolean }) => {
-      if (!admitHostRendererSender(e, CHANNELS.diagnostics.export)) return UNAUTHORIZED_FRAME;
-      // Validate day keys before bundle construction.
-      const dateFrom = parseIsoDate(opts?.dateFrom, "dateFrom");
-      const dateTo = parseIsoDate(opts?.dateTo, "dateTo");
+    async ({ dateFrom, dateTo, withCrashDumps, crashDumps, windowId }: { dateFrom?: string; dateTo?: string; withCrashDumps?: boolean; crashDumps: string; windowId?: number }) => {
       try {
         const settings = settingsService.getAll();
         // Persisted crash-dump consent is authoritative; renderer arguments may narrow it, never widen it.
         const includeCrashDumps =
-          settings.diagnostics.includeCrashDumps === true && opts?.includeCrashDumps !== false;
+          settings.diagnostics.includeCrashDumps === true && withCrashDumps !== false;
         const buffer = await buildDiagnosticsBundle({
           windowsSandbox: getWindowsSandboxSubstrate(),
           settings,
           appVersion: getAveAppVersion(),
-          crashDumpsDir: await crashDumpsDir(),
+          crashDumpsDir: crashDumps,
           includeCrashDumps,
           dateFrom,
           dateTo,
@@ -127,21 +126,15 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
         });
 
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-        const dialogOptions = {
+        const path = await askSavePath({
           title: t("mainDialog.diagnosticsExportTitle"),
           defaultPath: `ave-diagnostics-${stamp}.zip`,
           filters: [{ name: "ZIP", extensions: ["zip"] }],
-        };
-        const win = getMainWindow();
-        const res = win
-          ? await pickNativeSavePath(win, dialogOptions)
-          : await pickNativeSavePath(dialogOptions);
-        if (res.canceled || !res.filePath) return { ok: false as const, canceled: true as const };
-
-        const { writeFile } = await import("node:fs/promises");
-        await writeFile(res.filePath, buffer);
+        }, windowId);
+        if (!path) return { ok: false as const, canceled: true as const };
+        await writeFile(path, buffer);
         logPermissionEvent("diagnostics_bundle_exported", { bytes: buffer.length, includeCrashDumps });
-        return { ok: true as const, path: res.filePath, bytes: buffer.length };
+        return { ok: true as const, path, bytes: buffer.length };
       } catch (err) {
         log.warn({ err }, "diagnostics export failed");
         return { ok: false as const, error: "export-failed" as const };
@@ -149,10 +142,17 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
     },
   );
 
-  ipcMain.handle(CHANNELS.diagnostics.crashList, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.diagnostics.crashList)) return UNAUTHORIZED_FRAME;
+  ipcMain.handle(CHANNELS.diagnostics.export, async (e, opts?: { dateFrom?: string; dateTo?: string; includeCrashDumps?: boolean }) => {
+    if (!admitHostRendererSender(e, CHANNELS.diagnostics.export)) return UNAUTHORIZED_FRAME;
+    // Validate day keys before anything is built.
+    const dateFrom = parseIsoDate(opts?.dateFrom, "dateFrom");
+    const dateTo = parseIsoDate(opts?.dateTo, "dateTo");
+    return exportBundle({ dateFrom, dateTo, withCrashDumps: opts?.includeCrashDumps, crashDumps: await crashDumpsDir(), windowId: deps.getMainWindow()?.id });
+  });
+
+  const crashList = commands.command(CHANNELS.diagnostics.crashList, ({ crashDumps }: { crashDumps: string }) => {
     try {
-      const dumps: CrashDumpMeta[] = listCrashDumps(await crashDumpsDir());
+      const dumps: CrashDumpMeta[] = listCrashDumps(crashDumps);
       return { ok: true as const, dumps };
     } catch (err) {
       log.warn({ err }, "crash-list failed");
@@ -160,10 +160,12 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(
-    CHANNELS.logs.tail,
-    async (e, args?: { lines?: number; level?: string }) => {
-      if (!admitHostRendererSender(e, CHANNELS.logs.tail)) return UNAUTHORIZED_FRAME;
+  ipcMain.handle(CHANNELS.diagnostics.crashList, async (e) =>
+    admitHostRendererSender(e, CHANNELS.diagnostics.crashList) ? crashList({ crashDumps: await crashDumpsDir() }) : UNAUTHORIZED_FRAME);
+
+  handleCall(
+    CHANNELS.logs.tail, ["args"],
+    async ({ args }: { args?: { lines?: number; level?: string } }) => {
       try {
         const rawLines = typeof args?.lines === "number" ? args.lines : DEFAULT_TAIL_LINES;
         const lines = Math.min(MAX_TAIL_LINES, Math.max(1, Math.floor(rawLines)));

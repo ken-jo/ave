@@ -266,6 +266,33 @@
             "type": "object"
           }
         },
+        "memory/progress": {
+          "description": "How far a memory map or model request is.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "of": {
+                "enum": [
+                  "build",
+                  "model"
+                ],
+                "type": "string"
+              },
+              "progress": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
+              "request": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "request",
+              "of",
+              "progress"
+            ],
+            "type": "object"
+          }
+        },
         "permission/changed": {
           "description": "A permission state that windows show changed.",
           "params": {
@@ -337,6 +364,50 @@
               "snapshot"
             ],
             "type": "object"
+          }
+        },
+        "state/changed": {
+          "description": "Something the user keeps in Ave changed; windows read it again or take the payload.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "telegram",
+                      "tailnetSharing",
+                      "prompts"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "sessionTasks",
+                      "sessionGoal"
+                    ],
+                    "type": "string"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/types/JsonObject"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              }
+            ]
           }
         },
         "subscription/changed": {
@@ -870,6 +941,9 @@
               },
               "options": {
                 "$ref": "#/$defs/types/JsonObject"
+              },
+              "parentWindowId": {
+                "type": "number"
               }
             },
             "required": [

@@ -231,7 +231,7 @@ describe("Telegram connection owner IPC boundary", () => {
     expect(f.service.approveCurrentConversation).toHaveBeenCalledWith("8h");
 
     f.emitChanged();
-    expect(f.send).toHaveBeenCalledWith(CHANNELS.telegramConnection.changed, {});
+    await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(CHANNELS.telegramConnection.changed, {}));
   });
 
   it("fails closed when the service returns a broadened or unknown shape", async () => {

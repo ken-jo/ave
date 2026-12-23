@@ -691,13 +691,14 @@ class StagedDownload extends EventEmitter implements ObservedDownload {
   }
   /**
    * Identify the staged file the first time it is seen, once. A file not there yet is looked for again at the next observation; an identity
-   * that could not be read is never taken again by name, since another file may have that name by then. `now` looks without waiting
-   * out the pause after an absent file.
+   * that could not be read is never taken again by name, since another file may have that name by then. While the download runs, an empty
+   * file counts as not there yet: the browser can reserve the name with one and then rename the file it writes over it. `completed` looks
+   * without waiting out the pause, and takes an empty file too.
    */
-  observe(now = false): Promise<void> {
+  observe(completed = false): Promise<void> {
     if (this.stagedFile !== null || this.stampFailed) return Promise.resolve();
-    if (this.stamping === null && !now && performance.now() < this.nextStamp) return Promise.resolve();
-    this.stamping ??= this.root.files.stamp(this.root, this.name).then((file) => {
+    if (this.stamping === null && !completed && performance.now() < this.nextStamp) return Promise.resolve();
+    this.stamping ??= this.root.files.stamp(this.root, this.name, !completed).then((file) => {
       this.stagedFile = file;
       if (file === null) this.nextStamp = performance.now() + ABSENT_STAMP_PAUSE_MS;
     }, (error: unknown) => {

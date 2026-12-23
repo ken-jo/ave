@@ -85,7 +85,7 @@ function expectDesktopIpcOrder(main: string): void {
   const connect = main.indexOf("await desktop.connections()");
   const load = main.indexOf("await desktop.ipc()");
   const register = main.indexOf("registerIpcHandlers(");
-  for (const anchor of ["createWindow({", "await runExecTurn("]) {
+  for (const anchor of ["createWindow({", "await runCoreExec("]) {
     const position = main.indexOf(anchor);
     expect(position, anchor).toBeGreaterThanOrEqual(0);
     expect(connect).toBeGreaterThan(position);
@@ -178,7 +178,7 @@ describe("main bundle budget", () => {
     expectDesktopIpcOrder(main);
   });
 
-  it.each(["createWindow({", "await runExecTurn("])("rejects a missing startup anchor %s", (anchor) => {
+  it.each(["createWindow({", "await runCoreExec("])("rejects a missing startup anchor %s", (anchor) => {
     const main = readFileSync(resolve(REPO_ROOT, MAIN_ENTRY_POINTS.main), "utf8");
     expect(() => expectDesktopIpcOrder(main.replaceAll(anchor, ""))).toThrow();
   });
