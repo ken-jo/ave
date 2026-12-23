@@ -1,0 +1,72 @@
+/** Models for the model server on this computer: what can be downloaded for a job, and what became of a download. */
+import type { ModelKind } from "./model-kind.js";
+
+export const LOCAL_MODEL_JOBS = ["embedding", "decision", "guard", "chat"] as const satisfies readonly ModelKind[];
+
+/** A list of one job is this long: the most downloaded first, not everything there is. */
+export const OFFERED_MODEL_LIMIT = 10;
+
+export interface OfferedModel {
+  /** `publisher/name` at the place it comes from. */
+  repo: string;
+  /** What the local server calls it once it is there. */
+  name: string;
+  licence: string | null;
+  downloads: number;
+  /** All files the server gets for it. Null while the publisher has not let the reader in. */
+  bytes: number | null;
+}
+
+export interface LocalModelDownload {
+  repo: string;
+  name: string;
+  job: ModelKind;
+  bytes: number;
+  doneBytes: number;
+  state: "running" | "done" | "failed" | "cancelled";
+  /** Set once done: whether the server says the model can do the job it was downloaded for. */
+  fits?: boolean;
+  /** The server's own words on a failure. */
+  detail?: string;
+}
+
+/** A model downloaded from here. Only these can be removed from here. */
+export interface OwnedLocalModel {
+  name: string;
+  job: ModelKind;
+  bytes: number;
+}
+
+export interface LocalModelStatus {
+  /** `not-local`: the saved address is not on this computer, so nothing is downloaded through it. */
+  server: "running" | "not-running" | "not-local";
+  /** Every model the server has. */
+  installed: readonly string[];
+  owned: readonly OwnedLocalModel[];
+  download: LocalModelDownload | null;
+  memoryBytes: number;
+  /** Where the server keeps its models unless it was told otherwise, and the space left there. */
+  disk: { path: string; freeBytes: number } | null;
+}
+
+export type LocalModelError = "not-running" | "not-local" | "unreachable" | "rate-limited" | "invalid-args" | "busy" | "too-large" | "failed";
+
+type Result<T> = ({ ok: true } & T) | { ok: false; error: LocalModelError };
+export type OfferedModelsResult = Result<{ models: readonly OfferedModel[]; fetchedAt: string }>;
+export type LocalModelStatusResult = Result<{ status: LocalModelStatus }>;
+
+export interface LocalModelsApi {
+  status: () => Promise<LocalModelStatusResult>;
+  offers: (job: ModelKind, refresh?: boolean) => Promise<OfferedModelsResult>;
+  download: (repo: string, job: ModelKind) => Promise<LocalModelStatusResult>;
+  cancel: () => Promise<LocalModelStatusResult>;
+  remove: (name: string) => Promise<LocalModelStatusResult>;
+}
+
+/** Room a running model needs beside its own files. */
+const RUNNING_ROOM_BYTES = 2 * 1024 ** 3;
+
+export function memoryVerdict(bytes: number, memoryBytes: number): "fits" | "slow" | "too-large" {
+  const share = (bytes + RUNNING_ROOM_BYTES) / memoryBytes;
+  return share > 1 ? "too-large" : share > 0.7 ? "slow" : "fits";
+}
