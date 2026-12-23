@@ -1,3 +1,4 @@
+// Takes the system clipboard: "one computer works" copies and pastes for real, and what was on the clipboard before is lost.
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
