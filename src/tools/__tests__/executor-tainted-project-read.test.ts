@@ -266,6 +266,23 @@ describe("tainted project read", () => {
       expect(decide(command, { projectDirectories: [join(root, "second")] })).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
     });
 
+    it("offers and honours the conversation allow for the same isolated command", () => {
+      const before = decide("npm test", { trustOrigin: "llm-tool-arg", onlyFileReads: undefined, floor: undefined }).pipelineRequest?.shellConversationSubject;
+      const offered = decide("npm test").pipelineRequest?.shellConversationSubject ?? "";
+      expect(offered).toBe(before);
+      manager.addShellConversationGrant(sessionId, offered);
+      expect(decide("npm test")).toMatchObject({ decision: "allow", reasonCode: "shell-conversation-allow" });
+      expect(decide("npm run build")).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
+      const other = decide("npm test", { onlyFileReads: undefined });
+      expect(other).toMatchObject(FLOOR);
+      expect(other.pipelineRequest?.shellConversationSubject).toBeUndefined();
+      for (const context of [{ shellExecution: { runsSandboxed: false } }, { shellEscalated: true }]) {
+        const uncontained = decide("npm test", context);
+        expect(uncontained).toMatchObject(FLOOR);
+        expect(uncontained.pipelineRequest?.shellConversationSubject).toBeUndefined();
+      }
+    });
+
     it.each<[string, string, PermissionCheckContext]>([
       ["other content in the turn", "mkdir -p build", { onlyFileReads: undefined }],
       ["no isolation", "mkdir -p build", { shellExecution: { runsSandboxed: false } }],

@@ -19,6 +19,7 @@ const STEPS = [
   { name: "bash", args: { command: "mkdir -p build" } },
 ];
 const NETWORK_STEPS = [STEPS[0], { name: "bash", args: { command: "git ls-remote http://203.0.113.7/repository.git" } }];
+const REMEMBER_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 1" } }, STEPS[1], { name: "bash", args: { command: "node -p 1" } }];
 
 test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
   test.setTimeout(300_000);
@@ -37,8 +38,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
     };
     const lastUser = messages.findLastIndex(({ role }) => role === "user");
     const asked = JSON.stringify(messages[lastUser]?.content ?? "");
-    const steps = asked.includes("contact the host") ? NETWORK_STEPS : STEPS;
-    const scripted = tools.length > 0 && (steps === NETWORK_STEPS || asked.includes("run the steps"));
+    const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : STEPS;
+    const scripted = tools.length > 0 && (steps !== STEPS || asked.includes("run the steps"));
     const done = messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length;
     const step = scripted ? steps[done] : undefined;
     response.writeHead(200, { "content-type": "text/event-stream" });
@@ -86,8 +87,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
           const name = contact ? "host contact"
             : await dock.first().getByTestId("tool-approval-panel").getAttribute("data-approval-tool-name", { timeout: 1_000 });
           if (name) cards.push(name);
-          // An ordinary card of the network command itself is answered so that the command can reach for the host.
-          await dock.first().getByTestId(startCommand && !contact ? TEST_IDS.approveButton : TEST_IDS.denyButton).click({ timeout: 1_000 });
+          // The command itself is allowed for this conversation; a host it contacts is refused.
+          await dock.first().getByTestId(startCommand && !contact ? TEST_IDS.allowSessionButton : TEST_IDS.denyButton).click({ timeout: 1_000 });
         }
         expect(await finished.count()).toBe(count);
       }).toPass({ timeout: 60_000 });
@@ -107,8 +108,16 @@ test("a chat turn edits and runs an isolated command after reading without a car
     expect(cards).toEqual(["edit_file", "bash"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 1;\n");
 
-    // The isolated command starts; the host it contacts is asked about in every mode.
-    for (const [index, mode] of (["strict", "auto", "allow"] as const).entries()) {
+    // "Allow for this conversation", given after a read, holds for the same isolated command.
+    cards.length = 0;
+    await composer.fill("Please edit and test twice");
+    await composer.press("Enter");
+    await answerCardsUntil(3, true);
+    expect(cards).toEqual(["bash"]);
+    expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
+
+    // The isolated command starts; the host it contacts is asked about in every mode, also when the command is allowed for this conversation.
+    for (const [index, mode] of (["strict", "strict", "auto", "allow"] as const).entries()) {
       cards.length = 0;
       await page.evaluate(async (next) => {
         const changed = await window.ave.permission.setMode(next);
@@ -116,9 +125,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
       }, mode);
       await composer.fill("Please contact the host");
       await composer.press("Enter");
-      await answerCardsUntil(3 + index, true);
-      expect(cards.at(-1), `${mode}: ${cards.join()}`).toBe("host contact");
-      if (mode === "allow") expect(cards).toEqual(["host contact"]);
+      await answerCardsUntil(4 + index, true);
+      expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : ["host contact"]);
     }
   } finally {
     if (ctx) await teardownSeededElectron(ctx);

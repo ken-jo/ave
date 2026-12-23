@@ -2524,7 +2524,9 @@ export class PermissionManager {
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
       !headless && !unattended && !context.ownerUnattended && context.remoteControllerAuthority === undefined &&
       context.hostTerminalTurn === undefined && context.userOwnedBrowser === undefined && !context.agentBrowser &&
-      (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)) &&
+      // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
+      (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
+        || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined) &&
       !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
       !exfiltration && !secretRead && !shellAnalysisLimited && !ruleProofLimited && !context.manualRerun && !competingFloor &&
