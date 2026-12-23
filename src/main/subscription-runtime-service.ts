@@ -59,6 +59,7 @@ import {
 } from "./codex-conversation-runtime.js";
 import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { SUBSCRIPTION_SERVICE_FAILURE_CODES } from "./subscription-service-failure.js";
+import { isRecord } from "../shared/is-record.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
@@ -708,7 +709,9 @@ function stableError(error: unknown): Error {
 // Preserve sanitized transport recovery facts; other diagnostic failures must invalidate the session safety proof and throw.
 function transportDiagnosticFailure(error: unknown): Extract<StreamEvent, { type: "error" }> | undefined {
   const providerError = projectedSubscriptionTransportDiagnosticsFromError(error);
-  return providerError && !providerError.transport
+  // A failure that the service names, such as a spent plan, is never a short rate limit.
+  const named = providerError?.classification === "rate-limit" && isRecord(error) && error.serviceFailure !== undefined;
+  return providerError && !providerError.transport && !named
     ? {
       type: "error",
       error: "Subscription runtime operation failed.",

@@ -85,6 +85,8 @@ export interface FallbackStatus {
 
 const MIN_RETRY_WINDOW_MS = 1_000;
 const MAX_ATTEMPTS_PER_PROVIDER = 5;
+// The limit up to which the AI SDK obeys a named wait time for the other wires.
+const MAX_NAMED_WAIT_MS = 60_000;
 
 type ErrorStreamEvent = Extract<StreamEvent, { type: "error" }>;
 
@@ -182,7 +184,10 @@ async function* attemptStreamWithRetries(
       // The wire refused a retired model: another attempt on this route can only be refused again.
       if (err instanceof RetiredModelError || isNonRetryable(err)) throw err;
       lastErr = err;
-      await waitForAttemptWindow(attemptStartedAt, err, params.abortSignal);
+      // The SDK has already waited a named time for a key provider; the program behind a sign-in is not on that wire.
+      const namedWaitMs = provider.subscriptionRuntime && attempt < MAX_ATTEMPTS_PER_PROVIDER ? namedRateLimitWaitMs(err) : 0;
+      if (namedWaitMs >= MAX_NAMED_WAIT_MS) break;
+      await waitForAttemptWindow(attemptStartedAt, namedWaitMs, params.abortSignal);
       // Check before announcing a retry or handing off to the next route.
       if (getRetiredModelId?.() !== undefined || attempt >= MAX_ATTEMPTS_PER_PROVIDER) break;
       // Audit retries so slow or unstable gateways remain diagnosable.
@@ -211,12 +216,17 @@ function throwIfAborted(abortSignal?: AbortSignal): void {
   if (abortSignal?.aborted) throw makeAbortError();
 }
 
+function namedRateLimitWaitMs(err: unknown): number {
+  const seconds = err instanceof RetryableStreamEventError ? err.event.providerError?.rateLimit?.retryAfterSeconds : undefined;
+  return (seconds ?? 0) * 1_000;
+}
+
 function waitForAttemptWindow(
   startedAt: number,
-  _err: unknown,
+  namedWaitMs: number,
   abortSignal?: AbortSignal,
 ): Promise<void> {
-  const remainingMs = Math.max(0, MIN_RETRY_WINDOW_MS - (Date.now() - startedAt));
+  const remainingMs = Math.max(namedWaitMs, MIN_RETRY_WINDOW_MS - (Date.now() - startedAt));
   if (abortSignal?.aborted) return Promise.reject(makeAbortError());
   if (remainingMs <= 0) return Promise.resolve();
   // Callers match AbortError by name rather than the signal reason.

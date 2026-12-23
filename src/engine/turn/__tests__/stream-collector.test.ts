@@ -229,6 +229,21 @@ describe("provider completion boundary", () => {
     expect(result).toMatchObject({ kind: "stream_error", classification, userMessage });
   });
 
+  it.each([
+    [undefined, "Per-minute rate limit exceeded"], [90, "Try again in about 2 min."],
+  ])("names the rate limit of a subscription that is still there after the repeats (named wait: %s s)", async (retryAfterSeconds, text) => {
+    setLocale("en");
+    const result = await collectRoundStream({
+      provider: new SubscriptionCapturingProvider([{
+        type: "error", error: "Subscription runtime could not complete.",
+        providerError: { origin: "provider", providerCode: "subscription-rate-limit", classification: "rate-limit",
+          messagePreview: "subscription runtime rate limit", rateLimit: { kind: "unknown", ...(retryAfterSeconds ? { retryAfterSeconds } : {}) } },
+      }]),
+      model: "test-model", systemPrompt: "system", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS,
+    });
+    expect(result).toMatchObject({ kind: "stream_error", classification: "rate-limit", userMessage: expect.stringContaining(text) });
+  });
+
   it.each(["started", "cancelled", "runtime-switched"] as const)(
     "records dispatch only after the guards pass: %s", async (state) => {
       const provider = new ScriptedProvider([{ type: "message_complete", stopReason: "end_turn" }]);

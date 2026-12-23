@@ -13,7 +13,8 @@ import { CHATGPT_PLAN_ACCOUNT_SECRET_KEY, type ChatGptPlanSecretStore } from "..
 import { ChatGptPlanTransport } from "../../main/chatgpt-plan/transport.js";
 import { createSubscriptionLlmProvider } from "../../main/subscription-llm-provider.js";
 import type { SubscriptionTextSession } from "../../main/subscription-runtime-service.js";
-import { subscriptionTransportFailure } from "../../main/subscription-transport-error-diagnostics.js";
+import type { ProviderErrorDiagnostics } from "../llm/provider-error-diagnostics.js";
+import { subscriptionRateLimit, subscriptionTransportFailure } from "../../main/subscription-transport-error-diagnostics.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
@@ -177,10 +178,11 @@ async function viaPlan(wire: typeof fetch): Promise<{ text: string }> {
 }
 
 /** A native subscription session that fails once with an HTTP status nested in its transport diagnostic. */
-async function observeNativeSession(statusCode: number): Promise<{ sessions: number; recovered: boolean }> {
-  let sessions = 0;
+async function observeNativeSession(providerError: ProviderErrorDiagnostics) {
+  const sessionsAtMs: number[] = [];
+  const startedAt = Date.now();
   const openTextSession = vi.fn(async (): Promise<SubscriptionTextSession> => {
-    const first = ++sessions === 1;
+    const first = sessionsAtMs.push(Date.now() - startedAt) === 1;
     return {
       provider: "codex",
       stop: async () => undefined,
@@ -190,7 +192,7 @@ async function observeNativeSession(statusCode: number): Promise<{ sessions: num
             yield {
               type: "error",
               error: "native runtime failure",
-              providerError: subscriptionTransportFailure({ phase: "native-request", kind: statusCode === 429 ? "rate-limit" : "server", statusCode }),
+              providerError,
             };
             return;
           }
@@ -207,7 +209,7 @@ async function observeNativeSession(statusCode: number): Promise<{ sessions: num
   const outcome = collect(new FallbackProvider(provider, [], () => "").streamTurn({ ...TURN, model: "default" }))
     .then((events) => textOf(events).text, () => "");
   await vi.advanceTimersByTimeAsync(120_000);
-  return { sessions, recovered: (await outcome) === "recovered" };
+  return { sessionsAtMs, recovered: (await outcome) === "recovered" };
 }
 
 beforeAll(async () => {
@@ -258,7 +260,12 @@ describe("transient failure recovery matches the base branch", () => {
     expect(await observe(transient, completedResponse, viaPlan)).toEqual(expected);
   });
 
-  it.each([429, 503])("native subscription: a nested %i reopens the session", async (statusCode) => {
-    expect(await observeNativeSession(statusCode)).toEqual({ sessions: 2, recovered: true });
+  it.each([
+    ["a server failure", subscriptionTransportFailure({ phase: "native-request", kind: "server", statusCode: 503 }), [0, 1_000]],
+    ["a rate limit without a time", subscriptionRateLimit({ kind: "unknown" }, 429), [0, 1_000]],
+    ["a rate limit that names 4 seconds", subscriptionRateLimit({ kind: "unknown", retryAfterSeconds: 4 }, 429), [0, 4_000]],
+    ["a rate limit that names a longer time than Ave waits", subscriptionRateLimit({ kind: "unknown", retryAfterSeconds: 90 }, 429), [0]],
+  ])("native subscription: %s", async (_label, providerError, sessionsAtMs) => {
+    expect(await observeNativeSession(providerError)).toEqual({ sessionsAtMs, recovered: sessionsAtMs.length === 2 });
   });
 });
