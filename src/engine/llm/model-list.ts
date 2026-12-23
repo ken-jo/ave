@@ -715,7 +715,7 @@ export function parseStandardModelListResponse(payload: unknown): string[] {
   return ids;
 }
 
-async function readResponseTextLimited(
+export async function readResponseTextLimited(
   response: Response,
   maxBytes: number,
 ): Promise<string> {

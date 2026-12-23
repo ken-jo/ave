@@ -5,6 +5,7 @@ import { Switch } from "../../../components/ui/switch.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { DEFAULT_ORCHESTRATOR_SETTINGS, type OrchestratorSettings } from "../../../shared/orchestrator.js";
 import { BackgroundModelSections } from "../components/BackgroundModelSection.js";
+import { LocalModelsSection } from "../components/LocalModelsSection.js";
 import { MemoryEmbeddingsSection } from "../components/MemoryEmbeddingsSection.js";
 import { OrchestratorModels } from "../components/OrchestratorModels.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
@@ -64,6 +65,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
           </div>
         </div>
       </SettingsSection>
+      <LocalModelsSection api={api} settings={settings} orchestrator={orchestrator} />
     </div>
   );
 }
