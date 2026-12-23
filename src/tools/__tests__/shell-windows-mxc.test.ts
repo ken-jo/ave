@@ -912,7 +912,7 @@ describe("builtin shell — Windows MXC containers", () => {
   it("leaves the no-parse card and dispatch unchanged when a parser responds after discard", async () => {
     bootMxcShells();
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
-    const command = "Get-Content $n";
+    const command = "Get-Content $n.Name";
     const tool = new PowerShellTool();
     const execute = vi.spyOn(tool, "execute");
     const registry = new ToolRegistry();
@@ -926,7 +926,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const decode = vi.spyOn(powerShellAst, "normalizePowerShellAstSummary");
     const lateAst = JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
       commands: [{ name: "Get-Content", text: command, arguments: [
-        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" },
+        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n.Name" },
       ] }],
     });
     Object.assign(child, { kill: vi.fn(() => true) });

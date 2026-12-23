@@ -544,7 +544,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(seen).toMatchInlineSnapshot(`
         {
           "allow": {
-            "count chat": "deny contained-dynamic-path [parse container]",
+            "count chat": "deny contained-dynamic-path",
             "count detached routine": "deny",
             "count headless": "deny",
             "count host": "card1+run [parse host]",
@@ -559,19 +559,19 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "pipe headless": "deny",
             "pipe host": "run [parse host]",
             "pipe live routine": "run",
-            "read chat": "deny contained-dynamic-path [parse container]",
+            "read chat": "deny contained-dynamic-path",
             "read detached routine": "deny",
             "read headless": "deny",
             "read host": "card1+run [parse host]",
             "read live routine": "run",
-            "write chat": "deny contained-dynamic-path [parse container]",
+            "write chat": "deny contained-dynamic-path",
             "write detached routine": "deny",
             "write headless": "deny",
             "write host": "card1+run [parse host]",
             "write live routine": "card1+run",
           },
           "auto": {
-            "count chat": "deny contained-dynamic-path [parse container]",
+            "count chat": "deny contained-dynamic-path",
             "count detached routine": "deny",
             "count headless": "deny",
             "count host": "card1+run [parse host]",
@@ -586,19 +586,19 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "pipe headless": "deny",
             "pipe host": "run [parse host]",
             "pipe live routine": "run",
-            "read chat": "deny contained-dynamic-path [parse container]",
+            "read chat": "deny contained-dynamic-path",
             "read detached routine": "deny",
             "read headless": "deny",
             "read host": "card1+run [parse host]",
             "read live routine": "run",
-            "write chat": "deny contained-dynamic-path [parse container]",
+            "write chat": "deny contained-dynamic-path",
             "write detached routine": "deny",
             "write headless": "deny",
             "write host": "card1+run [parse host]",
             "write live routine": "card1+run",
           },
           "strict": {
-            "count chat": "deny contained-dynamic-path [parse container]",
+            "count chat": "deny contained-dynamic-path",
             "count detached routine": "deny",
             "count headless": "deny",
             "count host": "card1+run [parse host]",
@@ -613,12 +613,12 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             "pipe headless": "deny",
             "pipe host": "card1+run [parse host]",
             "pipe live routine": "card1+run",
-            "read chat": "deny contained-dynamic-path [parse container]",
+            "read chat": "deny contained-dynamic-path",
             "read detached routine": "deny",
             "read headless": "deny",
             "read host": "card1+run [parse host]",
             "read live routine": "card1+run",
-            "write chat": "deny contained-dynamic-path [parse container]",
+            "write chat": "deny contained-dynamic-path",
             "write detached routine": "deny",
             "write headless": "deny",
             "write host": "card1+run [parse host]",
@@ -656,8 +656,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       }
     });
 
-    // main: card, then the tool refuses after consent
-    it("keeps the card when the parse before it returns nothing within its budget", async () => {
+    async function answerWithoutParser(command: string) {
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
         mxcShellCapability());
@@ -670,17 +669,39 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       registry.register(tool);
       const { gate, send } = gateResolving("allow-once");
       try {
-        await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
-          [{ id: "budget", name: tool.name, input: { command: ROWS.read.command } }],
-          { sessionId: "dynamic-budget", executionCwd: testRoot, permissionContext: permissionContext() });
-        expect(parse).toHaveBeenCalledOnce();
-        expect(send.mock.calls.filter(([channel]) => channel === "ave:approval:request")).toHaveLength(1);
-        expect(execute).toHaveBeenCalledOnce();
-        expect(execute.mock.calls[0]?.[1]?.preCardPowerShellParse).toBeUndefined();
+        const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+          [{ id: "no-answer", name: tool.name, input: { command } }],
+          { sessionId: "dynamic-no-answer", executionCwd: testRoot, permissionContext: permissionContext() });
+        return { content: String(result?.content), executed: execute.mock.calls.length, parsed: parse.mock.calls.length,
+          cards: send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length,
+          kept: execute.mock.calls[0]?.[1]?.preCardPowerShellParse };
       } finally {
         gate.disposeAll();
         parse.mockRestore();
       }
+    }
+
+    it.each([
+      "Get-Content $p", `gc -Path \${p} -Raw`, "Get-Content notes.txt -TotalCount $p", "Get-ChildItem | ForEach-Object { Get-Content $_ }",
+      "$p = $env:X; Get-Content $p", "$p = 'notes.txt'; Get-Content $p -Raw", "$p = 'notes.txt'; & Get-Content $p", "$p = 'notes.txt'; Get-Content $p 2>&1", "$p = 'notes.txt'; Set-Content $p 'x'",
+      "$env:A = 'fixture'; $p = 'notes.txt'; Get-Content $p", "$local:other = 'fixture'; $p = 'notes.txt'; Get-Content $p",
+      "$unused = 'fixture'; $p = 'notes.txt'; Get-Content $p", "'extra statement'; $p = 'notes.txt'; Get-Content $p",
+    ])("refuses %s before the card whether or not the parser answers", async (command) => {
+      const { content, cards, executed } = await answerWithoutParser(command);
+      expect({ cards, executed }).toEqual({ cards: 0, executed: 0 });
+      expect(content).toMatch(/dynamic (?:path )?argument is not allowed: \$.*Use a literal/su);
+    });
+
+    it.each([
+      "$p = 'notes.txt'; Get-Content $p", "$p='notes.txt'\nGet-Content -LiteralPath $p", `$p = "notes.txt"; Get-Content \${p} # note`, `\${p} = 'notes.txt'; Get-Content $p`,
+      "Get-Content $true", "Get-Content $home", "Get-Content --% $p", "@{ Get-Content = $p }", "Write-Output 'Get-Content $p'; Write-Output ($p)",
+    ])("leaves %s to the parser", async (command) => {
+      expect(shellTools.containedVariableOperandViolation(command, testRoot, testRoot, [], false)).toBeUndefined();
+    });
+
+    // main: card, then the tool refuses after consent
+    it("keeps the card for an operand only the parser can judge when it returns nothing within its budget", async () => {
+      expect(await answerWithoutParser("Get-Content $n.Name")).toMatchObject({ cards: 1, executed: 1, parsed: 1, kept: undefined });
     });
 
     // main: a wildcard, home, provider or location path keeps its card, then the tool refuses after consent
