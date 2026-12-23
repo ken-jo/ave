@@ -8,7 +8,8 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { t } from "../../i18n/index.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { ApplyPatchTool, MoveFileTool, WriteFileTool } from "../file-tools.js";
+import { ApplyPatchTool, CopyPathTool, MoveFileTool, WriteFileTool } from "../file-tools.js";
+import { BashTool } from "../shell-tools.js";
 import { createDynamicTool } from "../base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
@@ -17,12 +18,12 @@ import { ApprovalGate, IPC_APPROVAL_REQUEST } from "../../permissions/approval-g
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
-import { clearTurnDenials, runWithTurnDenials } from "../pipeline/turn-denials.js";
+import { clearTurnDenials, deniedCallKey, runWithTurnDenials } from "../pipeline/turn-denials.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("a write the user denied in this turn", () => {
-  let root: string, project: string, sessionId: string, executor: ToolExecutor;
+  let root: string, project: string, sessionId: string, executor: ToolExecutor, manager: PermissionManager;
   let useGate: (gate: ApprovalGate) => void;
   const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "deny-once" as const }));
   beforeEach(async () => {
@@ -34,12 +35,12 @@ describe("a write the user denied in this turn", () => {
     __resetSessionStoreForTest();
     requestAndWait.mockClear();
     const registry = new ToolRegistry();
-    for (const tool of [new WriteFileTool(), new MoveFileTool(), new ApplyPatchTool()]) registry.register(tool);
+    for (const tool of [new WriteFileTool(), new MoveFileTool(), new ApplyPatchTool(), new CopyPathTool(), new BashTool()]) registry.register(tool);
     // Two optional path fields: the same path under another field is another call.
     registry.register(createDynamicTool({ name: "link_paths", description: "Link two paths", source: "builtin", category: "write",
       pathFields: ["from", "to"], jsonSchema: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } } },
       execute: async () => ({ output: "linked", isError: false }) }));
-    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager = new PermissionManager(join(root, "permissions.json"));
     // Strict asks for every in-project write.
     manager.setMode("strict");
     useGate = (gate) => { executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined); };
@@ -166,6 +167,33 @@ describe("a write the user denied in this turn", () => {
       });
     });
 
+    it("refuses only the identical shell command when the denied card asked for a write", async () => {
+      const refused = t("be_executor.approvalDeniedEarlierInTurn", { name: "bash" });
+      await runWithTurnDenials(async () => {
+        await call("bash", { command: "printf denied > ../outside/a.txt" });
+        expect(cardKinds()).toEqual(["out-of-allowed-dir"]);
+        expect(await call("bash", { command: "printf denied > ../outside/a.txt" })).toMatchObject({ is_error: true, hostRefused: true, content: refused });
+        expect(requestAndWait).toHaveBeenCalledTimes(1);
+        expect((await call("bash", { command: "printf denied > ../outside/b.txt" })).content).not.toBe(refused);
+        expect(cardKinds()).toEqual(["out-of-allowed-dir", "out-of-allowed-dir"]);
+      });
+    });
+
+    it.each([
+      ["a shell command that only reads there", "bash", () => ({ command: "cat ../outside/source.txt" })],
+      ["a shell command that copies from there", "bash", () => ({ command: "cp ../outside/source.txt copy.txt" })],
+      ["a file tool that copies from there", "copy_path", () => ({ sourcePath: join(outside, "source.txt"), destinationPath: join(project, "copy.txt") })],
+    ])("asks again for %s", async (_label, name, input) => {
+      await writeFile(join(outside, "source.txt"), "source\n");
+      manager.setBlockReadsOutsideWorkingDirectories(true);
+      await runWithTurnDenials(async () => {
+        for (const expected of [1, 2]) {
+          await call(name, input());
+          expect(cardKinds()).toEqual(Array(expected).fill("out-of-allowed-dir"));
+        }
+      });
+    });
+
     it("asks again once a message enters the running turn", async () => {
       const path = join(outside, "target.txt");
       await runWithTurnDenials(async () => {
@@ -209,4 +237,14 @@ describe("a write the user denied in this turn", () => {
       }
     });
   });
+});
+
+it("tells a terminal command in one tab or folder from the same command in another", () => {
+  const key = (terminal: { tabId: string; cwdForMatch: string }) => deniedCallKey({
+    source: "builtin", toolName: "terminal_run", input: { command: "rm ../notes.txt" }, pathFields: [], cwd: "/project", canonicalTargets: [], terminal,
+  });
+  const denied = key({ tabId: "one", cwdForMatch: "/project" });
+  expect(key({ tabId: "one", cwdForMatch: "/project" })).toBe(denied);
+  expect(key({ tabId: "two", cwdForMatch: "/project" })).not.toBe(denied);
+  expect(key({ tabId: "one", cwdForMatch: "/project/sub" })).not.toBe(denied);
 });

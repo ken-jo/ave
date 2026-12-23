@@ -116,6 +116,7 @@ import {
   buildRuntimeAllowedDirectories,
   directoryKey,
   isFilesystemRootPath,
+  isPathAllowed,
   pickClosestParent,
   validateDirectoryAddition,
 } from "../permissions/allowed-directories.js";
@@ -2023,11 +2024,17 @@ async function runToolInvocationAttempt(
       const auditDirectoryToolCall = auditCurrentToolCall;
       type DirectoryAuditPermission = PermissionCheckResult | { decision: "deny"; reason: string; provenance?: never };
       if (services.approvalGate && !headless) {
+        // Only a card that asks for a write outside the allowed folders takes part in the turn's record of denials; a read, a
+        // network request or any other reason asks again.
+        const asksOutsideWrite = (invocationCategory === "write" || invocationCategory === "shell")
+          && (memoryRequest?.paths ?? []).some(({ lexical, canonical, runtimePath, effect }) => effect === "write"
+            && !isPathAllowed(directoryKey(lexical, caseFoldForMatch(foldCanonicalPathSeparators(runtimePath ?? canonical))), { directories: directoryScope }));
         // The user already denied this exact call in this turn: refuse it without asking again.
         const deniedCall = deniedCallKey({
           source, toolName: toolUse.name, input: finalInput, pathFields: tool.pathFields ?? [], cwd: executionCwd, canonicalTargets,
+          terminal: terminalScope,
         });
-        if (deniedEarlierInTurn(deniedCall)) {
+        if (asksOutsideWrite && deniedEarlierInTurn(deniedCall)) {
           const msg = t("be_executor.approvalDeniedEarlierInTurn", { name: toolUse.name });
           const durationMs = Date.now() - startTime;
           emitToolStart(callbacks, toolUse.name, finalInput, meta);
@@ -2175,7 +2182,7 @@ async function runToolInvocationAttempt(
           const hostFailure = surfaceRefused ? { content: dirLayerResult.reason, permission: dirLayerResult }
             : approvalFailureOutcome(decision, toolUse.name, dirLayerResult);
           const deniedPermission = hostFailure?.permission ?? { ...dirLayerResult, decision: "deny" as const };
-          if (!isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") noteDeniedInTurn(deniedCall);
+          if (asksOutsideWrite && !isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") noteDeniedInTurn(deniedCall);
           const msg = hostFailure?.content ?? (
             t("be_executor.dirPolicyUserDenied", { name: toolUse.name, filePath: outOfAllowedTarget.filePath })
             + buildPolicyDenialGuidance({
