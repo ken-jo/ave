@@ -983,6 +983,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     let toolBoundary = false;
     let aborted = false;
     let transportFailed = false;
+    let toolRoundDelivered = false;
     const onAbort = () => {
       if (aborted) return;
       aborted = true;
@@ -1005,6 +1006,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
         queue.push({ type: "tool_call", id: call.id, name: call.name, input: call.input });
         queue.push({ type: "message_complete", stopReason: "tool_use" });
         queue.finish();
+        toolRoundDelivered = true;
         void this.cancelActiveTurn().catch(() => undefined);
       });
       // An answer could let the agent start another model request before the cancel arrives. The cancel ends the open call.
@@ -1027,6 +1029,8 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
           queue.fail(abortError());
           return;
         }
+        // The cancel that ends a delivered tool round rejects the prompt. The round may not be read to its end yet.
+        if (toolRoundDelivered && !this.isUnsafeHostRequest()) return;
         transportFailed = true;
         const diagnosticFailure = transportDiagnosticFailure(error);
         if (diagnosticFailure) {
