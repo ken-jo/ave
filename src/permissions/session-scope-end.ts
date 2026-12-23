@@ -6,7 +6,7 @@ import { releaseEgressSessions } from "./egress-runtime.js";
 import { releaseAgentTerminalObservationSessions } from "../tools/agent-terminal-observation.js";
 import { endAgentBrowserObservationSessions } from "../tools/agent-browser-observation.js";
 import { endBrowserCodeStandbySessions } from "../main/browser/browser-code-standby.js";
-import { endDocumentEngineStandby } from "../main/document-engine-standby.js";
+import { endDocumentEngineConversation } from "../main/document-engine-standby.js";
 
 export function endSessionScopedPermissions(sessionId: string, permissionManager: PermissionManager | undefined): void {
   const root = approvalConversationRoot(sessionId);
@@ -14,7 +14,7 @@ export function endSessionScopedPermissions(sessionId: string, permissionManager
     || (root === sessionId && approvalConversationRoot(held) === root));
   endBrowserCodeStandbySessions((held) => held === sessionId
     || (root === sessionId && approvalConversationRoot(held) === root));
-  endDocumentEngineStandby((held) => held === sessionId);
+  endDocumentEngineConversation(sessionId);
   permissionManager?.endSession(sessionId);
   dropSessionApprovals(sessionId);
   if (root !== sessionId) {

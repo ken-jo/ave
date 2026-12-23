@@ -16,7 +16,7 @@ import { OBSERVATION_LIMITS, type TerminalObservationEvent } from "../../shared/
 
 const state = vi.hoisted(() => ({ defaultSession: {}, holder: null as unknown, root: "", registered: true, policyReads: 0 }));
 vi.mock("electron", () => ({ session: { defaultSession: state.defaultSession } }));
-vi.mock("../app-state.js", () => ({ findSessionMainWindowContents: (id: string) => id === "session-one" ? state.holder : null }));
+vi.mock("../app-state.js", () => ({ findSessionMainWindowContents: (id: string) => id === "session-one" || id.startsWith("deleted") ? state.holder : null }));
 vi.mock("../../permissions/permission-settings-store.js", () => ({ readPermissionSettings: () => {
   state.policyReads += 1;
   return { permissions: { additionalDirectories: [state.root] } };
@@ -128,13 +128,29 @@ describe("document observation desktop ownership", () => {
     });
 
     it("stops when its conversation ends, not when another one does", () => {
-      use("one").release();
-      endSessionScopedPermissions("two", undefined);
+      use("ending").release();
+      endSessionScopedPermissions("unrelated", undefined);
       expect(releaseSession).not.toHaveBeenCalled();
-      endSessionScopedPermissions("one", undefined);
-      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("one");
+      endSessionScopedPermissions("ending", undefined);
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("ending");
       vi.advanceTimersByTime(60_000);
       expect(releaseSession).toHaveBeenCalledOnce();
+    });
+
+    it.each(["view", "opening lease"])("does not wait when the conversation ended before its %s is released", (held) => {
+      const sessionId = `deleted with an open ${held}`;
+      const lease = use(sessionId);
+      let release = lease.release;
+      if (held === "view") {
+        const binding = runtime.registerView(event, sessionId, path, Buffer.from("old"), table("old"));
+        if (!binding) throw new Error("Missing observation view");
+        lease.release();
+        release = () => { runtime.release(binding.targetId); };
+      }
+      endSessionScopedPermissions(sessionId, undefined);
+      expect(releaseSession).not.toHaveBeenCalled();
+      release();
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith(sessionId);
     });
 
     it("never waits after a preview without a conversation", () => {

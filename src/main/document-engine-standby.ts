@@ -6,6 +6,9 @@
  */
 const STANDBY_MS = 60_000;
 
+/** Ended conversations: a preview still open at that moment is released later and must not start a new wait. */
+const endedConversations = new Set<string>();
+
 let standby: { readonly sessionId: string; readonly timer: ReturnType<typeof setTimeout>; readonly stop: () => void } | undefined;
 
 /** Ends the waiting session if its conversation matches. */
@@ -17,9 +20,16 @@ export function endDocumentEngineStandby(ended: (sessionId: string) => boolean):
   stop();
 }
 
+/** A conversation is over: its waiting session ends, and none waits for it again. */
+export function endDocumentEngineConversation(sessionId: string): void {
+  endedConversations.add(sessionId);
+  endDocumentEngineStandby((waiting) => waiting === sessionId);
+}
+
 /** Lets the session wait; `stop` runs once, unless the conversation takes the session again first. */
 export function keepDocumentEngineStandby(sessionId: string, stop: () => void): void {
   takeDocumentEngineStandby(sessionId);
+  if (endedConversations.has(sessionId)) { stop(); return; }
   const timer = setTimeout(() => endDocumentEngineStandby((waiting) => waiting === sessionId), STANDBY_MS);
   timer.unref();
   standby = { sessionId, timer, stop };
