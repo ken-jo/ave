@@ -1147,10 +1147,11 @@ export function ChatGroupSession({
     const unanswered = turnEnd.ownedApprovals.filter(
       (req) => req.category === "tool" && req.sessionId === turnEnd.currentSessionId,
     );
-    if (unanswered.length === 0) return;
-    const tools = [...new Set(unanswered.map((req) => req.toolName))].join(", ");
+    // From another computer the turn can end before this window hears that its answer arrived.
+    const dropped = turnEnd.dropSettled(unanswered.map((req) => req.id));
+    if (dropped.length === 0) return;
+    const tools = [...new Set(unanswered.filter(({ id }) => dropped.includes(id)).map((req) => req.toolName))].join(", ");
     turnEnd.appendSystemEntry(turnEnd.t("chatView.approvalUnansweredNotice", { tools }));
-    turnEnd.dropSettled(unanswered.map((req) => req.id));
   }), [api]);
 
   // The project home's continue-chat start offers text here; a draft the user left is never replaced (offerComposerText).

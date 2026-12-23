@@ -324,6 +324,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await there.getByRole("button", { name: "한 번만 허용" }).click();
       await expect(there.getByText("The file is written.")).toBeVisible();
       expect(await readFile(outside, "utf8")).toBe("written there\n");
+      await expect(there.getByText(/승인에 답하지 않아/u)).toHaveCount(0);
       // What stays at the office says so.
       await there.getByTestId("iab-attach-button").click();
       await expect(there.getByTestId("refused-from-afar")).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
