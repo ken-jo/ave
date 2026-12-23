@@ -8,8 +8,7 @@ package-manager prefix. The user never picks the file. Filesystem checks
 identify runnable candidates without executing them. The first runnable
 candidate decides; an untrusted one stops discovery before any probe.
 
-Location admission, no-follow file opens, hashing and native artifact copying
-reuse the shared executable trust implementation. Every path component and
+Location admission, no-follow file opens and hashing reuse the shared executable trust implementation. Every path component and
 symlink owner must be the current account or root. Group/world mutation is
 rejected except for sticky root-owned directories and the bounded cask layout
 below. Windows uses owner/DACL checks. macOS also inspects extended access
@@ -29,7 +28,7 @@ ACL writers admitted by the mask on these exact mutable directories share
 the same mutation authority as group writers. Such writers can deny service
 or replace a source with another valid signed release, including an older
 one at or above the supported minimum (see below). They cannot admit
-arbitrary executable bytes: the sealed copy must still pass publisher
+arbitrary executable bytes: a new or changed file must pass publisher
 verification. Custom prefixes and other locations retain the shared strict
 rule; they do not cause selection of a later candidate.
 
@@ -41,17 +40,29 @@ conversation spawn. The settings guidance offers manual migration with
 npm-managed copy and another availability check. Ave does not run migration
 commands or select a later executable after rejecting the first runnable one.
 
-Native executables run from a private, sealed, content-hashed copy. Admission
-requires the platform's native executable format and authenticates the copied
-bytes before the first version, help, account or conversation invocation.
-There is no interpreter, package snapshot, module loader or launcher argument
-prefix. The source and sealed copy must have the same SHA256 hash.
+Ave starts the installed native executable where it is; it makes no copy of its
+own. Copies that earlier Ave versions left in the runtime home are removed after
+a passed check, except one that another Ave process still uses. There is no
+interpreter, package snapshot, module loader or launcher argument prefix.
 
-On macOS the installed executable can be the main executable of an app bundle.
-Its signature is valid only inside that bundle, so the sealed copy is then the
-whole bundle in its own layout, and the hashes cover every file in it. A bundle
-that holds a link or anything but directories and regular files is refused. A
-standalone executable is still copied alone.
+A file gets its full check when Ave sees it for the first time after an app
+start: location, native executable format, publisher, then the version and
+sign-in command probes. Nothing of the file runs before its publisher is
+verified. The result stays in memory only, together with the launcher path, the
+real path behind every link, and that file's size and modification time.
+Simultaneous callers share one check. Before every start Ave resolves the
+launcher again and compares these four values. If one differs, the full check
+runs again and the message goes on; a failed check refuses the start with the
+error of that check. A file that changes during its own check is checked once
+more. A failure that says nothing about the file, such as missing release
+metadata, is not remembered. The publisher check on Windows and macOS holds the
+file open, so an updater cannot rename it during that time, once per new file.
+
+The comparison does not notice bytes replaced with the same size and
+modification time, a replacement between the comparison and the start, a folder
+that becomes writable for other accounts later, a certificate revoked later, or
+a change to other files of a macOS app bundle. The next full check does. Someone
+who can do the first two can already write to the user's own installation.
 
 Publisher verification uses the platform's trust mechanism:
 
@@ -70,13 +81,13 @@ Publisher verification uses the platform's trust mechanism:
   a failed query stops admission without an environment-derived fallback.
 - Linux checks the release manifest's detached signature against the pinned
   release-key fingerprint `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`, then
-  compares the platform checksum with the sealed copy. A release version used
+  compares the platform checksum with the installed file. A release version used
   to locate metadata is untrusted data; matching that version alone admits
-  nothing. Signature verification uses a private temporary keyring rather
-  than the user's keyring. Verification requires `/usr/bin/gpg` and HTTPS
-  access to `https://downloads.claude.ai` on every admission, with no offline
-  metadata cache and no cached trust: each discovery re-fetches the key,
-  manifest and detached signature. The requests go through the host network
+  nothing. Signature verification uses a private keyring in Ave's
+  runtime temporary folder rather than the user's keyring. Verification requires `/usr/bin/gpg` and HTTPS
+  access to `https://downloads.claude.ai` for every full check, with no offline
+  metadata cache: each one fetches the key, manifest and detached signature
+  again. The requests go through the host network
   stack, so the system proxy and trust store apply, behind a fixed allowlist
   (`GET /keys/claude-code.asc` and
   `GET /claude-code-releases/<version>/manifest.json[.sig]` on that origin
@@ -116,32 +127,27 @@ to the newest release would refuse supported stable installs. A writer who can
 swap the installed release can therefore choose among signed releases at or
 above the minimum, never below it and never unsigned bytes.
 
-The macOS check authenticates the embedded signature on the sealed copy;
-copying unchanged bytes preserves that signature. It does not assert a fresh
-offline notarization or revocation verdict. Standalone executables cannot
-carry stapled notarization tickets; a cached system assessment is not a
-portable ticket for the copy.
+The macOS check authenticates the embedded signature of the installed file. For
+the main executable of an app bundle, `codesign` verifies the whole bundle
+around it. It does not assert a fresh offline notarization or revocation
+verdict.
 
-Qualification, account authentication and each turn recheck the original
-launcher route and the sealed private artifact immediately before spawn.
-Changed source paths or bytes refuse the next invocation of an existing
-session. Rediscovery creates a new copy and authenticates the new bytes before
-qualification.
-The final hash check and spawn are not atomic. A same-UID or root attacker who can
-modify the private directory can replace its executable after the check for one
-invocation. That compromise is outside the current-user/root trust boundary;
-there is no unconditional exact-binary guarantee. The operating system's native
-library loader is also outside this content proof.
+The runtime folders are checked before every start. The check and the start of
+the executable are not atomic, and there is no unconditional exact-binary
+guarantee: a same-UID or root attacker is outside the current-user/root trust
+boundary. The operating system's native library loader is also outside this
+proof.
 
 Discovery runs only `--bare --version` and `auth --help` in a fresh empty private
 probe home, with stdin ignored. These local checks need no authentication or
 model request; help is not treated as a complete flag inventory. Verification
-combines that admission with the account's local `auth status` and an artifact
-recheck. It sends no prompt and consumes no subscription model usage. A signed-out
+combines that check with the account's local `auth status`. It sends no prompt and consumes no subscription model usage. A signed-out
 verification creates no transport proof. Failed identity qualification is
-`claude-code-runtime-incompatible`, shown as update guidance; verdicts are
-cached by content identity and probes that cannot run are retried. An update or
-reinstall requires fresh publisher and account verification. Authentication
+`claude-code-runtime-incompatible`, shown as update guidance; this
+verdict stands until the file changes, and probes that cannot run are retried. An
+update or reinstall gets a fresh full check and keeps the confirmed sign-in.
+A message reads `auth status` once; its further rounds after tool results use that
+answer, unless the sign-in changed in Ave meanwhile. Authentication
 commands use a separate application-owned `CLAUDE_CONFIG_DIR`; Ave
 does not read OAuth tokens, reuse API keys, or forward auth output to the renderer.
 The status projection accepts the CLI's `claude.ai` first-party authentication
@@ -187,8 +193,8 @@ where the CLI keeps its sign-in in a file.
 Every isolated invocation also receives the documented `DISABLE_UPDATES=1`
 environment setting, which the official runtime uses to disable automatic
 and manual self-updates. This is a runtime behavior setting, not filesystem
-confinement; the sealed artifact's hash is checked independently. The user
-updates the original installation externally, then verifies it again in Ave.
+confinement. The user updates the installation externally; Ave checks the new file
+before the next start.
 No updater flag is injected into the CLI arguments.
 
 `SubscriptionLlmProvider` sends the complete controlled conversation envelope for

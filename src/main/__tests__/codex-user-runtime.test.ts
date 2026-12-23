@@ -917,6 +917,77 @@ describe("Codex runtime copies across starts", () => {
     await mine.copy.release(); await other.copy.release();
   });
 
+  it("keeps the lease of a hold taken while an earlier release is still removing its lease", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const open = () => openCodexRuntimeCopy(source, options.runtimeDirectory, HOST, process.arch);
+    const first = await open();
+    const directory = first.copy.directory;
+    const lease = join(directory, `lease-${process.pid}`);
+    let openUnlink!: () => void;
+    const unlinkGate = new Promise<void>((resolve) => { openUnlink = resolve; });
+    let sawReuse!: () => void;
+    const reuseStarted = new Promise<void>((resolve) => { sawReuse = resolve; });
+    const unlink = fs.unlink.bind(fs);
+    const readdir = fs.readdir.bind(fs) as (path: string) => Promise<string[]>;
+    vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+      if (String(path) === lease) await unlinkGate;
+      return unlink(path);
+    });
+    vi.spyOn(fs, "readdir").mockImplementation((async (path: string) => {
+      if (String(path) === directory) sawReuse();
+      return readdir(path);
+    }) as typeof fs.readdir);
+    const released = first.copy.release();
+    const reopening = open();
+    await reuseStarted;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    openUnlink();
+    await released;
+    const second = await reopening;
+    expect(second.copy.directory).toBe(directory);
+    expect(readdirSync(directory)).toContain(basename(lease));
+    await first.copy.release();
+    expect(readdirSync(directory)).toContain(basename(lease));
+    await second.copy.release();
+    expect(readdirSync(directory)).toEqual([NATIVE_NAME]);
+  });
+
+  it.each(["released", "held"] as const)("never runs a %s copy whose bytes were changed at the keyed name", async (state) => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const open = () => openCodexRuntimeCopy(source, options.runtimeDirectory, HOST, process.arch);
+    const first = await open();
+    if (state === "released") await first.copy.release();
+    changeSource(first.artifact.executable, 45);
+    if (state === "held") {
+      await first.copy.admitted();
+      await expect(verifyCodexExecutableArtifact(first.artifact)).rejects.toThrow();
+      await first.copy.reject();
+    }
+    const second = await open();
+    expect(readFileSync(second.artifact.executable)).toEqual(readFileSync(source));
+    await expect(verifyCodexExecutableArtifact(second.artifact)).resolves.toBeUndefined();
+    await second.copy.release();
+  });
+
+  it("runs its own copy when the keyed name is a link, and never follows the link", async () => {
+    const { root, options } = await locatorHarness();
+    const source = writeNative(join(root, "path-bin", NATIVE_NAME));
+    const first = await openCodexRuntimeCopy(source, options.runtimeDirectory, HOST, process.arch);
+    const keyed = first.copy.directory;
+    await first.copy.reject();
+    const outside = await leftArtifact(root, "outside", { [NATIVE_NAME]: 1024 });
+    symlinkSync(outside, keyed, HOST === "win32" ? "junction" : "dir");
+    const second = await openCodexRuntimeCopy(source, options.runtimeDirectory, HOST, process.arch);
+    await second.copy.admitted();
+    expect(second.copy.directory).not.toBe(keyed);
+    expect(readFileSync(second.artifact.executable)).toEqual(readFileSync(source));
+    expect(readdirSync(outside)).toEqual([NATIVE_NAME]);
+    await second.copy.release();
+    (HOST === "win32" ? rmdirSync : unlinkSync)(keyed);
+  });
+
   it.skipIf(HOST !== "win32")("keeps a copy with an open handle and removes it on a later start once closed", async () => {
     const { root, options } = await locatorHarness();
     const source = writeNative(join(root, "path-bin", NATIVE_NAME));

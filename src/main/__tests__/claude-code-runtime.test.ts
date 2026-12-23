@@ -1,13 +1,11 @@
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { createHash } from "node:crypto";
-import { pinClaudeCodeExecutable, type ClaudeCodeExecutable } from "../claude-code-executable.js";
 import * as authenticity from "../claude-code-authenticity.js";
 import { NATIVE_LOCATION_WAIT, NATIVE_PROBE_HEAVY_TEST, normalizeFixtureAncestorPermissions, writeNativeExecutable } from "../../__tests__/support/native-executable.js";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent, ToolSchema } from "../../engine/llm/types.js";
@@ -159,7 +157,7 @@ function spawnHarness(
   return { spawn, calls, started, probes, nextStarted: () => nextSpawn.promise };
 }
 
-async function conversation(tools: readonly ToolSchema[] = [], resolveExecutable?: (path: string) => Promise<string>,
+async function conversation(tools: readonly ToolSchema[] = [], resolveRuntime = async () => "/approved/claude",
   onPlanUsage?: ConstructorParameters<typeof ClaudeCodeConversationRuntime>[0]["onPlanUsage"]) {
   const directories = await paths();
   const harness = spawnHarness();
@@ -168,15 +166,7 @@ async function conversation(tools: readonly ToolSchema[] = [], resolveExecutable
     name: "ave-host-tools", command: "/host/mcp", args: [], env: { TEST_BRIDGE_TOKEN: "ephemeral-only" },
   });
   const runtime = new ClaudeCodeConversationRuntime({ ...directories, bridge, ...harness,
-    onPlanUsage,
-    resolveRuntime: async () => ({
-      executable: await (resolveExecutable ?? (async (path: string) => path))("/approved/claude"),
-      identity: "approved", verify: async () => {
-        if (resolveExecutable && await resolveExecutable("/approved/claude") !== "/approved/claude") {
-          throw new Error("Executable changed");
-        }
-      }, discard: async () => undefined,
-    }) });
+    onPlanUsage, resolveRuntime });
   owners.push(runtime);
   return { ...harness, ...directories, runtime, bridge };
 }
@@ -221,16 +211,11 @@ describe("CLI conversation boundary", () => {
     const harness = spawnHarness();
     const validate = vi.spyOn(subscriptionClient, "validateClaudeCodeRuntimeDirectories").mockResolvedValue();
     const runtime = new ClaudeCodeConversationRuntime({ ...directories, ...harness, bridge: new SubscriptionToolBridge([]),
-      resolveRuntime: async () => ({
-        executable: "/approved/runtime", identity: "approved",
-        verify: async () => { throw new CodexExecutableLocationError("Rejected fixture location"); },
-        discard: async () => undefined,
-      }),
+      resolveRuntime: async () => { throw new CodexExecutableLocationError("Rejected fixture location"); },
     });
     owners.push(runtime);
     await expect(collect(runtime.streamTurn("hello"))).rejects.toMatchObject({ code: "claude-code-runtime-unsafe-location" });
-    expect(validate).toHaveBeenCalledTimes(2);
-    expect(validate.mock.calls.every((call) => call.length === 1)).toBe(true);
+    expect(validate.mock.calls).toEqual([[[directories.runtimeHome, directories.workspaceDir, directories.runtimeTempDir]]]);
     expect(harness.spawn).not.toHaveBeenCalled();
   });
 
@@ -417,11 +402,11 @@ describe("CLI conversation boundary", () => {
   });
 
   it("does not spawn after cancellation during asynchronous executable validation", async () => {
-    let release!: (path: string) => void;
-    const ready = new Promise<string>((resolve) => { release = resolve; });
-    const h = await conversation([], () => ready); const controller = new AbortController();
+    const entered = deferred<void>(); const released = deferred<string>();
+    const h = await conversation([], () => { entered.resolve(); return released.promise; }); const controller = new AbortController();
     const failure = rejection(collect(h.runtime.streamTurn("hello", controller.signal)));
-    controller.abort(); release("/approved/claude"); expect(await failure).toMatchObject({ name: "AbortError" });
+    await arrivalBeforeCompletion(entered.promise, failure);
+    controller.abort(); released.resolve("/approved/claude"); expect(await failure).toMatchObject({ name: "AbortError" });
     expect(h.spawn).not.toHaveBeenCalled(); expect(readdirSync(h.runtimeTempDir)).toEqual([]);
   });
 
@@ -459,11 +444,11 @@ describe("CLI conversation boundary", () => {
   it("does not replay a native session when supplied the next full history envelope", async ({ signal }) => {
     vi.useFakeTimers();
     let gate = { entered: deferred<void>(), released: deferred<void>() };
-    const h = await conversation([], async (path) => {
+    const h = await conversation([], async () => {
       const current = gate;
       current.entered.resolve();
       await current.released.promise;
-      return path;
+      return "/approved/claude";
     });
     for (const text of ["complete history: first request", "complete history: first request, first answer, second request"]) {
       gate = { entered: deferred<void>(), released: deferred<void>() };
@@ -503,12 +488,6 @@ describe("CLI conversation boundary", () => {
     child.send(init()); child.send(result({ result: "actual final text", stop_reason: "max_tokens" })); child.close();
     expect(await done).toEqual([{ type: "text_delta", text: "actual final text" }, { type: "message_complete", stopReason: "max_tokens" }]);
   });
-
-  it("refuses an executable whose canonical target changed", async () => {
-    const h = await conversation([], async () => "/replacement/claude");
-    await expect(collect(h.runtime.streamTurn("hello"))).rejects.toMatchObject({ code: "claude-code-operation-failed" });
-    expect(h.spawn).not.toHaveBeenCalled();
-  });
 });
 
 // An installed `claude`, and the one place this client is told to look.
@@ -520,13 +499,7 @@ function installedCli(root: string, install = true): { executable: string; candi
   return { executable, candidates: () => [join(root, "missing", "claude"), executable] };
 }
 
-async function pinForTest(executable: string): Promise<ClaudeCodeExecutable> {
-  const hash = () => createHash("sha256").update(readFileSync(executable)).digest("hex");
-  const identity = hash();
-  return { executable, identity, verify: async () => {
-    if (hash() !== identity) throw new Error("Executable changed");
-  }, discard: async () => undefined };
-}
+const admitForTest = async (): Promise<void> => undefined;
 
 function writeCli(path: string, body = "#!/bin/sh\n"): void {
   writeFileSync(path, body);
@@ -540,7 +513,7 @@ async function clientHarness(
   const directories = await paths(); const harness = spawnHarness(script, qualification);
   const cli = installedCli(directories.runtimeHome);
   const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, ...harness,
-    candidates: cli.candidates, resolveExecutable: async (path) => path, _pinExecutableForTest: pinForTest });
+    candidates: cli.candidates, resolveExecutable: async (path) => path, _admitExecutableForTest: admitForTest });
   owners.push(client); return { ...directories, ...harness, ...cli, client };
 }
 
@@ -612,26 +585,15 @@ describe("CLI account and verification boundary", () => {
     expect(readdirSync(h.runtimeTempDir)).toEqual([]);
   });
 
-  it.each(["none", "directories", "artifact"] as const)(
-    "admits directories and verifies the executable before sign-in (%s rejected)",
+  it.each(["none", "directories"] as const)(
+    "admits directories before sign-in (%s rejected)",
     async (rejected) => {
       const directories = await paths();
       const harness = spawnHarness((child) => { child.send({ loggedIn: false }); child.close(1); }, {});
       const cli = installedCli(directories.runtimeHome);
       const events: string[] = [];
-      let preparingLogin = false;
       const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, ...harness,
-        candidates: cli.candidates, resolveExecutable: async (path) => path,
-        _pinExecutableForTest: async (path) => {
-          const artifact = await pinForTest(path);
-          return { ...artifact, verify: async () => {
-            if (preparingLogin) {
-              events.push("artifact");
-              if (rejected === "artifact") throw new Error("Rejected executable");
-            }
-            await artifact.verify();
-          } };
-        },
+        candidates: cli.candidates, resolveExecutable: async (path) => path, _admitExecutableForTest: admitForTest,
       });
       owners.push(client);
       expect(await client.getStatus()).toMatchObject({ runtime: "unverified", connection: "signed-out" });
@@ -641,7 +603,6 @@ describe("CLI account and verification boundary", () => {
       vi.spyOn(executableLocation, "assertCodexLocations").mockImplementation(async (requests, trustInputs) => {
         if (requests.length > 0 && requests.every((request) => request.kind === "private-directory")) {
           events.push("directories");
-          preparingLogin = true;
           directoryRequests.push(requests.map((request) => request.path));
           if (rejected === "directories") throw new CodexExecutableLocationError("Rejected directories");
         }
@@ -656,15 +617,14 @@ describe("CLI account and verification boundary", () => {
       harness.calls.length = 0;
       if (rejected === "none") {
         expect(await client.startBrowserLogin()).toMatchObject({ connection: "pending" });
-        expect(events).toEqual(["directories", "artifact", "spawn"]);
+        expect(events).toEqual(["directories", "spawn"]);
         expect(harness.spawn).toHaveBeenCalledOnce();
         expect(harness.calls).toHaveLength(1);
         expect(harness.calls[0]!.args).toEqual(["auth", "login"]);
         await expect(client.verifiedRuntime()).rejects.toMatchObject({ code: "claude-code-runtime-unverified" });
       } else {
-        await expect(client.startBrowserLogin()).rejects.toMatchObject({ code: rejected === "directories"
-          ? "claude-code-runtime-unsafe-location" : "claude-code-runtime-unverified" });
-        expect(events).toEqual(rejected === "directories" ? ["directories"] : ["directories", "artifact"]);
+        await expect(client.startBrowserLogin()).rejects.toMatchObject({ code: "claude-code-runtime-unsafe-location" });
+        expect(events).toEqual(["directories"]);
         expect(harness.spawn).not.toHaveBeenCalled();
         expect(harness.calls).toHaveLength(0);
       }
@@ -687,7 +647,7 @@ describe("CLI account and verification boundary", () => {
     const directories = await paths(); const h = spawnHarness(undefined, {}); const openAuthorizationUrl = vi.fn();
     const cli = installedCli(directories.runtimeHome);
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, ...h, candidates: cli.candidates,
-      resolveExecutable: async (path) => path, _pinExecutableForTest: pinForTest, openAuthorizationUrl }); owners.push(client);
+      resolveExecutable: async (path) => path, _admitExecutableForTest: admitForTest, openAuthorizationUrl }); owners.push(client);
     await client.startBrowserLogin(); const child = await h.started;
     expect(h.calls[0]!.args).toEqual(["auth", "login"]);
     child.stdout.write("See https://untrusted.invalid/help\nhttps://user:secret@claude.ai/oauth\n");
@@ -710,7 +670,7 @@ describe("CLI account and verification boundary", () => {
     });
     const cli = installedCli(directories.runtimeHome);
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, ...h, candidates: cli.candidates,
-      resolveExecutable: async (path) => path, _pinExecutableForTest: pinForTest, openAuthorizationUrl });
+      resolveExecutable: async (path) => path, _admitExecutableForTest: admitForTest, openAuthorizationUrl });
     owners.push(client);
     await client.startBrowserLogin();
     const child = await h.started;
@@ -757,7 +717,7 @@ describe("Claude Code CLI discovery", () => {
     const harness = spawnHarness((child) => { child.send({ loggedIn: false }); child.close(1); }, qualification);
     const cli = installedCli(directories.runtimeHome, install);
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, ...harness,
-      candidates: cli.candidates, resolveExecutable: async (path) => path, _pinExecutableForTest: pinForTest });
+      candidates: cli.candidates, resolveExecutable: async (path) => path, _admitExecutableForTest: admitForTest });
     owners.push(client);
     return { ...directories, ...harness, ...cli, client };
   }
@@ -873,7 +833,7 @@ describe("Claude Code CLI discovery", () => {
     writeFileSync(broken, "not runnable");
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, ...harness,
       candidates: () => [broken, cli.executable],
-      resolveExecutable: (path) => resolveClaudeCodeSubscriptionExecutable(path), _pinExecutableForTest: pinForTest });
+      resolveExecutable: (path) => resolveClaudeCodeSubscriptionExecutable(path), _admitExecutableForTest: admitForTest });
     owners.push(client);
     expect(await client.getStatus()).toMatchObject({ runtime: "unverified", version: "2.1.311" });
     expect(harness.spawn).toHaveBeenCalledWith(cli.executable, expect.anything(), expect.anything());
@@ -892,15 +852,15 @@ describe("Claude Code CLI discovery", () => {
     expect(await h.client.getStatus()).toMatchObject({ runtime: "unverified", version: "2.1.311" });
   });
 
-  it("requires fresh admission when the qualified source changes", async () => {
+  it("checks a changed file again and keeps the sign-in confirmation", async () => {
     const h = await readyClientHarness();
     await expect(h.client.verifiedRuntime()).rejects.toMatchObject({ code: "claude-code-runtime-unverified" });
     await h.client.verify();
-    await expect(h.client.verifiedRuntime()).resolves.toMatchObject({ executable: h.executable });
+    await expect(h.client.verifiedRuntime()).resolves.toBe(h.executable);
     writeCli(h.executable, "#!/bin/sh\n# reinstalled\n");
-    // An auto-update is a different file: chat asks for a new verification.
-    await expect(h.client.verifiedRuntime()).rejects.toMatchObject({ code: "claude-code-runtime-unverified" });
-    expect(await h.client.getStatus()).toMatchObject({ runtime: "unverified" });
+    await expect(h.client.verifiedRuntime()).resolves.toBe(h.executable);
+    expect(h.probes).toHaveLength(4);
+    expect(await h.client.getStatus()).toMatchObject({ runtime: "ready", connection: "connected" });
   });
 
   it("does not require a complete help inventory or a model response before chat", async () => {
@@ -908,7 +868,7 @@ describe("Claude Code CLI discovery", () => {
     await h.client.verify();
     expect(h.probes).not.toContainEqual(["--help"]);
     expect(h.calls.every((call) => call.args[0] === "auth")).toBe(true);
-    await expect(h.client.verifiedRuntime()).resolves.toMatchObject({ executable: h.executable });
+    await expect(h.client.verifiedRuntime()).resolves.toBe(h.executable);
   });
 
   it("reports unsupported startup options on the first real turn without a synthetic model request", async () => {
@@ -918,9 +878,8 @@ describe("Claude Code CLI discovery", () => {
     });
     await h.client.verify();
     expect(h.calls.every((call) => call.args[0] === "auth")).toBe(true);
-    const artifact = await h.client.verifiedRuntime();
     const runtime = new ClaudeCodeConversationRuntime({ ...h.client.getRuntimePaths(), ...h,
-      bridge: new SubscriptionToolBridge([]), resolveRuntime: async () => artifact });
+      bridge: new SubscriptionToolBridge([]), resolveRuntime: () => h.client.verifiedRuntime() });
     owners.push(runtime);
     await expect(collect(runtime.streamTurn("the user's first actual request")))
       .rejects.toMatchObject({ code: "claude-code-runtime-incompatible" });
@@ -928,43 +887,6 @@ describe("Claude Code CLI discovery", () => {
     expect(turns).toHaveLength(1);
     expect(turns[0]!.child.input).toBe("the user's first actual request");
     expect(readdirSync(h.runtimeTempDir)).toEqual([]);
-  });
-
-  it("refuses the next turn when the verified file is replaced during a session", async () => {
-    const h = await readyClientHarness();
-    await h.client.verify();
-    const executable = await h.client.verifiedRuntime();
-    const runtime = new ClaudeCodeConversationRuntime({ ...h.client.getRuntimePaths(), ...h,
-      bridge: new SubscriptionToolBridge([]), resolveRuntime: async () => executable });
-    owners.push(runtime);
-    await collect(runtime.streamTurn("first"));
-    const before = h.spawn.mock.calls.length;
-    const stat = statSync(h.executable);
-    writeCli(h.executable, "#!/bin/zz\n");
-    utimesSync(h.executable, stat.atime, stat.mtime);
-    await expect(collect(runtime.streamTurn("second"))).rejects.toMatchObject({ code: "claude-code-operation-failed" });
-    expect(h.spawn).toHaveBeenCalledTimes(before);
-  });
-
-  it("checks the real private artifact and source before the next session turn", async () => {
-    vi.spyOn(authenticity, "authenticateClaudeCodeExecutable").mockResolvedValue();
-    const directories = await paths();
-    normalizeFixtureAncestorPermissions(directories.runtimeHome);
-    const source = writeNativeExecutable(join(directories.runtimeHome, "installed", "claude"));
-    const executable = await pinClaudeCodeExecutable(source, directories.runtimeHome,
-      { platform: process.platform, env: {}, homeDir: directories.runtimeHome }, RELEASE_FETCH);
-    owners.push({ stop: executable.discard });
-    const h = spawnHarness((child) => { child.send(init()); child.send(result()); child.close(); });
-    const runtime = new ClaudeCodeConversationRuntime({ ...directories, ...h, bridge: new SubscriptionToolBridge([]),
-      resolveRuntime: async () => executable });
-    owners.push(runtime);
-    await collect(runtime.streamTurn("first"));
-    const calls = h.spawn.mock.calls.length;
-    const stat = statSync(source);
-    const bytes = readFileSync(source); bytes[bytes.length - 1] = 1;
-    writeFileSync(source, bytes); utimesSync(source, stat.atime, stat.mtime);
-    await expect(collect(runtime.streamTurn("second"))).rejects.toMatchObject({ code: "claude-code-operation-failed" });
-    expect(h.spawn).toHaveBeenCalledTimes(calls);
   });
 
   it.skipIf(process.platform === "win32").each(["runtimeHome", "workspaceDir", "runtimeTempDir"] as const)(
@@ -975,28 +897,6 @@ describe("Claude Code CLI discovery", () => {
       expect(h.spawn).not.toHaveBeenCalled();
     },
   );
-
-  it("reuses one private copy across retryable qualification failures", NATIVE_PROBE_HEAVY_TEST, async () => {
-    vi.spyOn(authenticity, "authenticateClaudeCodeExecutable").mockResolvedValue();
-    const directories = await paths();
-    normalizeFixtureAncestorPermissions(directories.runtimeHome);
-    const executable = writeNativeExecutable(join(directories.runtimeHome, "installed", process.platform === "win32" ? "claude.exe" : "claude"));
-    const spawn = vi.fn(() => {
-      const child = new FakeChild(); children.push(child);
-      setImmediate(() => child.emit("error", new Error("spawn EACCES")));
-      return child as unknown as ChildProcess;
-    });
-    const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, spawn, env: {}, candidates: () => [executable] });
-    owners.push(client);
-    const copy = `executable-${createHash("sha256").update(readFileSync(executable)).digest("hex")}`;
-    const inodes = new Set<bigint>();
-    for (let retry = 0; retry < 3; retry++) {
-      await expect(client.getStatus()).rejects.toMatchObject({ code: "claude-code-runtime-unavailable" });
-      expect(readdirSync(directories.runtimeHome).filter((name) => name.startsWith("executable-"))).toEqual([copy]);
-      inodes.add(statSync(join(directories.runtimeHome, copy, process.platform === "win32" ? "runtime.exe" : "runtime"), { bigint: true }).ino);
-    }
-    expect(inodes.size).toBe(1);
-  });
 
   it("has no way to set or clear a path", async () => {
     const h = await discoveryHarness();
@@ -1027,7 +927,7 @@ describe("Claude service integration", () => {
     const status = claudeCodeSubscriptionStatus("ready", "connected", "2.1.311");
     const verify = vi.fn(async () => status);
     const client = {
-      getStatus: vi.fn(async () => status), verify, verifiedRuntime: async () => ({ executable: "/approved/claude", identity: "approved", verify: async () => undefined }),
+      getStatus: vi.fn(async () => status), verify, verifiedRuntime: async () => "/approved/claude",
       getRuntimePaths: () => directories, stop: vi.fn(async () => undefined),
     } as unknown as ClaudeCodeSubscriptionClient;
     const service = await SubscriptionRuntimeService.create(async () => undefined, {
@@ -1086,7 +986,7 @@ describe("Claude chat after a restart", () => {
     const announced: string[] = [];
     owners.push({ stop: async () => unsubscribe() });
     const unsubscribe = onSubscriptionRuntimeStatusChanged((provider) => announced.push(provider));
-    return { service, announced, executable: h.executable, verify: vi.spyOn(h.client, "verify"), commands: () => h.calls.map(({ args }) => args[0] === "auth" ? "auth" : "prompt") };
+    return { service, announced, executable: h.executable, probes: h.probes, verify: vi.spyOn(h.client, "verify"), commands: () => h.calls.map(({ args }) => args[0] === "auth" ? "auth" : "prompt") };
   }
 
   it("proves a signed-in runtime on the first turn, before the prompt is sent", async () => {
@@ -1160,15 +1060,15 @@ describe("Claude chat after a restart", () => {
     expect(h.commands()).not.toContain("prompt");
   });
 
-  it("refuses the turn when a changed executable lands before the finished proof is recorded", async () => {
+  it("checks an executable that changes before the finished proof is recorded, and sends the message", async () => {
     const h = await restarted();
     interruptFinishedProof(h, async () => {
       writeCli(h.executable, "#!/bin/sh\n# replaced\n");
-      expect(await h.service.getStatus("claude-code")).toMatchObject({ runtime: "unverified", connection: "connected" });
+      expect(await h.service.getStatus("claude-code")).toMatchObject({ runtime: "ready", connection: "connected" });
     });
-    await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
-    expect(h.commands()).not.toContain("prompt");
-    expect((await h.service.getStatus("claude-code")).capabilities.chat).toBe(false);
+    const session = await h.service.openTextSession(SELECTION);
+    expect(await collect(session.streamTurn("hello"))).toContainEqual({ type: "text_delta", text: "hello" });
+    expect(h.probes).toHaveLength(4);
   });
 
   it("does not attempt a proof for a signed-out account", async () => {
@@ -1176,5 +1076,158 @@ describe("Claude chat after a restart", () => {
     await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
     expect(h.verify).not.toHaveBeenCalled();
     expect(h.commands()).toEqual(["auth"]);
+  });
+});
+
+describe("installed CLI check", () => {
+  const SELECTION = { kind: "subscription", provider: "claude-code" } as const;
+
+  // The real admission of an installed native file; only the publisher verifier and the CLI processes are simulated.
+  async function installed(linked = false) {
+    const authenticate = vi.spyOn(authenticity, "authenticateClaudeCodeExecutable").mockResolvedValue();
+    const directories = await paths();
+    normalizeFixtureAncestorPermissions(directories.runtimeHome);
+    const name = process.platform === "win32" ? "claude.exe" : "claude";
+    const file = writeNativeExecutable(join(directories.runtimeHome, "installed", "1", name));
+    // Windows links the version folder, because a file link there needs a privilege.
+    const byFolder = process.platform === "win32";
+    const link = join(directories.runtimeHome, byFolder ? "current" : name);
+    const point = (target: string) => { symlinkSync(byFolder ? dirname(target) : target, link, byFolder ? "junction" : "file"); };
+    const unlink = () => (byFolder ? rmdirSync : unlinkSync)(link);
+    if (linked) point(file);
+    const executable = !linked ? file : byFolder ? join(link, name) : link;
+    const h = spawnHarness((child, args) => {
+      if (args[0] === "auth") child.send(auth);
+      else { child.send(init()); child.send(result()); }
+      child.close();
+    }, {});
+    const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...directories, spawn: h.spawn, env: {}, candidates: () => [executable] });
+    const service = await SubscriptionRuntimeService.create(async () => undefined, {
+      namespace: {
+        dir: directories.runtimeHome,
+        async childDir(name) { const path = join(directories.runtimeHome, name); mkdirSync(path, { recursive: true }); return path; },
+        async readJson(_name, fallback) { return fallback; }, async writeJson() {},
+        createFile: refuseNamespaceFileCreation,
+      },
+      claimRuntimeDirectories: async () => undefined,
+      claudeCodeClient: client,
+      codexClient: { stop: vi.fn() } as unknown as CodexAppServerClient,
+      acpRegistry: { stopAll: vi.fn() } as unknown as AcpSubscriptionRuntimeRegistry,
+      createClaudeCodeConversationRuntime: (options) => new ClaudeCodeConversationRuntime({ ...options, spawn: h.spawn }),
+    });
+    owners.push(service);
+    const round = async (continuation = false) => {
+      const session = await service.openTextSession(SELECTION, continuation ? { continuation } : {});
+      const events = await collect(session.streamTurn("hello"));
+      await session.stop();
+      return events;
+    };
+    const commands = () => h.calls.map(({ args }) => args[0] === "auth" ? args[1] : "prompt");
+    return { ...directories, ...h, executable, file, point, unlink, authenticate, client, service, round, commands };
+  }
+
+  const answered = expect.arrayContaining([{ type: "text_delta", text: "hello" }]);
+  const change = {
+    size: (path: string) => { const stat = statSync(path); writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from([1])])); utimesSync(path, stat.atime, stat.mtime); },
+    time: (path: string) => { const { atime, mtimeMs } = statSync(path); utimesSync(path, atime, new Date(mtimeMs + 5_000)); },
+  };
+
+  it("checks an unchanged file once and starts it from where it is installed", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    for (let message = 0; message < 3; message += 1) expect(await h.round()).toEqual(answered);
+    expect(h.authenticate).toHaveBeenCalledTimes(1);
+    expect(h.probes).toEqual([["--bare", "--version"], ["auth", "--help"]]);
+    expect(new Set(h.spawn.mock.calls.map(([command]) => command))).toEqual(new Set([realpathSync(h.executable)]));
+  });
+
+  it("shares one check between reads that start together", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    await Promise.all([h.client.getStatus(), h.client.getStatus(), h.client.getStatus()]);
+    expect(h.authenticate).toHaveBeenCalledTimes(1);
+    expect(h.probes).toHaveLength(2);
+  });
+
+  it.each(["size", "time"] as const)("checks a file with a new %s once more and sends the message", NATIVE_PROBE_HEAVY_TEST, async (value) => {
+    const h = await installed();
+    await h.round();
+    change[value](h.executable);
+    for (let message = 0; message < 2; message += 1) expect(await h.round()).toEqual(answered);
+    expect(h.authenticate).toHaveBeenCalledTimes(2);
+    expect(h.probes).toHaveLength(4);
+  });
+
+  it("follows a link to a new version, and checks the linked file again when it changes in place", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed(true);
+    await h.round();
+    const next = writeNativeExecutable(join(h.runtimeHome, "installed", "2", basename(h.file)));
+    h.unlink();
+    h.point(next);
+    expect(await h.round()).toEqual(answered);
+    change.size(next);
+    expect(await h.round()).toEqual(answered);
+    expect(h.authenticate.mock.calls.map(([path]) => path)).toEqual([h.file, next, next].map((path) => realpathSync(path)));
+    expect(h.spawn.mock.calls.at(-1)?.[0]).toBe(realpathSync(next));
+  });
+
+  it("checks a file replaced between two rounds of one message and goes on", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    await h.round();
+    change.size(h.executable);
+    expect(await h.round(true)).toEqual(answered);
+    expect(h.authenticate).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a changed file whose signature is not valid, before it runs, and asks again on the next message", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    await h.round();
+    change.size(h.executable);
+    h.authenticate.mockRejectedValueOnce(new authenticity.ClaudeCodeAuthenticityError());
+    const before = h.spawn.mock.calls.length;
+    await expect(h.round()).rejects.toMatchObject({ code: "subscription-runtime-unauthenticated" });
+    expect(h.spawn).toHaveBeenCalledTimes(before);
+    expect(await h.round()).toEqual(answered);
+    expect(h.authenticate).toHaveBeenCalledTimes(3);
+  });
+
+  it("checks a file that changes during its check once more, without running the first one", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    h.authenticate.mockImplementationOnce(async () => { change.size(h.executable); });
+    expect(await h.client.getStatus()).toMatchObject({ connection: "connected", version: "2.1.311" });
+    expect(h.authenticate).toHaveBeenCalledTimes(2);
+    expect(h.probes).toHaveLength(2);
+  });
+
+  it("refuses a file that keeps changing during its checks", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    h.authenticate.mockImplementation(async () => { change.size(h.executable); });
+    await expect(h.client.getStatus()).rejects.toMatchObject({ code: "claude-code-runtime-unverified" });
+    expect(h.authenticate).toHaveBeenCalledTimes(2);
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it("reads the sign-in once per message, not again for its further rounds", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    await h.round();
+    h.calls.length = 0;
+    await h.round(); await h.round(true);
+    expect(h.commands()).toEqual(["status", "prompt", "prompt"]);
+    await h.round();
+    expect(h.commands()).toEqual(["status", "prompt", "prompt", "status", "prompt"]);
+  });
+
+  it("does not continue a message after a sign-out", NATIVE_PROBE_HEAVY_TEST, async () => {
+    const h = await installed();
+    await h.round();
+    const answers = h.spawn.getMockImplementation() ?? expect.fail("No CLI answers");
+    await h.service.logout("claude-code");
+    h.calls.length = 0;
+    h.spawn.mockImplementation((command, args, options) => {
+      if (args[1] !== "status") return answers(command, args, options);
+      const child = new FakeChild(); children.push(child); h.calls.push({ child, args, options });
+      setImmediate(() => { child.send({ loggedIn: false }); child.close(1); });
+      return child as unknown as ChildProcess;
+    });
+    await expect(h.round(true)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    expect(h.commands()).toEqual(["status"]);
   });
 });
