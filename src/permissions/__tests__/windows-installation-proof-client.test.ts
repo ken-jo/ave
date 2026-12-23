@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { buildMainBoundaryBundle, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
@@ -171,6 +172,116 @@ describe("Windows installation proof", () => {
     await settled();
     clearInterval(timer);
     expect(ticks.length).toBeGreaterThanOrEqual(10);
+  });
+
+  describe("with a worker of its own", () => {
+    let own: { executable: string; roots: string[]; ownWorker: true };
+    let release: string;
+    const started: Worker[] = [];
+    const exited: Worker[] = [];
+    const onWorker = (worker: Worker): void => {
+      started.push(worker);
+      // A worker of the test before can still end now.
+      worker.once("exit", () => { if (started.includes(worker)) exited.push(worker); });
+    };
+
+    beforeEach(() => {
+      const folder = join(root, "PowerShell");
+      mkdirSync(folder);
+      writeFileSync(join(folder, "powershell.exe"), "fixture image");
+      own = { executable: join(folder, "powershell.exe"), roots: [folder], ownWorker: true };
+      release = join(root, "release");
+      started.length = 0;
+      exited.length = 0;
+      process.on("worker", onWorker);
+      // A walk of the Git tree holds its worker, as the shipped synchronous walk does.
+      paths.mainDir = standInWorker(`const { existsSync } = require("node:fs");
+        while (request.executable.endsWith("git.exe") && !existsSync(${JSON.stringify(release)})) {}
+        parentPort.postMessage({ id: request.id, identity: "volume:file", elapsedMs: 7 });`);
+    });
+    afterEach(() => {
+      writeFileSync(release, "");
+      process.off("worker", onWorker);
+    });
+
+    it("walks and compares while another installation is still walked, then its worker ends", async () => {
+      await client.provenWindowsInstallation([installation]);
+      expect(await client.provenWindowsInstallation([own])).toBeNull();
+      await vi.waitFor(() => expect(client.windowsInstallationProofState(own)?.state).toBe("ready"));
+      expect(await client.provenWindowsInstallation([own])).toMatchObject({ identity: "volume:file" });
+      expect(client.windowsInstallationProofState(installation)?.state).toBe("pending");
+      expect(started).toHaveLength(2);
+      client.endWindowsInstallationProof(own);
+      await vi.waitFor(() => expect(exited).toEqual([started[1]]));
+      expect(client.windowsInstallationProofState(own)).toBeUndefined();
+      // The other walk is not touched and still gives its verdict.
+      writeFileSync(release, "");
+      await settled();
+      expect(client.windowsInstallationProofState(installation)?.state).toBe("ready");
+    });
+
+    it("ends in the middle of a walk and keeps no verdict", async () => {
+      const walking = { ...installation, ownWorker: true } as const;
+      await client.provenWindowsInstallation([walking]);
+      client.endWindowsInstallationProof(walking);
+      expect(client.windowsInstallationProofState(walking)).toBeUndefined();
+      await vi.waitFor(() => expect(exited).toHaveLength(1));
+      expect(client.windowsInstallationProofState(walking)).toBeUndefined();
+      expect(client.lastWindowsInstallationProofRefusal()).toBe("ended");
+    });
+
+    describe("that goes silent", () => {
+      const turns = async (): Promise<void> => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+      /** Sends one message to the worker's client, as if the worker had posted it. */
+      const say = async (message: unknown): Promise<void> => {
+        // Not vi.waitFor: it moves the faked clock.
+        while (started.length === 0) await turns();
+        started[0]?.emit("message", message);
+      };
+      const requestId = (): unknown => permissionEvents().filter(event => event.event === "windows_installation_proof" && event.phase === "start").at(-1)?.proofRequestId;
+
+      beforeEach(() => {
+        paths.mainDir = standInWorker("");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      });
+      afterEach(() => { vi.useRealTimers(); });
+
+      it("keeps a walk that reports progress and gives up one that stops reporting", async () => {
+        await client.provenWindowsInstallation([own]);
+        for (let step = 0; step < 10; step += 1) {
+          await vi.advanceTimersByTimeAsync(client.INSTALLATION_WORKER_SILENCE_MS - 1);
+          await say({ id: requestId(), progress: true });
+        }
+        expect(client.windowsInstallationProofState(own)?.state).toBe("pending");
+        await vi.advanceTimersByTimeAsync(client.INSTALLATION_WORKER_SILENCE_MS);
+        await turns();
+        expect(client.windowsInstallationProofState(own)).toBeUndefined();
+        expect(client.lastWindowsInstallationProofRefusal()).toBe("timeout");
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(exited).toHaveLength(1));
+      });
+
+      it("gives up a comparison that does not answer", async () => {
+        await client.provenWindowsInstallation([own]);
+        await say({ id: requestId(), identity: "volume:file", elapsedMs: 7 });
+        await vi.waitFor(() => expect(client.windowsInstallationProofState(own)?.state).toBe("ready"));
+        const walk = requestId();
+        const comparing = client.provenWindowsInstallation([own]);
+        await vi.waitFor(() => expect(requestId()).not.toBe(walk));
+        await vi.advanceTimersByTimeAsync(client.INSTALLATION_WORKER_SILENCE_MS);
+        expect(await comparing).toBeNull();
+        expect(client.windowsInstallationProofState(own)).toBeUndefined();
+        expect(client.lastWindowsInstallationProofRefusal()).toBe("timeout");
+      });
+    });
+
+    it("starts no second walk after a failed comparison", async () => {
+      paths.mainDir = standInWorker('parentPort.postMessage({ id: request.id, identity: request.validationOf === undefined ? "volume:file" : null, elapsedMs: 7 });');
+      await client.provenWindowsInstallation([own]);
+      await vi.waitFor(() => expect(client.windowsInstallationProofState(own)?.state).toBe("ready"));
+      expect(await client.provenWindowsInstallation([own])).toBeNull();
+      expect(client.windowsInstallationProofState(own)).toBeUndefined();
+    });
   });
 
   it.runIf(process.platform === "win32")("finds no proof for a user-writable installation with the shipped walk", async () => {
