@@ -16,7 +16,7 @@ vi.mock("../../api-client.js", () => ({ getApi }));
 
 const GIB = 1024 ** 3;
 const model = (repo: string, change: Partial<OfferedModel> = {}): OfferedModel =>
-  ({ repo, name: `hf.co/${repo}:latest`, licence: "apache-2.0", downloads: 1, bytes: 2 * GIB, ...change });
+  ({ repo, name: `hf.co/${repo}:latest`, licence: "apache-2.0", downloads: 1, gated: false, bytes: 2 * GIB, ...change });
 const JUDGE = model("maker/judge");
 const optionOf = ({ name }: OfferedModel): UnifiedModelOption => ({
   value: `api:ollama::${name}`, providerId: "api:ollama", providerLabel: "Ollama", vendorLabel: "Ollama", modelId: name, kinds: ["decision"],
@@ -123,7 +123,7 @@ describe("models to download, in the model list", () => {
   });
 
   it("leads to the page of a model whose publisher has to approve", async () => {
-    const { api } = host({}, [{ ...JUDGE, bytes: null }]);
+    const { api } = host({}, [{ ...JUDGE, gated: true, bytes: null }]);
     renderPicker();
     const panel = await openModel();
     expect(within(panel).queryByTestId("local-model-download")).toBeNull();
@@ -151,10 +151,18 @@ describe("the downloaded models in the settings", () => {
   it("names what uses a model before it is deleted", async () => {
     const { api, localModels } = host({ owned: [{ name: JUDGE.name, job: "decision", bytes: 2 * GIB }], installed: [JUDGE.name] });
     const settings = structuredClone(DEFAULT_SETTINGS) as unknown as AppSettings;
-    settings.llm.compactionModelSelection = { vendor: "ollama", model: JUDGE.name };
+    const ref = { vendor: "ollama" as const, model: JUDGE.name };
+    settings.llm.compactionModelSelection = ref;
+    settings.llm.fallbackChain = [{ provider: "ollama", model: JUDGE.name }];
+    const judge = await window.ave.permission.judgeGet();
+    if (!judge.ok) throw new Error(judge.error);
+    window.ave.permission.judgeGet = async () => ({ ...judge, settings: { ...judge.settings, model: ref, chain: [{ id: "one", provider: "builtin-llm", model: ref }] } });
     render(<LocalModelsSection api={api} settings={settings} orchestrator={null} />);
     fireEvent.click(await screen.findByRole("button", { name: t("localModels.removeModel", { model: JUDGE.name }) }));
-    expect(screen.getByRole("alert")).toHaveTextContent(t("agentSetup.compaction"));
+    const question = await screen.findByRole("alert");
+    for (const use of ["agentSetup.compaction", "llmTab.fallbackTitle", "permissionJudge.reviewerModel", "permissionJudge.chainSetting"]) {
+      expect(question).toHaveTextContent(t(use));
+    }
     expect(localModels.remove).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: t("localModels.removeNow") }));
     expect(await screen.findByText(t("localModels.none"))).toBeTruthy();

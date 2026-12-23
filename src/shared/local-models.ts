@@ -13,7 +13,9 @@ export interface OfferedModel {
   name: string;
   licence: string | null;
   downloads: number;
-  /** All files the server gets for it. Null while the publisher has not let the reader in. */
+  /** The publisher lets each reader in first. */
+  gated: boolean;
+  /** All files the server gets for it. Null when it could not be read, and then it cannot be downloaded from here. */
   bytes: number | null;
 }
 
@@ -24,7 +26,7 @@ export interface LocalModelDownload {
   bytes: number;
   doneBytes: number;
   state: "running" | "done" | "failed" | "cancelled";
-  /** Set once done: whether the server says the model can do the job it was downloaded for. */
+  /** Whether the server says the model can do the job it was downloaded for. Absent on a finished one: the server did not say. */
   fits?: boolean;
   /** The server's own words on a failure. */
   detail?: string;

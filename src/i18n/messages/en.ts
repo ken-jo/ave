@@ -8548,6 +8548,8 @@ export const en = {
   "localModels.cancelled": "Stopped. Ollama keeps what it has and goes on from there next time.",
   "localModels.stopped": "The download failed: {detail}",
   "localModels.done": "Downloaded.",
+  "localModels.noSize": "Size could not be read",
+  "localModels.doneUnchecked": "Downloaded. Ollama did not say whether it can do this job.",
   "localModels.cannot": "Downloaded, but Ollama says it cannot do this job.",
   "localModels.back": "Back",
   "localModels.installGuide": "How to install Ollama",

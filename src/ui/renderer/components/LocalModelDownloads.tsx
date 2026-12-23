@@ -19,6 +19,11 @@ function useLicenceText() {
       : /(^|-)nc(-|$)/iu.test(licence) ? t("localModels.nonCommercial", { licence }) : licence;
 }
 
+function useSizeText() {
+  const { t } = useTranslation();
+  return ({ gated, bytes }: OfferedModel) => gated ? t("localModels.gated") : bytes === null ? t("localModels.noSize") : formatBytes(bytes);
+}
+
 const ERROR_KEYS = {
   "not-running": "localModels.error.notRunning",
   "not-local": "localModels.error.notLocal",
@@ -62,6 +67,7 @@ export function OfferedModels({ api, job, models, open = false, onOpen, classNam
 }) {
   const { t, locale } = useTranslation();
   const licenceText = useLicenceText();
+  const sizeText = useSizeText();
   const headingId = useId();
   const { offers, load } = useOfferedModels(api, job, open);
   const { status } = models;
@@ -91,7 +97,7 @@ export function OfferedModels({ api, job, models, open = false, onOpen, classNam
                 <li key={model.repo} className="flex min-w-0 items-center justify-between gap-3" data-offered-model={model.repo}>
                   <div className="min-w-0">
                     <p className="text-body-sm wrap-anywhere">{model.repo}</p>
-                    <p className={note}>{model.bytes === null ? t("localModels.gated") : formatBytes(model.bytes)} · {licenceText(model.licence)}</p>
+                    <p className={note}>{sizeText(model)} · {licenceText(model.licence)}</p>
                   </div>
                   <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={() => onOpen(model)}
                     aria-label={t("localModels.lookAt", { model: model.repo })}>
@@ -133,6 +139,7 @@ export function LocalModelPanel({ api, model, job, models, onBack, onReady, clas
 }) {
   const { t } = useTranslation();
   const licenceText = useLicenceText();
+  const sizeText = useSizeText();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => { headingRef.current?.focus(); }, []);
@@ -148,7 +155,7 @@ export function LocalModelPanel({ api, model, job, models, onBack, onReady, clas
   const shortOfSpace = status?.disk && model.bytes !== null && status.disk.freeBytes < model.bytes;
   const facts = [
     { term: t("localModels.publisher"), text: publisher },
-    { term: t("localModels.size"), text: model.bytes === null ? t("localModels.gated") : formatBytes(model.bytes) },
+    { term: t("localModels.size"), text: sizeText(model) },
     { term: t("localModels.licence"), text: licenceText(model.licence) },
     { term: t("localModels.memory"), text: memoryText, warn: memory !== null && memory !== "fits" },
     { term: t("localModels.folder"), warn: shortOfSpace === true, text: status?.disk
@@ -189,7 +196,7 @@ export function LocalModelPanel({ api, model, job, models, onBack, onReady, clas
         <p role="status" className={cn("text-body-sm empty:hidden wrap-anywhere", (cannot || download?.state === "failed" || error) && "text-destructive")}>
           {error ? t(ERROR_KEYS[error])
             : cannot ? t("localModels.cannot")
-              : done ? t("localModels.done")
+              : done ? t(ready ? "localModels.done" : "localModels.doneUnchecked")
                 : download?.state === "failed" ? t("localModels.stopped", { detail: download.detail ?? "" })
                   : download?.state === "cancelled" ? t("localModels.cancelled") : null}
         </p>

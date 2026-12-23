@@ -99,7 +99,7 @@ describe("the models that can be downloaded", () => {
   it("lists what the local server can use, with the size of all its files, and says who needs approval", async () => {
     const result = await make().offers("decision");
     expect(result).toMatchObject({ ok: true, models: [
-      { repo: "maker/closed", bytes: null, licence: null },
+      { repo: "maker/closed", gated: true, bytes: null, licence: null },
       { repo: "maker/judge-GGUF", name: NAME, bytes: 1000, licence: "apache-2.0", downloads: 5 },
     ] });
   });
@@ -113,7 +113,7 @@ describe("the models that can be downloaded", () => {
     await models.offers("decision", true);
     expect(hubCalls.length).toBeGreaterThan(asked);
     for (const { init } of hubCalls) {
-      expect(Object.keys(init.headers ?? {})).toEqual(["Accept"]);
+      expect(init.headers).toEqual({ Accept: "application/json", "User-Agent": "Ave", "Accept-Language": "en" });
       expect(init).toMatchObject({ method: "GET", credentials: "omit" });
       expect(init.body).toBeUndefined();
     }
@@ -125,6 +125,23 @@ describe("the models that can be downloaded", () => {
     await models.offers("decision");
     hub = {};
     await expect(models.offers("decision", true)).resolves.toEqual({ ok: false, error: "unreachable" });
+  });
+});
+
+describe("a list with a gap", () => {
+  it("keeps the other models when one size cannot be read, and cuts an endless licence", async () => {
+    const models = make({ fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v2/maker/large/manifests/latest") throw new Error("connection lost");
+      if (url.pathname === "/api/models") return Response.json([
+        { id: "maker/large", downloads: 9, tags: [] }, { id: "maker/judge-GGUF", downloads: 5, tags: [`license:${"x".repeat(500)}`] },
+      ]);
+      return Response.json(hub[url.pathname]);
+    } });
+    await expect(models.offers("decision")).resolves.toMatchObject({ ok: true, models: [
+      { repo: "maker/large", gated: false, bytes: null }, { repo: "maker/judge-GGUF", bytes: 1000, licence: "x".repeat(60) },
+    ] });
+    await expect(models.start("maker/large", "decision")).resolves.toEqual({ ok: false, error: "invalid-args" });
   });
 });
 
@@ -143,6 +160,42 @@ describe("a download", () => {
     await models.offers("embedding");
     await models.start("maker/judge-GGUF", "embedding");
     await expect(settled(models)).resolves.toMatchObject({ state: "done", fits: false });
+  });
+
+  it("leaves a model the person already had theirs", async () => {
+    installed = [NAME];
+    const models = make();
+    await models.offers("decision");
+    await models.start("maker/judge-GGUF", "decision");
+    await expect(settled(models)).resolves.toMatchObject({ state: "done" });
+    expect(statusOf(await models.status()).owned).toEqual([]);
+  });
+
+  it("forgets a model removed elsewhere, so one the person gets again there is theirs", async () => {
+    const models = make();
+    await models.offers("decision");
+    await models.start("maker/judge-GGUF", "decision");
+    await settled(models);
+    installed = [];
+    expect(statusOf(await models.status()).owned).toEqual([]);
+    installed = [NAME];
+    expect(statusOf(await models.status()).owned).toEqual([]);
+  });
+
+  it("is finished, with its use unknown, when the server says nothing more after it", async () => {
+    const answers = make();
+    const models = make({ fetchImpl: async (input, init) => {
+      if (String(input).endsWith("/api/show")) throw new Error("connection lost");
+      const url = new URL(String(input));
+      return url.hostname === "huggingface.co" ? Response.json(hub[url.pathname]) : await fetch(input, init);
+    } });
+    hub = { "/api/models": [{ id: "maker/judge-GGUF", tags: [] }], "/v2/maker/judge-GGUF/manifests/latest": hub["/v2/maker/judge-GGUF/manifests/latest"] };
+    await models.offers("decision");
+    await models.start("maker/judge-GGUF", "decision");
+    const download = await settled(models);
+    expect(download?.state).toBe("done");
+    expect(download).not.toHaveProperty("fits");
+    expect(statusOf(await answers.status()).owned).toHaveLength(1);
   });
 
   it("starts only for a model that was shown", async () => {
@@ -209,6 +262,21 @@ describe("the local server", () => {
   it("is reported as not running when nothing answers", async () => {
     const models = make({ baseUrl: () => "http://127.0.0.1:1/v1" });
     expect(statusOf(await models.status()).server).toBe("not-running");
+  });
+
+  it("is reported as not running when its answer never ends", async () => {
+    server.removeAllListeners("request");
+    server.on("request", (_request, response) => { response.write('{"models":['); });
+    const limit = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      setTimeout(() => { controller.abort(new Error("too long")); }, 50);
+      return controller.signal;
+    });
+    try {
+      expect(statusOf(await make().status()).server).toBe("not-running");
+    } finally {
+      limit.mockRestore();
+    }
   });
 
   it("tells the space left where its folder would be made", async () => {

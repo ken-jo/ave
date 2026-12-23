@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Segmented } from "../../../components/ui/segmented.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -6,7 +6,9 @@ import type { I18nContextValue } from "../../../i18n/react.js";
 import { formatBytes } from "../../../lib/turn-summary-format.js";
 import { getLlmVendorSettings, llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
 import { LOCAL_MODEL_JOBS, type OfferedModel } from "../../../shared/local-models.js";
+import type { EmbeddingNamespace } from "../../../shared/memory-map.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
+import type { PermissionJudgeSettings } from "../../../shared/permission-judge-settings.js";
 import { useLocalModels } from "../hooks/use-local-models.js";
 import type { Orchestrator } from "../hooks/use-orchestrator.js";
 import type { AppSettings, AveApi } from "../types.js";
@@ -15,8 +17,14 @@ import { KIND_LABEL_KEYS } from "./ModelPickerList.js";
 import { SettingsSection } from "./PageShell.js";
 import { SETUP_ROWS_CLASS, SetupRow } from "./SetupRow.js";
 
+/** Uses that are not part of the settings this page already has. */
+interface OtherUses {
+  embedding: EmbeddingNamespace | null;
+  judge: PermissionJudgeSettings | null;
+}
+
 /** The rows of the settings that use a model of this computer. */
-function usesOf({ llm }: AppSettings, orchestrator: Orchestrator | null, embeddingModel: string | null, name: string, t: I18nContextValue["t"]): string[] {
+function usesOf({ llm }: AppSettings, orchestrator: Orchestrator | null, { embedding, judge }: OtherUses, name: string, t: I18nContextValue["t"]): string[] {
   const isIt = (ref: { vendor: string; model: string } | null | undefined) => ref?.vendor === "ollama" && ref.model === name;
   const easy = orchestrator?.settings.easy;
   return [
@@ -25,7 +33,10 @@ function usesOf({ llm }: AppSettings, orchestrator: Orchestrator | null, embeddi
     ...(orchestrator?.judges.some(({ ref }) => isIt(ref)) ? [t("agentSetup.judge")] : []),
     ...(isIt(llm.compactionModelSelection) ? [t("agentSetup.compaction")] : []),
     ...(isIt(llm.memoryManagerModelSelection) ? [t("agentSetup.memoryManager")] : []),
-    ...(embeddingModel === name ? [t("memoryEmbeddings.title")] : []),
+    ...(llm.fallbackChain.some(({ provider, model }) => isIt({ vendor: provider, model })) ? [t("llmTab.fallbackTitle")] : []),
+    ...(isIt(judge?.model) ? [t("permissionJudge.reviewerModel")] : []),
+    ...(judge?.chain.some((stage) => "model" in stage && isIt(stage.model)) ? [t("permissionJudge.chainSetting")] : []),
+    ...(embedding?.source === "provider" && isIt({ vendor: embedding.providerId ?? "", model: embedding.modelId }) ? [t("memoryEmbeddings.title")] : []),
   ];
 }
 
@@ -39,26 +50,26 @@ export function LocalModelsSection({ api, settings, orchestrator }: {
   const [job, setJob] = useState<ModelKind | null>(null);
   const [model, setModel] = useState<OfferedModel | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
-  const [embeddingModel, setEmbeddingModel] = useState<string | null>(null);
-  useEffect(() => {
-    if (leaving === null) return;
-    api.memoryMap.settingsGet().then((result) => {
-      const used = result.ok ? result.value.namespace : null;
-      setEmbeddingModel(used?.source === "provider" && used.providerId === "ollama" ? used.modelId : null);
-    }, () => undefined);
-  }, [api, leaving]);
+  const [otherUses, setOtherUses] = useState<OtherUses>({ embedding: null, judge: null });
+  const readOtherUses = useCallback(async () => {
+    const [memory, judge] = await Promise.all([
+      api.memoryMap.settingsGet().catch(() => null), window.ave.permission.judgeGet().catch(() => null),
+    ]);
+    setOtherUses({ embedding: memory?.ok ? memory.value.namespace : null, judge: judge?.ok ? judge.settings : null });
+  }, [api]);
+  useEffect(() => { void readOtherUses(); }, [readOtherUses]);
   const running = status?.download?.state === "running" ? status.download : null;
   return (
     <SettingsSection data-settings-section="local-models" title={t("localModels.title")} description={t("localModels.description")}>
       <div className="space-y-4" data-settings-transient="local-models">
         <div className={SETUP_ROWS_CLASS} data-testid="local-models-owned">
           {status?.owned.length ? status.owned.map(({ name, job: kind, bytes }) => {
-            const uses = settings ? usesOf(settings, orchestrator, embeddingModel, name, t) : [];
+            const uses = settings ? usesOf(settings, orchestrator, otherUses, name, t) : [];
             return (
               <div key={name} className="space-y-2 px-4 py-3" data-local-model={name}>
                 <SetupRow label={name} detail={`${t(KIND_LABEL_KEYS[kind])} · Ollama · ${formatBytes(bytes)}${uses.length > 0 ? ` · ${t("localModels.inUse")}` : ""}`} inline>
                   <Button type="button" size="sm" variant="outline" disabled={status.server !== "running"} aria-label={t("localModels.removeModel", { model: name })}
-                    onClick={() => setLeaving(name)}>{t("common.delete")}</Button>
+                    onClick={() => { void readOtherUses().then(() => setLeaving(name)); }}>{t("common.delete")}</Button>
                 </SetupRow>
                 {leaving === name ? (
                   <div className="space-y-2" role="alert">

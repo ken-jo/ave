@@ -31,6 +31,9 @@ const JOB_CAPABILITY: Readonly<Record<ModelKind, string>> = {
   embedding: "embedding", decision: "decision", guard: "completion", chat: "completion",
 };
 const REPO = /^[\w-][\w.-]{0,95}\/[\w-][\w.-]{0,95}$/u;
+/** For a whole answer; a download has no limit of its own. */
+const REPLY_MS = 20_000;
+const LICENCE_MAX_LENGTH = 60;
 const LIST_MAX_BYTES = 4 * 1024 * 1024;
 const PULL_LINE_MAX_BYTES = 64 * 1024;
 const OWNED_FILE = "downloads.json";
@@ -86,6 +89,7 @@ export class LocalModels {
   private readonly offered = new Map<string, OfferedModel>();
   private download: LocalModelDownload | null = null;
   private controller: AbortController | null = null;
+  private started = 0;
 
   constructor(private readonly deps: LocalModelsDeps) {}
 
@@ -96,8 +100,9 @@ export class LocalModels {
       const answers = await Promise.all(JOB_QUERIES[job].map((query) => this.hubRows(query)));
       const rows = new Map(answers.flat().map((row) => [row.repo, row]));
       const first = [...rows.values()].sort((a, b) => b.downloads - a.downloads).slice(0, OFFERED_MODEL_LIMIT);
-      const models = (await Promise.all(first.map(async ({ gated, ...row }) => {
-        const bytes = gated ? null : await this.hubSize(row.repo);
+      const models = (await Promise.all(first.map(async (row) => {
+        // One size that cannot be read does not take the list with it.
+        const bytes = row.gated ? null : await this.hubSize(row.repo).catch(() => null);
         // Without files the server can use there is nothing to download.
         return bytes === 0 ? [] : [{ ...row, bytes }];
       }))).flat();
@@ -113,12 +118,16 @@ export class LocalModels {
 
   async status(): Promise<LocalModelStatusResult> {
     const folder = this.deps.modelsFolder ?? await defaultModelsFolder();
+    const { started } = this;
     const [server, owned, freeBytes] = await Promise.all([this.server(), this.owned(), freeSpace(folder)]);
     const installed = server.state === "running" ? server.installed : [];
+    const here = server.state === "running" ? owned.filter(({ name }) => installed.includes(name)) : owned;
+    // What was removed elsewhere is no longer ours, also when the person gets it again there. A download meanwhile outdates the answer.
+    if (here.length < owned.length && !this.controller && started === this.started) await this.deps.store.writeJson(OWNED_FILE, { models: here });
     const status: LocalModelStatus = {
       server: server.state,
       installed,
-      owned: server.state === "running" ? owned.filter(({ name }) => installed.includes(name)) : owned,
+      owned: here,
       download: this.download,
       memoryBytes: this.memoryBytes,
       disk: freeBytes === null ? null : { path: shownPath(folder), freeBytes },
@@ -133,13 +142,14 @@ export class LocalModels {
     if (this.controller) return { ok: false, error: "busy" };
     const controller = new AbortController();
     this.controller = controller;
-    const { state } = await this.server();
-    if (state !== "running") {
+    this.started += 1;
+    const server = await this.server();
+    if (server.state !== "running") {
       this.controller = null;
-      return { ok: false, error: state };
+      return { ok: false, error: server.state };
     }
     this.download = { repo: model.repo, name: model.name, job, bytes: model.bytes, doneBytes: 0, state: "running" };
-    void this.pull(this.download, controller.signal).finally(() => { this.controller = null; });
+    void this.pull(this.download, server.installed.includes(model.name), controller.signal).finally(() => { this.controller = null; });
     return this.status();
   }
 
@@ -176,7 +186,7 @@ export class LocalModels {
     });
   }
 
-  private async pull(download: LocalModelDownload, signal: AbortSignal): Promise<void> {
+  private async pull(download: LocalModelDownload, wasHere: boolean, signal: AbortSignal): Promise<void> {
     const report = (change: Partial<LocalModelDownload>) => { this.download = { ...(this.download ?? download), ...change }; };
     try {
       const response = await this.ask("/api/pull", { method: "POST", body: JSON.stringify({ model: download.name, stream: true }), signal });
@@ -206,9 +216,13 @@ export class LocalModels {
       }
       // A connection that closes early ends like a finished one, only without this word.
       if (!finished) throw new Error("the download ended early");
-      const owned = (await this.owned()).filter(({ name }) => name !== download.name);
-      await this.deps.store.writeJson(OWNED_FILE, { models: [...owned, { name: download.name, job: download.job, bytes: download.bytes }] });
-      report({ state: "done", doneBytes: download.bytes, fits: await this.canDo(download) });
+      // A model the person already had stays theirs.
+      if (!wasHere) {
+        const owned = (await this.owned()).filter(({ name }) => name !== download.name);
+        await this.deps.store.writeJson(OWNED_FILE, { models: [...owned, { name: download.name, job: download.job, bytes: download.bytes }] });
+      }
+      const fits = await this.canDo(download).catch(() => undefined);
+      report({ state: "done", doneBytes: download.bytes, ...(fits === undefined ? {} : { fits }) });
     } catch (error) {
       if (signal.aborted) return report({ state: "cancelled" });
       log.warn({ err: error }, "model download failed");
@@ -216,8 +230,9 @@ export class LocalModels {
     }
   }
 
-  private async canDo({ name, job }: LocalModelDownload): Promise<boolean> {
+  private async canDo({ name, job }: LocalModelDownload): Promise<boolean | undefined> {
     const response = await this.ask("/api/show", { method: "POST", body: JSON.stringify({ model: name }) });
+    if (!response.ok) return undefined;
     const { capabilities } = asRecord(JSON.parse(await readResponseTextLimited(response, LIST_MAX_BYTES)));
     return asList(capabilities).includes(JOB_CAPABILITY[job]);
   }
@@ -240,6 +255,7 @@ export class LocalModels {
     const address = URL.parse(this.deps.baseUrl());
     if (!address || !isLoopbackUrlHostname(address.hostname)) throw new LocalModelFailure("not-local");
     return await fetchPublicHttpResponse(new URL(path, address.origin).toString(), {
+      signal: AbortSignal.timeout(REPLY_MS),
       ...init,
       ...(init.body ? { headers: { "Content-Type": "application/json" } } : {}),
       fetchImpl: this.deps.fetchImpl,
@@ -250,14 +266,17 @@ export class LocalModels {
 
   private async hub(path: string): Promise<Response> {
     const response = await fetchPublicHttpResponse(`${HUB}${path}`, {
-      method: "GET", headers: { Accept: "application/json" }, credentials: "omit", fetchImpl: this.deps.fetchImpl, maxRedirects: 2,
+      method: "GET",
+      // Named here, because the app's network layer would add the system, the exact version and the person's languages.
+      headers: { Accept: "application/json", "User-Agent": "Ave", "Accept-Language": "en" },
+      credentials: "omit", signal: AbortSignal.timeout(REPLY_MS), fetchImpl: this.deps.fetchImpl, maxRedirects: 2,
     });
     if (response.status === 429) throw new LocalModelFailure("rate-limited");
     if (response.status >= 500) throw new LocalModelFailure("unreachable");
     return response;
   }
 
-  private async hubRows(query: string): Promise<(Omit<OfferedModel, "bytes"> & { gated: boolean })[]> {
+  private async hubRows(query: string): Promise<Omit<OfferedModel, "bytes">[]> {
     const fields = ["downloads", "gated", "tags"].map((field) => `&expand[]=${field}`).join("");
     const response = await this.hub(`/api/models?${query}&filter=gguf&apps=ollama&sort=downloads&direction=-1&limit=${OFFERED_MODEL_LIMIT * 2}${fields}`);
     if (!response.ok) throw new LocalModelFailure("unreachable");
@@ -265,7 +284,7 @@ export class LocalModels {
       const { id, downloads, gated, tags } = asRecord(value);
       const words = asList(tags).filter((tag) => typeof tag === "string");
       if (typeof id !== "string" || !REPO.test(id) || words.includes("testing")) return [];
-      const licence = words.find((tag) => tag.startsWith("license:"))?.slice("license:".length) || null;
+      const licence = words.find((tag) => tag.startsWith("license:"))?.slice("license:".length).slice(0, LICENCE_MAX_LENGTH) || null;
       return [{ repo: id, name: `hf.co/${id}:latest`, licence, downloads: asSize(downloads), gated: Boolean(gated) }];
     });
   }

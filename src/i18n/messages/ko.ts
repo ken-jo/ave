@@ -8550,6 +8550,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "localModels.cancelled": "중지했습니다. 받은 부분은 Ollama에 남아 있고, 다음에 이어서 받습니다.",
   "localModels.stopped": "받지 못했습니다: {detail}",
   "localModels.done": "받았습니다.",
+  "localModels.noSize": "크기를 확인하지 못함",
+  "localModels.doneUnchecked": "받았습니다. 이 일에 쓸 수 있는지는 확인하지 못했습니다.",
   "localModels.cannot": "받았지만 Ollama에 따르면 이 일에는 쓸 수 없는 모델입니다.",
   "localModels.back": "뒤로",
   "localModels.installGuide": "Ollama 설치 안내",

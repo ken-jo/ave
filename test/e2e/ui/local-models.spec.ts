@@ -183,5 +183,6 @@ for (const { mode, language, width } of [
     installed = [];
     expect(installed).toEqual([]);
     expect(asked.flatMap((headers) => Object.keys(headers)).filter((name) => ["cookie", "authorization", "referer"].includes(name))).toEqual([]);
+    expect(new Set(asked.map((headers) => `${headers["user-agent"]} ${headers["accept-language"]}`))).toEqual(new Set(["Ave en"]));
   });
 }
