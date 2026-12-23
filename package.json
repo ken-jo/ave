@@ -130,13 +130,13 @@
     "build:windows-path-kind": "node scripts/build-windows-path-kind.mjs"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "~4.0.119",
-    "@ai-sdk/azure": "^4.0.141",
-    "@ai-sdk/google": "^4.0.138",
-    "@ai-sdk/google-vertex": "^5.0.160",
+    "@ai-sdk/anthropic": "~4.0.127",
+    "@ai-sdk/azure": "^4.0.151",
+    "@ai-sdk/google": "^4.0.148",
+    "@ai-sdk/google-vertex": "^5.0.171",
     "@ai-sdk/openai": "4.0.123",
-    "@ai-sdk/openai-compatible": "~3.0.104",
-    "@ai-sdk/otel": "^1.0.195",
+    "@ai-sdk/openai-compatible": "~3.0.111",
+    "@ai-sdk/otel": "^1.0.209",
     "@ave/shell-parser-runtime": "file:resources/shell-parser",
     "@cosmos.gl/graph": "3.6.2",
     "@huggingface/tokenizers": "0.2.0",
@@ -154,7 +154,7 @@
     "@opentelemetry/sdk-trace": "^3.2.0",
     "@vscode/ripgrep": "1.18.0",
     "adm-zip": "^0.6.1",
-    "ai": "~7.1.4",
+    "ai": "~7.1.18",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "better-sqlite3": "^13.2.0",
@@ -182,7 +182,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@ai-sdk/devtools": "^1.0.98",
+    "@ai-sdk/devtools": "^1.0.112",
     "@asamuzakjp/css-color": "8.1.0",
     "@biomejs/biome": "2.6.11",
     "@dnd-kit/core": "6.3.1",
