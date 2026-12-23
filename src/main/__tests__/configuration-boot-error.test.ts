@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { dialog } from "electron";
 import { transformSync } from "esbuild";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";

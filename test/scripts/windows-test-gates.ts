@@ -190,4 +190,4 @@ export function conditionalGates(source: string): Gate[] {
   }
   return gates;
 }
-import { createScanner } from "typescript/unstable/ast/scanner";
+import { createScanner } from "typescript/ast/scanner";

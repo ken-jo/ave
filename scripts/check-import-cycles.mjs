@@ -5,7 +5,7 @@ import {
   isNamedExports,
   isNamedImports,
   isStringLiteral,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, extname, relative, resolve, parse, sep } from "node:path";

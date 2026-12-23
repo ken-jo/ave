@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { expect, it } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 
