@@ -407,10 +407,12 @@ export function ModelPickerList({
       </OptionSection>
     );
   };
-  const problemText = !searching && openTab?.problem
-    ? openTab.problem === "not-connected"
+  const problem = openTab?.problem
+    ?? (openTab?.listFailed && !options.some((option) => option.providerId === openTab.id && pickable(option)) ? "catalogue-failed" : undefined);
+  const problemText = !searching && openTab && problem
+    ? problem === "not-connected"
       ? t("modelPicker.notConnected", { provider: providerName(openTab) })
-      : t(CHAT_BLOCKER_MESSAGE_KEYS[openTab.problem])
+      : t(CHAT_BLOCKER_MESSAGE_KEYS[problem])
     : undefined;
   const nothingFits = job !== undefined && !searching && !problemText && !openTab?.loading && tabs.length > 0
     && (showsFavorites ? favorites.length > 0 && shownFavorites.length === 0 : providerGroups.length === 0);
@@ -513,19 +515,19 @@ export function ModelPickerList({
           {tabs.length === 0 && !canFavorite && options.length === 0 ? (
             <p className={note} data-testid="llm-tab:model-none">{t("modelPicker.noProvider")}</p>
           ) : null}
-          {nothingFits ? (
-            <p className={note} data-testid="model-picker-nothing-fits">{t(showsFavorites ? "modelPicker.noFittingFavorite" : "modelPicker.noFittingModel")}</p>
-          ) : null}
-          {connect && ((nothingFits && !showsFavorites) || tabs.length === 0) ? <div className="flex justify-center pb-4">{connect}</div> : null}
-          {/* Always mounted, so a screen reader hears the text change from loading to a failure. */}
+          {/* Always mounted, so a screen reader hears the text change from loading to its outcome. */}
           <div role="status">
+            {nothingFits ? (
+              <p className={note} data-testid="model-picker-nothing-fits">{t(showsFavorites ? "modelPicker.noFittingFavorite" : "modelPicker.noFittingModel")}</p>
+            ) : null}
             {problemText ? <p className={note} data-testid="model-picker-problem">{problemText}</p> : null}
             {!searching && openTab?.loading ? <p className={note}>{t("modelPicker.loading")}</p> : null}
           </div>
+          {connect && ((nothingFits && !showsFavorites) || tabs.length === 0) ? <div className="flex justify-center pb-4">{connect}</div> : null}
           {problemText && onOpenProvider && openTab ? (
             <div className="-mt-2 flex justify-center px-3 pb-4">
               <Button type="button" variant="outline" size="sm" onClick={() => onOpenProvider(openTab.id)} data-testid="model-picker-connect">
-                {t(openTab.problem === "not-connected" ? "modelPicker.connect" : "modelPicker.openProvider")}
+                {t(problem === "not-connected" ? "modelPicker.connect" : "modelPicker.openProvider")}
               </Button>
             </div>
           ) : null}

@@ -278,6 +278,33 @@ describe("a list that picks for a job", () => {
     expect(screen.getByTestId("model-picker-nothing-fits")).toHaveTextContent(t("modelPicker.noFittingFavorite"));
   });
 
+  it("announces that nothing fits in the region that announced the loading", () => {
+    const chatOnly = JOB_OPTIONS.filter((entry) => entry.providerId === "api:claude");
+    const { update } = list({ options: chatOnly, tabs: [{ id: "api:claude", label: "Claude", loading: true }] });
+    const region = screen.getByText(t("modelPicker.loading")).closest('[role="status"]');
+    update({ options: chatOnly, tabs: [{ id: "api:claude", label: "Claude" }] });
+    expect(region).toBeInTheDocument();
+    expect(region).toHaveTextContent(t("modelPicker.noFittingModel"));
+  });
+
+  it.each<[string, UnifiedModelOption]>([
+    ["only models of another kind", requiredFixture(JOB_OPTIONS[0])],
+    ["only a model the row cannot save", { ...apiOption("claude", "unstated", "Claude"), blocked: "not here" }],
+  ])("says that the model list failed where the provider has %s", (_what, only) => {
+    const { onOpenProvider } = list({ options: [only], tabs: [{ id: "api:claude", label: "Claude", listFailed: true }] });
+    expect(screen.queryByTestId("model-picker-nothing-fits")).toBeNull();
+    expect(screen.getByTestId("model-picker-problem").closest('[role="status"]')).toHaveTextContent(t("llmTab.chatCatalogueFailed"));
+    expect(screen.queryByRole("button", { name: t("modelPicker.connectProvider") })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("modelPicker.openProvider") }));
+    expect(onOpenProvider).toHaveBeenCalledWith("api:claude");
+  });
+
+  it("does not mention a failed list while the provider still has a model to pick", () => {
+    list({ tabs: [{ id: "api:openai", label: "OpenAI", listFailed: true }] });
+    expect(shown()).toContain("api:openai::vectors");
+    expect(screen.queryByTestId("model-picker-problem")).toBeNull();
+  });
+
   it("shows a model the row cannot save with the reason, by pointer and by key", () => {
     const { onPick } = list({ job: "chat" });
     fireEvent.click(tab("codex"));
