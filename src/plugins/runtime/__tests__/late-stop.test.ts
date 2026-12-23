@@ -1,4 +1,5 @@
 /** A predecessor that ends after the stop limit no longer blocks its running successor until host restart. */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -34,14 +35,14 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(stopped).toEqual({ unfinished: [], leftHomes: [] });
   });
 
-  async function start(stopMs = 0) {
+  async function start(stopMs = 0, stop = `new Promise((done) => setTimeout(done, ${stopMs}))`) {
     const pluginsRoot = join(testDir, "plugins");
     const pluginDir = join(pluginsRoot, ID);
     const registryPath = join(pluginsRoot, "registry.json");
     const manifestPath = join(pluginDir, "plugin.json");
     await mkdir(pluginDir, { recursive: true });
     await writeFile(join(pluginDir, "entry.mjs"), `export default async function createPlugin(context) {
-  return { handlers: { late_stop_pid: async () => process.pid, late_stop_note: async () => context.config?.note ?? null }, stop: () => new Promise((done) => setTimeout(done, ${stopMs})) };
+  return { handlers: { late_stop_pid: async () => process.pid, late_stop_note: async () => context.config?.note ?? null }, stop: () => ${stop} };
 }`);
     await writeFile(manifestPath, JSON.stringify(servedAgentPluginsDocument({
       id: ID, name: "Late Stop", version: "1.0.0", entry: "entry.mjs", description: "Late stop fixture.",
@@ -83,9 +84,8 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
   const card = (runtime: Awaited<ReturnType<typeof start>>["runtime"]) => runtime.listPluginCards().find(({ id }) => id === ID);
 
-  /** Restart, really end the old process, and hold back only the confirmation of its end past the stop limit. */
-  async function startWithLateStop() {
-    const { runtime, lifecycle } = await start();
+  /** Really end the running process when it is stopped, and hold back only the confirmation of its end. */
+  function holdStop(runtime: Awaited<ReturnType<typeof start>>["runtime"]) {
     const instance = runtime.getRuntimeGenerationProjection(ID)?.instance;
     if (!instance?.stop) throw new Error("Plugin stop fixture is missing");
     const originalStop = instance.stop.bind(instance);
@@ -100,6 +100,13 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
       await originalStop();
       await gate;
     });
+    return { inStop, confirmStop, refuse };
+  }
+
+  /** Restart, with the old process past the stop limit. */
+  async function startWithLateStop() {
+    const { runtime, lifecycle } = await start();
+    const { inStop, confirmStop, refuse } = holdStop(runtime);
     // The lease defers the retirement, so the save returns before the predecessor stops.
     const lease = await lifecycle.acquire(ID);
     await expect(lifecycle.runWithLease(lease, () => runtime.restartPlugin(ID))).resolves.toBe("started");
@@ -139,6 +146,16 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(await storedEnabled()).toBe(true);
   }, 30_000);
 
+  it("logs how and when a process that had to be killed ended", async () => {
+    const { runtime } = await start(0, "void setImmediate(() => { for (;;); })");
+    const logged = vi.spyOn(console, "log");
+    await runtime.restartPlugin(ID);
+    const ended = () => logged.mock.calls.find(([message]) => String(message).includes("plugin process ended"));
+    await vi.waitFor(() => expect(ended()).toBeDefined(), { timeout: 10_000 });
+    expect(ended()?.[1]).toEqual({ pluginId: ID, code: null, signal: expect.stringMatching(/^SIG(TERM|KILL)$/u), elapsedMs: expect.any(Number) });
+    await vi.waitFor(() => expect(card(runtime)?.loadStatus).toBe("loaded"), { timeout: 10_000 });
+  }, 20_000);
+
   it("takes the failure back when the end of the old process is confirmed late", async () => {
     const { runtime, confirmStop } = await startWithLateStop();
     confirmStop();
@@ -165,21 +182,97 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(card(runtime)?.loadStatus).toBe("loaded");
   });
 
-  it("stays failed when the old process never ends, and refuses the save that waited for it", async () => {
-    const { runtime, confirmStop } = await startWithLateStop();
+  /** Outlive every stop attempt: the save that waited is refused, and the extension stays failed. */
+  async function outliveAttempts() {
+    const late = await startWithLateStop();
+    const { runtime } = late;
+    runtime.setConfigOverride(ID, { note: "saved while blocked" });
     const save = expect(runtime.restartPlugin(ID)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
     await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
     await save;
-    // Dispatch to the successor closed with the failed retirement, so a still later end cannot make it usable.
-    confirmStop();
-    await nextAttempt();
+    vi.useRealTimers();
     expect(card(runtime)?.loadStatus).toBe("failed");
     expect(updated).not.toHaveBeenCalled();
-  });
+    return late;
+  }
+
+  it("starts again with the stored options when the old process ends after the last stop attempt", async () => {
+    const { runtime, confirmStop } = await outliveAttempts();
+    const blocked = runtime.getRuntimeGenerationProjection(ID)?.instance;
+    confirmStop();
+    await vi.waitFor(async () => {
+      expect(runtime.getRuntimeGenerationProjection(ID)?.instance).not.toBe(blocked);
+      await expect(runtime.call("late_stop_note")).resolves.toBe("saved while blocked");
+    }, { timeout: 10_000 });
+    expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true });
+    expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
+  }, 20_000);
+
+  const quarantineLifted = (runtime: Awaited<ReturnType<typeof start>>["runtime"]) =>
+    vi.waitFor(() => expect(card(runtime)?.lifecycleQuarantined).toBeUndefined(), { timeout: 10_000 });
+
+  it("can be switched on again when it was switched off before the very late end", async () => {
+    const { runtime, confirmStop } = await outliveAttempts();
+    await runtime.setPluginEnabled(ID, false);
+    await expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
+    const restart = vi.spyOn(runtime, "restartPlugin");
+    confirmStop();
+    await quarantineLifted(runtime);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(await storedEnabled()).toBe(false);
+    expect(restart).not.toHaveBeenCalled();
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_note")).resolves.toBe("saved while blocked");
+    expect(await storedEnabled()).toBe(true);
+  }, 20_000);
+
+  it("can be switched on again when the very late end comes during the switch-off", async () => {
+    const { runtime, confirmStop } = await outliveAttempts();
+    const { inStop, confirmStop: confirmSuccessor } = holdStop(runtime);
+    const off = runtime.setPluginEnabled(ID, false);
+    await inStop;
+    confirmStop();
+    await new Promise((resolve) => setImmediate(resolve));
+    confirmSuccessor();
+    await off;
+    await quarantineLifted(runtime);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+  }, 20_000);
+
+  it("stays blocked after a switch-off when there is another reason", async () => {
+    const { runtime, confirmStop } = await outliveAttempts();
+    await runtime.setPluginEnabled(ID, false);
+    const state = runtime as unknown as State;
+    state.quarantinePluginLifecycle(ID, "another reason");
+    confirmStop();
+    // The end is handled under the install lock, so a switch-on asked for now comes after it.
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
+  }, 20_000);
+
+  it("stays failed when the start after a very late end does not succeed", async () => {
+    const { runtime, confirmStop } = await outliveAttempts();
+    const restart = vi.spyOn(runtime, "restartPlugin").mockResolvedValueOnce("failed");
+    confirmStop();
+    await vi.waitFor(() => expect(updated).toHaveBeenCalledTimes(2));
+    expect(restart).toHaveBeenCalledOnce();
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", lifecycleQuarantined: { grantsRetained: false } });
+  }, 20_000);
+
+  it("starts nothing when Ave quits before a very late end", async () => {
+    const { runtime, confirmStop } = await outliveAttempts();
+    const restart = vi.spyOn(runtime, "restartPlugin");
+    const quit = runtime.stopAll();
+    confirmStop();
+    await quit;
+    expect(restart).not.toHaveBeenCalled();
+    expect(updated).not.toHaveBeenCalled();
+  }, 20_000);
 
   type State = {
     plugins: Map<string, object>;
-    inactivePluginIds: Set<string>;
     quarantinedPluginLifecycles: Map<string, string>;
     quarantinePluginLifecycle(pluginId: string, reason: string): void;
     markFailed(pluginId: string): void;
@@ -204,10 +297,6 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
       const plugins = state.plugins;
       state.plugins = new Map([[ID, { ...plugins.get(ID) }]]);
       return () => { state.plugins = plugins; };
-    }],
-    ["was disabled", (state) => {
-      state.inactivePluginIds.add(ID);
-      return () => { state.inactivePluginIds.delete(ID); };
     }],
     ["was quarantined for another reason", (state) => {
       state.quarantinePluginLifecycle(ID, "another reason");
@@ -241,6 +330,74 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect((runtime as unknown as State).quarantinedPluginLifecycles.has(ID)).toBe(true);
     expect(updated).not.toHaveBeenCalled();
   });
+
+  /** Switched off, then on, while the old process outlives every stop attempt: the switch-on is kept. */
+  async function keepSwitchOn() {
+    const { runtime } = await start();
+    const { inStop, confirmStop } = holdStop(runtime);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const off = expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow("generation retirement failed");
+    await inStop;
+    await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
+    await off;
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", enableKept: false });
+    updated.mockClear();
+    const on = expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-enable-deferred" });
+    await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
+    await on;
+    vi.useRealTimers();
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false, enableKept: true });
+    expect(updated).toHaveBeenCalledExactlyOnceWith(ID);
+    expect(await storedEnabled()).toBe(false);
+    return { runtime, confirmStop };
+  }
+
+  it("keeps a switch-on made while the switched-off process is still ending, and carries it out at the end", async () => {
+    const { runtime, confirmStop } = await keepSwitchOn();
+    confirmStop();
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true }), { timeout: 10_000 });
+    await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+    expect(await storedEnabled()).toBe(true);
+    expect(card(runtime)?.enableKept).toBeUndefined();
+  }, 20_000);
+
+  it("takes a kept switch-on back at once, and starts nothing at the end", async () => {
+    const { runtime, confirmStop } = await keepSwitchOn();
+    updated.mockClear();
+    await runtime.setPluginEnabled(ID, false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", active: false, enableKept: false });
+    expect(updated).toHaveBeenCalledExactlyOnceWith(ID);
+    const stateChanges = vi.fn<(pluginId: string, enabled: boolean) => void>();
+    runtime.subscribePluginStateChange(stateChanges);
+    confirmStop();
+    await vi.waitFor(() => expect(stateChanges).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Queued behind anything the end of the process has started.
+    await runtime.setPluginEnabled(ID, false);
+    expect(stateChanges).toHaveBeenCalledExactlyOnceWith(ID, false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(await storedEnabled()).toBe(false);
+  }, 20_000);
+
+  it("stays off when the kept switch-on is taken back while the end is being handled", async () => {
+    const { runtime, confirmStop } = await keepSwitchOn();
+    const stateChanges = vi.fn<(pluginId: string, enabled: boolean) => void>();
+    const asUser = AsyncLocalStorage.snapshot();
+    let off: Promise<void> | undefined;
+    // The end of the old process reports the finished switch-off before it carries out the kept switch-on.
+    runtime.subscribePluginStateChange((pluginId, enabled) => {
+      stateChanges(pluginId, enabled);
+      off ??= asUser(() => runtime.setPluginEnabled(ID, false));
+    });
+    confirmStop();
+    await vi.waitFor(() => expect(off).toBeDefined(), { timeout: 10_000 });
+    await off;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await runtime.setPluginEnabled(ID, false);
+    expect(stateChanges).toHaveBeenCalledExactlyOnceWith(ID, false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(await storedEnabled()).toBe(false);
+  }, 20_000);
 
   it("stays off when switched off before the old process ends, and can be switched on afterwards", async () => {
     const { runtime, confirmStop } = await startWithLateStop();

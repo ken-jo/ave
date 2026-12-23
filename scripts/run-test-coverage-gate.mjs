@@ -10,6 +10,9 @@ const reportsDir =
   mkdtempSync(join(tmpdir(), "ave-vitest-coverage-"));
 const ownsReportsDir = !process.env.AVE_COVERAGE_REPORTS_DIR;
 const discardsReports = ownsReportsDir && !keepCoverage;
+// CI adds the reports of the other platforms before it applies the gates (scripts/check-merged-coverage.mjs).
+const defersGate = process.env.AVE_DEFER_COVERAGE_GATE === "1";
+if (defersGate && ownsReportsDir) throw new Error("AVE_DEFER_COVERAGE_GATE needs AVE_COVERAGE_REPORTS_DIR to keep the report");
 const bunCommand = process.platform === "win32" ? "bun.exe" : "bun";
 
 try {
@@ -28,12 +31,15 @@ try {
         "--silent",
         `--coverage.reportsDirectory=${reportsDir}`,
         // Skip disposable HTML coverage output; caller-owned report directories keep the configured reporters.
+        ...(defersGate ? ["--coverage.reporter=json", "--coverage.reporter=text-summary"] : []),
         ...(discardsReports ? ["--coverage.reporter=json-summary", "--coverage.reporter=text-summary"] : []),
       ],
       { stdio: "inherit" },
     );
     if (coverage.status !== 0) {
       process.exitCode = coverage.status ?? 1;
+    } else if (defersGate) {
+      console.log("coverage gates: left to scripts/check-merged-coverage.mjs");
     } else {
       const summary = join(reportsDir, "coverage-summary.json");
       const gate = spawnSync(

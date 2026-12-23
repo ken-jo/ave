@@ -2526,17 +2526,17 @@ export class SessionRepository {
     const keepArtifactKeys = new Set<string>();
     const keepCaptureIds = new Set<string>();
     const prepared = messages.map((rawMessage) => {
-      const message = this.normalizeStoredOutputCapture(sessionId, rawMessage);
-      if (!isToolResultRecord(message)) return message;
+      const stored = this.normalizeStoredOutputCapture(sessionId, rawMessage);
+      if (!isToolResultRecord(stored)) return stored;
 
-      // Persist a clone without live-only image bytes; never mutate the caller's in-memory tool result.
-      const base =
-        "image" in message
-          ? ((): Record<string, unknown> => {
-              const { image: _image, ...rest } = message as Record<string, unknown>;
-              return rest;
-            })()
-          : message;
+      // Persist a clone without live-only image bytes; never mutate the caller's in-memory tool result. The mark is on the
+      // image's own row, since progress saves append later rows without seeing this one again.
+      let message = stored;
+      if ("image" in stored && stored.image !== undefined) {
+        const { image: _image, ...rest } = stored;
+        message = { ...rest, meta: { ...(isRecord(stored.meta) ? stored.meta : {}), imageNotSaved: true } } as typeof stored;
+      }
+      const base = message;
 
       const meta = isRecord(message.meta) ? message.meta : {};
       const outputArtifact = normalizeToolOutputArtifactInfo(meta.outputArtifact);

@@ -817,6 +817,20 @@ describe("SubscriptionLlmProvider", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it.each(["claude-code", "codex"] as const)("repeats only a long tool description in the %s envelope when that runtime cuts it", async (runtime) => {
+    const { session, streamTurn } = sessionWith([{ type: "message_complete", stopReason: "end_turn" }]);
+    const provider = providerWith({ openTextSession: vi.fn(async () => session) }, runtime);
+    const inputSchema = { type: "object" as const, properties: {} };
+    const long = `${"Method reference. ".repeat(130)}Last method.`;
+    const tools = [{ name: "short_tool", description: "Short text.", inputSchema }, { name: "long_tool", description: long, inputSchema }];
+
+    await collect(provider.streamTurn(params({ tools })));
+
+    const envelope = String(streamTurn.mock.calls[0]?.[0]);
+    expect(envelope.includes("Last method.")).toBe(runtime === "claude-code");
+    expect(envelope).not.toContain("Short text.");
+  });
+
   it("normalizes runtime failures and always stops the opened session", async () => {
     const { session, stop } = sessionWith([
       { type: "error", error: "runtime detail must not escape" },
@@ -1029,6 +1043,7 @@ describe("SubscriptionLlmProvider", () => {
     ["subscription-model-changed", "subscription answer from another model refused"],
     ["subscription-input-too-long", "subscription input exceeds the model limit"],
     ["subscription-request-declined", "subscription request declined by the model"],
+    ["subscription-proxy-unusable", "configured proxy cannot be used by the subscription runtime"],
   ] as const)("reports %s without retrying or creating an API route", async (code, messagePreview) => {
     const service = {
       openTextSession: vi.fn(async () => {

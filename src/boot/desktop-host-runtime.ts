@@ -1,16 +1,19 @@
 import { approvalPresentationDenial, installApprovalCardPresenters } from "../permissions/approval-presentation.js";
 import { desktopApprovalCardPresenters, pickNativeFiles } from "../main/desktop-approval-presentation.js";
 import { closeMainWindowDocuments } from "../main/main-window-host.js";
+import tls from "node:tls";
 import { app, BaseWindow, nativeImage, Notification, powerMonitor, session, shell } from "electron";
 import { createDeviceCodePresentation } from "../main/device-code-dialog.js";
 import { desktopSecretEncryption } from "../main/desktop-secret-encryption.js";
 import { browserCapturePixelRatio } from "../main/browser/browser-capture-desktop.js";
 import { browserGuestOwnerWindow } from "../main/browser/browser-guest-owner.js";
 import { createDesktopNetworkFetch } from "./steps/desktop-network-fetch.js";
+import { createProviderTransport } from "../main/provider-transport.js";
 import { prepareDesktopRelease } from "./steps/desktop-release.js";
 import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopFloatingDock, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
+import { isIsolatedCopyStart } from "../main/isolated-start.js";
 import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindow, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
 import { isAppUpdateInstallRequested } from "../main/app-update-install-intent.js";
 import { unregisterAllGlobalShortcuts } from "../main/global-shortcuts.js";
@@ -31,6 +34,7 @@ import { desktopResourcePath } from "../main/desktop-resource-path.js";
 import { queryWindowsDocumentsDirectory } from "../main/windows-path-kind-launcher.js";
 import { relaunchDesktopHost } from "./desktop-relaunch.js";
 import { settingsFilePath } from "../data/settings-store.js";
+import { logStartStep } from "../main/start-step-log.js";
 import { protectRuntimeSettingsPath } from "../permissions/sensitive-paths.js";
 
 export function createDesktopBootHost(projectRoot: string): BootHost {
@@ -51,7 +55,13 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     pick: (pluginId, parentWindow, check) => pickFoldersForPlugin(pluginId, { parentWindow, check }),
   });
   let capture: AudioCaptureService | undefined;
+  // On Windows, Electron's presenter points the user's `Ave` Start menu shortcut and the activator id stored in it at the running
+  // executable, whatever id the app sets. An isolated start of another copy therefore never creates it and keeps notifications in the app.
+  const osNotifications = () => !isIsolatedCopyStart();
   const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
+  const resolveProxy = desktopProxy(url => session.defaultSession.resolveProxy(url));
+  const providers = createProviderTransport({ resolveProxy, configuredEndpointCa: () => tls.getCACertificates("system") });
+  logStartStep("system language");
   const host: BootHost = {
     execPath: process.execPath,
     userDataPath: app.getPath("userData"),
@@ -61,10 +71,12 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     isPackaged: app.isPackaged,
     encryption: desktopEncryption(desktopSecretEncryption),
     ...createDesktopNetworkFetch(),
-    resolveProxy: desktopProxy(url => session.defaultSession.resolveProxy(url)),
+    providerFetch: providers.providerFetch,
+    resolveProviderRoutes: providers.resolveProviderRoutes,
+    resolveProxy,
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),
-    close: async () => {},
+    close: providers.close,
     desktop: {
       hasSingleInstanceLock: () => app.hasSingleInstanceLock(),
       getAppWindows,
@@ -81,16 +93,17 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
         });
       },
       // Notification support detection creates the OS presenter; see initializeNotificationPresenter.
-      initializeNotificationPresenter: desktopPresenter(() => Notification.isSupported()),
+      initializeNotificationPresenter: desktopPresenter(() => osNotifications() && Notification.isSupported()),
       notificationOptions: {
         isReady: () => app.isReady(),
         isAnyWindowFocused: () => BaseWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
         notificationFactory: (options) => {
+          if (!osNotifications()) throw new Error("OS notifications are off in an isolated start");
           const notification = new Notification(options);
           return { show: () => notification.show(), on: (event, handler) => notification.on(event, handler) };
         },
         notificationActivationRegistration: process.platform === "win32"
-          ? (handler) => Notification.handleActivation(handler) : null,
+          ? (handler) => { if (osNotifications()) Notification.handleActivation(handler); } : null,
       },
       powerMonitor: createDesktopPower(powerMonitor),
       serverDisconnected: createMcpServerDisconnectedSink({
@@ -126,6 +139,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
       closeDocuments: (signal) => closeMainWindowDocuments(getAppWindows(), signal),
     },
   };
+  logStartStep("first drive query");
   const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
   const releaseOAuthOpener = installOAuthLoginOpener(openLogin);
   const releaseApprovalCardPresenters = installApprovalCardPresenters(desktopCardPresenters(desktopApprovalCardPresenters));

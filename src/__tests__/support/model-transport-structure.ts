@@ -23,12 +23,10 @@ const FETCH_CHAIN_FILES = new Set([
   "src/engine/llm/marketplace-provider-fetch.ts",
   "src/main/chatgpt-plan/responses-fetch.ts",
   "src/main/chatgpt-plan/egress.ts",
-  "src/main/safe-llm-fetch.ts",
 ]);
 /** The reviewed constructors of a fetch a provider config may carry. All live in the fetch chain files. */
 const REVIEWED_FETCH_CONSTRUCTORS = new Set([
   "selectProviderRuntimeFetch",
-  "createPublicModelProviderFetch",
   "createGuardedModelProviderFetch",
   "createGuardedMarketplaceProviderFetch",
   "createChatGptPlanResponsesFetch",

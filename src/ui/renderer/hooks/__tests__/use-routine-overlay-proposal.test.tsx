@@ -22,10 +22,9 @@ import { deferred } from "../../../../__tests__/support/deferred.js";
 /**
  * Answering an onboarding proposal from the renderer.
  *
- * The answer is recorded whichever way it went, and accepting performs the
- * DECLARED action and nothing else: text into a composer, or the settings view
- * onto a settings section. A proposal must never travel the `imported_trigger` path the
- * insertion cards use, because nothing about it starts a turn.
+ * Accepting performs the DECLARED action and nothing else: the shown sentence
+ * sent as the user's message, or the settings view onto a settings section. A
+ * proposal must never travel the `imported_trigger` path the insertion cards use.
  */
 const TILE = "group-1";
 
@@ -117,6 +116,8 @@ function WelcomeHarness({ api }: { api: never }) {
       request={onboarding.welcomeRequest}
       workspaceReady
       providerReady
+      modelMissing={false} modelChosen
+      onOpenModelPicker={() => "model-picker:chat"}
       onShown={onboarding.markWelcomeSeen}
       onOpenProviderSettings={() => "settings:pane"}
       onReturnFromProviderSettings={() => undefined}
@@ -159,11 +160,12 @@ function setup() {
     onboarding: { answer },
   };
 
-  const prefillComposer = vi.fn();
+  const sendSuggestion = vi.fn(async (_text: string) => true);
+  const dismiss = vi.fn();
   const ask = vi.fn();
   const registry = {
     read: vi.fn((id: string) =>
-      id === TILE ? { prefillComposer, ask } : undefined),
+      id === TILE ? { sendSuggestion, ask } : undefined),
     readTiles: vi.fn(() => []),
   };
   const onNavigateToSettings = vi.fn();
@@ -180,11 +182,13 @@ function setup() {
       onSuggestionStaged,
     }));
   hook.result.current.addFireRef.current = queueAdd;
+  hook.result.current.dismissRef.current = dismiss;
 
   return {
     hook,
     answer,
-    prefillComposer,
+    sendSuggestion,
+    dismiss,
     ask,
     onNavigateToSettings,
     onSuggestionStaged,
@@ -452,7 +456,7 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     expect(s.onSuggestionStaged).not.toHaveBeenCalled();
   });
 
-  it("prefills the card's tile composer on an accepted composer action", async () => {
+  it("sends the card's sentence in its tile and dismisses the card on an accepted composer action", async () => {
     const s = setup();
     s.show(proposalItem({ kind: "composer", prompt: "Start recording the meeting" }));
 
@@ -464,9 +468,48 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
       );
     });
 
-    expect(s.prefillComposer).toHaveBeenCalledWith("Start recording the meeting");
+    expect(s.sendSuggestion).toHaveBeenCalledExactlyOnceWith("Start recording the meeting");
     expect(s.ask).not.toHaveBeenCalled();
+    expect(s.dismiss).toHaveBeenCalledWith("proposal:meeting:first-task");
     expect(s.answer).toHaveBeenCalledWith("meeting:first-task", "accepted", "en");
+  });
+
+  it.each([
+    ["the send is refused", TILE],
+    ["the tile is gone", "closed-tile"],
+  ])("keeps the card unanswered when %s, and it can be answered again", async (_case, tileId) => {
+    const s = setup();
+    s.show(proposalItem({ kind: "composer", prompt: "Start recording the meeting" }));
+    s.sendSuggestion.mockResolvedValue(false);
+    const answer = (tile: string) => act(async () => {
+      await s.hook.result.current.handleProposalAnswer("proposal:meeting:first-task", "accepted", tile);
+    });
+
+    await answer(tileId);
+    expect(s.dismiss).not.toHaveBeenCalled();
+    expect(s.answer).not.toHaveBeenCalled();
+
+    s.sendSuggestion.mockResolvedValue(true);
+    await answer(TILE);
+    expect(s.answer).toHaveBeenCalledExactlyOnceWith("meeting:first-task", "accepted", "en");
+  });
+
+  it("sends once for repeated presses while the first send is pending", async () => {
+    const s = setup();
+    s.show(proposalItem({ kind: "composer", prompt: "Start recording the meeting" }));
+    const pending = deferred<boolean>();
+    s.sendSuggestion.mockReturnValue(pending.promise);
+    const press = (disposition: "accepted" | "later") =>
+      s.hook.result.current.handleProposalAnswer("proposal:meeting:first-task", disposition, TILE);
+
+    await act(async () => {
+      const presses = [press("accepted"), press("accepted"), press("later")];
+      pending.resolve(true);
+      await Promise.all(presses);
+    });
+
+    expect(s.sendSuggestion).toHaveBeenCalledOnce();
+    expect(s.answer).toHaveBeenCalledExactlyOnceWith("meeting:first-task", "accepted", "en");
   });
 
   it("moves the settings view onto the named tab on an accepted settings action", async () => {
@@ -482,7 +525,7 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     });
 
     expect(s.onNavigateToSettings).toHaveBeenCalledWith({ tab: "plugin-config" });
-    expect(s.prefillComposer).not.toHaveBeenCalled();
+    expect(s.sendSuggestion).not.toHaveBeenCalled();
   });
 
   it("carries the section a two-level path names", async () => {
@@ -539,7 +582,7 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
       );
     });
 
-    expect(s.prefillComposer).not.toHaveBeenCalled();
+    expect(s.sendSuggestion).not.toHaveBeenCalled();
     expect(s.onNavigateToSettings).not.toHaveBeenCalled();
     expect(s.answer).toHaveBeenCalledWith("meeting:first-task", disposition, "en");
   });
@@ -556,7 +599,7 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
       );
     });
 
-    expect(s.prefillComposer).not.toHaveBeenCalled();
+    expect(s.sendSuggestion).not.toHaveBeenCalled();
     expect(s.onNavigateToSettings).not.toHaveBeenCalled();
     expect(s.answer).toHaveBeenCalledWith("meeting:first-task", "accepted", "en");
   });
@@ -598,6 +641,6 @@ describe("useRoutineOverlay — onboarding proposal answers", () => {
     });
 
     expect(s.answer).not.toHaveBeenCalled();
-    expect(s.prefillComposer).not.toHaveBeenCalled();
+    expect(s.sendSuggestion).not.toHaveBeenCalled();
   });
 });

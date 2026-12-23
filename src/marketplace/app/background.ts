@@ -167,13 +167,13 @@ function statusFrom(report: BootInstallReport): AppBootstrapStatus {
   return {
     phase: "complete",
     installed: report.installed.map((key) => key.name),
-    failed: report.failed.map((item) => ({ id: item.key.name, error: item.message, ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}) })),
+    failed: report.failed.map((item) => ({ id: item.key.name, error: scrubDiagnosticSecrets(item.message), ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}) })),
   };
 }
 
 function errorStatus(error: unknown): AppBootstrapStatus {
   const pendingReview = isMarketplaceError(error) && error.detail?.reason === "pending-review";
-  return { phase: "error", message: errorMessage(error), ...(pendingReview ? { reason: "pending-review" as const } : {}) };
+  return { phase: "error", message: scrubDiagnosticSecrets(errorMessage(error)), ...(pendingReview ? { reason: "pending-review" as const } : {}) };
 }
 
 function describe(keys: readonly PackageKey[]): string {

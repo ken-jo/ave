@@ -62,7 +62,7 @@ import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, C
 import type { IpcDeps } from "../types.js";
 import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
 import { sendToWebContents } from "../safe-send.js";
-import { sameSurface, type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
+import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
   getMainWindows,
   getPrimaryMainWindow,
@@ -2613,37 +2613,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     }
     return { ok: false, error: "invalid-args" };
   });
-
-  type Feedback = { sessionId?: unknown; messageIndex?: unknown; rating?: unknown };
-  /** `surface` is the app window that asked; only the one showing the conversation has it logged as a known session. */
-  const submitFeedback = sessionCommand(CHANNELS.feedback.submit, ({ payload, surface }: { payload?: Feedback; surface?: SurfaceRef }) => {
-    const { sessionId, messageIndex, rating } = payload ?? {};
-    if (
-      typeof sessionId !== "string" ||
-      typeof messageIndex !== "number" ||
-      messageIndex < 0 ||
-      (rating !== "up" && rating !== "down")
-    ) {
-      return { ok: false, error: "invalid-args" };
-    }
-    const holder = activeGroupHolding(sessionId);
-    const loggedSessionId = holder && surface && sameSurface(surfaceForContents(groupTargetContents(holder.sender ?? null)), surface)
-      ? permissionLogId(holder.loop.getSessionId(), "session")
-      : permissionLogId(sessionId);
-    logPermissionEvent("chat_feedback", { sessionId: loggedSessionId, messageIndex, rating }, "warn");
-    if (rating === "up" && starredStore) {
-      const existing = starredStore.list().find(
-        (s) => s.sessionId === sessionId && s.messageIndex === messageIndex,
-      );
-      if (!existing) {
-        starredStore.add({ sessionId, messageIndex, role: "assistant", text: "" });
-      }
-    }
-    return { ok: true };
-  });
-  ipcMain.handle(CHANNELS.feedback.submit, (e, payload?: Feedback) =>
-    admitHostRendererSender(e, CHANNELS.feedback.submit)
-      ? submitFeedback({ payload, surface: isNativeGroupFrame(e) ? surfaceForContents(e.sender) ?? undefined : undefined }) : UNAUTHORIZED_FRAME);
 
   // Lazy verbatim results exist only in the active session; session switching must not read stale content.
   const verbatimResult = groupCommand("chat.getVerbatimToolResult", (group, { sessionId, toolUseId }: { sessionId: string; toolUseId: string }) => {

@@ -1292,6 +1292,47 @@ function staticProgramFor(parsed: ParsedPowerShellCommand): StaticProgram {
   return program;
 }
 
+export interface PowerShellTextWord { readonly text: string; readonly literal?: string }
+
+/**
+ * Every command the text holds, nested ones included. `assigned` is present when each statement may be a quoted assignment
+ * or one plain command; it names the assigned variables. Undefined when the text cannot be read exactly.
+ */
+export function readPowerShellTextCommands(command: string): {
+  commands: readonly (readonly PowerShellTextWord[])[];
+  assigned?: readonly string[];
+} | undefined {
+  const { analysisLimited, syntax } = parsePowerShellCommand(command);
+  const redirected = syntax.pipelines === null && syntax.reason === UNSUPPORTED_REDIRECTION;
+  const pipelines = redirected ? syntax.permissionPipelines : syntax.pipelines;
+  if (analysisLimited || !pipelines) return undefined;
+  const commands: PowerShellTextWord[][] = [];
+  const visit = (body: readonly PsPipeline[]): void => {
+    for (const { stages } of body) for (const { tokens } of stages) {
+      const operator = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
+      const words = operator ? tokens.slice(1) : tokens;
+      if (words[0]?.kind === "word" && !words[0].quoted) {
+        commands.push(words.map((token) => {
+          const literal = literalWordValue(token);
+          return { text: token.raw, ...(literal === undefined ? {} : { literal }) };
+        }));
+      }
+      for (const token of tokens) {
+        if (token.kind === "word") token.nested.forEach(visit);
+        // A hashtable entry is a key and a value, not a command.
+        else if (token.open !== "@{") visit(token.body);
+      }
+    }
+  };
+  visit(pipelines);
+  const plain = !redirected && pipelines.every(({ stages: [stage, ...rest], assign }) => {
+    const first = stage?.tokens[0];
+    return rest.length === 0 && first?.kind === "word" && !first.quoted && first.raw !== "&" && first.raw !== "."
+      && (assign.length === 0 || stage?.tokens.some(({ raw }) => /['"]/u.test(raw)) === true);
+  });
+  return { commands, ...(plain ? { assigned: pipelines.flatMap(({ assign }) => assign) } : {}) };
+}
+
 export function _recordPowerShellLexesForTest(): { readonly lexed: readonly string[]; stop(): void } {
   const lexed: string[] = [];
   const previous = powerShellLexObserver;

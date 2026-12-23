@@ -107,25 +107,25 @@ for (const mode of ['dark', 'light'] as const) {
       ).toBeVisible({ timeout: 10_000 });
       await modelSelect.click();
 
-      const content = settingsPage.locator('[data-slot="select-content"]');
+      const content = settingsPage.locator('[data-testid="llm-tab:model-popup"]');
       await expect(content).toBeVisible({ timeout: 10_000 });
-      await expect(content.locator('[data-slot="select-item"]').first()).toBeVisible();
+      await expect(content.locator('[data-model-row]').first()).toBeVisible();
       // The popup enters scaled (the shared float animation); its geometry is its resting box only once that settles.
       await content.evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished))
         .then(() => undefined));
 
       const measure = () => {
-        const node = document.querySelector('[data-slot="select-content"]') as HTMLElement | null;
+        const node = document.querySelector('[data-testid="llm-tab:model-popup"]') as HTMLElement | null;
         const trigger = document.querySelector('#model-select') as HTMLElement | null;
         const rect = (el: HTMLElement | null) => {
           if (!el) return null;
           const r = el.getBoundingClientRect();
           return { left: r.left, right: r.right, width: r.width, height: r.height };
         };
-        const items = [...(node?.querySelectorAll('[data-slot="select-item"]') ?? [])].map((el) => {
+        const items = [...(node?.querySelectorAll('[data-model-row]') ?? [])].map((el) => {
           const item = el as HTMLElement;
           const r = item.getBoundingClientRect();
-          const label = item.querySelector('.flex-1.truncate') as HTMLElement | null;
+          const label = item.querySelector('[data-model-id] > span > .flex-auto') as HTMLElement | null;
           const labelRect = label?.getBoundingClientRect();
           const badge = item.querySelector('[data-testid^="llm-tab:model-no-tools:"]') as HTMLElement | null;
           return {
@@ -186,7 +186,7 @@ for (const mode of ['dark', 'light'] as const) {
         expect(item.right).toBeLessThanOrEqual(popup.right + 1);
         // Horizontal clipping leaves over-wide rows unreachable; measure them against the popup.
         expect(item.scrollWidth, item.model ?? '').toBeLessThanOrEqual(item.clientWidth);
-        expect(item.labelEllipsized).toBe(true);
+        expect(item.labelEllipsized).toBe(false);
         expect(item.labelWidth).toBeGreaterThan(0);
         expect(item.labelRight).toBeLessThanOrEqual(item.right + 1);
         if (!MODEL_IDS.includes(item.model ?? '')) continue;

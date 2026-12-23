@@ -2327,7 +2327,10 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filt
   };
 }
 
-function assertHostedGitPlacement({ installDir }) {
+export function assertHostedGitPlacement({ installDir }) {
+  // build/installer.nsh leaves the script's exit code and message here when Git was not placed.
+  const failure = join(installDir, "git-install-failure.txt");
+  if (existsSync(failure)) throw new Error(`Setup did not install Git: ${readFileSync(failure, "utf8").trim()}`);
   const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
   const gitDir = join(installDir, "git");
   // Match the pinned archive layout checked by build/install-windows-git.ps1.
@@ -2657,6 +2660,19 @@ async function runInstallerPass(
         try {
           await assertNoCurrentUserProtocolHandlers("installed app launch");
           await assertRuntimeNotificationArtifacts(state.machineInstall);
+          // A given installer was downloaded, so no unpacked build sits beside it.
+          if (hostedProfile && !options.installer) {
+            const profileRoot = mkdtempSync(join(process.env.RUNNER_TEMP, "ave-nsis-profile-"));
+            state.runningApp = await startInstalledApp(
+              join(resolve(options.releaseDir), "win-unpacked", basename(state.machineInstall.installedExe)),
+              options.launchTimeoutMs,
+              { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
+            );
+            await state.runningApp.stop();
+            state.runningApp = null;
+            await assertRuntimeNotificationArtifacts(state.machineInstall);
+            process.stdout.write("[windows-installer-smoke] unpacked start left the installed notification entry unchanged\n");
+          }
         } catch (error) {
           launchError ??= error;
           process.stderr.write(`[windows-installer-smoke] launch postcondition failed; retaining failure while verifying uninstall: ${error.message}\n`);

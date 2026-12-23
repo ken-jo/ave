@@ -14,6 +14,8 @@ export function rejectedToolNameFromError(
   knownToolNames: readonly string[],
 ): string | undefined {
   if (!providerError) return undefined;
+  const { refusedToolName } = providerError;
+  if (refusedToolName !== undefined) return knownToolNames.includes(refusedToolName) ? refusedToolName : undefined;
 
   const code = providerError.providerCode ?? "";
   const message = providerError.messagePreview ?? "";

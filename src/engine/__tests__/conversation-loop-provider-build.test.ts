@@ -1,3 +1,4 @@
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
@@ -23,6 +24,7 @@ async function loadLoop() {
   const { issueUnattendedTurnAuthority } = await import("../../shared/authorization-required.js");
   let getSecret: () => Promise<string | null> = async () => "test-key";
   const loop = new ConversationLoop({
+    providerFetch: unusedProviderFetch,
     settingsService: {
       get: () => fakeLlmSettings({ provider: "openai", model: "gpt-5.4-mini" }),
       getSecret: () => getSecret(),

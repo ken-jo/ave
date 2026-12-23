@@ -126,7 +126,7 @@ describe('memory embeddings settings', () => {
         hasStoredSecret: async (name: string) => name === 'llm.apiKey.openai',
         set,
       },
-      singleHopNetworkFetch: transport,
+      singleHopNetworkFetch: transport, providerFetch: () => transport,
       memoryManager: { readMemoryPanelCatalog: () => ({ notes: [] }) },
     } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     const invoke = (key: 'settingsGet' | 'settingsSet' | 'build', input?: unknown) => {

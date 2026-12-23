@@ -1,4 +1,5 @@
 // Keep subscription credentials, process transports, safe status projection, and shutdown within this main-process boundary.
+import { SubscriptionProxyError } from "./subscription-proxy.js";
 import { join } from "node:path";
 import type { OpenOAuthLogin } from "./oauth-login.js";
 import { claimPrivateOwnership } from "./codex-executable-location.js";
@@ -346,7 +347,6 @@ export class AcpSubscriptionRuntimeRegistry {
 }
 
 const MAX_QUEUED_EVENTS = 256;
-const HOST_TOOL_ACCEPTED = "Ave accepted the host tool request and will provide its result in the next model round.";
 
 export type SubscriptionOpenAuthorizationUrl = OpenOAuthLogin;
 
@@ -589,6 +589,7 @@ function codexRuntimeErrorCode(
 // Maps every provider-specific failure to the stable renderer-safe union.
 export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntimeErrorCode {
   if (error instanceof SubscriptionRuntimeServiceError) return error.code;
+  if (error instanceof SubscriptionProxyError) return error.code;
   if (error instanceof ChatGptPlanRuntimeError) return error.code;
   if (error instanceof CodexUserRuntimeError) return codexRuntimeErrorCode(error.code);
   if (error instanceof CodexAppServerError) {
@@ -1042,7 +1043,8 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
         queue.finish();
         void this.cancelActiveTurn().catch(() => undefined);
       });
-      return HOST_TOOL_ACCEPTED;
+      // An answer could let the agent start another model request before the cancel arrives. The cancel ends the open call.
+      return new Promise<never>(() => undefined);
     });
 
     void (async () => {

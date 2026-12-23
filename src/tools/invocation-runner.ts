@@ -61,6 +61,7 @@ import {
   findPowerShellAstPathViolationInDecision,
   containedPreCardParseWanted,
   prepareContainedPowerShellVariableRead,
+  containedVariableOperandViolation,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -2616,9 +2617,13 @@ async function runToolInvocationAttempt(
             && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
             // The approved run takes this parse instead of launching its own.
-            const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            // A variable operand the text proves needs no parser, so the answer does not change with the parser's speed.
+            const proven = containedVariableOperandViolation(finalInput.command, resolvedCwd, executionCwd,
+              invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories);
+            const parsed = proven === undefined
+              ? await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal) : undefined;
             preCardPowerShellParse = parsed;
-            const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+            const violation = parsed === undefined ? proven : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
               parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command, undefined, undefined,
               invocationPermissionContext.windowsNativeInvocation));
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;

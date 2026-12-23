@@ -128,12 +128,15 @@ function prepareRegistryFixture(clsid = legacyClsid) {
       child.on("close", (status) => resolve({ status, stdout, stderr })),
     );
     const deadline = Date.now() + 20_000;
-    while (!existsSync(signal) && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+    // The signal names the paused cleanup executable; the launcher waits for it. The file exists before its text does,
+    // and an empty text reads as process 0, which on Windows is the process that sends the kill.
+    const pausedPid = () => existsSync(signal) ? Number(readFileSync(signal, "utf8")) : 0;
+    let pid = pausedPid();
+    while (pid === 0 && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
+      pid = pausedPid();
     }
-    expect(existsSync(signal), `${stdout}\n${stderr}`).toBe(true);
-    // The signal names the paused cleanup executable; the launcher waits for it.
-    const pid = Number(readFileSync(signal, "utf8"));
+    expect(pid, `${stdout}\n${stderr}`).toBeGreaterThan(0);
     onTestFinished(() => {
       try { process.kill(pid); } catch {}
       child.kill();

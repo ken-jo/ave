@@ -95,7 +95,9 @@ describe("CustomTitleBar", () => {
       expect(controls).toHaveClass("absolute", "left-0", "top-0");
       expect(controls.className).not.toContain("ml-auto");
       expect(controls.style.getPropertyValue("-webkit-app-region") || (controls.style as unknown as Record<string, string>).WebkitAppRegion).toBe("no-drag");
-      for (const button of controls.children) expect(button).toHaveClass("w-(--chrome-window-button-width)");
+      // Under 320 CSS px (minimum width, zoomed) three 32px buttons and the tight gap replace the full lead pad.
+      expect(band).toHaveClass("max-[320px]:pl-[100px]!");
+      for (const button of controls.children) expect(button).toHaveClass("w-(--chrome-window-button-width)", "max-[320px]:w-[32px]");
     });
 
     it("starts content past the buttons and mirrors the trailing pad", () => {

@@ -1,10 +1,11 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   AcpSubscriptionSessionClient,
   AcpSubscriptionSessionError,
@@ -239,6 +240,33 @@ afterEach(async () => {
 });
 
 describe("AcpSubscriptionSessionClient", () => {
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const { client, spawnCalls } = createHarness();
+    await expect(client.start()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  it("keeps an inherited proxy out of the child when Ave resolves a direct route", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { client, spawnCalls } = createHarness();
+    await client.start();
+
+    expect(Object.keys(spawnCalls[0]?.options.env ?? {}).filter((name) => /proxy/iu.test(name))).toEqual([]);
+  });
+
+  it("starts the child on the proxy Ave resolved, not the inherited one", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
+    const { client, spawnCalls } = createHarness();
+    await client.start();
+
+    expect(spawnCalls[0]?.options.env).toMatchObject({ HTTPS_PROXY: "http://proxy.test:8080" });
+  });
+
   it("uses JSONL stdin pipes for initialize/authenticate/session/new and streams text plus thought", async () => {
     const { client, agent, spawnCalls } = createHarness();
 

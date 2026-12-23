@@ -603,7 +603,7 @@ describe("mid-stream durability", () => {
       { type: "message_complete", stopReason: "end_turn" },
     ]]);
     const loop = buildLoop(new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider,
-      undefined, true, { settingsService, llmFetch });
+      undefined, true, { settingsService, providerFetch: () => llmFetch });
     const events: PlatformConversationEvent[] = [];
     const completion = deferTurnCompletion(event => { events.push(event); });
     await runStreamedTurn(loop, "Question", completion.sink, {

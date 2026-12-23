@@ -44,7 +44,14 @@ describe("install-windows-git.ps1 pins", () => {
     const nsh = readFileSync(NSH, "utf8");
     const guardedExtracts = [...nsh.matchAll(/SetOverwrite try\s+ClearErrors\s+File \/oname=\$PLUGINSDIR\\(\S+) "[^"]+"\s+SetOverwrite lastused\s+IfErrors ave_git_extract_failed/gu)];
     expect(guardedExtracts.map((match) => match[1])).toEqual([expect.stringMatching(/^\$\{AVE_GIT_INSTALL_SCRIPT\}$/u), "ave-git-arch.exe"]);
-    expect(nsh).toMatch(/ave_git_extract_failed:\s+StrCpy \$R7 "1"\s+ave_git_query_failed:\s+DetailPrint "[^"]+"\s+ave_git_done:\s+Delete "\$PLUGINSDIR\\ave-git-arch\.exe"\s+Delete "\$PLUGINSDIR\\\$\{AVE_GIT_INSTALL_SCRIPT\}"/u);
+    expect(nsh).toMatch(/ave_git_extract_failed:\s+StrCpy \$R7 "1"\s+StrCpy \$R8 "[^"]+"\s+ave_git_query_failed:\s+DetailPrint "[^"]+"[\s\S]+?ave_git_done:\s+Delete "\$PLUGINSDIR\\ave-git-arch\.exe"\s+Delete "\$PLUGINSDIR\\\$\{AVE_GIT_INSTALL_SCRIPT\}"/u);
+  });
+
+  it("keeps the exit code and the script's message where a silent setup can be read afterwards", () => {
+    const nsh = readFileSync(NSH, "utf8");
+    // ExecToStack pushes the output first, so the exit code is popped before it.
+    expect(nsh).toMatch(/nsExec::ExecToStack '[^\n]+\$\{AVE_GIT_INSTALL_SCRIPT\}[^\n]+'\s+Pop \$R7\s+Pop \$R8\s/u);
+    expect(nsh).toMatch(/ave_git_query_failed:[\s\S]+?FileOpen \$R9 "\$INSTDIR\\git-install-failure\.txt" w\s+IfErrors ave_git_done\s+FileWrite \$R9 "exit \$R7\$\\r\$\\n\$R8"\s+FileClose \$R9\s+ave_git_done:/u);
   });
 
   it("uses explicit redirects for authenticated downloads and retains the anonymous request", () => {

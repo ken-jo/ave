@@ -159,7 +159,12 @@ with subscription metadata. Missing or contradictory metadata remains unavailabl
 Discovery, browser login, cancellation, logout, and verification use the
 existing subscription service and UI contracts. Settings lists Anthropic once:
 its card asks for "Claude subscription" or "API key" first, and shows the
-official install methods with "Check again" while no usable CLI is found. Native
+official install methods for the current operating system with "Check again"
+while no usable CLI is found. Each fixed command can be copied, or run in a new
+host terminal tab by the user's own press: the renderer names the command by
+runtime and table index, stages its text for that tab's first prompt and submits
+it through the terminal's normal input. A shell that does not announce its prompt
+gets it as type-ahead. No other text can be submitted this way. Native
 image attachments are not supported by this transport.
 
 Model settings use `catalogChatModelIds("claude")`, the active catalog shared
@@ -180,6 +185,14 @@ The host drops every inherited `ANTHROPIC_*` and `CLAUDE_*` variable before
 spawn; its own `CLAUDE_CONFIG_DIR` points to the isolated runtime home. Login
 uses only `auth login` with that same folder. Credential files and account tokens
 remain owned by the CLI, outside the host's settings and secret stores.
+Inherited proxy variables are dropped as well. At each start the host resolves
+its own route for the subscription's hosts and passes that one address as
+`HTTPS_PROXY`, with loopback and directly reachable hosts in `NO_PROXY`; the
+same applies to the Codex, Kimi and Grok runtimes. The address never carries a
+password, the proxy sees an encrypted tunnel, and inherited certificate
+variables stay blocked. A proxy with a password, a SOCKS proxy, or different
+proxies for one subscription's hosts stops the start with its own error. A
+running process keeps its proxy until it is started again.
 
 On macOS the CLI keeps its sign-in in the login keychain, and the system finds
 that keychain only below the account's own home. With an isolated `HOME` there is

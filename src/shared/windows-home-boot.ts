@@ -29,11 +29,10 @@ export function runWindowsHomeBoot<const Code extends string>(
     const input = JSON.stringify({
       version: 1, operation, path: Buffer.from(path, "utf16le").toString("hex"), ...fields,
     });
-    const timeout = operation === "create-private-directory" || operation === "upgrade-legacy-directory"
-      ? TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs : undefined;
     const output = withWindowsPathKindHelper(helper => {
       const result = spawnSync(helper, ["--home-boot-v1"], {
-        input, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], timeout,
+        input, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+        timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {
         throw new Error("Windows home helper did not complete");

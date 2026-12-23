@@ -1,5 +1,6 @@
 // Qualify the installed CLI in an empty probe home; real turns validate its print protocol and isolation. Credentials stay with the CLI: in the login
 // keychain on macOS, in the isolated CLI home elsewhere. This module reads no credentials and sends no model prompts.
+import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { constants as fsConstants, promises as fs } from "node:fs";
@@ -413,6 +414,10 @@ export class ClaudeCodeSubscriptionClient {
       ));
     } catch (error) {
       if (error instanceof ClaudeCodeSubscriptionError && error.code === "claude-code-runtime-unsafe-location") throw error;
+      if (error instanceof SubscriptionProxyError) {
+        this.lastStatus = claudeCodeSubscriptionStatus("unavailable", "unknown", checked.version);
+        throw error;
+      }
       return this.remember(unavailableStatus());
     }
   }
@@ -446,10 +451,11 @@ export class ClaudeCodeSubscriptionClient {
     const epoch = this.epoch;
     this.loginStarting = true;
     try {
+      const proxy = await subscriptionProxyEnvironment("claude");
       const executable = await this.prepareStart(epoch);
       const child = this.spawn(executable, ["auth", "login"], {
         cwd: this.workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir, claudeCodeAccount(this.platform)),
+        env: { ...sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir, claudeCodeAccount(this.platform)), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
@@ -702,6 +708,8 @@ export class ClaudeCodeSubscriptionClient {
     options: { probe?: { readonly executable: string; readonly home: string }; acceptedCodes?: readonly number[]; anyExitCode?: boolean } = {},
   ): Promise<{ stdout: string; code: number }> {
     const epoch = this.epoch;
+    // A probe with its own empty home reads the version and contacts no one.
+    const proxy = options.probe ? {} : await subscriptionProxyEnvironment("claude");
     const executable = await this.prepareStart(epoch, options.probe);
     return await new Promise((resolvePromise, rejectPromise) => {
       let settled = false;
@@ -710,8 +718,8 @@ export class ClaudeCodeSubscriptionClient {
       const stdoutDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       const child = this.spawn(executable, args, {
         cwd: this.workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(options.probe?.home ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir,
-          options.probe ? undefined : claudeCodeAccount(this.platform)),
+        env: { ...sanitizedClaudeCodeEnvironment(options.probe?.home ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir,
+          options.probe ? undefined : claudeCodeAccount(this.platform)), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,

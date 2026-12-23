@@ -861,7 +861,7 @@ const STUB_FIT_TARGET_SHARE = 0.9;
  * went to the current route. Unknown counts as checked: keeping a block back costs reasoning, a broken prefix fails the
  * request.
  */
-function routePrefixChecksThinking(self: ConversationLoop): boolean {
+export function routePrefixChecksThinking(self: ConversationLoop): boolean {
   const last = self.lastRequestReasoning;
   const kind = last?.identity === contextBudgetForCurrentRuntime(self).identity ? last.kind : undefined;
   return claudeThinkingIsAdaptive(kind) !== false;

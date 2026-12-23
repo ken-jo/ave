@@ -217,7 +217,7 @@ export async function wireConversation(
     pluginRuntime,
     pluginOperationGrants,
     pluginOperationIdentityProvider,
-    llmFetch,
+    providerFetch,
     singleHopNetworkFetch,
     idleScheduler,
     skillOverlay,
@@ -250,7 +250,7 @@ export async function wireConversation(
       chatOneShot: () => memoryReviewChatOneShot(),
       resolveSelected: async (model) => {
         const route = await resolveSystemSubagentRoute(
-          { settingsService, llmFetch, networkFetch: singleHopNetworkFetch, subscriptionProviderFactory }, model);
+          { settingsService, providerFetch, subscriptionProviderFactory }, model);
         return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
           options.signal, {
             functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
@@ -283,7 +283,7 @@ export async function wireConversation(
     pluginRuntime,
     pluginOperationGrants,
     pluginOperationIdentityProvider,
-    llmFetch,
+    providerFetch,
     networkFetch: singleHopNetworkFetch,
     subscriptionProviderFactory,
     broadcastPermissionConfigChanged: () => broadcastPermissionConfigChangedFromHost(ctx.host.desktop?.getAppWindows() ?? []),
@@ -566,7 +566,7 @@ export async function wireConversation(
         ? { authorizeProject: conversationLoop.deps.authorizeProject }
         : {}),
       rewireReviewerAgent,
-      llmFetch,
+      providerFetch,
       networkFetch: singleHopNetworkFetch,
       subscriptionProviderFactory,
     },

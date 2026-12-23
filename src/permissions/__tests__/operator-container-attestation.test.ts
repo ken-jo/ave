@@ -1,5 +1,6 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/test-helpers.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import {
@@ -13,6 +14,29 @@ import {
   verifyOperatorContainerAttestationEvidence,
   type OperatorAttestationIo,
 } from "../operator-container-attestation.js";
+
+// Only production verification reads through these calls, and only while a test sets the host.
+const production = vi.hoisted(() => ({ host: undefined as OperatorAttestationIo | undefined }));
+vi.mock("node:fs/promises", async original => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  const { constants } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  return {
+    ...actual,
+    open: async (path: string, flags: number) => {
+      if (!production.host) return actual.open(path, flags);
+      const handle = await production.host.openReadOnly(path, { directory: (flags & constants.O_DIRECTORY) !== 0 });
+      return {
+        ...handle,
+        read: async (target: Buffer, offset: number, length: number) =>
+          ({ bytesRead: Buffer.from(await handle.readFile()).copy(target, offset, offset, offset + length) }),
+      };
+    },
+    readFile: async (path: string) => production.host ? production.host.readFile(path) : actual.readFile(path),
+    readlink: async (path: string) => production.host ? production.host.readlink(path) : actual.readlink(path),
+    realpath: async (path: string) => production.host ? production.host.realpath(path) : actual.realpath(path),
+    statfs: async (path: string) => production.host ? { type: await production.host.statfsType(path) } : actual.statfs(path),
+  };
+});
 
 const NOW = 1_800_000_000;
 const TRUST_ROOT = "/etc/ave/operator-trust.d";
@@ -725,5 +749,170 @@ describe("operator container attestation", () => {
     ].join(" "));
     await expect(verifyOperatorContainerAttestationEvidence(ATTESTATION_PATH, f.deps))
       .rejects.toThrow("process-facts-mismatch");
+  });
+
+  // A validly signed document is still refused when it does not promise every part of the isolation.
+  it.each([
+    ["isolation.disposable", false, "isolation-disposable-required"],
+    ["isolation.noHostMounts", false, "isolation-host-mounts-required"],
+    ["isolation.noHostNamespaces", false, "isolation-host-namespaces-required"],
+    ["isolation.noInheritedSecrets", false, "isolation-inherited-secrets-required"],
+    ["isolation.noHostMounts", undefined, "isolation-fields-invalid"],
+    ["isolation", [], "isolation-invalid"],
+    ["namespaces.net", "net:[0]", "namespace-net-invalid"],
+    ["namespaces.pid", "net:[4002]", "namespace-pid-invalid"],
+    ["namespaces.user", undefined, "namespace-fields-invalid"],
+    ["cgroup.version", 1, "cgroup-version-invalid"],
+    ["cgroup.path", "/ave/../run-7", "cgroup-path-invalid"],
+    ["cgroup.path", "ave/run-7", "cgroup-path-invalid"],
+    ["cgroup.limits.memoryMaxBytes", "max", "memory-limit-invalid"],
+    ["cgroup.limits.pidsMax", "0", "pids-limit-invalid"],
+    ["cgroup.limits.cpuQuotaMicros", 200000, "cpu-quota-invalid"],
+    ["mountInfo.sha256", "not-a-digest", "mount-info-digest-invalid"],
+    ["mountInfo.rootMount.majorMinor", "overlay", "root-mount-invalid"],
+    ["mountInfo.rootMount.mountPoint", "root", "root-mount-invalid"],
+    ["mountInfo.rootMount.mountOptions", ["rw", "rw"], "root-mount-invalid"],
+    ["mountInfo.rootMount.superOptions", "rw", "root-mount-invalid"],
+    ["process.bootId", "another-boot", "process-boot-id-invalid"],
+    ["process.pid", "042", "process-pid-invalid"],
+    ["process.uidMap", "0 1000 1", "process-uid-map-invalid"],
+    ["process.uids", ["1000", "1000", "1000"], "process-uids-invalid"],
+    ["process.uids", ["1000", "1000", "1000", 1000], "process-uids-invalid"],
+    ["process.noNewPrivs", false, "process-no-new-privileges-required"],
+    ["process.seccomp", 0, "process-seccomp-required"],
+    ["process.capBnd", "all", "process-capabilities-invalid"],
+  ] as const)("rejects a signed claim of %s = %j", async (path, value, code) => {
+    const f = fixture();
+    const claims: Record<string, unknown> = structuredClone(validClaims());
+    const keys = path.split(".");
+    const field = keys.pop() ?? "";
+    let holder = claims;
+    for (const key of keys) holder = holder[key] as Record<string, unknown>;
+    if (value === undefined) delete holder[field];
+    else holder[field] = value;
+    f.writeAttestation({ claims });
+    await expect(verifyOperatorContainerAttestationEvidence(ATTESTATION_PATH, f.deps))
+      .rejects.toThrow(`operator-container-attestation:${code}`);
+  });
+
+  it("rejects a signature that is not one canonical Ed25519 signature", async () => {
+    const f = fixture();
+    const { payload, signature } = f.writeAttestation();
+    for (const altered of [signature.slice(0, -2), `${signature.slice(0, -3)}/==`, 7]) {
+      f.io.setFile(ATTESTATION_PATH, JSON.stringify({ ...payload, signature: altered }), 0o100600, 1000);
+      await expect(verifyOperatorContainerAttestationEvidence(ATTESTATION_PATH, f.deps))
+        .rejects.toThrow("signature-encoding-invalid");
+    }
+  });
+
+  // The document stays valid; the running process no longer shows what it promises.
+  const replaceIn = (path: string, from: string, to: string) => (f: ReturnType<typeof fixture>) => {
+    const current = Buffer.from(f.io.files.get(path) ?? "").toString("utf8");
+    expect(current).toContain(from);
+    f.io.setFile(path, current.replace(from, to));
+  };
+  it.each([
+    ["the process may gain privileges", replaceIn(`${PROC_ROOT}/status`, "NoNewPrivs:\t1", "NoNewPrivs:\t0"), "process-no-new-privileges-required"],
+    ["the process has no system call filter", replaceIn(`${PROC_ROOT}/status`, "Seccomp:\t2", "Seccomp:\t0"), "process-seccomp-required"],
+    ["a capability set is not reported", replaceIn(`${PROC_ROOT}/status`, "CapBnd:\t0000000000000000\n", ""), "process-capabilities-invalid"],
+    ["the group map is rootless", replaceIn(`${PROC_ROOT}/gid_map`, "4294967295", "1"), "process-gid-map-not-host-identity"],
+    ["the process record names another process", replaceIn(`${PROC_ROOT}/stat`, "4242 (", "4243 ("), "process-identity-mismatch"],
+    ["the process record is cut short", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/stat`, "4242 (ave worker) S 0"), "process-stat-invalid"],
+    ["the process record has no name field", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/stat`, "4242 S 0"), "process-stat-invalid"],
+    ["the machine was restarted", replaceIn("/proc/sys/kernel/random/boot_id", "aaaaaaaa", "ffffffff"), "process-facts-mismatch"],
+    ["the boot id is not readable as one", (f: ReturnType<typeof fixture>) => f.io.setFile("/proc/sys/kernel/random/boot_id", "unknown\n"), "process-boot-id-invalid"],
+    ["a namespace link names another namespace", (f: ReturnType<typeof fixture>) => f.io.links.set(`${PROC_ROOT}/ns/net`, "mnt:[4003]"), "namespace-net-invalid"],
+    ["a namespace cannot be read", (f: ReturnType<typeof fixture>) => f.io.links.delete(`${PROC_ROOT}/ns/net`), "namespace-net-read-failed"],
+    ["the process is in no unified control group", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/cgroup`, "1:memory:/ave/run-7\n"), "cgroup-v2-membership-invalid"],
+    ["the control group path climbs", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/cgroup`, "0::/ave/../run-7\n"), "cgroup-v2-membership-invalid"],
+    ["a control group limit cannot be read", (f: ReturnType<typeof fixture>) => f.io.stats.delete("/sys/fs/cgroup/ave/run-7/pids.max"), "pids-limit-read-failed"],
+    ["a control group limit is not text", (f: ReturnType<typeof fixture>) => f.io.setFile("/sys/fs/cgroup/ave/run-7/pids.max", Uint8Array.of(0xff)), "pids-limit-read-failed"],
+    ["the memory limit was raised", (f: ReturnType<typeof fixture>) => f.io.setFile("/sys/fs/cgroup/ave/run-7/memory.max", "4294967296\n"), "process-facts-mismatch"],
+    ["another folder of the host was mounted", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/mountinfo`, `${mountInfo}\n33 29 8:1 /home /host rw - ext4 /dev/sda1 rw`), "process-facts-mismatch"],
+    ["two mounts share an identity", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/mountinfo`, `${mountInfo}\n32 29 8:1 /home /host rw - ext4 /dev/sda1 rw`), "mount-info-invalid"],
+    ["the mount table is malformed", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/mountinfo`, "29 23 0:25 / / rw"), "mount-info-invalid"],
+    ["the mount table is empty", (f: ReturnType<typeof fixture>) => f.io.setFile(`${PROC_ROOT}/mountinfo`, "\n"), "mount-info-empty"],
+    ["the process folder is not a kernel one", (f: ReturnType<typeof fixture>) => f.io.statfsTypes.set(PROC_ROOT, TMPFS_MAGIC), "proc-filesystem-required"],
+    ["the process folder leads elsewhere", (f: ReturnType<typeof fixture>) => f.io.realpaths.set(PROC_ROOT, "/run/fake"), "process-identity-invalid"],
+    ["the trust folder is missing", (f: ReturnType<typeof fixture>) => f.io.stats.delete(TRUST_ROOT), "trust-root-unavailable"],
+    ["the trust folder is a link", (f: ReturnType<typeof fixture>) => {
+      f.io.setDirectory("/tmp/trust");
+      f.io.realpaths.set(TRUST_ROOT, "/tmp/trust");
+    }, "trust-root-not-canonical"],
+    ["the named key is missing", (f: ReturnType<typeof fixture>) => f.io.stats.delete(KEY_PATH), "trusted-key-unavailable"],
+    ["the key file is not a public key", (f: ReturnType<typeof fixture>) => f.io.setFile(KEY_PATH, "ssh-ed25519 AAAA"), "trusted-key-format-invalid"],
+    ["the key is of another kind", (f: ReturnType<typeof fixture>) => {
+      const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      f.io.setFile(KEY_PATH, publicKey.export({ format: "pem", type: "spki" }));
+    }, "trusted-key-format-invalid"],
+    ["the document is missing", (f: ReturnType<typeof fixture>) => f.io.stats.delete(ATTESTATION_PATH), "attestation-unavailable"],
+  ] as const)("rejects a valid document when %s", async (_label, mutate, code) => {
+    const f = fixture();
+    mutate(f);
+    await expect(verifyOperatorContainerAttestationEvidence(ATTESTATION_PATH, f.deps))
+      .rejects.toThrow(`operator-container-attestation:${code}`);
+  });
+});
+
+describe("published operator container capability", () => {
+  const hostPlatform = process.platform;
+  afterEach(() => {
+    production.host = undefined;
+    setProcessPlatform(hostPlatform);
+    vi.useRealTimers();
+    vi.resetModules();
+  });
+
+  async function productionHost() {
+    const f = fixture();
+    production.host = f.io;
+    setProcessPlatform("linux");
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW * 1_000 });
+    vi.resetModules();
+    return { f, attestation: await import("../operator-container-attestation.js") };
+  }
+
+  async function acquireForGrant(attestation: Awaited<ReturnType<typeof productionHost>>["attestation"]) {
+    const acquired = await attestation.acquirePublishedOperatorContainerCapabilityForGrant();
+    if (!acquired) throw new Error("No capability is published");
+    return acquired;
+  }
+
+  it("publishes verified evidence once and hands out leases that one grant can use", async () => {
+    const { attestation } = await productionHost();
+    expect(attestation.isOperatorContainerPublished()).toBe(false);
+    await expect(attestation.acquirePublishedOperatorContainerCapabilityForGrant()).resolves.toBeNull();
+    const audit = await attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH);
+    expect(audit).toMatchObject({ expiresAt: NOW + 120, isolation: validClaims().isolation, limits: validClaims().cgroup.limits });
+    expect(attestation.isOperatorContainerPublished()).toBe(true);
+    await expect(attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH))
+      .rejects.toThrow("capability-already-published");
+
+    const { capability, revalidationLease } = await acquireForGrant(attestation);
+    expect(await attestation.acquirePublishedOperatorContainerCapability()).toBe(capability);
+    expect(attestation.getOperatorContainerCapabilityAuditProjection(capability)).toEqual(audit);
+    expect(attestation.isCurrentPublishedOperatorContainerCapability(capability)).toBe(true);
+    expect(attestation.isCurrentPublishedOperatorContainerCapability({ ...capability })).toBe(false);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, { ...revalidationLease })).toBe(false);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, revalidationLease)).toBe(true);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, revalidationLease)).toBe(false);
+  });
+
+  it("withdraws the published capability when the signed time ends", async () => {
+    const { attestation } = await productionHost();
+    await attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH);
+    const { capability, revalidationLease } = await acquireForGrant(attestation);
+    vi.setSystemTime((NOW + 120) * 1_000);
+    await expect(attestation.acquirePublishedOperatorContainerCapability()).rejects.toThrow("capability-expired");
+    expect(attestation.isCurrentPublishedOperatorContainerCapability(capability)).toBe(false);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, revalidationLease)).toBe(false);
+  });
+
+  it("refuses the published capability after the process left its attested container", async () => {
+    const { f, attestation } = await productionHost();
+    await attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH);
+    f.io.links.set(`${PROC_ROOT}/ns/net`, "net:[9999]");
+    await expect(attestation.acquirePublishedOperatorContainerCapabilityForGrant())
+      .rejects.toThrow("capability-process-changed");
   });
 });
