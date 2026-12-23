@@ -19,6 +19,10 @@ const GLOBAL_ROOT = String.raw`\\?\GLOBALROOT`;
 const MAX_PATH_CHARS = 32768;
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 let api;
+let nativeCallsMissing = false;
+
+/** Whether koffi was needed here and did not load. Nothing is loaded to find out. */
+export const windowsNativeCallsMissing = () => nativeCallsMissing;
 
 export class WindowsExecutableError extends Error {
   constructor(message, code) {
@@ -30,7 +34,15 @@ export class WindowsExecutableError extends Error {
 function windowsFiles() {
   if (api !== undefined) return api;
   const requireNative = typeof require === "function" ? require : createRequire(import.meta.url);
-  const kernel = requireNative("koffi").load("kernel32.dll");
+  let ffi;
+  try {
+    ffi = requireNative("koffi");
+  } catch (error) {
+    nativeCallsMissing = true;
+    throw error;
+  }
+  nativeCallsMissing = false;
+  const kernel = ffi.load("kernel32.dll");
   const createFile = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
   const lastError = kernel.func("uint32_t __stdcall GetLastError()");
   const checkOpen = handle => {
