@@ -2041,26 +2041,23 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PermissionCheckResult {
-    return withLocalityDecision(() => this.evaluateWorkAfterReading(toolName, source, category, overlayTriggerOrigin, context)
-      ?? this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context));
+    const mayLift = context.onlyFileReads && context.floor?.code === "other-principal" && source === "builtin" && (category === "write" || category === "shell");
+    return withLocalityDecision(() => {
+      if (mayLift) {
+        const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
+        if (this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
+      }
+      return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
+    });
   }
 
   /** Rule "Work after reading": a restorable write in the working folder or an isolated command that stays in it takes the decision it had before the
-   * turn read a file. Any other call, and any with a floor of its own, a secret or an exfiltration signal, returns undefined and keeps the floor. */
-  private evaluateWorkAfterReading(
-    toolName: string,
-    source: ToolSource,
-    category: ToolCategory,
-    overlayTriggerOrigin: string | null | undefined,
-    context: PermissionCheckContext,
-  ): PermissionCheckResult | undefined {
-    if (!context.onlyFileReads || context.floor?.code !== "other-principal" || source !== "builtin" || category !== "write" && category !== "shell") return undefined;
-    const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
-    const request = before.pipelineRequest;
+   * turn read a file. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
+  private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
     if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
-        request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return undefined;
+        request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
-    if (workFolder === undefined) return undefined;
+    if (workFolder === undefined) return false;
     // A command can name any path, so every one it names must be known and lie in the working folders; a write has this fact already.
     const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? [])])].map((root) => createProjectMembership(root)) : [];
     const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
@@ -2069,7 +2066,7 @@ export class PermissionManager {
         inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
         (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inWorkFolders));
     const evidenceFor = createPermissionPathEvidence(workFolder);
-    return covered && (request.paths ?? []).every((path) => evidenceFor(path).secret === null) ? before : undefined;
+    return covered && (request.paths ?? []).every((path) => evidenceFor(path).secret === null);
   }
 
   private evaluatePermissionInDecision(

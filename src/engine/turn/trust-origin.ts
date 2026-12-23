@@ -20,12 +20,12 @@ const FILE_CONTENT_RESULT_TOOLS = new Set([
   "grep_files",
 ]);
 
+function holdsFencedText(text: string): boolean {
+  return INLINE_PASTED_TEXT_RE.test(text) || text.includes(MCP_RESOURCE_FENCE_OPEN);
+}
+
 export function initialToolTrustOrigin(inputOrigin: ChatInputOrigin, turnInput: string): ToolTrustOrigin {
-  if (
-    inputOrigin === "file-content"
-    || INLINE_PASTED_TEXT_RE.test(turnInput)
-    || turnInput.includes(MCP_RESOURCE_FENCE_OPEN)
-  ) {
+  if (inputOrigin === "file-content" || holdsFencedText(turnInput)) {
     return "file-content";
   }
   if (inputOrigin === "agent-message") {
@@ -128,7 +128,7 @@ export function turnTookMemoryContent(messages: readonly GenericMessage[]): bool
 function isUserOrHostRow({ content, meta }: Extract<GenericMessage, { role: "user" }>): boolean {
   if (meta?.resumesInterruptedTurn || meta?.reasoningNudge || meta?.hostInputKind === "stop-hook-feedback") return true;
   if (meta?.compactBoundary || meta?.hostInputKind || meta?.importedTrigger || meta?.withinTurn && !meta.userGuidance) return false;
-  return typeof content === "string" && parseStagedEnvelope(content) === null && initialToolTrustOrigin("user-keyboard", content) === "llm-tool-arg";
+  return typeof content === "string" && parseStagedEnvelope(content) === null && !holdsFencedText(content);
 }
 
 /**
