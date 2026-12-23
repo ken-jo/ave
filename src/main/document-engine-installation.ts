@@ -41,8 +41,8 @@ export interface VerifiedDocumentEngineInstallation {
   readonly extensionPath: string;
   readonly extensionSha256: string;
   assertCurrent(): void;
-  /** Rechecks the app identity, the macOS publisher and the pinned extension bytes. The macOS bundle seal is verified once, at
-   * admission: a later change inside the bundle that leaves the captured paths alone is outside this guarantee, as are
+  /** Rechecks the app identity, the publisher named in the macOS signature and the pinned extension bytes. The macOS bundle
+   * seal is verified once, at admission: a later change inside the bundle that leaves the captured paths alone is outside this guarantee, as are
    * same-user in-place writes between the recheck and process creation on every platform. */
   verifyBeforeSpawn(signal: AbortSignal, timing?: DocumentEngineVerificationTiming): Promise<void>;
 }

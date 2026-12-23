@@ -173,8 +173,8 @@ left by an earlier Ave that installed its own LibreOffice copy are reported as
 absent and removed by the next install or uninstall. Installation channels are
 private app-window main-frame operations and accept no caller-selected path,
 executable, download URL or script. A corrupt receipt is an error, not absence.
-Each launch rechecks the extension bytes against the pin and, on macOS, the
-publisher identity. The synchronous check just before spawn covers the recorded anchors (app root, executables,
+Each launch rechecks the extension bytes against the pin and, on macOS, reads the
+publisher named in the signature. The synchronous check just before spawn covers the recorded anchors (app root, executables,
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 

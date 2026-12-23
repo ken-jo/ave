@@ -9,7 +9,7 @@ function invalidSignature(): never { throw new Error("Document engine signature 
 export type DocumentEngineSignaturePurpose = "admission" | "launch";
 
 /**
- * Check the publisher. Admission also assesses execution policy and verifies the seal of the whole bundle, which takes seconds;
+ * Read the publisher named in the signature. Admission also assesses execution policy and verifies the seal of the whole bundle, which takes seconds;
  * a start relies on that result while the captured paths are unchanged (owner decision 21, 2026-12-24).
  */
 export async function verifyDocumentEngineAppSignature(path: string, signal: AbortSignal,
