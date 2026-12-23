@@ -1,4 +1,5 @@
 import type { ModelCallFunctionId } from "../telemetry/model-call-ids.js";
+import { streamBackgroundCall } from "../background-usage.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import type { LLMProvider, LLMVendor, ProviderConfig, StreamTurnParams, TokenUsage } from "../llm/types.js";
@@ -309,7 +310,7 @@ export async function generateTextForRoute(
       model,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
       ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),
-    }, abortSignal, outputTokenLimit);
+    }, llm, abortSignal, outputTokenLimit);
 }
 
 /**
@@ -332,12 +333,13 @@ export async function generateTextOnCachedPrefix(
   return collectOneShotText(provider, {
     ...params,
     messages: [...params.messages, { role: "user", content: userText }],
-  }, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage);
+  }, llm, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage);
 }
 
 async function collectOneShotText(
   provider: LLMProvider,
   request: Omit<StreamTurnParams, "abortSignal">,
+  llm: LLMSettings,
   abortSignal: AbortSignal | undefined,
   outputTokenLimit: number | undefined,
   onUsage?: (usage: TokenUsage | undefined) => void,
@@ -354,7 +356,7 @@ async function collectOneShotText(
     let outputLimitReached = false;
     let text = "";
     try {
-    for await (const ev of provider.streamTurn({ ...request, functionId: request.functionId, abortSignal: providerAbortSignal })) {
+    for await (const ev of streamBackgroundCall(provider, { ...request, functionId: request.functionId, abortSignal: providerAbortSignal }, llm)) {
       if (abortSignal?.aborted) throw new Error("LLM generation aborted");
       if ((ev.type === "text_delta" && ev.text) || ev.type === "text_replaced") {
         const nextText = ev.type === "text_replaced" ? ev.text : text + ev.text;

@@ -10,7 +10,7 @@ type ProviderEgressAudit =
   | { allowed: true; origin: string; method: string };
 export interface ProviderEgress {
   isRouteEligible: (baseUrl: string | undefined) => boolean;
-  send: (url: URL, init: RequestInit, assertCurrent: () => void) => Promise<Response>;
+  send: (url: URL, init: RequestInit, assertCurrent: () => void, onSent?: () => void) => Promise<Response>;
 }
 
 export function createMemoryProviderEgress(
@@ -30,7 +30,7 @@ export function createMemoryProviderEgress(
     if (url.protocol !== "https:" && !(isAllowed && isLoopbackHost(url.hostname))) return "non-https";
     return isAllowed ? undefined : "not-allowlisted";
   };
-  const send: ProviderEgress["send"] = async (url, init, assertCurrent) => {
+  const send: ProviderEgress["send"] = async (url, init, assertCurrent, onSent) => {
     const denied = eligibilityDenial(url.href);
     if (denied) {
       audit({ allowed: false, reason: denied });
@@ -53,6 +53,7 @@ export function createMemoryProviderEgress(
       auditDeny: reason => audit({ allowed: false, reason }),
       authorizeHop: async () => { audit({ allowed: true, origin: first.url.origin, method: first.method }); },
       assertSendAllowed: assertCurrent,
+      onHandedOff: onSent,
     });
   };
   return { isRouteEligible: baseUrl => eligibilityDenial(baseUrl) === undefined, send };

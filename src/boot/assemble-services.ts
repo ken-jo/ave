@@ -46,6 +46,7 @@ export function assembleAppServices(
     sideChatConversationLoop: ctx.sideChatConversationLoop,
     paneChatLoops: ctx.paneChatLoops,
     sideChatMemoryManager: ctx.sideChatMemoryManager,
+    backgroundUsage: ctx.backgroundUsage,
     // Pass group-loop resolution through to IPC so secondary chat groups can be built.
     listChatGroupLoops: ctx.listChatGroupLoops,
     findLoopBySessionId: ctx.findLoopBySessionId,

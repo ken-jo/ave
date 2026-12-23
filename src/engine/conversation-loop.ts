@@ -389,7 +389,7 @@ export class ConversationLoop {
       if (selection.model) {
         const resolved = await resolveSystemSubagentRoute(this.deps, selection.model);
         const { catalogModel } = resolveContextWindowForRoute(resolved.llmSettings, presets, resolved.model);
-        route = { provider: resolved.provider, model: resolved.model, catalogModel };
+        route = { provider: resolved.provider, model: resolved.model, catalogModel, llm: resolved.llmSettings };
       }
       if (signal.aborted || !isEnabled()) return;
       const redact = settings.get("privacy")?.piiRedactEnabled === true;

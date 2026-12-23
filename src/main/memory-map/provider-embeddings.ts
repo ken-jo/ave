@@ -4,6 +4,8 @@ import { embedMany } from 'ai';
 import type { SettingsService } from '../../data/settings-store.js';
 import { createEmbeddingModel, secretKeyFor } from '../../engine/llm/provider-factory.js';
 import { selectProviderRuntimeFetch } from '../../engine/llm/marketplace-provider-fetch.js';
+import { reportBackgroundCall } from '../../engine/background-usage.js';
+import { MODEL_CALL_FUNCTION_IDS } from '../../engine/telemetry/model-call-ids.js';
 import { noRetirementEvidence } from '../../engine/llm/model-wire-gate.js';
 import { LLM_VENDORS, getLlmVendorSettings, canUseLlmVendorWithoutApiKey, isOpenAICompatibleVendor } from '../../shared/llm-vendor-defaults.js';
 import { marketplaceProviderPresetSecretKey } from '../../shared/marketplace-package-assets.js';
@@ -148,12 +150,19 @@ export class ProviderEmbeddings {
       assertAuthority?.();
     };
     let egressError: MemoryMapHostError | undefined;
+    let sent = false;
+    const report = (tokens: number) => reportBackgroundCall(() => ({
+      kind: MODEL_CALL_FUNCTION_IDS.memoryReview, vendor: route.vendor, model: modelId,
+      // The SDK gives NaN when the provider reported no count.
+      ...(tokens > 0 ? { usage: { inputTokens: tokens, outputTokens: 0 } } : {}),
+      llm: { ...this.settings.get('llm'), marketplaceProviderPresetId: route.preset?.providerId },
+    }));
     const egress: typeof fetch = async (input, init) => {
       assertCurrent();
       const url = new URL(typeof input === 'string' || input instanceof URL ? input.toString() : input.url);
       if (url.origin !== new URL(baseUrl).origin) throw new MemoryMapHostError('provider-unavailable');
       try {
-        return await this.egress.send(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }, assertCurrent);
+        return await this.egress.send(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }, assertCurrent, () => { sent = true; });
       } catch (error) {
         if (error instanceof MemoryMapHostError) egressError = error;
         throw error;
@@ -166,8 +175,13 @@ export class ProviderEmbeddings {
       assertCurrent();
       const model = await createEmbeddingModel({ vendor: route.vendor, apiKey, baseUrl: route.baseUrl, wire: route.block.wire, fetch: fetchImpl, providerMetadata: route.preset, getRetiredModelId: noRetirementEvidence }, modelId);
       const outcome = await runWithCeiling(abortSignal => embedMany({ model, values, abortSignal, maxParallelCalls: 1, maxRetries: 0, telemetry: { isEnabled: false, recordInputs: false, recordOutputs: false } }), TOOL_TIMEOUT_POLICY.modelStreamIdleCeilingMs, signal, 'memory embeddings');
-      if (!outcome.ok) throw outcome.error;
-      const { embeddings } = outcome.value;
+      if (!outcome.ok) {
+        // The provider may bill a request that was cancelled after it was sent.
+        if (sent && (signal.aborted || outcome.reason === 'ceiling')) report(0);
+        throw outcome.error;
+      }
+      const { embeddings, usage } = outcome.value;
+      report(usage.tokens);
       assertCurrent();
       if (embeddings.length !== values.length) throw new MemoryMapHostError('provider-embedding-failed');
       const dimensions = namespace.dimensions || embeddings[0]?.length;

@@ -8,6 +8,7 @@ import type { PluginMarketplaceService } from "../plugins/marketplace.js";
 import type { SettingsService } from "../data/settings-store.js";
 import type { HostFetchTransport } from "../main/host-fetch-guard.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
+import type { BackgroundUsageSources } from "../engine/usage-stats.js";
 import type { MemoryCaptureService } from "../memory/memory-capture-service.js";
 import type { MemorySaveNotices } from "../memory/memory-save-notices.js";
 import type { ToolRegistry } from "../tools/registry.js";
@@ -103,6 +104,8 @@ export interface AppServices {
   /** The side-chat store itself. The conversation list federates it beside the main store, and a listing is a read of the STORE, not of the loop
    * that happens to hold one of its sessions. Optional on the same terms as the loop above: absent in fixtures that boot only the main conversation. */
   sideChatMemoryManager?: MemoryManager;
+  /** What the usage page counts besides the main store. Optional on the same terms. */
+  backgroundUsage?: BackgroundUsageSources;
   /** Non-primary tile lifecycle. Fixtures without it support the primary group only. */
   chatGroupLifecycle?: ChatGroupLifecycle;
   /** Primary, active and retiring loops for session ownership checks. */
