@@ -763,6 +763,14 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       return made;
     }),
     chatGroupRelease,
+    orchestrator: vi.fn(async (): ReturnType<AveApi["orchestrator"]> => ({ ok: true, settings: { mode: "same", raise: true }, proposedEasy: null })),
+    orchestratorSet: vi.fn(async (settings: Parameters<AveApi["orchestratorSet"]>[0]): ReturnType<AveApi["orchestratorSet"]> => ({ ok: true, settings })),
+    decisionModels: vi.fn(async (): ReturnType<AveApi["decisionModels"]> => ({ ok: true, models: [] })),
+    chatRoute: vi.fn(async (): ReturnType<AveApi["chatRoute"]> => ({ ok: false, error: "invalid-args" })),
+    // A conversation without a model of its own and no orchestrator: the composer shows Settings.
+    chatConversationModel: vi.fn(async (): ReturnType<AveApi["chatConversationModel"]> => ({ ok: false, error: "unavailable" })),
+    chatConversationModelSet: vi.fn(async (): ReturnType<AveApi["chatConversationModelSet"]> => ({ ok: true })),
+    onChatConversationModelChanged: vi.fn(() => () => undefined),
     chatQueueInput: primaryInput.chatQueueInput,
     onChatQueueUpdated: primaryInput.onChatQueueUpdated,
     captureUserKeyboardIntent: vi.fn(() => ({ inputOrigin: "user-keyboard", token: "mock-user-intent" })),

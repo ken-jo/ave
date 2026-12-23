@@ -116,6 +116,14 @@ function OptionSection({ label, providerId, describedBy, children }: {
   );
 }
 
+interface LeadingOption {
+  value: string;
+  label: string;
+  detail?: string | undefined;
+  /** Why it cannot be picked now; shown in place of the detail. */
+  blocked?: string | undefined;
+}
+
 export interface ModelPickerListProps {
   options: readonly UnifiedModelOption[];
   tabs: readonly ModelProviderTab[];
@@ -125,7 +133,7 @@ export interface ModelPickerListProps {
   /** Absent: the list offers no favorites. */
   onTogglePin?: (option: UnifiedModelOption) => void;
   /** A first row that is not a model, e.g. "follow the chat model". */
-  leadingOption?: { value: string; label: string };
+  leadingOption?: LeadingOption;
   /** Shows capabilities and prices beside each name, and each provider's billing once. */
   detailed?: boolean;
   /** The pick on its way; nothing else can be picked meanwhile. */
@@ -233,7 +241,7 @@ export function ModelPickerList({
     element?.focus();
     element?.scrollIntoView?.({ block: "nearest" });
   };
-  const blockedValues = new Set(options.filter((option) => option.blocked !== undefined).map((option) => option.value));
+  const blockedValues = new Set([...(leadingOption ? [leadingOption] : []), ...options].filter((option) => option.blocked !== undefined).map((option) => option.value));
   const pick = (picked: string) => { if (pendingValue === null && !blockedValues.has(picked)) onPick(picked); };
 
   const handleColumnKey = (event: React.KeyboardEvent) => {
@@ -382,6 +390,7 @@ export function ModelPickerList({
     );
   };
 
+  const leadingNote = leadingOption?.blocked ?? leadingOption?.detail;
   const note = "px-3 py-4 text-center text-body-sm text-muted-foreground";
   const providerSection = ({ tab, groups }: (typeof providerGroups)[number]) => {
     // One credential serves the whole provider, so its first model answers for all of them.
@@ -501,7 +510,13 @@ export function ModelPickerList({
             <div role="listbox" aria-label={t("modelPicker.models")} aria-busy={pendingValue !== null}>
               {leadingOption && (
                 <div role="presentation" data-model-row="" className="flex rounded-md hover:bg-accent">
-                  <div {...optionProps(leadingOption.value)}>{mark(leadingOption.value)}<span className="min-w-0 wrap-anywhere">{leadingOption.label}</span></div>
+                  <div {...optionProps(leadingOption.value)}>
+                    {mark(leadingOption.value)}
+                    <span className={cn("min-w-0 wrap-anywhere", leadingOption.blocked && "text-muted-foreground")}>
+                      {leadingOption.label}
+                      {leadingNote ? <span className="block text-caption text-muted-foreground">{leadingNote}</span> : null}
+                    </span>
+                  </div>
                 </div>
               )}
               {showsFavorites ? shownFavorites.map((option) => row(option)) : providerGroups.map(providerSection)}

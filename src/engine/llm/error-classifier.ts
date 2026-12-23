@@ -33,6 +33,11 @@ export function isPermanentProxyFailure(raw: string): boolean {
   return cause === "did not accept the user name or password" || cause === "asks for a password" || cause === "cannot be used";
 }
 
+/** No connection to the server came about. Read before any status code: an address may hold the digits of one in its port. */
+export function isConnectionFailure(raw: string): boolean {
+  return /econnrefused|econnreset|enotfound|ehostunreach|cannot connect to api|fetch failed/i.test(raw) || classifyProviderError(raw).category === "network";
+}
+
 export function classifyProviderError(raw: string): ClassifiedError {
   const lower = raw.toLowerCase();
 

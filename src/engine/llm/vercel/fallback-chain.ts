@@ -69,6 +69,9 @@ export interface FallbackCallbacks {
   onFallback?: (from: string, to: string) => void;
   onStatus?: (status: FallbackStatus) => void;
   onAttempt?: (provider: LLMProvider, params: StreamTurnParams) => void;
+  /** Set while the caller has another way to answer after such a failure: the route is then neither tried again nor replaced from
+   * the chain. Read before each try. */
+  readonly givesUpOn?: ((error: unknown) => boolean) | undefined;
 }
 
 export interface FallbackStatus {
@@ -177,12 +180,12 @@ async function* attemptStreamWithRetries(
     });
     try {
       callbacks?.onAttempt?.(provider, params);
-      yield* attemptStream(provider, params);
+      yield* attemptStream(provider, attempt === 1 && callbacks?.givesUpOn ? { ...params, singleTry: true } : params);
       return;
     } catch (err) {
       throwIfAborted(params.abortSignal);
       // The wire refused a retired model: another attempt on this route can only be refused again.
-      if (err instanceof RetiredModelError || isNonRetryable(err)) throw err;
+      if (err instanceof RetiredModelError || isNonRetryable(err) || callbacks?.givesUpOn?.(err)) throw err;
       lastErr = err;
       const lastAttempt = attempt >= MAX_ATTEMPTS_PER_PROVIDER;
       // Only a program behind a sign-in leaves a named time to Ave. The SDK has already waited it on Ave's own wires, and the
@@ -437,7 +440,7 @@ export async function* streamWithFallback(
       assertSavedRouteAvailable();
       // A fallback refused at the wire is skipped like one found retired before selection.
       if (entry && err instanceof RetiredModelError) continue;
-      if (isNonRetryable(err)) throw err;
+      if (isNonRetryable(err) || (!entry && callbacks?.givesUpOn?.(err))) throw err;
       const retiredModelId = entry ? undefined : getRetiredModelId?.();
       previousFailure = { label, error: retiredModelId === undefined ? err : new RetiredModelError(retiredModelId) };
     }

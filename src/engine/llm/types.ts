@@ -721,6 +721,8 @@ export interface StreamTurnParams {
   onRequestControls?: (controls: RequestGenerationControls) => void;
   /** Explicit catalog identity used by this route's reasoning decision. */
   catalogModel?: string;
+  /** The first try of a caller that goes elsewhere when no connection comes about, so the client must not repeat it by itself. */
+  singleTry?: true;
   /** Client-side stream smoothing (word/char chunking via Vercel smoothStream). */
   streamSmoothing?: StreamSmoothing;
   /** Enable extended thinking / reasoning (Claude Sonnet 4.5+, Opus 4+). */
