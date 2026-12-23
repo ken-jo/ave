@@ -564,7 +564,9 @@ describe("native confined holder admission", () => {
   });
 
   it.each(["hook", "mcp-server"] as const)("contains a PATH program for a %s by its image identity, with its configuration files denied", async role => {
+    configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
     const input = { ...spec(), command: "C:\\runtime\\node.exe", workerTransport: undefined,
+      allowProtectedNameLimitation: true, allowExternalImageLimitation: true,
       egressOwner: { kind: "worker" as const, role, pluginId: "sample" } };
     const pathRuntime = { image: input.command, denyRead: ["C:\\runtime\\.npmrc"] };
     const start = state.spawn.getMockImplementation();
@@ -1204,6 +1206,27 @@ describe("native confined holder admission", () => {
     });
     await expect(start).rejects.toMatchObject({ name: "MxcWritableDenyAncestorError", denied: deny });
     expect(state.lease).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  // An attended start brings both admissions. A packaged build refused this pair of limitations before, so it offers no card.
+  it.each([
+    ["a packaged build", true, true, "MxcWritableDenyAncestorError"],
+    ["a development build", false, true, "MxcProtectedNameLimitationError"],
+    ["an unattended start", false, undefined, "MxcWritableDenyAncestorError"],
+  ] as const)("keeps the earlier protected-name outcome of a PATH program for %s", async (_case, isPackaged, attended, name) => {
+    configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged });
+    const deny = "D:\\work\\.ave\\commands";
+    const image = "C:\\runtime\\node.exe";
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    await expect(spawnMxcConfinedChild({ ...spec(), command: image, workerTransport: undefined,
+      allowProtectedNameLimitation: attended, allowExternalImageLimitation: attended,
+      egressOwner: { kind: "worker", role: "hook", pluginId: "sample" }, pathRuntime: { image, denyRead: [] } }))
+      .rejects.toMatchObject({ name, denied: deny });
     expect(state.spawn).not.toHaveBeenCalled();
   });
 

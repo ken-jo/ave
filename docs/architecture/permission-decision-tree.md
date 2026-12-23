@@ -248,7 +248,7 @@ Notes that are part of the contract:
 
   Under owner decision 2026-12-04, a PATH-resolved executable outside the Ave install that MXC refuses with `image-path-unverified` qualifies for the existing one-start trusted-host card only on an attended local desktop and after all other pre-allocation refusals have been evaluated in tree order, with the resolved absolute image path shown on the card.
 
-  Under owner decision 2026-12-23, a hook or stdio MCP server of an approved local extension that names bare `node` or `bun` runs inside the container, without this card, from the image the host resolves on its own PATH, when no project, extension or container can write that image's folder; the folder is read-only and its npm configuration files are denied. This also holds in unattended and remote-controlled sessions. A failed start is refused and never continues on the host.
+  Under owner decision 2026-12-23, a hook or stdio MCP server of an approved local extension that names bare `node` or `bun` runs inside the container, without this card, from the image the host resolves on its own PATH, when no project, extension or container can write that image's folder; the folder is read-only and its npm configuration files are denied. This also holds in unattended and remote-controlled sessions. A failed start is refused and never continues on the host. One exception: in an attended desktop session, a start stopped only by the protected-name limitation gets the existing one-start trusted-host card where it already had it before this decision; a packaged build refuses such a start, as before.
 
   A replacement involving a trusted host launch requires verified predecessor exit before creation. Known limits follow.
 

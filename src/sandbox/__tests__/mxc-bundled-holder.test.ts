@@ -463,12 +463,11 @@ describe("node or bun from PATH for an approved local extension", () => {
     registerSavedWriteFolderSource(async () => { throw new Error("No source"); });
   });
 
-  // An unattended start brings no limitation admission; an attended one brings both and must not get a host route from them.
+  // An attended start brings both admissions, a start outside a chat only the first, an unattended one neither.
   it.each([
+    ["a server started outside a chat", { allowExternalImageLimitation: undefined }],
     ["an unattended hook", { egressOwner: hook, allowProtectedNameLimitation: undefined, allowExternalImageLimitation: undefined }],
     ["an unattended server", { allowProtectedNameLimitation: undefined, allowExternalImageLimitation: undefined }],
-    ["an attended hook", { egressOwner: hook }],
-    ["an attended server", {}],
   ] as const)("contains %s with the program's folder read-only and no host route", async (_case, overrides) => {
     await spawnMxcBundledHolder(local(overrides));
     const spec = lastSpec();
@@ -478,6 +477,13 @@ describe("node or bun from PATH for an approved local extension", () => {
     expect(spec).not.toHaveProperty("allowProtectedNameLimitation");
     expect(spec).not.toHaveProperty("allowExternalImageLimitation");
   });
+
+  it.each([["hook", { egressOwner: hook }], ["server", {}]] as const)(
+    "keeps both admissions of an attended %s, so the earlier card rule decides", async (_case, overrides) => {
+      await spawnMxcBundledHolder(local(overrides));
+      expect(lastSpec()).toMatchObject({ command: IMAGE, pathRuntime: { image: IMAGE },
+        allowProtectedNameLimitation: true, allowExternalImageLimitation: true });
+    });
 
   it("follows a version junction, denies both npm configuration files and ignores the package's PATH", async () => {
     state.dirs.add("E:\\versions\\v22").add("E:\\package");

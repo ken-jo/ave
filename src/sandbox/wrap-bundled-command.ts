@@ -845,9 +845,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
       ...(input.assertDefinitionCurrent ? { assertDefinitionCurrent: input.assertDefinitionCurrent } : {}),
-      // A contained path runtime has no host route, so nothing may offer one.
-      ...(input.allowProtectedNameLimitation && !pathRuntime ? { allowProtectedNameLimitation: true } : {}),
-      ...(input.allowExternalImageLimitation && !pathRuntime && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
+      // Only an attended desktop start brings the external-image admission. Without it, a contained path runtime gets no card.
+      ...(input.allowProtectedNameLimitation && (!pathRuntime || input.allowExternalImageLimitation) ? { allowProtectedNameLimitation: true } : {}),
+      ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
       ...(input.onLifetimeRegistered ? { onLifetimeRegistered: input.onLifetimeRegistered } : {}),

@@ -762,7 +762,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     };
     const externalImage = isExternalImage();
     const windowsLaunch = posixHolder ? undefined : withWindowsRuntimePathFacts(() => withLocalityDecision(prepareWindowsLaunch));
-    if (protectedNameLimitation !== undefined || externalImage) {
+    // An external program is no limitation for a contained path runtime, but together with a protected name it still refuses.
+    if (protectedNameLimitation !== undefined || (externalImage && !pathRuntime)) {
       // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
       admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal, true);
       if (externalImage && protectedNameLimitation !== undefined) {
