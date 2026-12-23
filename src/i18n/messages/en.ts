@@ -4077,6 +4077,7 @@ export const en = {
   "mcpTab.apiKeyPlaceholder": "API key",
   "mcpTab.commandRequiredLabel": "Command *",
   "mcpTab.commandRelativePath": "Use an absolute path or a program name on PATH.",
+  "mcpTab.commandBatchFile": "Ave can't start Windows batch files (.cmd or .bat). Enter npx, or node with the full path of the tool's .js file as the first argument.",
   "mcpTab.commandHint": "Enter just the executable or the full command line — arguments will be split automatically. Use an absolute path or a program name on PATH.",
   "mcpTab.argsLabel": "Args (additional arguments)",
   "mcpTab.envWriteOnlyLabel": "Env (KEY=value, write-only)",

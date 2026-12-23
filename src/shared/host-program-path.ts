@@ -126,10 +126,15 @@ function windowsImageNames(program: string): string[] {
   return [...(win32.extname(program) ? [program] : []), `${program}.com`, `${program}.exe`];
 }
 
+/** Node runs a batch file only through cmd.exe, which would parse the arguments again. */
+export function isWindowsBatchFile(program: string): boolean {
+  return /\.(?:bat|cmd)[\s.]*$/iu.test(program);
+}
+
 /** The regular file Node starts for an absolute Windows program. A batch file, a missing file and an app execution alias
  * have none: Node refuses the first two, and Windows may refuse to create the last inside a job. */
 export function findWindowsImage(program: string): string | undefined {
-  if (/\.(?:bat|cmd)[\s.]*$/iu.test(program)) return undefined;
+  if (isWindowsBatchFile(program)) return undefined;
   return windowsImageNames(program).find(isRegularFile);
 }
 

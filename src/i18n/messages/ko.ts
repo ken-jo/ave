@@ -4079,6 +4079,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "mcpTab.apiKeyPlaceholder": "API 키",
   "mcpTab.commandRequiredLabel": "명령 *",
   "mcpTab.commandRelativePath": "절대 경로나 PATH에 있는 프로그램 이름을 사용하세요.",
+  "mcpTab.commandBatchFile": "Ave는 Windows 배치 파일(.cmd, .bat)을 실행할 수 없습니다. npx를 입력하거나, node를 입력하고 첫 번째 인수에 도구의 .js 파일 전체 경로를 넣으세요.",
   "mcpTab.commandHint": "실행 파일만 입력하거나 전체 명령줄을 입력해도 자동 분리됩니다. 절대 경로나 PATH에 있는 프로그램 이름을 사용하세요.",
   "mcpTab.argsLabel": "Args (추가 인자)",
   "mcpTab.envWriteOnlyLabel": "환경 변수 (KEY=value, 저장 전용)",

@@ -69,7 +69,7 @@ import {
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
 import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
-import { resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
+import { batchFileRefusal, resolveHostLaunch, resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
 export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -88,7 +88,7 @@ import {
 } from "../sandbox/wrap-bundled-command.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
+import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
 import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
@@ -2105,20 +2105,22 @@ class StdioTransport implements McpTransport {
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
-    const executable = resolveHostProgram(spawnCommand.command, baseEnv);
+    const launch = resolveHostLaunch(spawnCommand, baseEnv);
+    const { command: executable, args, script } = launch;
+    if (process.platform === "win32" && isWindowsBatchFile(executable)) throw batchFileRefusal(spawnCommand.command);
     const assertHostCreate = () => {
       this.assertLaunchCurrent();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
-      if (this.hostChoice?.image !== reviewedHostImage(this.config, executable).identity) {
+      if (this.hostChoice?.image !== reviewedHostImage(this.config, launch).identity) {
         throw new Error("mcp-trust-stale: Server executable changed");
       }
       const denied = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
-      if ([executable, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
+      if ([executable, script, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
         throw new Error("mcp-policy-refused: Server path is denied");
       }
     };
     const jobInput = () => ({
-      attempt: this.attempt, args: spawnCommand.args,
+      attempt: this.attempt, args,
       environment: Object.fromEntries(Object.entries(baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
       signal: this.startSignal ?? new AbortController().signal,
     });
@@ -2167,7 +2169,7 @@ class StdioTransport implements McpTransport {
     const processGroup = !start && process.platform !== "win32";
     this.process = this.attempt.createChild("legacy", () => {
       assertCreate();
-      return spawn(executable, spawnCommand.args, {
+      return spawn(executable, args, {
         stdio: ["pipe", "pipe", "pipe"],
         detached: processGroup,
         // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
