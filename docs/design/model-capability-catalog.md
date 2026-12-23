@@ -393,6 +393,10 @@ What is sent, and why each is justified:
   the list states neither numeric budgets nor interleaving, which the catalog does, so a
   catalogued model keeps its catalog plan. It closes the gap between a model's release and
   the next launch after a catalog refresh.
+  A list saved before Ave read these fields holds only the window. The turn budget asks for
+  the list again in the background, whatever its age, while an Anthropic route's reasoning is
+  unstated: at most one request per route and launch, on the probe that already serves an
+  unknown window. The rounds after the answer use it.
 - **OpenAI-family routes** (OpenAI, Azure) send `reasoningEffort`, which the SDK writes
   as `reasoning.effort` on the Responses wire and `reasoning_effort` on Chat
   Completions; a report decides only when it names that wire's parameter (`reasoning`

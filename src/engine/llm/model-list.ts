@@ -958,6 +958,8 @@ export async function refreshRouteModelList(params: {
   fetchOptions: LlmModelListFetchOptions;
   address: LlmRouteCatalogAddress;
   modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy;
+  /** The saved list lacks facts the caller needs, whatever its age. Still one request per route and launch. */
+  evenIfFresh?: boolean;
   now?: number;
 }): Promise<boolean> {
   const { settingsService, fetchOptions, address } = params;
@@ -968,7 +970,7 @@ export async function refreshRouteModelList(params: {
   if (!modelDiscoveryPolicyAllowsFetch(params.modelDiscoveryPolicy)) return false;
   const key = llmModelListCacheKey(address.vendor, address.baseUrl, address.credentialScope);
   if (modelListProbeAttempted.has(key)) return false;
-  if (modelListEntryIsFresh(settingsService.get("llm").modelListCache?.[key], now)) return false;
+  if (!params.evenIfFresh && modelListEntryIsFresh(settingsService.get("llm").modelListCache?.[key], now)) return false;
   modelListProbeAttempted.add(key);
   log.info(
     `model list: asking ${address.vendor} what it serves — no usable catalogue entry for this route`,
