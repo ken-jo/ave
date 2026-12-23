@@ -933,14 +933,18 @@ describe("SubscriptionRuntimeService", () => {
     }) => Promise<void>, onCancel: (turn: { reject: (error: Error) => void; hostRequest: () => void }) => void = ({ reject }) => {
       reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
     }) => {
-      const prompt = Promise.withResolvers<void>();
+      let rejectPrompt: (error: Error) => void = () => undefined;
+      const prompt = new Promise<never>((_resolve, reject) => { rejectPrompt = reject; });
       const started = deferred<void>();
       let onHostRequest: ((request: { kind: "tool" }) => void) | undefined;
       const hostRequest = () => onHostRequest?.({ kind: "tool" });
       const session = {
         provider: connected.provider,
-        streamTurn: async function* () { started.resolve(); await prompt.promise; },
-        cancelActiveTurn: vi.fn(async () => { onCancel({ reject: prompt.reject, hostRequest }); }),
+        streamTurn: () => ({ [Symbol.asyncIterator]: () => ({ next: async () => {
+          started.resolve();
+          return await prompt;
+        } }) }),
+        cancelActiveTurn: vi.fn(async () => { onCancel({ reject: rejectPrompt, hostRequest }); }),
         stop: vi.fn(async () => undefined),
       };
       const registry = {
@@ -964,7 +968,7 @@ describe("SubscriptionRuntimeService", () => {
         await run({
           iterator: { next: vi.fn(() => iterator.next()).mockImplementationOnce(() => first) },
           callTool: () => { void handler({ id: "subscription_test_tool", name: HOST_TOOL.name, input: { path: "README.md" } }); },
-          reject: prompt.reject, hostRequest, abort: () => controller.abort(),
+          reject: rejectPrompt, hostRequest, abort: () => controller.abort(),
         });
       } finally {
         await service.stop();

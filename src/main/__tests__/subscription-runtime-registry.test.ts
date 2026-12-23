@@ -113,7 +113,7 @@ class AnsweringAcpChild extends EventEmitter {
   }
 }
 
-/** An agent that calls one Ave tool in each of its first prompts and answers the last one. A cancelled prompt ends as the protocol says. */
+/** An agent that calls one Ave tool or answers. It ends a cancelled prompt as the protocol says, or with an error. */
 class ToolCallingAcpChild extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
@@ -125,7 +125,7 @@ class ToolCallingAcpChild extends EventEmitter {
   private promptId: number | undefined;
   private bridge: SubscriptionToolBridgeClient | undefined;
 
-  constructor(private readonly step: { path: string } | { answer: string }) {
+  constructor(private readonly step: { path: string } | { answer: string }, private readonly onCancel: "cancelled" | "error") {
     super();
     this.stdin.on("data", (chunk) => {
       this.input += String(chunk);
@@ -158,7 +158,8 @@ class ToolCallingAcpChild extends EventEmitter {
       } } });
       this.send({ id, result: { stopReason: "end_turn" } });
     } else if (method === "session/cancel") {
-      this.send({ id: this.promptId, result: { stopReason: "cancelled" } });
+      this.send({ id: this.promptId, ...(this.onCancel === "cancelled"
+        ? { result: { stopReason: "cancelled" } } : { error: { code: -32603, message: "Internal error" } }) });
     } else this.send({ id, result: {} });
   }
 }
@@ -293,9 +294,11 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
     expect(child.prompt).toContain("an example.");
   });
 
-  it.each(["kimi-code", "grok-build"] as const)("completes a turn with two tool calls and a final answer (%s)", async (provider) => {
+  it.each([
+    ["kimi-code", "cancelled"], ["kimi-code", "error"], ["grok-build", "cancelled"], ["grok-build", "error"],
+  ] as const)("completes a turn with two tool calls and a final answer (%s, cancel ends in %s)", async (provider, onCancel) => {
     const steps = [{ path: "README.md" }, { path: "LICENSE" }, { answer: "Both files are read." }];
-    const children = steps.map((step) => new ToolCallingAcpChild(step));
+    const children = steps.map((step) => new ToolCallingAcpChild(step, onCancel));
     const messages: GenericMessage[] = [{ role: "user", content: "Read both files." }];
     const rounds = await withProvider(provider, () => {
       const child = children.shift();
