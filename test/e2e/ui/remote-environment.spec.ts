@@ -270,10 +270,8 @@ test("a paired computer opens this one, works and answers there as the remote us
     });
 
     await test.step("it says that a card waits at the office", async () => {
-      const tell = (waiting: boolean) => office.app.evaluate(({ BaseWindow, BrowserWindow }, state) => {
-        for (const window of BaseWindow.getAllWindows()) {
-          if (window instanceof BrowserWindow) window.webContents.send("ave:chat:waits-at-computer", { chatGroupId: "main", waiting: state });
-        }
+      const tell = (waiting: boolean) => office.app.evaluate(({ webContents }, state) => {
+        for (const contents of webContents.getAllWebContents()) contents.send("ave:chat:waits-at-computer", { chatGroupId: "main", waiting: state });
       }, waiting);
       await tell(true);
       await expect(laptop.getByTestId("approval-waiting-band")).toHaveText("연결한 컴퓨터 앞에서 답해야 할 질문이 있습니다.");
