@@ -6,8 +6,10 @@ import type { NoticeInput } from "../notification-history.js";
 const NOTICE_ID = "idle-memory";
 
 /** Says once, in the notices, that Ave tidies memory while the person is away, until the entry is opened or cleared. */
-export function IdleMemoryNotice({ visible, onOpenSettings, onOpenMemory, onSeen, onDelivered }: {
+export function IdleMemoryNotice({ visible, dueSoonReminderOn, onOpenSettings, onOpenMemory, onSeen, onDelivered }: {
   visible: boolean;
+  /** Both came on by default in the same release, so one entry says both. */
+  dueSoonReminderOn: boolean;
   onOpenSettings: () => void;
   onOpenMemory: () => void;
   onSeen: () => void;
@@ -18,13 +20,13 @@ export function IdleMemoryNotice({ visible, onOpenSettings, onOpenMemory, onSeen
   const history = useContext(NotificationHistoryContext);
   const notice = useMemo<NoticeInput | null>(() => visible ? {
     severity: "info",
-    message: t("idleMemoryNotice.message"),
+    message: t(dueSoonReminderOn ? "idleMemoryNotice.messageWithDueSoon" : "idleMemoryNotice.message"),
     actions: [
       { key: "settings", label: t("idleMemoryNotice.openSettings"), run: () => { onSeen(); onOpenSettings(); } },
       { key: "memory", label: t("idleMemoryNotice.openMemory"), run: () => { onSeen(); onOpenMemory(); } },
     ],
     onClear: onSeen,
-  } : null, [visible, onOpenSettings, onOpenMemory, onSeen, t]);
+  } : null, [visible, dueSoonReminderOn, onOpenSettings, onOpenMemory, onSeen, t]);
   useBannerNotice(NOTICE_ID, notice);
   useEffect(() => {
     if (!notice || !onDelivered) return;

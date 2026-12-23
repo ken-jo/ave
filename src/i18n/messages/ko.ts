@@ -331,6 +331,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "notificationCenter.source.plugin": "확장",
   "notificationCenter.source.alert": "경고",
   "notificationCenter.source.turn-end": "대화",
+  "notificationCenter.source.turn-failed": "대화",
   "notificationCenter.source.approval": "승인",
   "notificationCenter.source.ask-user": "질문",
 
@@ -890,6 +891,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   // be_conversationLoop
   "be_conversationLoop.generateTextSystemPrompt": "당신은 Ave, 사용자의 AI 비서입니다.",
   "be_conversationLoop.notificationTurnEndTitle": "응답 완료",
+  "be_conversationLoop.notificationTurnFailedBody": "대화를 열어 무슨 일이 있었는지 확인하세요.",
+  "be_conversationLoop.notificationTurnFailedTitle": "응답 실패",
   "be_conversationLoop.llmProviderNotConfigured": "LLM 프로바이더가 설정되지 않았습니다. 설정에서 벤더와 API 키를 확인해 주세요.",
   "be_conversationLoop.rateLimitWaitKnown": " 약 {seconds}초 후 같은 요청을 다시 보내면",
   "be_conversationLoop.rateLimitWaitUnknown": " 잠시 후 같은 요청을 다시 보내면",
@@ -4116,6 +4119,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "memorySaveNotice.retired": "메모리 관리가 정리함: {titles}. 되돌리기로 다시 살릴 수 있고, 메모리 패널에서도 복원할 수 있어요.",
   "memorySaveNotice.managerUnavailable": "선택한 메모리 관리 모델을 사용할 수 없어, 이전 메모리를 합치거나 정리하지 않고 그대로 저장했어요.",
   "idleMemoryNotice.message": "이제 자리를 비우면 Ave가 메모리를 정리합니다. 메모리가 바뀌었을 때만 설정한 모델에 보내 프로필과 요약을 새로 씁니다. 메모리 화면에서 되돌리고, 설정에서 끌 수 있습니다.",
+  "idleMemoryNotice.messageWithDueSoon": "이제 자리를 비우면 Ave가 메모리를 정리합니다. 메모리가 바뀌었을 때만 설정한 모델에 보내 프로필과 요약을 새로 씁니다. 메모리 화면에서 되돌리고, 설정에서 끌 수 있습니다. 업무 보드 마감이 24시간 안으로 다가오면 알려 주기도 합니다.",
   "idleMemoryNotice.openSettings": "설정에서 바꾸기",
   "idleMemoryNotice.openMemory": "메모리 열기",
   "memoryIdleWork.title": "자리를 비운 동안 한 일 ({count}개)",

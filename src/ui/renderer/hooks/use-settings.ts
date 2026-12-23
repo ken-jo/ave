@@ -1,3 +1,4 @@
+import { DUE_SOON_KIND_KEY } from "../../../shared/alerts-types.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
@@ -138,6 +139,8 @@ export interface UseSettingsResult {
   deprecatedLlmModel: ModelDeprecation | null;
   /** The person has not yet opened or cleared the notice about idle memory upkeep, and it is on. */
   idleMemoryNoticeVisible: boolean;
+  /** The due-date reminder is on, so the same notice names it. */
+  dueSoonReminderOn: boolean;
   /** The person has not used Ave yet while that notice was in the inbox. */
   idleMemoryNoticeUndelivered: boolean;
   markIdleMemoryNotice: (state: "delivered" | "seen") => Promise<void>;
@@ -184,6 +187,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [llmReadyWithoutApiKey, setLlmReadyWithoutApiKey] = useState(false);
   const [retiredLlmProvider, setRetiredLlmProvider] = useState<LlmRouteRetirement | null>(null);
   const [idleMemoryNoticeVisible, setIdleMemoryNoticeVisible] = useState(false);
+  const [dueSoonReminderOn, setDueSoonReminderOn] = useState(false);
   const [idleMemoryNoticeUndelivered, setIdleMemoryNoticeUndelivered] = useState(false);
   const [deprecatedLlmModel, setDeprecatedLlmModel] = useState<ModelDeprecation | null>(null);
   const [activeSubscriptionRuntime, setActiveSubscriptionRuntime] =
@@ -264,6 +268,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
       const nextNotice = deprecation && !settings.llm.dismissedModelDeprecations?.some((entry) => modelDeprecationKey(entry) === key)
         ? deprecation : null;
       setDeprecatedLlmModel((current) => current && nextNotice && modelDeprecationKey(current) === key ? current : nextNotice);
+      setDueSoonReminderOn(settings.alerts?.kinds[DUE_SOON_KIND_KEY]?.enabled === true);
       setIdleMemoryNoticeUndelivered(settings.system?.idleMemoryNoticeSeen === undefined);
       setIdleMemoryNoticeVisible(settings.system?.idleMemoryNoticeSeen !== true
         && (settings.features?.idlePreferenceRefresh === true || settings.features?.idleMemoryConsolidation === true));
@@ -450,6 +455,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
     deprecatedLlmModel,
     idleMemoryNoticeVisible,
     idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
     markIdleMemoryNotice,
     dismissDeprecatedLlmModel,
     subscriptionRuntimePolicy,

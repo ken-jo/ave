@@ -1573,9 +1573,11 @@ describe("Sidebar current-row scoping", () => {
   });
 });
 
+const terminalLabel = () => "terminal";
+const osAllowed = async () => true;
 /** Mounts the window's terminal attention watcher on a fake terminal, as App does. */
 function Watch({ terminal }: { terminal: Parameters<typeof useTerminalAttentionWatcher>[0] }) {
-  useTerminalAttentionWatcher(terminal, () => "terminal");
+  useTerminalAttentionWatcher(terminal, terminalLabel, osAllowed);
   return null;
 }
 

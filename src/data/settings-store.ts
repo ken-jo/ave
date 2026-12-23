@@ -45,7 +45,7 @@ import {
   sanitizePluginConfigStorageId,
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
-import type { AlertSettings, RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { DUE_SOON_KIND_KEY, type AlertSettings, type RetiredPluginConfigRecord } from "../shared/alerts-types.js";
 import type { UpstreamProxySettings } from "../shared/upstream-proxy.js";
 import {
   activeLlmRouteModel,
@@ -166,6 +166,7 @@ const BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION = "built-in-default-models-clear
 const FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION = "fallback-chain-mid-conversation-marked";
 
 const IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION = "idle-memory-on-by-default";
+const DUE_SOON_ON_BY_DEFAULT_MIGRATION = "due-soon-on-by-default";
 const MARKETPLACE_DEFAULT_MODEL_CLEARED_MIGRATION_PREFIX = "marketplace-default-model-cleared:";
 /** Non-empty model defaults persisted by v0.14.0; independent of the live catalog. */
 const REMOVED_BUILT_IN_DEFAULT_MODELS: Readonly<Partial<Record<LLMVendor, string>>> = Object.freeze({
@@ -242,6 +243,7 @@ const KNOWN_MIGRATIONS: readonly string[] = [
   BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION,
   FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION,
   IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION,
+  DUE_SOON_ON_BY_DEFAULT_MIGRATION,
 ];
 
 /**
@@ -260,6 +262,16 @@ function withIdleMemoryOnByDefault(features: FeatureFlags): { features: FeatureF
     };
   }
   return { features: { ...features, idlePreferenceRefresh: true, idleMemoryConsolidation: true }, chosen: false };
+}
+
+/**
+ * Turn the built-in due-date reminder on where its old default is still stored untouched. Once its row was on screen
+ * (`seenByUser`), off may be a choice and stays, as does an entry that a repair or a wider visibility switched off.
+ */
+function withDueSoonOnByDefault(alerts: AlertSettings): AlertSettings {
+  const choice = alerts.kinds[DUE_SOON_KIND_KEY];
+  if (!choice || choice.enabled || choice.seenByUser || choice.repaired || choice.escalated) return alerts;
+  return { ...alerts, kinds: { ...alerts.kinds, [DUE_SOON_KIND_KEY]: { ...choice, enabled: true, osNotification: true } } };
 }
 
 /** Preserve an explicit worker-confinement boolean; when absent, derive it only from stored osToolSandbox === true.
@@ -2418,6 +2430,12 @@ export class SettingsService {
         migrationWriteBack = true;
       }
 
+      let alerts = normalizeAlertSettings(parsed.alerts, appVersion);
+      if (!appliedMigrations.includes(DUE_SOON_ON_BY_DEFAULT_MIGRATION)) {
+        alerts = withDueSoonOnByDefault(alerts);
+        appliedMigrations.push(DUE_SOON_ON_BY_DEFAULT_MIGRATION);
+        migrationWriteBack = true;
+      }
       let idleMemoryChosen = false;
       if (!appliedMigrations.includes(IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION)) {
         const idle = withIdleMemoryOnByDefault(normalizedFeatures);
@@ -2472,7 +2490,7 @@ export class SettingsService {
         }),
         plugins: {},
         pluginConfigs: { ...DEFAULT_SETTINGS.pluginConfigs, ...pluginConfigs },
-        alerts: normalizeAlertSettings(parsed.alerts, appVersion),
+        alerts,
         retiredPluginConfigs: normalizeRetiredPluginConfigs(parsed.retiredPluginConfigs),
         features: { ...DEFAULT_SETTINGS.features, ...normalizedFeatures },
         appliedMigrations,

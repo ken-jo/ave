@@ -916,6 +916,41 @@ describe("NotificationService — never-throw contract (#2103)", () => {
   });
 });
 
+describe("the OS notification master", () => {
+  it.each([...NOTIFICATION_KINDS])("stops the %s OS notification, urgent and focus bypass included, and keeps the record", (kind) => {
+    const win = makeMockWindow({ focused: false });
+    const factory = makeNotificationFactoryStub();
+    let enabled = false;
+    const service = createService(win, factory.factory, { isOsNotificationsEnabled: () => enabled });
+    const cue = { kind, title: "Title", body: "Body", urgent: true, bypassFocusGate: true };
+    const recorded = kind !== "approval" && kind !== "ask-user";
+    expect(service.deliver(cue).accepted).toBe(recorded);
+    expect(factory.calls).toHaveLength(0);
+    expect(win.webContents.send).toHaveBeenCalledTimes(recorded ? 1 : 0);
+    enabled = true;
+    service.fire(cue);
+    expect(factory.calls).toHaveLength(1);
+  });
+});
+
+describe("turn failure notification", () => {
+  it("fires for every failed turn in the background, also right after a success, and only records it in front", () => {
+    const factory = makeNotificationFactoryStub();
+    let focused = false;
+    const win = makeMockWindow();
+    const service = createService(win, factory.factory, { isAnyWindowFocused: () => focused });
+    service.fire({ kind: "turn-end", title: "Done", body: "ok" });
+    service.fire({ kind: "turn-failed", title: "Failed", body: "Open", contextRef: { sessionId: "s1" } });
+    service.fire({ kind: "turn-failed", title: "Failed", body: "Open", contextRef: { sessionId: "s2" } });
+    expect(factory.calls.map(({ title }) => title)).toEqual(["Done", "Failed", "Failed"]);
+    factory.calls[1]?.clickHandler?.();
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC_NOTIFICATION_CLICKED, { kind: "turn-failed", contextRef: { sessionId: "s1" } });
+    focused = true;
+    service.fire({ kind: "turn-failed", title: "Failed", body: "Open" });
+    expect(factory.calls).toHaveLength(3);
+  });
+});
+
 describe("turn completion notification", () => {
   it("reads the master live and suppresses without consuming cooldown even for a focus bypass", () => {
     const factory = makeNotificationFactoryStub();

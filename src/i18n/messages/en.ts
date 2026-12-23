@@ -329,6 +329,7 @@ export const en = {
   "notificationCenter.source.plugin": "Extension",
   "notificationCenter.source.alert": "Alert",
   "notificationCenter.source.turn-end": "Conversation",
+  "notificationCenter.source.turn-failed": "Conversation",
   "notificationCenter.source.approval": "Approval",
   "notificationCenter.source.ask-user": "Question",
 
@@ -888,6 +889,8 @@ export const en = {
   // be_conversationLoop
   "be_conversationLoop.generateTextSystemPrompt": "You are Ave, the user's AI assistant.",
   "be_conversationLoop.notificationTurnEndTitle": "Response complete",
+  "be_conversationLoop.notificationTurnFailedBody": "Open the conversation to see what happened.",
+  "be_conversationLoop.notificationTurnFailedTitle": "Response failed",
   "be_conversationLoop.llmProviderNotConfigured": "LLM provider is not configured. Please check the vendor and API key in settings.",
   "be_conversationLoop.rateLimitWaitKnown": " After approximately {seconds} seconds, sending the same request again",
   "be_conversationLoop.rateLimitWaitUnknown": " After a moment, sending the same request again",
@@ -4114,6 +4117,7 @@ export const en = {
   "memorySaveNotice.retired": "Retired by the memory manager: {titles}. Undo brings them back; the memory panel can restore them too.",
   "memorySaveNotice.managerUnavailable": "The selected memory management model is unavailable, so this was saved as is, without merging or retiring older memories.",
   "idleMemoryNotice.message": "Ave now tidies memory while you are away. Only when memories changed, it sends them to your configured model and rewrites your profile and summaries. Undo changes in the memory view; turn it off in Settings.",
+  "idleMemoryNotice.messageWithDueSoon": "Ave now tidies memory while you are away. Only when memories changed, it sends them to your configured model and rewrites your profile and summaries. Undo changes in the memory view; turn it off in Settings. Ave also reminds you when a Work Board item is due within 24 hours.",
   "idleMemoryNotice.openSettings": "Change in Settings",
   "idleMemoryNotice.openMemory": "Open memory",
   "memoryIdleWork.title": "Done while you were away ({count})",

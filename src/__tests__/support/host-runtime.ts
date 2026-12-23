@@ -59,6 +59,7 @@ export function createDesktopHostFixture(overrides: Partial<DesktopHostCapabilit
     shellOpenExternal: unavailable,
     onBootShutdown: () => {},
     initializeNotificationPresenter: async () => false,
+    gateSiteNotifications: () => {},
     notificationOptions: { isReady: () => false, isAnyWindowFocused: () => false, notificationActivationRegistration: null },
     powerMonitor: { getSystemIdleTime: async () => 0, on: () => {}, removeAllListeners: () => {} },
     audioCapture: { list: unavailable, start: unavailable },

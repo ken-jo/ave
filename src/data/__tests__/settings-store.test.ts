@@ -1690,6 +1690,27 @@ describe("SettingsService role presets", () => {
     expect(service.get("features")?.idleMemoryConsolidation).toBe(true);
   });
 
+  describe("the due-date reminder in a file from a version whose default was off", () => {
+    const untouched = { enabled: false, osNotification: false, visibility: "user-visible", seenByUser: false };
+    const load = (choice?: object) => {
+      if (choice) writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ alerts: { osNotificationsEnabled: true, kinds: { "@host:due-soon": choice } } }));
+      return new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("alerts").kinds["@host:due-soon"];
+    };
+
+    it("is switched on once where nobody has seen it", async () => {
+      expect(load(untouched)).toMatchObject({ enabled: true, osNotification: true, seenByUser: false });
+      await vi.waitFor(() => expect(readFileSync(join(userDataPath, "ave-settings.json"), "utf8")).toContain("due-soon-on-by-default"));
+      const stored = JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8"));
+      stored.alerts.kinds["@host:due-soon"] = untouched;
+      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify(stored));
+      expect(load()).toMatchObject({ enabled: false });
+    });
+
+    it.each([{ seenByUser: true }, { repaired: true }, { escalated: true }])("stays off with %o", (mark) => {
+      expect(load({ ...untouched, ...mark })).toMatchObject({ enabled: false, osNotification: false });
+    });
+  });
+
   describe("idle memory work in a file from a version whose default was off", () => {
     const load = (stored: object) => {
       writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify(stored));

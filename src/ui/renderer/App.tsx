@@ -329,7 +329,8 @@ export function App() {
   const { hydrated: workspaceHydrated } = useMainLayout(api, chatGroups, mainSurfaces);
   // Watch every terminal for attention notifications, including hidden terminals.
   const terminalNotificationTitle = useCallback(() => t("mainPanels.terminalNotificationTitle"), [t]);
-  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle);
+  const osNotificationsAllowed = useCallback(async () => (await api.getSettings()).alerts?.osNotificationsEnabled !== false, [api]);
+  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle, osNotificationsAllowed);
 
   /** Window controls address the focused tile, including search, streaming status and tour prefills. */
   // Split along the longer pixel dimension; tree fractions alone cannot identify it.
@@ -1499,6 +1500,7 @@ export function App() {
     dismissDeprecatedLlmModel,
     idleMemoryNoticeVisible,
     idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
     markIdleMemoryNotice,
     subscriptionRuntimePolicy,
     refresh: refreshLlmSettings,
@@ -2929,7 +2931,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
-          <IdleMemoryNotice visible={idleMemoryNoticeVisible} onSeen={handleIdleMemoryNoticeSeen}
+          <IdleMemoryNotice visible={idleMemoryNoticeVisible} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />

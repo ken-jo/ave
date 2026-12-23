@@ -105,6 +105,20 @@ async function flushTranscript(self: LoopContext, reason: string): Promise<void>
 }
 
 /** Run under an active turn span so generated spans inherit it; no tracer creates no span. */
+/** Says that a turn failed, never why: the reason and the conversation stay in the app. */
+async function notifyTurnFailed(self: LoopContext): Promise<void> {
+  try {
+    await self.deps.notificationService?.fire({
+      kind: "turn-failed",
+      title: t("be_conversationLoop.notificationTurnFailedTitle"),
+      body: t("be_conversationLoop.notificationTurnFailedBody"),
+      contextRef: { sessionId: self.sessionId },
+    });
+  } catch {
+    // A cue must not change the outcome of the turn.
+  }
+}
+
 export async function runTurn(
   self: LoopContext,
   input: string,
@@ -125,11 +139,16 @@ export async function runTurn(
     async (span) => {
       const toolSpans = new Map<string, Span>();
       try {
-        return await hookInfluenceContext.run({ context: [] }, () => runTurnInSpan(self, input, callbacks, abortSignal, options, {
+        const result = await hookInfluenceContext.run({ context: [] }, () => runTurnInSpan(self, input, callbacks, abortSignal, options, {
           tracer,
           span,
           toolSpans,
         }));
+        if (result.stopReason === "context-error" || result.stopReason === "stream-error") await notifyTurnFailed(self);
+        return result;
+      } catch (error) {
+        if (!abortSignal?.aborted && !(error instanceof Error && error.name === "AbortError")) await notifyTurnFailed(self);
+        throw error;
       } finally {
         for (const toolSpan of toolSpans.values()) {
           toolSpan.setAttribute("ave.tool.unfinished", true);

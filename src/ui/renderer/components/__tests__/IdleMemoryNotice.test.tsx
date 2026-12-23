@@ -8,7 +8,7 @@ import { IdleMemoryNotice } from "../IdleMemoryNotice.js";
 function mount() {
   const history = createNotificationHistory();
   const calls = { onSeen: vi.fn(), onOpenSettings: vi.fn(), onOpenMemory: vi.fn() };
-  const view = (visible: boolean) => <NotificationHistoryContext.Provider value={history}><IdleMemoryNotice visible={visible} {...calls} /></NotificationHistoryContext.Provider>;
+  const view = (visible: boolean) => <NotificationHistoryContext.Provider value={history}><IdleMemoryNotice visible={visible} dueSoonReminderOn={false} {...calls} /></NotificationHistoryContext.Provider>;
   const { rerender } = render(view(true));
   return { history, ...calls, show: (visible: boolean) => rerender(view(visible)) };
 }
@@ -38,12 +38,13 @@ it("records that the person used the window with the entry in the inbox, once, a
   const onDelivered = vi.fn();
   const history = createNotificationHistory();
   const view = (visible: boolean) => <NotificationHistoryContext.Provider value={history}>
-    <IdleMemoryNotice visible={visible} onSeen={vi.fn()} onOpenSettings={vi.fn()} onOpenMemory={vi.fn()} onDelivered={onDelivered} />
+    <IdleMemoryNotice visible={visible} dueSoonReminderOn onSeen={vi.fn()} onOpenSettings={vi.fn()} onOpenMemory={vi.fn()} onDelivered={onDelivered} />
   </NotificationHistoryContext.Provider>;
   const { rerender } = render(view(false));
   fireEvent.pointerDown(document.body);
   rerender(view(true));
   expect(onDelivered).not.toHaveBeenCalled();
+  expect(history.getSnapshot()[0]?.message).toContain("업무 보드 마감");
   fireEvent.keyDown(document.body, { key: "a" });
   fireEvent.pointerDown(document.body);
   expect(onDelivered).toHaveBeenCalledOnce();
