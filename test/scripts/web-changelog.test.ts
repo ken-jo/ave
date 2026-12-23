@@ -52,6 +52,13 @@ describe("English release notes", () => {
     return current;
   }
 
+  /** v0.17.0: a release with several sections. */
+  function groupedRelease(): Release {
+    const r = parseChangelog(readFileSync("CHANGELOG.md", "utf8")).find((r) => r.name === "v0.17.0");
+    if (!r) throw new Error("Missing v0.17.0 release");
+    return r;
+  }
+
   it("translates every published release and preserves the grouped section order", () => {
     const all = parseChangelog(readFileSync("CHANGELOG.md", "utf8"));
     const published = all.slice(0, all.findIndex((r) => r.name === "v0.14.0") + 1);
@@ -80,7 +87,7 @@ describe("English release notes", () => {
   });
 
   it("rejects item drift between sections even when the total item count is unchanged", () => {
-    const r = currentRelease();
+    const r = groupedRelease();
     const first = r.blocks[1];
     const next = r.blocks[3];
     if (first?.kind !== "list" || next?.kind !== "list") throw new Error("Missing grouped lists");
@@ -91,10 +98,10 @@ describe("English release notes", () => {
   });
 
   it("rejects missing sections and mismatched block kinds", () => {
-    const r = currentRelease();
+    const r = groupedRelease();
     r.blocks.pop();
     expect(() => englishRelease(r)).toThrow(/has 12 blocks, CHANGELOG.md has 11/u);
-    const changed = currentRelease();
+    const changed = groupedRelease();
     changed.blocks[0] = { kind: "p", text: [{ t: "text", v: "Unexpected paragraph" }] };
     expect(() => englishRelease(changed)).toThrow("block 1 is h3, CHANGELOG.md has p");
   });
