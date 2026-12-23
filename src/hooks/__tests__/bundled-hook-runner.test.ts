@@ -117,6 +117,10 @@ const runnable = () => ({ id: "hook", hookType: "pre" as const, source: "config"
   hookPath: script, command: [fixtureNode, script], configDir: generationRoot, fileDependencies: [script],
   confinement: { kind: "bundled" as const, pluginId: "hook-plugin", dataDir, generationRoot } });
 
+/** The hook as Windows names it. The host's own node may be `/usr/bin/node`, which Windows rules read as a Git Bash program. */
+const windowsNode = "C:\\Program Files\\nodejs\\node.exe";
+const windowsRunnable = () => ({ ...runnable(), command: [windowsNode, script] });
+
 const NO_HOLDER_PLATFORM = "linux" as const;
 
 function admitLinuxHolder() {
@@ -398,12 +402,12 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     });
     sandboxActive = true;
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const result = await runOneHookScript({ ...runnable(), env: { HOOK_PROBE: "-a=b" } }, payload);
+    const result = await runOneHookScript({ ...windowsRunnable(), env: { HOOK_PROBE: "-a=b" } }, payload);
     expect(result).toMatchObject({ decision: "allow", reason: "holder verdict", exitCode: 0 });
     expect(spawnHolder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       label: "hook:hook-plugin", cwd: generationRoot,
       allowRead: [generationRoot], allowWrite: [dataDir], ownedReadRoots: [generationRoot], workspaceRoots: [],
-      args: [script],
+      command: windowsNode, args: [script],
       holderEnv: expect.objectContaining({ PLUGIN_ROOT: generationRoot, PLUGIN_DATA: dataDir, HOOK_PROBE: "-a=b" }),
     }));
     expect(JSON.parse(input)).toMatchObject({ event: "pre" });
@@ -415,7 +419,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     sandboxActive = true;
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     spawnHolder.mockRejectedValue(new Error("grant refused"));
-    const result = await runOneHookScript(runnable(), payload);
+    const result = await runOneHookScript(windowsRunnable(), payload);
     expect(result).toMatchObject({ decision: "deny", reason: "sandbox unavailable: grant refused" });
     expect(spawnHolder).toHaveBeenCalledOnce();
     expect(spawnManaged).not.toHaveBeenCalled();
