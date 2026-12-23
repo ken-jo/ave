@@ -140,7 +140,7 @@ test("a message goes to the other computer, works in the permitted folder, and c
   const model = await startScriptedModel([
     { tool: "write_file", args: { path: "june.md", content: "June: 12\n" } },
     // The container is the one of the shell itself; Windows has no `bash`.
-    ...(process.platform === "win32" ? [] : [{ tool: "bash", args: { command: "cat *.md ../shop-api/notes.txt; echo ran" } }]),
+    ...(process.platform === "win32" ? [] : [{ tool: "bash", args: { command: "cat june.md; perl -e 'open(F, \"../shop-api/notes.txt\"); print <F>'; echo ran" } }]),
     { tool: "write_file", args: { path: ".git/config", content: "[core]\n\thooksPath = /tmp/hooks\n" } },
     { text: "June is summed up." },
   ]);
@@ -186,6 +186,11 @@ test("a message goes to the other computer, works in the permitted folder, and c
       // This computer is set to allow everything, and still the job runs in the default mode: what can be undone in its folder
       // needs nobody, a protected file asks here.
       const card = pages.office.getByTestId("tool-approval-panel");
+      if (process.platform !== "win32") {
+        await expect(card).toContainText("laptop에서 맡긴 일", { timeout: 30_000 });
+        await expect(card).toContainText("cat june.md");
+        await card.getByRole("button", { name: "한 번만 허용" }).click();
+      }
       await expect(card).toContainText(".git/config", { timeout: 30_000 });
       expect(await readFile(join(reports, "june.md"), "utf8")).toBe("June: 12\n");
       if (process.platform === "darwin") expect(model.toolResults()[1]).toMatch(/June: 12[\s\S]*ran/);
