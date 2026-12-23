@@ -542,7 +542,7 @@ function truncateTextToTokenBudget(value: string, tokenBudget: number): string {
 // Require every prompt-memory reader; absent wiring must fail instead of masquerading as empty memory.
 export interface PromptMemorySource {
   getAgentsMd(): string;
-  getProjectAgentsMd(projectRoot: string): ProjectAgentsMd;
+  getProjectAgentsMd(projectRoot: string, folderOnly?: boolean): ProjectAgentsMd;
   getPromptUserPreferences(): string;
   getPromptMemoryIndex(): string;
   getPromptLongTermMemoryOverview(options?: ProjectScopedMemoryOptions): string;
@@ -652,18 +652,18 @@ export class MemoryManager implements PromptMemorySource {
     return this.promptMemoryRemovalGeneration;
   }
 
-  private projectAgentsMdCache: { root: string; sig: string; value: ProjectAgentsMd } | null = null;
+  private projectAgentsMdCache: { root: string; folderOnly: boolean; sig: string; value: ProjectAgentsMd } | null = null;
 
   // Revalidate every candidate and imported path, including absent files, so newly created instructions invalidate the cache.
-  getProjectAgentsMd(projectRoot: string): ProjectAgentsMd {
+  getProjectAgentsMd(projectRoot: string, folderOnly = false): ProjectAgentsMd {
     const root = resolve(projectRoot);
-    if (process.platform === "win32") return discoverProjectAgentsMd(root);
+    if (process.platform === "win32") return discoverProjectAgentsMd(root, { folderOnly });
     const cached = this.projectAgentsMdCache;
-    if (cached && cached.root === root && cached.sig === this.projectAgentsMdSignature(cached.value)) {
+    if (cached && cached.root === root && cached.folderOnly === folderOnly && cached.sig === this.projectAgentsMdSignature(cached.value)) {
       return cached.value;
     }
-    const value = discoverProjectAgentsMd(root);
-    this.projectAgentsMdCache = { root, sig: this.projectAgentsMdSignature(value), value };
+    const value = discoverProjectAgentsMd(root, { folderOnly });
+    this.projectAgentsMdCache = { root, folderOnly, sig: this.projectAgentsMdSignature(value), value };
     return value;
   }
 

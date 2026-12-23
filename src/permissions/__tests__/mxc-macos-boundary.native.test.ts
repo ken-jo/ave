@@ -803,6 +803,8 @@ print scalar <$peer>;
     const command = [
       `cat ${quote(join(other, "secret.txt"))} ${quote(join(home, "secret.txt"))} ../secret.txt link.txt 2>/dev/null`,
       `/usr/bin/perl -e 'open(F, "<", $ARGV[0]) and print <F>' ${quote(join(other, "secret.txt"))}`,
+      // A second name for a file elsewhere would bring it into the folder.
+      `ln ${quote(join(other, "secret.txt"))} linked.txt 2>/dev/null; cat linked.txt 2>/dev/null`,
       `ls ${quote(other)} ${quote(home)} .. 2>/dev/null`,
       "cat own.txt; /usr/bin/perl -e 'print 6*7'; echo written > new.txt; cat new.txt",
     ].join("\n");
