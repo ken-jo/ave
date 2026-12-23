@@ -58,7 +58,7 @@ async function fixture(allowedDomains = ['127.0.0.1']) {
   const catalog = { authorizationScopeId: 'scope', excluded: 0, records: Array.from({ length: 2 }, (_, i) => ({ memoryId: `id-${i}`, contentRevision: `r-${i}`, title: `Title ${i}`, text: `Private memory ${i}`, sourceKind: 'user' as const })) };
   const progress: MemoryMapProgress[] = [];
   const host = new MemoryMapHost({ namespace, provider, validatedModelPath: async () => { throw new Error('Local model must not load'); }, onProgress: value => progress.push(value) });
-  return { changeEndpoint: () => {
+  return { modelEntries: llm.modelListCache.saved.modelEntries, changeEndpoint: () => {
     const next = `${baseUrl}/alternate`;
     llm.vendors['openai-compatible'].baseUrl = next;
     llm.modelListCache.saved.baseUrl = next;
@@ -184,6 +184,15 @@ describe('provider memory embeddings', () => {
       expect(f.chokepoint.mock.calls[0][1]?.signal?.aborted).toBe(true);
       expect(await f.host.get(() => f.catalog)).toBeNull(); expect(f.requests).toHaveLength(1);
     } finally { release(); }
+  });
+  it('finds embedding models the chat list leaves out, and lets a wrongly tagged one be chosen', async () => {
+    const f = await fixture();
+    f.modelEntries.push({ id: 'embed-outside', outputModalities: ['embeddings'] }, { id: 'embed-b', outputModalities: ['text'] });
+    f.modelEntries.splice(1, 1);
+    const listed = (await f.provider.providers()).find(value => value.id === 'openai-compatible');
+    expect(listed).toMatchObject({ models: ['embed-a', 'embed-outside'], otherModels: ['embed-b'] });
+    await expect(f.provider.validate('openai-compatible', 'embed-b')).resolves.toBeUndefined();
+    await expect(f.provider.validate('openai-compatible', 'never-listed')).rejects.toThrow();
   });
   it('refuses configured providers without embedding support with a stable reason', async () => {
     const f = await fixture();

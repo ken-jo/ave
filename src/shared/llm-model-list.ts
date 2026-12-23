@@ -64,7 +64,9 @@ export type LlmModelListCacheEntry = {
   baseUrl?: string;
   credentialScope?: string;
   endpoint: string;
+  /** What the route lists for chat. */
   models: string[];
+  /** Metadata for `models`, then the route's models of another stated kind (embedding, decision), which `models` leaves out. */
   modelEntries?: LlmModelListEntry[];
   /** Set when this answer is the endpoint's whole list: the response carried no continuation marker and every id fit the cache. Only a complete listing
    * can prove a model gone (`resolveModelRetirement`); without it, including every entry written before this field existed, a missing id is unknown. */

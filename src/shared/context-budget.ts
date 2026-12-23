@@ -142,7 +142,8 @@ export function resolveModelRetirement(params: {
     && listingJudgesRetirement(params.vendor, params.baseUrl)
     && listingCanProveRetirement(listing, hit.model.releaseDate)) {
     const wanted = model.toLowerCase();
-    if (!listing.models.some((id) => id.toLowerCase() === wanted)) return "unlisted";
+    const listed = [...listing.models, ...(listing.modelEntries ?? []).map((entry) => entry.id)];
+    if (!listed.some((id) => id.toLowerCase() === wanted)) return "unlisted";
   }
   return hit?.model.status === "deprecated" ? "catalog-deprecated" : undefined;
 }

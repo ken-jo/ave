@@ -8,6 +8,7 @@ import { noRetirementEvidence } from '../../engine/llm/model-wire-gate.js';
 import { LLM_VENDORS, getLlmVendorSettings, canUseLlmVendorWithoutApiKey, isOpenAICompatibleVendor } from '../../shared/llm-vendor-defaults.js';
 import { marketplaceProviderPresetSecretKey } from '../../shared/marketplace-package-assets.js';
 import { isDefaultModelListEndpoint } from '../../engine/llm/model-list.js';
+import { modelKinds, SDK_EMBEDDING_MODELS } from '../../shared/model-kind.js';
 import { MEMORY_EMBEDDING_CONSENT_VERSION, type MemoryEmbeddingConsent } from '../../shared/memory-embedding-config.js';
 import type { EmbeddingNamespace, MemoryEmbeddingProvider, MemoryMapProgress, GraphSnapshot, MemoryMapRecord } from '../../shared/memory-map.js';
 import type { MemoryMapCatalog } from './catalog.js';
@@ -32,10 +33,6 @@ export function selectProviderEmbeddingCache(catalog: MemoryMapCatalog, namespac
   return { records, selected, cache, completed, missing };
 }
 
-const SDK_EMBEDDING_MODELS: Record<string, string[]> = {
-  openai: ['text-embedding-3-small', 'text-embedding-3-large', 'text-embedding-ada-002'],
-  gemini: ['gemini-embedding-001', 'gemini-embedding-2', 'gemini-embedding-2-preview'],
-};
 const DEFAULT_ENDPOINTS: Record<string, string> = { openai: 'https://api.openai.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta' };
 export class ProviderEmbeddings {
   private suspended = false;
@@ -116,24 +113,26 @@ export class ProviderEmbeddings {
         result.push({ ...entry, models: [], reason: 'provider-route-ineligible' });
         continue;
       }
-      const models: string[] = [];
+      const models: string[] = []; const listed: string[] = [];
       const compatible = isOpenAICompatibleVendor(vendor) && (vendor !== 'openai-compatible' || !block.wire || block.wire === 'openai-chat' || block.wire === 'openai-responses' || Boolean(preset));
       const builtInModels = SDK_EMBEDDING_MODELS[vendor];
       if (builtInModels && (!block.baseUrl || block.baseUrl === DEFAULT_ENDPOINTS[vendor])) models.push(...builtInModels);
       for (const cached of Object.values(this.settings.get('llm')?.modelListCache ?? {})) {
         if (cached.vendor !== vendor || (preset ? cached.credentialScope !== preset.providerId || cached.baseUrl !== baseUrl : cached.credentialScope || !isDefaultModelListEndpoint(this.settings.get('llm').vendors, vendor, cached.endpoint))) continue;
         if (compatible || vendor === 'azure-foundry' || vendor === 'openai' || vendor === 'gemini' || (vendor === 'openai-compatible' && block.wire === 'google-gemini')) {
-          for (const entry of cached.modelEntries ?? []) if (entry.outputModalities?.includes('embedding') && cached.models.includes(entry.id)) models.push(entry.id);
+          for (const entry of cached.modelEntries ?? []) if (modelKinds({ vendor, model: entry.id, baseUrl, entry })?.includes('embedding')) models.push(entry.id);
+          listed.push(...cached.models, ...(cached.modelEntries ?? []).map(entry => entry.id));
         }
       }
-      result.push({ ...entry, models: [...new Set(models)], ...(!models.length ? { reason: 'provider-no-embedding-model' as const } : {}) });
+      const otherModels = [...new Set(listed)].filter(model => !models.includes(model));
+      result.push({ ...entry, models: [...new Set(models)], ...(otherModels.length ? { otherModels } : {}), ...(!models.length ? { reason: 'provider-no-embedding-model' as const } : {}) });
     }
     return result;
   }
   async validate(providerId: string, modelId: string): Promise<void> {
     const provider = (await this.providers()).find(value => value.id === providerId);
     if (!provider) throw new MemoryMapHostError('provider-unavailable');
-    if (!provider.models.includes(modelId)) throw new MemoryMapHostError(provider.reason ?? 'provider-no-embedding-model');
+    if (!provider.models.includes(modelId) && !provider.otherModels?.includes(modelId)) throw new MemoryMapHostError(provider.reason ?? 'provider-no-embedding-model');
   }
   async embed(namespace: EmbeddingNamespace, values: string[], signal: AbortSignal, assertAuthority?: () => void): Promise<number[][]> {
     const providerId = namespace.providerId ?? ''; const modelId = namespace.modelId;
