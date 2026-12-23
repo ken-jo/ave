@@ -34,6 +34,7 @@ import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, p
 import { SANDBOX_BARE_REPOSITORY_ENTRIES } from "../permissions/sandbox-write-policy.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
+import { holdGitFolders } from "../permissions/windows-directory-hold.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
@@ -390,6 +391,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
     preparedReadPolicy.seal.verify();
   }
+  // A parser launch runs no command code.
+  if (input.rowScope === undefined) lifecycle.defer(holdGitFolders(input.filesystem.allowWrite));
   const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
   // The scan of a protected read covers exactly its prepared policy, so nothing may widen that policy here.
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined
