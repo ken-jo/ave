@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Bell, X } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type Ref } from "react";
+import { Inbox, X } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
@@ -14,10 +14,11 @@ const ALL_PROJECTS: WorkApprovalsRequest = { allProjects: true };
 const EMPTY_APPROVALS_API: WorkApprovalsProps["api"] = {};
 const SEVERITY_DOT = { info: "bg-info", success: "bg-success", warning: "bg-warning", error: "bg-destructive" };
 
-export function NotificationBell({ history: suppliedHistory, workApprovals, onOpenNotification }: {
+export function NotificationBell({ history: suppliedHistory, workApprovals, onOpenNotification, triggerRef }: {
   history?: NotificationHistory;
   workApprovals?: WorkApprovalsProps;
   onOpenNotification?: (notice: NoticeRecord) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   const { t } = useTranslation();
   const [localHistory] = useState(createNotificationHistory);
@@ -26,7 +27,7 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
   const { state } = useWorkApprovals(workApprovals?.api ?? EMPTY_APPROVALS_API, ALL_PROJECTS);
   const approvalState = workApprovals ? state : { status: "ready" as const, items: [], projects: [], total: 0, requestKey: "all" };
   const approvals = approvalState.status === "ready" ? approvalState.total : 0;
-  const counts = notificationCounts(records, approvals);
+  const counts = notificationCounts(records);
   const [open, setOpen] = useState(false);
   const [clock, setClock] = useState(Date.now);
   const pendingAction = useRef<(() => void) | null>(null);
@@ -40,14 +41,15 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
   useEffect(() => () => history.setOpen(false), [history]);
   const navigate = (action: () => void) => { pendingAction.current = action; handleOpenChange(false); };
   const listFailed = approvalState.status === "error";
+  const failed = counts.error || listFailed;
   return <Popover open={open} onOpenChange={handleOpenChange}>
     <PopoverTrigger asChild>
-      <Button type="button" variant="ghost" size="icon" className="relative h-(--chrome-control-height) w-(--chrome-control-height) shrink-0"
+      <Button ref={triggerRef} type="button" variant="ghost" size="icon" className="relative h-(--chrome-control-height) w-(--chrome-control-height) shrink-0"
         data-testid="notification-bell" aria-label={t("notificationCenter.label", { approvals, unread: counts.unread })}
         title={listFailed ? formatIpcError(approvalState.error, undefined) : t("notificationCenter.title")}>
-        <Bell className="h-4 w-4" aria-hidden="true" />
-        {counts.total > 0 && <Badge aria-hidden="true" data-testid="notification-bell-count" className="pointer-events-none absolute -right-1 top-0 h-3.5 min-w-3.5 justify-center p-0 text-tiny leading-none">{counts.total}</Badge>}
-        {(counts.error || listFailed) && <span data-testid="notification-bell-error" aria-hidden="true" className="pointer-events-none absolute bottom-0 right-0 h-2 w-2 rounded-full bg-destructive" />}
+        <Inbox className="h-4 w-4" aria-hidden="true" />
+        {approvals > 0 && <Badge aria-hidden="true" data-testid="notification-bell-count" className="pointer-events-none absolute -right-1 top-0 h-3.5 min-w-3.5 justify-center p-0 text-tiny leading-none">{approvals}</Badge>}
+        {(counts.unread > 0 || listFailed) && <span data-testid={failed ? "notification-bell-error" : "notification-bell-unread"} aria-hidden="true" className={`pointer-events-none absolute bottom-1 right-1 h-2 w-2 rounded-full ${failed ? "bg-destructive" : "bg-info"}`} />}
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" data-testid="notification-center" aria-label={t("notificationCenter.title")}

@@ -1141,9 +1141,9 @@ Important rules:
   guidance, hook context and the re-prompt are not re-sent. Composer-queue
   steering has no keyboard proof, so it keeps its other-principal treatment and
   is not re-sent either; when the turn had any, retry shows a notice saying so.
-- Window notices, including foreground turn-end records, enter the bell's session
-  history rather than the composer notification area. OS delivery keeps its focus,
-  settings and cooldown gates and also records the event in the bell. Approval
+- Window notices, including foreground turn-end records, enter the notices
+  button's session history rather than the composer notification area. OS delivery keeps its focus,
+  settings and cooldown gates and also records the event there. Approval
   and ask-user requests stay on their cards and never enter the in-app history.
 - The main window uses one responsive layout. A wide canvas may show up to
   four conversations; a narrow canvas draws the focused tile while preserving
