@@ -330,6 +330,9 @@ function assertIsolatedSpawn(command: string, options: SpawnOptions, f: Awaited<
   for (const value of Object.values(PARENT_SECRETS)) expect(Object.values(env)).not.toContain(value);
 }
 
+// The packaged macOS app cannot be simulated on a Windows host, whose paths have no POSIX form.
+const PACKAGED_MAC_HOST = process.platform !== "win32";
+
 // A packaged app reports Electron; an inherited HOME must not decide where the keychain is looked up.
 function stubPackagedMac(): void {
   vi.stubEnv("HOME", "/home/example/redirected");
@@ -338,7 +341,7 @@ function stubPackagedMac(): void {
 }
 
 describe("subscription launch policy", () => {
-  it.each([false, true])("isolates every account command and signs in through the admitted binary's own command (packaged macOS app: %s)", async (packagedMac) => {
+  it.each(PACKAGED_MAC_HOST ? [false, true] : [false])("isolates every account command and signs in through the admitted binary's own command (packaged macOS app: %s)", async (packagedMac) => {
     const f = await fixture();
     if (packagedMac) stubPackagedMac();
     const readFile = vi.spyOn(fs, "readFile");
@@ -403,7 +406,7 @@ describe("subscription launch policy", () => {
     { model: "claude-sonnet-5-5", tools: false },
     { model: undefined, tools: true },
     { model: "claude-sonnet-5-5", tools: true },
-    { model: undefined, tools: true, packagedMac: true },
+    ...(PACKAGED_MAC_HOST ? [{ model: undefined, tools: true, packagedMac: true }] : []),
   ])("uses only documented print flags at the conversation boundary ($model, tools=$tools, packaged macOS app: $packagedMac)", async ({ model, tools, packagedMac = false }) => {
     const f = await fixture();
     if (packagedMac) stubPackagedMac();
