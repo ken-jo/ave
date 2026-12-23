@@ -1,3 +1,4 @@
+import type { StuckWatch } from "../orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
@@ -165,6 +166,8 @@ export async function queryLoop(
       isMemoryWriteTainted?: () => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
+      /** Set while the conversation may still move up to the model for hard tasks. */
+      stuckWatch?: StuckWatch;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -891,6 +894,7 @@ export async function queryLoop(
             toolErrors: toolErrorsRun,
           },
         });
+        if (progressNudgeBranch === "cadence") bounds.stuckWatch?.progressNote();
         toolErrorsAtLastProgressNudge = toolErrorsRun;
         roundIndexAtLastProgressNudge = roundIndex;
       }
@@ -2213,6 +2217,7 @@ export async function queryLoop(
         });
       }
 
+      bounds.stuckWatch?.toolResults(toolUsesForExecutor, toolResults);
       refusedToolCalls += toolResults.filter(result => result.hostRefused).length;
       toolErrorsRun += toolResults.filter((tr) => tr.is_error === true).length;
 

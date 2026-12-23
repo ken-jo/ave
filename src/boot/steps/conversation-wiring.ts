@@ -230,6 +230,7 @@ export async function wireConversation(
     agentProfileStore,
     mainWindow,
     subscriptionProviderFactory,
+    isSubscriptionConnected,
   } = ctx;
   // User-typed skill names route to the model for skill_load.
   const isSkillName = (name: string): boolean =>
@@ -340,6 +341,7 @@ export async function wireConversation(
   const chatLoopDeps = {
     ...commonLoopServices,
     systemPromptBuilder,
+    isSubscriptionConnected,
     supportsA2AParentDelivery: true,
     memoryManager,
     routineEngine,

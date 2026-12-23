@@ -159,7 +159,8 @@ export interface TurnCallbacks {
   }) => void;
   // Recovery exhaustion requires a persistent renderer notice that manual intervention is needed.
   onRecoveryExhausted?: () => void;
-  onFallback?: (from: string, to: string) => void;
+  /** The model changed in a running conversation: unreachable without a `cause`, else moved up by the orchestrator. */
+  onFallback?: (from: string, to: string, cause?: import("../../shared/orchestrator.js").RaiseReason) => void;
   onLlmStatus?: (status: FallbackStatus) => void;
 
   onGuidanceInjected?: (text: string, row: GuidanceInjectionRow) => void;
@@ -326,6 +327,9 @@ export interface ConversationLoopDeps {
   // Session and profile overrides replace API model selection; verify subscription candidates against the live catalog.
   // Runtimes without model selection retain their persisted defaults.
   modelOverride?: string;
+  /** A person's own chat, whose model may follow its task (see orchestrator.ts). Never a routine, a sub-agent or a side chat. */
+  picksModelByTask?: boolean;
+  isSubscriptionConnected?: import("./active-chat-model.js").SubscriptionConnectionReader;
   // Intersect forced scope and plugin activations with this hard allowlist.
   allowedPluginIds?: ReadonlySet<string>;
   // Background writes must ask and cannot rely on automatic or cached allows.

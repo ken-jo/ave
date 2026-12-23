@@ -1,7 +1,7 @@
 import type { LLMSettings, SettingsService } from "../data/settings-store.js";
 import type { ChatRouteRef } from "../shared/chat-route.js";
 import { resolveRouteModelRetirement } from "../shared/context-budget.js";
-import { getLlmVendorSettings, isRetiredLlmModelMarker } from "../shared/llm-vendor-defaults.js";
+import { activeLlmRouteModel, getLlmVendorSettings, isRetiredLlmModelMarker } from "../shared/llm-vendor-defaults.js";
 import { subscriptionRuntimeDescriptor } from "../shared/subscription-runtime.js";
 import { sameSystemSubagentRouteIdentity } from "../shared/system-subagent-model.js";
 import { t } from "../i18n/index.js";
@@ -43,6 +43,15 @@ export function llmSettingsForRoute(settingsService: RouteSettings, route: ChatR
   return resolveRouteModelRetirement(routed, installedPresets(settingsService, presetId)) === "unlisted"
     ? { ...routed, retiredProvider: { vendor, model, reason: "unlisted" } }
     : routed;
+}
+
+/** The name a person knows a route's model by. */
+export function chatRouteModelName(settingsService: RouteSettings, route: ChatRouteRef | undefined): string {
+  const llm = llmSettingsForRoute(settingsService, route);
+  if (llm.activeChatRuntime?.kind === "subscription") {
+    return llm.activeChatRuntime.model ?? subscriptionRuntimeDescriptor(llm.activeChatRuntime.provider).label;
+  }
+  return activeLlmRouteModel(llm);
 }
 
 /** The one place the engine reads a conversation's model settings from. */

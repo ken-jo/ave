@@ -50,12 +50,13 @@ import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.j
 import { t } from "../i18n/index.js";
 import { resolveContextWindowForRoute } from "../shared/context-budget.js";
 import { compactionModelSelection } from "../shared/compaction-model.js";
-import { conversationLlmSettings, conversationModelOverride } from "./conversation-route.js";
+import { conversationLlmSettings, conversationModelOverride, llmSettingsForRoute } from "./conversation-route.js";
+import type { ModelPick } from "../shared/orchestrator.js";
 import type { ChatRouteRef } from "../shared/chat-route.js";
 import { generateSuggestedReplies, type SuggestionModelRoute } from "./suggested-replies.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { resolveSystemSubagentRoute } from "./system-subagent-route.js";
-import { buildProvider, generateText, generateTextForRoute, generateTextOnCachedPrefix, resolveVendorName } from "./turn/provider.js";
+import { buildProvider, generateText, generateTextForRoute, generateTextOnCachedPrefix, providerMatchesActiveChatRuntime, resolveVendorName } from "./turn/provider.js";
 import type { GenerateTextOptions } from "./turn/provider.js";
 import { fireLifecycleEvent, fireUserPromptSubmit } from "./turn/lifecycle-hooks.js";
 import {
@@ -166,6 +167,10 @@ export class ConversationLoop {
   #nextRoute: { route: ChatRouteRef | undefined } | null = null;
   /** This conversation's own model route; undefined follows Settings. Read it through conversationLlmSettings. */
   get conversationRoute(): ChatRouteRef | undefined { return this.#conversationRoute; }
+  #modelPick: ModelPick | undefined;
+  /** Why the conversation runs on its model, when the orchestrator or the person picked it. */
+  get modelPick(): ModelPick | undefined { return this.#modelPick; }
+  private readonly modelPickListeners = new Set<() => void>();
   readonly history: ConversationHistory;
   readonly toolExecutor: ToolExecutor;
 
@@ -583,17 +588,60 @@ export class ConversationLoop {
   }
 
   /** Move this conversation to its own model route and keep it with the session; undefined follows Settings again. It takes
-   * effect at the next turn boundary, on the history as it stands. */
-  async setConversationRoute(route: ChatRouteRef | undefined): Promise<void> {
-    const { sessionId } = this;
-    await saveConversationRoute(this, route);
-    if (this.sessionId !== sessionId) return;
-    if (this.hasActiveTurn()) this.#nextRoute = { route };
-    else await this.#applyConversationRoute(route);
+   * effect at the next turn boundary, on the history as it stands. This is the person's choice: nothing moves the
+   * conversation on its own afterwards. */
+  setConversationRoute(route: ChatRouteRef | undefined): Promise<void> {
+    return this.applyModelPick({ ...this.#modelPick, pinned: true }, { route });
   }
 
-  /** Take over the route of the session this loop moves to. */
-  restoreConversationRoute(route: ChatRouteRef | undefined): Promise<void> {
+  /** Record a pick and, with `move`, change the route in the same write. A `provider` built for that route takes effect at once,
+   * which only a turn that has not read its model yet may ask for; without one the next turn boundary applies it. */
+  async applyModelPick(pick: ModelPick, move?: { route: ChatRouteRef | undefined; provider?: LLMProvider }): Promise<void> {
+    const { sessionId } = this;
+    const previous = this.#modelPick;
+    // Taken before the write, so an answer still under way sees that it was overtaken.
+    this.#modelPick = pick;
+    try {
+      await saveConversationRoute(this, move ? move.route : this.#nextRoute ? this.#nextRoute.route : this.#conversationRoute, pick);
+    } catch (error) {
+      if (this.#modelPick === pick) this.#modelPick = previous;
+      throw error;
+    }
+    if (this.sessionId !== sessionId || this.#modelPick !== pick) return;
+    if (move?.provider) {
+      this.#nextRoute = null;
+      this.#conversationRoute = move.route;
+      this.lastReportedSubscriptionContextWindow = null;
+      this.provider = move.provider;
+      this.notifyProviderReadiness();
+    } else if (move && this.hasActiveTurn()) this.#nextRoute = { route: move.route };
+    this.#notifyModelPick();
+    if (move && !move.provider && !this.hasActiveTurn()) await this.#applyConversationRoute(move.route);
+  }
+
+  /** The provider of a route, or null when a turn could not run on it now. Changes nothing. */
+  async usableProvider(route: ChatRouteRef | undefined): Promise<LLMProvider | null> {
+    const llm = llmSettingsForRoute(this.deps.settingsService, route);
+    if (llm.activeChatRuntime?.kind === "subscription"
+      && await this.deps.isSubscriptionConnected?.(llm.activeChatRuntime.provider) === false) return null;
+    const provider = await buildProvider(this.deps, { route }).catch(() => null);
+    return providerMatchesActiveChatRuntime(provider, llm) ? provider : null;
+  }
+
+  onModelPickChanged(listener: () => void): () => void {
+    this.modelPickListeners.add(listener);
+    return () => { this.modelPickListeners.delete(listener); };
+  }
+
+  #notifyModelPick(): void {
+    for (const listener of [...this.modelPickListeners]) {
+      try { listener(); } catch { /* A window that cannot be told does not change the conversation. */ }
+    }
+  }
+
+  /** Take over the route of the session this loop moves to, and why it was picked. */
+  restoreConversationRoute(route: ChatRouteRef | undefined, pick?: ModelPick): Promise<void> {
+    this.#modelPick = pick;
     return isDeepStrictEqual(route, this.#conversationRoute) ? Promise.resolve() : this.#applyConversationRoute(route);
   }
 

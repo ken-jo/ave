@@ -3,6 +3,7 @@ import type { ConversationLoop, SessionTransitionLease } from "../conversation-l
 import { posix, win32 } from "node:path";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { type SessionKind } from "../../shared/session-lookup.js";
+import type { ModelPick } from "../../shared/orchestrator.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { GenericMessage } from "../llm/types.js";
 import type { WorkspaceRootRevocationOptions } from "./types.js";
@@ -411,7 +412,7 @@ async function loadHeldSession(
     self.sessionRoutineTitle = sessionMeta?.routineTitle ?? null;
     self.sessionAdditionalDirectories = [];
     // As for a fresh session: the next turn awaits the rebuild and reports a failure.
-    await self.restoreConversationRoute(sessionMeta?.chatRoute).catch(() => undefined);
+    await self.restoreConversationRoute(sessionMeta?.chatRoute, sessionMeta?.modelPick).catch(() => undefined);
     self.gitIgnoreVerdicts.clear();
     applyProjectContext(self, sessionMeta?.projectRoot
       ? {
@@ -509,11 +510,17 @@ export async function startRoutineConversation(
   }
 
 /** Keep the conversation's route with its session, so a reopened conversation stays on its model. */
-export async function saveConversationRoute(self: ConversationLoop, chatRoute: ChatRouteRef | undefined): Promise<void> {
+export async function saveConversationRoute(
+  self: ConversationLoop, chatRoute: ChatRouteRef | undefined, modelPick: ModelPick | undefined,
+): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   const { sessions } = self.deps.memoryManager;
-  const metadata = sessions.loadSessionMetadata(self.sessionId) ?? { sessionKind: self.sessionKind };
-  await sessions.saveSessionMetadata(self.sessionId, { ...metadata, chatRoute });
+  const metadata = sessions.loadSessionMetadata(self.sessionId) ?? {
+    sessionKind: self.sessionKind,
+    // As when a chat starts: the default directory is no project of its own.
+    ...(self.sessionProjectIsDefault ? {} : currentProjectContext(self)),
+  };
+  await sessions.saveSessionMetadata(self.sessionId, { ...metadata, chatRoute, modelPick });
 }
 
 export async function branchFromCheckpoint(self: ConversationLoop, compactNum: number): Promise<{
@@ -567,6 +574,7 @@ export async function branchFromCheckpoint(self: ConversationLoop, compactNum: n
       ...(self.sessionRoutineTitle ? { routineTitle: self.sessionRoutineTitle } : {}),
       ...currentProjectContext(self),
       ...(self.conversationRoute ? { chatRoute: self.conversationRoute } : {}),
+      ...(self.modelPick ? { modelPick: self.modelPick } : {}),
       parentSessionId: self.sessionId,
       ...(target.summary ? { summaryPreamble: target.summary } : {}),
       branchedFromCompactNum: compactNum,

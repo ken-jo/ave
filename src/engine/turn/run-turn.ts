@@ -53,6 +53,8 @@ import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
 import { chatRouteUnavailableMessage, conversationLlmSettings } from "../conversation-route.js";
+import { judgeTask, watchForStuck } from "../orchestrator.js";
+import type { RaiseReason } from "../../shared/orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -593,6 +595,7 @@ async function runTurnInSpan(
       if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
       options.replay.accept();
     }
+    const isFirstMessage = self.history.length === 0;
     const memoryQuery = memoryTurnQuery(input, self.history.getMessages());
     const turnUserMessage = self.history.append({
       role: "user",
@@ -631,6 +634,14 @@ async function runTurnInSpan(
       role: "user",
       historySize: self.history.length,
     });
+    const onRaised = (from: string, to: string, cause: RaiseReason) => callbacks?.onFallback?.(from, to, cause);
+    const judged = self.deps.picksModelByTask && self.sessionKind === "main" && !noApprover
+      && (userKeyboardVerified || isRemoteControllerTurn) && options.unattendedAuthority === undefined
+      && !options.routineScope && !turnExtensionPolicyContext.getStore()?.unattendedStage && !self.deps.modelOverride;
+    // Runs beside the steps below that do not depend on the model; the first one that does waits for it.
+    const picking = judged ? judgeTask(self, isFirstMessage, {
+      messageId: turnUserMessage.meta.messageId, text: input, profile: options.rolePrompt?.name, signal: turnSignal,
+    }, onRaised) : undefined;
     // Persist accepted input before preflight or provider work can throw and erase the question.
     await flushTranscript(self, "turn-accepted");
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
@@ -639,6 +650,10 @@ async function runTurnInSpan(
       await journal.begin();
       self.activeTurnJournal = journal;
     }
+
+    // Once per turn, before any request is measured or built, so every round's selection for this query can use it.
+    await self.prepareMemoryQuery(memoryQuery, turnSignal);
+    if (picking) await picking;
 
     // Set tool scope before prompt building so advertised schemas match execution scope.
     // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
@@ -650,9 +665,6 @@ async function runTurnInSpan(
       ? `subscription:${subscriptionRuntime.provider}/${subscriptionRuntime.model || "default"}`
       : undefined;
     const initialToolSchemas = self.rebuildToolSchemas(scope);
-
-    // Once per turn, before any request is measured or built, so every round's selection for this query can use it.
-    await self.prepareMemoryQuery(memoryQuery, turnSignal);
 
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
     if (self.provider && !self.deps.disableSessionPersistence) {
@@ -716,6 +728,7 @@ async function runTurnInSpan(
     const hostTerminalTurn = (userKeyboardVerified || isRemoteControllerTurn) && isUntaintedToolTrustOrigin(toolTrustOrigin) && memoryCaptureTaint.size === 0
       && options?.unattendedAuthority === undefined && self.sessionKind !== "subagent"
       ? { sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId } : undefined;
+    const stuckWatch = judged ? watchForStuck(self, turnUserMessage.meta.messageId, onRaised) : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -745,6 +758,7 @@ async function runTurnInSpan(
           memoryQuery,
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
+          ...(stuckWatch ? { stuckWatch } : {}),
           isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),
           ...(onStopHook ? { onStopHook } : {}),
         },

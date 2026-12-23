@@ -2003,6 +2003,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         ...(currentMeta?.projectName ? { projectName: currentMeta.projectName } : {}),
         ...(currentMeta?.summaryPreamble ? { summaryPreamble: currentMeta.summaryPreamble } : {}),
         ...(currentMeta?.chatRoute ? { chatRoute: currentMeta.chatRoute } : {}),
+        ...(currentMeta?.modelPick ? { modelPick: currentMeta.modelPick } : {}),
       });
       const loaded = await conversationLoop.loadSession(newId);
       if (loaded) registerGroupApprovalOwner(group);

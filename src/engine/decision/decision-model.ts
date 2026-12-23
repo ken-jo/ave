@@ -6,7 +6,7 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { createDecisionModel } from "../llm/provider-factory.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 import { createSystemSubagentProviderPlan, type SystemSubagentRouteDeps } from "../system-subagent-route.js";
-import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
+import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
 
 type DecisionQuestion =
@@ -25,6 +25,8 @@ interface DecisionRequest<Questions extends Record<string, DecisionQuestion>> {
   questions: Questions;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Who asks, so its use is counted apart. */
+  functionId?: ModelCallFunctionId;
 }
 
 type DecisionOutcome<Questions extends Record<string, DecisionQuestion>> =
@@ -59,7 +61,7 @@ function failureOf(error: unknown): DecisionFailure {
 export async function decide<const Questions extends Record<string, DecisionQuestion>>(
   deps: SystemSubagentRouteDeps,
   entry: DecisionModelEntry,
-  { state, questions, timeoutMs, signal }: DecisionRequest<Questions>,
+  { state, questions, timeoutMs, signal, functionId = MODEL_CALL_FUNCTION_IDS.decision }: DecisionRequest<Questions>,
 ): Promise<DecisionOutcome<Questions>> {
   if (!mayReceiveContent(entry)) return failed("consent-required");
   const { ref } = entry;
@@ -83,13 +85,13 @@ export async function decide<const Questions extends Record<string, DecisionQues
       maxRetries: 0,
       // A chat judge on the Responses wire stores the request by default.
       ...(ref.wire === "chat" ? { providerOptions: { openai: { store: false }, azure: { store: false } } } : {}),
-      telemetry: { recordInputs: false, recordOutputs: false, functionId: MODEL_CALL_FUNCTION_IDS.decision },
+      telemetry: { recordInputs: false, recordOutputs: false, functionId },
     });
   }, timeoutMs, signal, "decision model");
   // Every answered request is counted here, also one whose answer was refused or unusable.
   if (spent) {
     recordModelCallUsage({
-      functionId: MODEL_CALL_FUNCTION_IDS.decision, vendor: ref.vendor, model: ref.model,
+      functionId, vendor: ref.vendor, model: ref.model,
       systemPrompt: questionText, tools: undefined,
       usage: { inputTokens: spent.inputTokens ?? 0, outputTokens: spent.outputTokens ?? 0 },
     });

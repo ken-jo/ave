@@ -120,7 +120,7 @@ function choosesChatModel(patch: Record<string, unknown> | undefined, saved: LLM
 
 /** The settings shape the renderer sees. Authoritative remote route lineage (`a2aRemote`) is main-only and never projected to the renderer. The upstream proxy (`upstreamProxy`) crosses only through its own permissions channels; the validated local model location stays in main. The session indexing switch is projected only when applicable.
  * Main resolves the active model from the saved route and its connection. */
-export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding" | "decisionModels"> & {
+export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding" | "decisionModels" | "orchestrator"> & {
   readonly activeChatModel: ActiveChatModel;
 };
 
@@ -130,7 +130,7 @@ export async function rendererSettingsSnapshot(
   isSubscriptionConnected?: SubscriptionConnectionReader,
 ): Promise<RendererSettingsSnapshot> {
   // `upstreamProxy` has its own channels (permissions upstreamProxyGet/Set).
-  const { a2aRemote: _mainOnly, upstreamProxy: _ownChannel, memoryEmbedding: _embeddingConfig, decisionModels: _decisionModels, ...projected } = structuredClone(snapshot);
+  const { a2aRemote: _mainOnly, upstreamProxy: _ownChannel, memoryEmbedding: _embeddingConfig, decisionModels: _decisionModels, orchestrator: _orchestrator, ...projected } = structuredClone(snapshot);
   const activeChatModel = await resolveMainActiveChatModel(settingsService, undefined, isSubscriptionConnected);
   if (process.platform === "win32") {
     if ((await refreshWindowsBackgroundAdmission("switches")).areSwitchesAvailable()) {
@@ -770,6 +770,10 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     // Written only by the decision-model channels, which test a model and record consent before it is saved.
     if (partial && typeof partial === "object" && Object.hasOwn(partial, "decisionModels")) {
       return { ok: false, error: "decision-model-settings-main-owned" };
+    }
+    // Decides which provider reads a conversation: changed only in the app's own window.
+    if (partial && typeof partial === "object" && Object.hasOwn(partial, "orchestrator")) {
+      return { ok: false, error: "orchestrator-settings-main-owned" };
     }
     // Where the sandbox egress proxy sends allowed connections: written only through the
     // permissions upstreamProxySet channel, which validates it and keeps credentials in the secret store.

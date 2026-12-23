@@ -1,5 +1,6 @@
 /** All adapters share one semantic timeline; raw frames are not an alternative event source.
  * Shared surfaces require explicit projection and grants; ownerDetail stays trusted-owner-only. */
+import type { RaiseReason } from "../shared/orchestrator.js";
 import type { McpUiPayload } from "../mcp/types.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
@@ -166,7 +167,7 @@ export type PlatformConversationEvent =
   }
   | { readonly kind: "usage.reported"; readonly ownerDetail: ConversationUsageReport }
   | { readonly kind: "model.status"; readonly ownerDetail: { readonly status: FallbackStatus } }
-  | { readonly kind: "model.fallback"; readonly from: string; readonly to: string }
+  | { readonly kind: "model.fallback"; readonly from: string; readonly to: string; readonly cause?: RaiseReason }
   | {
     readonly kind: "guidance.applied";
     readonly text: string;

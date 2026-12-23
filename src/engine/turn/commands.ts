@@ -139,7 +139,8 @@ async function handleModelCommand(self: ConversationLoop, args: string, onSucces
     return t("be_conversationLoop.cmdModelCurrent", { model: currentModel() || "-" });
   }
   // Before the capability check: a conversation can sit on a plan whose model cannot be named and still return to Settings.
-  if (requested === MODEL_COMMAND_RESET && self.conversationRoute) {
+  // Said before the first message, it also keeps the orchestrator out.
+  if (requested === MODEL_COMMAND_RESET && (self.conversationRoute || self.deps.picksModelByTask)) {
     await self.setConversationRoute(undefined);
     onSuccess?.();
     return t("be_conversationLoop.cmdModelReset", { model: currentModel() || "-" });

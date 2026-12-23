@@ -1,3 +1,4 @@
+import { DEFAULT_ORCHESTRATOR_SETTINGS } from "../shared/orchestrator.js";
 import {
   DEFAULT_CORP_CA_COMMON_NAME,
 } from "../shared/corp-ca-common-name.js";
@@ -96,6 +97,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   upstreamProxy: { ...DEFAULT_UPSTREAM_PROXY },
   decisionModels: [],
+  orchestrator: DEFAULT_ORCHESTRATOR_SETTINGS,
   diagnostics: {
     // Raw crash-dump binaries excluded by default; metadata-only in the bundle.
     includeCrashDumps: false,

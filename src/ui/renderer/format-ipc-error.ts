@@ -154,6 +154,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "a2a-remote-settings-main-owned": "formatIpcError.managed",
   "applied-migrations-main-owned": "formatIpcError.managed",
   "decision-model-settings-main-owned": "formatIpcError.managed",
+  "orchestrator-settings-main-owned": "formatIpcError.managed",
   "legacy-marketplace-lists-main-owned": "formatIpcError.managed",
   "model-list-cache-main-owned": "formatIpcError.modelListCacheMainOwned",
   "missing-durable-confirm": "formatIpcError.missingDurableConfirm",

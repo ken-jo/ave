@@ -19,6 +19,8 @@ export const MODEL_CALL_FUNCTION_IDS = {
   judge: "ave.judge",
   /** A question to a decision model. */
   decision: "ave.decision",
+  /** The question that picks a conversation's model by task. */
+  orchestrator: "ave.orchestrator",
   /** The approval-sentence selector. */
   selector: "ave.selector",
   /** Memory capture, consolidation, preference refresh and skill-memory review. */
