@@ -2145,13 +2145,11 @@ export const en = {
   "compactedToolResult.expandButton": "[Expand]",
 
   // compactionSettings
-  "compactionSettings.title": "Compaction",
   "compactionSettings.model": "Compaction model",
   "compactionSettings.currentModel": "Current chat model",
   "compactionSettings.description": "Follow the current chat model or choose a connected provider model for compaction. Add focus instructions after /compact to choose what to keep.",
   "compactionSettings.selectedUnavailable": "The selected compaction model is unavailable. Choose an available model or follow the current chat model before compacting.",
   "compactionSettings.saveFailed": "Could not save the compaction model. Your changes are still here; try again.",
-  "memoryManagerSettings.title": "Memory management",
   "memoryManagerSettings.model": "Memory management model",
   "memoryManagerSettings.currentModel": "Current chat model",
   "memoryManagerSettings.description": "Ave manages saved memories automatically: this model decides whether a new memory is added, updates or merges existing ones, retires stale ones, and picks memories out of history before it is compacted. Follow the current chat model or choose a connected provider model.",
@@ -8496,7 +8494,7 @@ export const en = {
   "agentSetup.raise": "Move up to the hard-task model when stuck",
   "agentSetup.raiseDetail": "Once per conversation, and never back down.",
   "agentSetup.openPage": "Open Agent setup",
-  "agentSetup.movedModels": "The compaction and memory models are in Agent setup.",
+  "agentSetup.movedModels": "The conversation summary and memory tidying models are in Agent setup.",
   "agentSetup.movedMemory": "Memory embeddings and idle work are in Agent setup.",
   "agentSetup.check.timeout": "The model did not answer the test question in time. Pick a faster one or try again.",
   "agentSetup.check.unreachable": "The model's server could not be reached. Check its address and that it is running.",

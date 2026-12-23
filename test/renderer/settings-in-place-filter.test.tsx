@@ -166,6 +166,24 @@ describe("settings in-place editor", () => {
     clickSettingsTab(view.container, "agent-setup");
     await waitFor(() => expect(row("features.idleMemoryConsolidation").hidden).toBe(false));
   });
+  it("finds one row inside a section that holds others", async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.llm.compactionModelSelection = { vendor: "claude", model: "summary-model" };
+    const view = await renderSettings(settings);
+    const isShown = (section: string) => {
+      const node = requiredFixture(view.container.querySelector<HTMLElement>(`[data-settings-section="${section}"]`));
+      return node.closest("[hidden]") === null;
+    };
+    const expectOnlySummary = () => waitFor(() => {
+      expect(isShown("llm-compaction")).toBe(true);
+      expect(isShown("llm-memory-manager")).toBe(false);
+    });
+    fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
+    await expectOnlySummary();
+    fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
+    fireEvent.change(view.getByRole("searchbox", { name: "Search settings" }), { target: { value: "conversation summary" } });
+    await expectOnlySummary();
+  });
   it("mounts the panels again for a second search without re-reading what the editor already holds", async () => {
     const view = await renderSettings();
     const settingsReaders: string[] = [];

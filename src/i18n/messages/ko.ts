@@ -2147,13 +2147,11 @@ export const ko: Record<MessageCatalogKey, string> = {
   "compactedToolResult.expandButton": "[펼치기]",
 
   // compactionSettings
-  "compactionSettings.title": "대화 압축",
   "compactionSettings.model": "압축 모델",
   "compactionSettings.currentModel": "현재 채팅 모델",
   "compactionSettings.description": "현재 채팅 모델을 따르거나 연결된 공급자의 모델로 대화를 압축합니다. /compact 뒤에 지침을 적어 보존할 내용을 정할 수 있습니다.",
   "compactionSettings.selectedUnavailable": "선택한 압축 모델을 사용할 수 없습니다. 사용 가능한 모델을 고르거나 현재 채팅 모델 따르기로 바꾼 뒤 압축하세요.",
   "compactionSettings.saveFailed": "압축 모델을 저장하지 못했습니다. 입력한 내용은 유지됩니다. 다시 시도하세요.",
-  "memoryManagerSettings.title": "메모리 관리",
   "memoryManagerSettings.model": "메모리 관리 모델",
   "memoryManagerSettings.currentModel": "현재 채팅 모델",
   "memoryManagerSettings.description": "Ave가 저장된 메모리를 자동으로 관리합니다. 이 모델이 새 메모리를 추가할지, 기존 메모리를 고치거나 합칠지, 오래된 메모리를 보관함으로 옮길지 정하고, 대화를 압축하기 전에 남길 메모리를 고릅니다. 현재 채팅 모델을 따르거나 연결된 공급자의 모델을 고르세요.",
@@ -8498,7 +8496,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "agentSetup.raise": "막히면 어려운 작업 모델로 올리기",
   "agentSetup.raiseDetail": "대화당 한 번만 올리고, 다시 내리지 않습니다.",
   "agentSetup.openPage": "에이전트 구성 열기",
-  "agentSetup.movedModels": "대화 압축과 메모리 관리 모델은 에이전트 구성에 있습니다.",
+  "agentSetup.movedModels": "대화 요약과 기억 정리 모델은 에이전트 구성에 있습니다.",
   "agentSetup.movedMemory": "메모리 임베딩과 유휴 작업은 에이전트 구성에 있습니다.",
   "agentSetup.check.timeout": "시험 질문에 제때 답하지 않았습니다. 더 빠른 모델을 고르거나 다시 시도하세요.",
   "agentSetup.check.unreachable": "모델 서버에 연결하지 못했습니다. 주소와 서버 상태를 확인하세요.",
