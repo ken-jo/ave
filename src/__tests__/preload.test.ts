@@ -622,6 +622,13 @@ describe("preload — plugin webview asset URLs", () => {
     expect(mockInvoke.mock.calls).toEqual([[CHANNELS.sidechat.getSubAgentTranscript, request]]);
   });
 
+  it("refuses a transcript file transfer outside a trusted copy dispatch", async () => {
+    const { buildPublicSurface } = await import("../preload/public-surface.js");
+    const transfer = buildPublicSurface().chatGroup("group-2").transcriptTransfer;
+    expect(await transfer({ action: "copy", text: "selected", sessionId: "s" })).toEqual({ ok: false, error: "transfer-failed" });
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
   it.each([MAIN_CHAT_GROUP_ID, "group-2"])("stamps every display page operation for %s", async (chatGroupId) => {
     const { buildPublicSurface } = await import("../preload/public-surface.js");
     const api = buildPublicSurface();

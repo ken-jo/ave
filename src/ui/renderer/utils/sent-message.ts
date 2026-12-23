@@ -1,4 +1,5 @@
 import { pastedAttachmentSpans } from "../../../shared/file-mention-reference.js";
+import type { TranscriptControl } from "../state/transcript-view.js";
 
 export interface SentPaste {
   n: number;
@@ -32,6 +33,12 @@ export function splitSentMessage(text: string): { typed: string; pastes: SentPas
   // the space there; words on a line of their own keep their indentation.
   const own = typed.map(part => part.replace(/^(?:\n\n[ \t]+(?=\S)|(?:[ \t]*\n)+)/, "").trimEnd());
   return { typed: own.filter(Boolean).join("\n"), pastes };
+}
+
+/** The controls that keep a sent message's expansion state: its own text first, then each paste. */
+export function sentMessageControls({ view, key }: TranscriptControl, text: string): TranscriptControl[] {
+  const { pastes } = splitSentMessage(text);
+  return Array.from({ length: pastes.length + 1 }, (_, index) => ({ view, key: JSON.stringify([key, "sent", index]) }));
 }
 
 /** One line that names a message without printing its pastes, each as the marker the composer showed for it. */
