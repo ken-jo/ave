@@ -7,12 +7,14 @@ import type { LLMVendor } from "../../../../shared/llm-vendor-defaults.js";
 import { subscriptionRuntimeDescriptor, type SubscriptionRuntimeId } from "../../../../shared/subscription-runtime.js";
 import type { SubscriptionProviderView } from "../../tabs/SubscriptionProvidersSection.js";
 import {
+  apiModelOption,
   apiModelOptions,
   configuredApiRoutes,
   favoriteModelOptions,
   modelListStatesFromCache,
   modelProviderTabs,
   rememberedSubscriptionModels,
+  rowModelChoices,
   subscriptionModelOptions,
   toggledModelPins,
   unlistedSavedModel,
@@ -83,6 +85,28 @@ describe("offered API models", () => {
     const routes = configuredApiRoutes(apiCatalog({ cache }), null);
     expect(routes).toEqual([{ vendorId: "openai", modelListKey: "openai\n\n" }]);
     expect(favoriteModelOptions(offered(apiCatalog({ cache })), ["gpt-4o"])).toEqual([]);
+  });
+});
+
+describe("models a route lists for other jobs", () => {
+  const cache = listing("openai", ["gpt-5.4"]);
+  for (const listed of Object.values(cache)) listed.modelEntries = [{ id: "gpt-5.4", outputModalities: ["text"] }, { id: "vectors", outputModalities: ["embeddings"] }];
+
+  it("stay out of the chat list, and join it only where a row asks for them", () => {
+    const catalog = apiCatalog({ cache });
+    expect(offered(catalog).map((option) => option.modelId)).toEqual(["gpt-5.4"]);
+    expect(apiModelOptions(catalog, [OPENAI_ROW], { otherKinds: true, t }).map((option) => [option.modelId, option.kinds]))
+      .toEqual([["gpt-5.4", ["chat"]], ["vectors", ["embedding"]]]);
+  });
+
+  it("carry the reason where a row cannot save them, beside the row's own choices", () => {
+    const options = apiModelOptions(apiCatalog({ cache }), [OPENAI_ROW], { otherKinds: true, t });
+    const elsewhere = apiModelOption({ vendor: "groq", model: "own" });
+    const choices = rowModelChoices({ options, tabs: [{ id: "api:openai", label: "OpenAI", kind: "API key" }] },
+      [apiModelOption({ vendor: "openai", model: "vectors" }), elsewhere], () => "no");
+    expect(choices.options.map((option) => [option.modelId, option.blocked])).toEqual([["own", undefined], ["gpt-5.4", "no"], ["vectors", undefined]]);
+    expect(choices.options[2]?.kinds).toEqual(["embedding"]);
+    expect(choices.tabs.map((tab) => tab.id)).toEqual(["api:openai", "api:groq"]);
   });
 });
 

@@ -1,4 +1,4 @@
-import { useChatModelCatalog } from "../hooks/use-chat-model-catalog.js";
+import { useChatModelCatalog } from "../hooks/use-model-catalog.js";
 import type { AppSettings } from "../types.js";
 import { ModelPickerList } from "./ModelPickerList.js";
 

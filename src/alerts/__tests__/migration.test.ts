@@ -132,8 +132,9 @@ describe("retirement inheritance and binding", () => {
     const h = await harness();
     await h.service.registerHostKinds();
     expect(await h.service.listKinds()).toMatchObject([
-      { kindKey: "@host:due-soon", choice: { enabled: false, seenByUser: false } },
+      { kindKey: "@host:due-soon", choice: { enabled: true, seenByUser: false } },
     ]);
+    h.settings.kinds["@host:due-soon"] = { enabled: false, osNotification: false, visibility: "user-visible", seenByUser: false };
     const enabled = { key: "disabledDetectors", listed: "disabled" as const, values: ["work-item-due-soon"] };
     h.put(retirement({
       config: { disabledDetectors: [], osNotificationIntents: ["work-item-due-soon"], osNotificationsEnabled: true },

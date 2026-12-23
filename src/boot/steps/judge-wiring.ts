@@ -1,3 +1,4 @@
+import type { LLMSettings } from "../../data/settings-store.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
 import { createJudgeChain } from "../../permissions/judge/create-judge.js";
 import type { JudgeFetch } from "../../permissions/judge/external-judge.js";
@@ -17,6 +18,8 @@ interface WireJudgeDeps {
   settingsUnreadable?: boolean;
   reviewer: WireReviewerResult;
   providerForModel: (model: JudgeModelRef) => LLMProvider | null;
+  /** The settings of the model's route, for the price of its calls. */
+  llmForModel?: (model: JudgeModelRef) => LLMSettings;
   selectedModelCacheScope?: (model: JudgeModelRef) => Record<string, unknown>;
   networkFetch: JudgeFetch;
   resolveRootSessionId: (sessionId: string) => string;
@@ -24,7 +27,7 @@ interface WireJudgeDeps {
 
 /** Attach the configured chain after the existing reviewer and its stores are ready. */
 export function wireJudgeAgent(deps: WireJudgeDeps): JudgeEngineDeps {
-  const { reviewer } = deps;
+  const { reviewer, llmForModel } = deps;
   const identity = reviewer.effectiveSettings;
   const settings = deps.settings;
   const chain = createJudgeChain(settings, {
@@ -38,7 +41,7 @@ export function wireJudgeAgent(deps: WireJudgeDeps): JudgeEngineDeps {
       const provider = deps.providerForModel(model);
       return provider
         ? new LlmRiskClassifier(
-          new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.judge),
+          new LlmReviewerProviderAdapter(provider, MODEL_CALL_FUNCTION_IDS.judge, llmForModel && (() => llmForModel(model))),
           model.model,
           reviewer.appliedSettings.fallbackOnError,
         )

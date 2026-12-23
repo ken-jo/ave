@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { isRetiredLlmModelMarker, isLLMVendor, llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
-import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
+import { llmModelListCacheKey, type LlmModelListRequest, type LlmModelListResult } from "../../../shared/llm-model-list.js";
 import { marketplaceProviderPresetIdFromSecretId, marketplaceProviderPresetSecretId } from "../../../shared/marketplace-package-assets.js";
 import { isSubscriptionRuntimeId } from "../../../shared/subscription-runtime.js";
 import { getApi } from "../api-client.js";
+import { errorMessage } from "../../../shared/error-message.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { useSubscriptionProviders } from "../tabs/SubscriptionProvidersController.js";
 import { ERROR_MESSAGE_KEYS } from "../tabs/SubscriptionProvidersSection.js";
@@ -15,6 +16,7 @@ import {
   apiModelOptions,
   apiProviderId,
   apiRouteLabel,
+  apiRowModelListRequest,
   apiRowRequiresApiKey,
   configuredApiRoutes,
   credentialCandidateKeyFor,
@@ -26,6 +28,7 @@ import {
   toggledModelPins,
   unifiedValue,
   type ApiModelCatalog,
+  type ModelListState,
   type UnifiedModelOption,
 } from "../utils/model-options.js";
 
@@ -34,10 +37,75 @@ const NO_PINS: readonly string[] = [];
 /** Counts the picks of every pane in this window, so an older one can tell it was overtaken. */
 let latestPick = 0;
 
-/** Every provider that is set up and its models, from what settings already hold; connection answers refine it as they arrive. */
-export function useChatModelCatalog(settings: AppSettings) {
+/** List requests still running, by route, so a picker opened again or in another pane joins one instead of repeating it. */
+const runningListRequests = new Map<string, Promise<ModelListState>>();
+
+function listStateFrom(result: LlmModelListResult): ModelListState {
+  if (!result.ok) return { status: "error", error: result.message ?? result.error };
+  return {
+    status: "ready",
+    options: result.models,
+    ...(result.modelEntries ? { entries: result.modelEntries } : {}),
+    endpoint: result.endpoint,
+    fetchedAt: result.fetchedAt,
+    source: "network",
+  };
+}
+
+function askForModelList(api: ReturnType<typeof getApi>, key: string, request: LlmModelListRequest): Promise<ModelListState> {
+  const running = runningListRequests.get(key);
+  if (running) return running;
+  const asked = api.listLlmModels(request)
+    .then(listStateFrom, (error: unknown): ModelListState => ({ status: "error", error: errorMessage(error) }))
+    .finally(() => { runningListRequests.delete(key); });
+  runningListRequests.set(key, asked);
+  return asked;
+}
+
+/** Tells a row that main saved a provider's list, so it can read again which models it may save. */
+export function useSavedModelListsChange(settings: AppSettings | null | undefined, onChange: () => void): void {
+  const revision = settings
+    ? JSON.stringify(Object.entries(settings.llm.modelListCache ?? {}).map(([key, { fetchedAt }]) => [key, fetchedAt]).sort())
+    : null;
+  const seen = useRef(revision);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    const previous = seen.current;
+    seen.current = revision;
+    if (previous !== null && revision !== null && previous !== revision) latest.current();
+  }, [revision]);
+}
+
+/** Null when the change was saved, else the reason to show. */
+function useGuardedSave() {
   const { t } = useTranslation();
   const api = useMemo(() => getApi(), []);
+  const save = async (
+    patch: Parameters<typeof api.updateSettings>[0],
+    onSaved?: (saved: AppSettings) => void,
+  ): Promise<string | null> => {
+    const saved = await api.updateSettings(patch);
+    if (isIpcErrorResult(saved)) return formatIpcError(saved.error, undefined);
+    onSaved?.(saved);
+    return null;
+  };
+  const guarded = async (change: () => Promise<string | null>): Promise<string | null> => {
+    try {
+      return await change();
+    } catch {
+      return t("modelPicker.saveFailed");
+    }
+  };
+  return { api, save, guarded };
+}
+
+/** Every provider that is set up and its models, from what settings already hold; connection answers refine it as they arrive.
+ * Mounted once per opening of the picker, which asks each provider without a saved list for one.
+ * `otherKinds` adds the models the same providers list for other jobs than chat. */
+export function useModelCatalog(settings: AppSettings, { otherKinds = false }: { otherKinds?: boolean } = {}) {
+  const { t } = useTranslation();
+  const { api, save, guarded } = useGuardedSave();
   const subscription = useSubscriptionProviders(api);
   const { llm, activeChatModel } = settings;
   const installedPresets = settings.marketplace?.installedProviderPresets;
@@ -61,6 +129,8 @@ export function useChatModelCatalog(settings: AppSettings) {
 
   const presetId = llm.provider === "openai-compatible" ? llm.marketplaceProviderPresetId ?? "" : "";
   const activeRowId = presetId ? marketplaceProviderPresetSecretId(presetId) : llm.provider;
+  const [askedLists, setAskedLists] = useState<Record<string, ModelListState>>({});
+  const askedKeys = useRef(new Set<string>());
   const catalog = useMemo<ApiModelCatalog>(() => {
     const block = llm.vendors[llm.provider];
     const savedModel = block ? llmRouteModel(block, presetId || undefined) ?? "" : "";
@@ -68,13 +138,14 @@ export function useChatModelCatalog(settings: AppSettings) {
     return {
       vendors: llm.vendors,
       presets,
-      modelLists: modelListStatesFromCache(llm.modelListCache, installedPresets ?? []),
+      // A saved list outranks what this opening was told.
+      modelLists: { ...askedLists, ...modelListStatesFromCache(llm.modelListCache, installedPresets ?? []) },
       modelListCache: llm.modelListCache ?? {},
       credentialedIds,
       activeRowId,
       activeModel: marker?.model === savedModel ? "" : savedModel,
     };
-  }, [activeRowId, credentialedIds, installedPresets, llm, presetId, presets]);
+  }, [activeRowId, askedLists, credentialedIds, installedPresets, llm, presetId, presets]);
   const rows = useMemo(() => {
     const active = { apiVendorId: llm.provider, ...(presetId ? { presetId } : {}) };
     const activeSetUp = activeChatModel.kind === "api"
@@ -92,12 +163,26 @@ export function useChatModelCatalog(settings: AppSettings) {
     }));
   }, [activeChatModel.kind, activeRowId, catalog, credentialedIds, llm.provider, presetId, presets]);
 
+  useEffect(() => {
+    for (const row of rows) {
+      const key = row.modelListKey;
+      if (askedKeys.current.has(key) || llm.modelListCache?.[key]?.models.length) continue;
+      // Main lists a gateway only while chat is on it.
+      if (row.presetId && row.presetId !== presetId) continue;
+      const request = apiRowModelListRequest(catalog, row);
+      if (!request) continue;
+      askedKeys.current.add(key);
+      setAskedLists((lists) => ({ ...lists, [key]: { status: "loading" } }));
+      void askForModelList(api, key, request).then((state) => { setAskedLists((lists) => ({ ...lists, [key]: state })); });
+    }
+  }, [api, catalog, llm.modelListCache, presetId, rows]);
+
   const runtime = llm.activeChatRuntime?.kind === "subscription" ? llm.activeChatRuntime : null;
   const remembered = useMemo(() => rememberedSubscriptionModels(pinned, runtime), [pinned, runtime]);
   const options = useMemo<UnifiedModelOption[]>(() => [
-    ...apiModelOptions(catalog, rows, { t }),
+    ...apiModelOptions(catalog, rows, { otherKinds, t }),
     ...subscriptionModelOptions(subscription.providers, { remembered, t }),
-  ], [catalog, remembered, rows, subscription.providers, t]);
+  ], [catalog, otherKinds, remembered, rows, subscription.providers, t]);
   const tabs = useMemo(
     () => modelProviderTabs(catalog, rows, subscription.providers, { remembered, t }),
     [catalog, remembered, rows, subscription.providers, t],
@@ -106,23 +191,23 @@ export function useChatModelCatalog(settings: AppSettings) {
     ? unifiedValue(activeChatModel.provider, activeChatModel.model ?? "")
     : activeChatModel.kind === "api" ? unifiedValue(apiProviderId(activeRowId), activeChatModel.model) : "";
 
-  /** Null when the change was saved, else the reason to show. */
-  const save = async (
-    patch: Parameters<typeof api.updateSettings>[0],
-    onSaved?: (saved: AppSettings) => void,
-  ): Promise<string | null> => {
-    const saved = await api.updateSettings(patch);
-    if (isIpcErrorResult(saved)) return formatIpcError(saved.error, undefined);
-    onSaved?.(saved);
-    return null;
+  const togglePin = async (option: UnifiedModelOption): Promise<string | null> => {
+    const next = [...toggledModelPins(pinned, option, options)];
+    setPendingPins({ saved: savedPins, next });
+    const refused = await guarded(() => save({ llm: { pinnedModels: next } }));
+    if (refused !== null) setPendingPins(null);
+    return refused;
   };
-  const guarded = async (change: () => Promise<string | null>): Promise<string | null> => {
-    try {
-      return await change();
-    } catch {
-      return t("modelPicker.saveFailed");
-    }
-  };
+
+  return { options, tabs, value, pinned, togglePin };
+}
+
+/** The composer's catalogue: a pick changes the model chat runs on. */
+export function useChatModelCatalog(settings: AppSettings) {
+  const { t } = useTranslation();
+  const { api, save, guarded } = useGuardedSave();
+  const catalog = useModelCatalog(settings);
+  const { llm } = settings;
 
   const pick = (picked: string) => guarded(async () => {
     const parsed = parseUnifiedValue(picked);
@@ -137,7 +222,7 @@ export function useChatModelCatalog(settings: AppSettings) {
     const vendor = pickedPreset ? "openai-compatible" : rowId;
     if (!isLLMVendor(vendor)) return null;
     // What main holds after the patch; this window may not have heard of a subscription applied just before it.
-    let leavesSubscription = runtime !== null;
+    let leavesSubscription = llm.activeChatRuntime?.kind === "subscription";
     const refused = await save({
       llm: {
         provider: vendor,
@@ -155,13 +240,5 @@ export function useChatModelCatalog(settings: AppSettings) {
     return switched.ok ? null : t(ERROR_MESSAGE_KEYS[switched.error]);
   });
 
-  const togglePin = async (option: UnifiedModelOption): Promise<string | null> => {
-    const next = [...toggledModelPins(pinned, option, options)];
-    setPendingPins({ saved: savedPins, next });
-    const refused = await guarded(() => save({ llm: { pinnedModels: next } }));
-    if (refused !== null) setPendingPins(null);
-    return refused;
-  };
-
-  return { options, tabs, value, pinned, pick, togglePin };
+  return { ...catalog, pick };
 }

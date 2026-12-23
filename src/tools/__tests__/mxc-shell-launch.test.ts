@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 as winPath } from "node:path";
+import { build } from "esbuild";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -36,6 +37,7 @@ const h = vi.hoisted(() => ({
   gitProbe: vi.fn(),
   profileRoots: undefined as string[] | undefined,
   readGitServicingValue: undefined as undefined | ((name: string) => string),
+  pathHelperRuns: 0,
   // Keep native scratch paths on the same volume outside the synthetic fixture tree.
   synthetic: /^(?:\\\\\?\\)?c:\\(?:(?:work|users\\(?:alice|bob))(?:\\|$)|users\\?$|$)/iu,
   // The runtime root start-up proved, or the refusal of one that was not.
@@ -54,6 +56,7 @@ vi.mock("node:child_process", async importOriginal => {
     if (h.readGitServicingValue !== undefined && /\\reg\.exe$/iu.test(file)) {
       return h.readGitServicingValue(args?.[3] ?? "");
     }
+    if (/\\ave-path-kind\.exe$/iu.test(file)) h.pathHelperRuns += 1;
     return Reflect.apply(actual.execFileSync, actual, [file, args, options]);
   }) as typeof actual.execFileSync };
 });
@@ -241,15 +244,27 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
     }),
   };
 });
-// Stands for the warm path-facts session: notes which pins run inside it, and can end it as a dead session would.
-const warm = vi.hoisted(() => ({ depth: 0, dead: false }));
-vi.mock("../../shared/windows-boot-path-facts.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../shared/windows-boot-path-facts.js")>(),
-  withWindowsRuntimePathFacts: <T>(check: () => T): T => {
-    warm.depth += 1;
-    try { return check(); } finally { warm.depth -= 1; }
-  },
-}));
+// Stands for the warm path-facts session: notes which pins run inside it, and can leave it out or end it as a closed one would.
+// With a worker file as its entry, the real session answers.
+const warm = vi.hoisted(() => ({ depth: 0, absent: false, dead: false, entry: undefined as string | undefined }));
+vi.mock("../../shared/windows-boot-path-facts.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/windows-boot-path-facts.js")>();
+  return { ...actual,
+    withWindowsRuntimePathFacts: <T>(check: () => T): T => {
+      if (warm.absent) return check();
+      if (warm.entry !== undefined) return actual.withWindowsRuntimePathFacts(check, warm.entry);
+      warm.depth += 1;
+      try { return check(); } finally { warm.depth -= 1; }
+    },
+  };
+});
+// The real request budget, unless a test shortens it.
+const requestBudget = vi.hoisted(() => ({ ms: undefined as number | undefined }));
+vi.mock("../../shared/tool-timeout-policy.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/tool-timeout-policy.js")>();
+  return { ...actual, TOOL_TIMEOUT_POLICY: { ...actual.TOOL_TIMEOUT_POLICY,
+    get windowsAclRequestMs() { return requestBudget.ms ?? actual.TOOL_TIMEOUT_POLICY.windowsAclRequestMs; } } };
+});
 vi.mock("../../permissions/windows-directory-hold.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../permissions/windows-directory-hold.js")>();
   // The native open does not see the synthetic drive.
@@ -278,6 +293,7 @@ import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../perm
 import { decisionMemo } from "../../shared/local-path-io.js";
 import * as windowsDriveLocality from "../../shared/windows-drive-locality.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { _retireWindowsRuntimePathFactsForTest } from "../../shared/windows-boot-path-facts.js";
 import { holdGitFolders } from "../../permissions/windows-directory-hold.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 
@@ -747,12 +763,13 @@ describe("prepareMxcShellLaunch", () => {
     }
   });
 
-  describe("a parser launch's warm path-facts session", () => {
+  describe("a launch's warm path-facts session", () => {
     const read = String.raw`C:\work\reading`;
     type PolicyOptions = Parameters<typeof policyPipe.openMxcPolicyPipe>[2];
     // Every pin the launch makes, in order, and whether it ran inside the warm session.
-    const launchPins = async (holdPathFactsSession: boolean, afterPrepare?: () => void, assertCommand?: () => void, assertSpawnDirectory?: () => void) => {
+    const launchPins = async (session: boolean, afterPrepare?: () => void, assertCommand?: () => void, assertSpawnDirectory?: () => void) => {
       relay();
+      warm.absent = !session;
       let policy: PolicyOptions;
       const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation(async (_bytes, _pipe, options) => {
         policy = options;
@@ -775,7 +792,6 @@ describe("prepareMxcShellLaunch", () => {
           ...INPUT,
           commandLine: "x".repeat(25_000),
           filesystem: { ...INPUT.filesystem, allowRead: [read] },
-          ...(holdPathFactsSession ? { holdPathFactsSession } : {}),
           ...(assertCommand ? { assertCommand } : {}),
         }, lifecycle);
         expect(launch.argv[1]).toBe("--config");
@@ -792,6 +808,7 @@ describe("prepareMxcShellLaunch", () => {
       }
     };
     afterEach(() => {
+      warm.absent = false;
       warm.dead = false;
       h.replaced.clear();
     });
@@ -843,7 +860,120 @@ describe("prepareMxcShellLaunch", () => {
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
     });
 
-    it.runIf(process.platform === "win32")("fails closed when the session dies before a verify, with no pin outside it", async () => {
+    it.runIf(process.platform === "win32")("asks for the watched folders at activation inside the session", async () => {
+      relay();
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-shell-watch-")));
+      const cwd = join(root, "project");
+      const home = join(root, "home");
+      mkdirSync(cwd);
+      mkdirSync(home);
+      vi.stubEnv("AVE_HOME", home);
+      const children = [join(cwd, ".ave", "commands"), join(cwd, ".ave", "hooks")];
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({ ...INPUT, cwd,
+          filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: children, requiredWriteDenies: children },
+          exists: (path) => existsSync(path) || path.endsWith("wxc-exec.exe"),
+        }, lifecycle);
+        const realPin = windowsPathFacts.pinWindowsPaths;
+        const inSession: boolean[] = [];
+        vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) => {
+          inSession.push(warm.depth > 0);
+          return realPin(paths, options);
+        });
+        launch.activate();
+        expect(watchedProtectedRows()).toEqual(expect.arrayContaining(children));
+        expect(inSession.length).toBeGreaterThan(children.length);
+        expect(inSession).not.toContain(false);
+      } finally {
+        await lifecycle.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    describe.runIf(process.platform === "win32")("with the real session worker", () => {
+      let root: string;
+      beforeEach(() => {
+        configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+        root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-shell-session-")));
+        return async () => {
+          warm.entry = undefined;
+          requestBudget.ms = undefined;
+          await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(5_000)).catch(() => {});
+          rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        };
+      });
+
+      /** The shipped worker on the real helper. The fault edits, or with `return` drops, each request before the worker sees it. */
+      const sessionWorker = async (fault: string): Promise<string> => {
+        const outfile = join(root, "worker.mjs");
+        await build({
+          stdin: { resolveDir: process.cwd(), loader: "js", contents: `
+            import { workerData } from "node:worker_threads";
+            import { serveWindowsBootPathFacts } from "./src/main/windows-boot-path-facts-worker.ts";
+            const { port } = workerData;
+            serveWindowsBootPathFacts({ ...workerData, port: {
+              postMessage: message => port.postMessage(message),
+              close: () => port.close(),
+              on: (event, listener) => port.on(event, message => {
+                if (message !== "retire") { ${fault} }
+                listener(message);
+              }),
+            } });` },
+          outfile, bundle: true, platform: "node", format: "esm", external: ["koffi"], logLevel: "error",
+          banner: { js: `import { createRequire as loadNative } from "node:module"; const require = loadNative(${JSON.stringify(join(process.cwd(), "package.json"))});` },
+        });
+        return outfile;
+      };
+      const launchIn = async (entry: string | undefined) => {
+        relay();
+        warm.absent = entry === undefined;
+        warm.entry = entry;
+        const cwd = join(root, "project");
+        mkdirSync(cwd, { recursive: true });
+        let policy: PolicyOptions;
+        vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation(async (_bytes, _pipe, options) => {
+          policy = options;
+          return { bindChild: () => {}, release: async () => {} };
+        });
+        const lifecycle = createContainedShellLifecycle();
+        const runs = h.pathHelperRuns;
+        let decision = "started";
+        try {
+          const launch = await prepareMxcShellLaunch({ ...INPUT, cwd, commandLine: "x".repeat(25_000),
+            filesystem: { ...INPUT.filesystem, allowWrite: [cwd] } }, lifecycle);
+          launch.activate();
+          if (typeof policy !== "object") throw new Error("The launch opened no policy pipe");
+          policy.assertBeforeRelease?.();
+        } catch (error) {
+          decision = String(error);
+        } finally {
+          await lifecycle.dispose();
+        }
+        return { decision, helperRuns: h.pathHelperRuns - runs };
+      };
+
+      it("starts on answers from single helper runs when each session reply is garbled", async () => {
+        const alone = await launchIn(undefined);
+        expect(alone.decision).toBe("started");
+        expect(alone.helperRuns).toBeGreaterThan(1);
+        const healthy = await launchIn(await sessionWorker(""));
+        expect(healthy).toEqual({ decision: "started", helperRuns: 0 });
+        await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(5_000));
+        // The helper answers under the number of another request.
+        expect(await launchIn(await sessionWorker("message.frame[4] += 1;"))).toEqual(alone);
+      });
+
+      it("refuses when the session never answers", async () => {
+        const entry = await sessionWorker("return;");
+        requestBudget.ms = 1_000;
+        // The folder's grant is dropped as unproved, which leaves the launch without its working directory.
+        expect((await launchIn(entry)).decision).toBe("Error: MXC working directory must lie inside a granted path");
+      });
+    });
+
+    it.runIf(process.platform === "win32")("fails closed when the session is closed before a verify, with no pin outside it", async () => {
       const held = await launchPins(true, () => { warm.dead = true; });
       expect(held.release).toMatch(/ObligationRefusedError|session is closed/u);
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);

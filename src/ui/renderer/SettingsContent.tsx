@@ -238,6 +238,8 @@ export function SettingsContent({
     setMobileDepth("detail");
   }, [selectTab]);
 
+  const openProviders = useCallback(() => handleTabValueChange("llm"), [handleTabValueChange]);
+
   // Flush pending debounced saves before shutdown so an immediate quit cannot lose a just-toggled setting.
   useEffect(() => {
     window.addEventListener("beforeunload", flushPendingSaves);
@@ -678,7 +680,7 @@ export function SettingsContent({
               onPiiRedactToggle={() => s.setPiiRedactEnabled(!s.piiRedactEnabled)}
               onImmediateChange={chatSave.schedule}
             />
-            <MemoryEmbeddingsSection api={api.memoryMap} />
+            <MemoryEmbeddingsSection api={api.memoryMap} onOpenProviders={openProviders} />
             <SessionIndexingSection enabled={s.sessionIndexingWithoutContainment} onChange={s.setSessionIndexingWithoutContainment} />
             {/* ChatTab is fully immediate-apply — no deferred-save bar needed. */}
           </TabsContent>
@@ -710,6 +712,7 @@ export function SettingsContent({
               exactDenyDraft={exactDenyDraft}
               onExactDenySaved={onExactDenySaved}
               onDiscardExactDeny={onDiscardExactDeny}
+              onOpenProviders={openProviders}
             />
           </TabsContent>
           {/* The only tab that needs the raw target: its sections live inside

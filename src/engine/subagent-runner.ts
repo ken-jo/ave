@@ -1468,6 +1468,11 @@ export class SubAgentRunner {
   private readonly activeChildren = new Map<string, ActiveSubAgentChild>();
   private readonly stageSubAgentScopes = new Map<string, StageSubAgentScope>();
 
+  /** A sub-agent or a work-board stage is running a turn. */
+  hasRunningChild(): boolean {
+    return [...this.activeChildren.values()].some((child) => child.loop.hasActiveTurn());
+  }
+
   /** The conversation that spawned a running child, while it runs; the session whose scope the child
    * inherits (terminal_read reads the parent's window). Undefined for a session that is not a live child. */
   liveOriginSessionId(childSessionId: string): string | undefined {
