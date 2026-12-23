@@ -722,7 +722,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   // Another computer can do the next message. It gets the text and nothing else, so a draft with more in it is held back.
   const { choice: workChoice, jobs: givenJobs, give: giveWork, refusal: workRefusal } = useGivenWork(api, currentSessionId);
   const onlyText = attachments.length === 0 && appSource === undefined;
-  const canGiveWork = workChoice.worker?.state === "connected" && onlyText;
+  const canGiveWork = workChoice.gone === null && workChoice.worker?.state === "connected" && onlyText;
   const givingHeldBack = workChoice.worker !== null && !canGiveWork;
   const interceptSubmit = useCallback((text: string): boolean => {
     if (approvalSentenceInterceptSubmit?.(text)) return true;

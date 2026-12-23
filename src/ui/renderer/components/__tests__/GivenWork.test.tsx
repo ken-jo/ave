@@ -59,13 +59,14 @@ describe("choosing who does the work", () => {
     const giveWork = vi.fn(async () => answer);
     let current: readonly OwnComputersSnapshot["workers"][number][] = workers;
     let changed: () => void = () => undefined;
+    const link = { readable: true };
     const api = { ownComputers: {
-      snapshot: async () => ({ ok: true, snapshot: { workers: current } }), givenJobs: async () => [], giveWork,
+      snapshot: async () => link.readable ? { ok: true, snapshot: { workers: current } } : { ok: false, error: "own-computers-rejected" }, givenJobs: async () => [], giveWork,
       onChanged: (handler: () => void) => { changed = handler; return () => undefined; },
     } } as unknown as AveApi;
     const view = renderHook(({ id }) => useGivenWork(api, id), { initialProps: { id: "c1" } });
     await waitFor(() => expect(view.result.current.choice.workers).toHaveLength(workers.length));
-    return { ...view, giveWork, replace: async (next: typeof current) => { current = next; await act(async () => changed()); } };
+    return { ...view, giveWork, link, replace: async (next: typeof current) => { current = next; await act(async () => changed()); } };
   }
 
   it("starts with this computer, sends to the chosen one and folder, and returns what was refused", async () => {
@@ -74,7 +75,7 @@ describe("choosing who does the work", () => {
     await act(async () => { await result.current.give("Hello"); });
     expect(giveWork).not.toHaveBeenCalled();
     act(() => result.current.choice.choose("o1"));
-    expect(result.current.choice.folderId).toBe("f1");
+    expect(result.current.choice.folder?.id).toBe("f1");
     act(() => result.current.choice.choose("o1", "f2"));
     await act(async () => { expect(await result.current.give("Hello")).toMatchObject({ text: "Hello", error: "folder-gone" }); });
     expect(giveWork).toHaveBeenCalledWith("c1", "o1", "f2", "Hello");
@@ -82,19 +83,45 @@ describe("choosing who does the work", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("이 폴더를 더는 허용하지 않습니다");
   });
 
-  it("falls back to this computer when the permission ends or another conversation is shown", async () => {
-    const { result, replace, rerender } = await hook({ ok: true });
+  it("starts with this computer again in another conversation", async () => {
+    const { result, rerender } = await hook({ ok: true });
     act(() => result.current.choice.choose("o1"));
     rerender({ id: "c2" });
     await waitFor(() => expect(result.current.choice.worker).toBeNull());
-    act(() => result.current.choice.choose("o1"));
-    expect(result.current.choice.worker).not.toBeNull();
+  });
+
+  it("keeps the chosen computer and says so when its permission ends, until the person chooses again", async () => {
+    const { result, replace, link } = await hook({ ok: true });
+    act(() => result.current.choice.choose("o1", "f2"));
+    link.readable = false;
     await replace([]);
-    await waitFor(() => expect(result.current.choice.worker).toBeNull());
+    expect(result.current.choice).toMatchObject({ workers: [OFFICE], worker: OFFICE, gone: null });
+    link.readable = true;
+    await replace([]);
+    await waitFor(() => expect(result.current.choice.gone).toBe("not-permitted"));
+    const view = render(<WorkerChoice choice={result.current.choice} onlyText refusal={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("office에서 더는 일을 받지 않습니다");
+    expect(screen.getByRole("combobox", { name: "누가 합니까" })).toHaveDisplayValue("office");
+    fireEvent.change(screen.getByRole("combobox", { name: "누가 합니까" }), { target: { value: "" } });
+    expect(result.current.choice).toMatchObject({ worker: null, gone: null });
+    view.rerender(<WorkerChoice choice={result.current.choice} onlyText refusal={null} />);
+    expect(screen.queryByTestId("worker-choice")).toBeNull();
+  });
+
+  it("does not move the work to another folder when the chosen one is taken back", async () => {
+    const { result, replace } = await hook({ ok: true });
+    act(() => result.current.choice.choose("o1", "f2"));
+    await replace([{ ...OFFICE, folders: [{ id: "f1", name: "shop-api" }] }]);
+    await waitFor(() => expect(result.current.choice.gone).toBe("folder-gone"));
+    render(<WorkerChoice choice={result.current.choice} onlyText refusal={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("이 폴더를 더는 허용하지 않습니다");
+    expect(screen.getByRole("combobox", { name: "폴더" })).toHaveDisplayValue("reports");
+    fireEvent.change(screen.getByRole("combobox", { name: "폴더" }), { target: { value: "f1" } });
+    expect(result.current.choice).toMatchObject({ gone: null, folder: { id: "f1" } });
   });
 
   it("says what goes along, and why nothing can be handed over", () => {
-    const choice = { workers: [OFFICE], worker: OFFICE, folderId: "f1", choose: vi.fn() };
+    const choice = { workers: [OFFICE], worker: OFFICE, folder: { id: "f1", name: "shop-api" }, gone: null, choose: vi.fn() };
     const view = render(<WorkerChoice choice={choice} onlyText refusal={null} />);
     expect(screen.getByRole("status")).toHaveTextContent("글만 보냅니다");
     view.rerender(<WorkerChoice choice={choice} onlyText={false} refusal={null} />);
