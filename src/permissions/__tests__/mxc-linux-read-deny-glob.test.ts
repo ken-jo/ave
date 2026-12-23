@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import golden from "./fixtures/mxc-linux-read-deny-glob-golden.json" with { type
 
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, readdirSync: vi.fn(fs.readdirSync) };
+  return { ...fs, readdirSync: vi.fn(fs.readdirSync), statSync: vi.fn(fs.statSync) };
 });
 
 describe("Linux read-deny glob expansion", () => {
@@ -233,4 +233,129 @@ it.skipIf(process.platform === "win32")("matches recorded glob walker steps and 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe.skipIf(process.platform === "win32")("Linux read-deny glob on a tree it cannot fully read", () => {
+  let root: string;
+  let realFs: typeof import("node:fs");
+
+  beforeEach(async () => {
+    realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    root = mkdtempSync(join(realpathSync(tmpdir()), "ave-read-deny-"));
+  });
+
+  afterEach(() => {
+    vi.mocked(readdirSync).mockImplementation(realFs.readdirSync);
+    vi.mocked(statSync).mockImplementation(realFs.statSync);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const denied = () => Object.assign(new Error("Unreadable"), { code: "EACCES" });
+  const refuseListing = (refused: (dir: string) => boolean) => vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
+    if (refused(dir)) throw denied();
+    return realFs.readdirSync(dir, opts);
+  }) as typeof readdirSync);
+
+  async function expand(pattern: string, opts: Parameters<typeof import("../linux-read-deny-glob.js").expandReadDenyGlobLinuxSteps>[3] = {}) {
+    const { expandReadDenyGlobLinuxSteps, finishInTurns } = await import("../linux-read-deny-glob.js");
+    const unlistable = new Set<string>();
+    const masks = await finishInTurns(expandReadDenyGlobLinuxSteps(pattern, [], unlistable, opts));
+    return { masks, unlistable: [...unlistable] };
+  }
+
+  function file(...parts: string[]) {
+    const path = join(root, ...parts);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "");
+    return path;
+  }
+
+  it("refuses a pattern outside its anchor and a root pattern that would hide everything", async () => {
+    await expect(expand(`${root}/a/*.key`, { anchor: join(root, "b") })).rejects.toThrow("does not lie beneath the anchor");
+    await expect(expand("/**", { walkFromRoot: true })).rejects.toThrow("Cannot resolve Linux container read deny from /");
+    await expect(expand("/*/*.key")).resolves.toEqual({ masks: [], unlistable: [] });
+  });
+
+  it("denies an unreadable directory whole, for every pattern that shares the listing", async () => {
+    file("open", "a.key");
+    const closed = join(root, "closed");
+    mkdirSync(closed);
+    const listing = refuseListing(dir => dir === closed);
+    const listings = new Map();
+    expect(await expand(`${root}/**/*.key`, { listings })).toEqual({ masks: [closed, join(root, "open", "a.key")], unlistable: [closed] });
+    expect(await expand(`${root}/**/*.pem`, { listings })).toEqual({ masks: [closed], unlistable: [closed] });
+    expect(listing.mock.calls.filter(([dir]) => dir === closed)).toHaveLength(1);
+  });
+
+  it("names the mask that hides an unreadable directory below it", async () => {
+    file("secrets", "a");
+    const inner = join(root, "secrets", "inner");
+    mkdirSync(inner);
+    refuseListing(dir => dir === inner);
+    const secrets = join(root, "secrets");
+    expect(await expand(`${root}/**/secrets/**`)).toEqual({ masks: [secrets], unlistable: [secrets] });
+  });
+
+  it("denies a directory whole when only a link to it can be listed", async () => {
+    const real = join(root, "a-much-longer-directory-name");
+    file("a-much-longer-directory-name", "a.key");
+    const short = join(root, "s");
+    symlinkSync(real, short, "dir");
+    refuseListing(dir => dir === real);
+    const listings = new Map();
+    const whole = { masks: [real], unlistable: [real] };
+    expect(await expand(`${short}/*.key`, { listings, anchor: short })).toEqual(whole);
+    expect(await expand(`${short}/*.pem`, { listings, anchor: short })).toEqual(whole);
+  });
+
+  it("covers a link by what it leads to, and by its holder when it leads to the root", async () => {
+    const target = file("store", "deep", "a.key");
+    const holder = join(root, "tree", "holder");
+    mkdirSync(holder, { recursive: true });
+    symlinkSync("/", join(holder, "all.key"), "dir");
+    symlinkSync(join(root, "gone"), join(root, "tree", "dangling.key"));
+    symlinkSync(root, join(root, "tree", "up"), "dir");
+    symlinkSync(join(root, "store"), join(root, "tree", "store"), "dir");
+    expect(await expand(`${root}/tree/**/*.key`)).toEqual({ masks: [target, holder].sort(), unlistable: [] });
+  });
+
+  it("keeps a link whose target cannot be inspected under its own name", async () => {
+    const link = join(root, "vault.key");
+    file("outside");
+    symlinkSync(join(root, "outside"), link);
+    vi.mocked(statSync).mockImplementation(((path: string, opts?: object) => {
+      if (path === link) throw denied();
+      return realFs.statSync(path, opts);
+    }) as typeof statSync);
+    expect(await expand(`${root}/*.key`)).toEqual({ masks: [link], unlistable: [] });
+  });
+
+  it("asks for the type of entries that a file system lists without one", async () => {
+    const key = file("dir", "a.key");
+    const linked = file("elsewhere", "b");
+    symlinkSync(linked, join(root, "dir", "link.key"));
+    const tooLong = "n".repeat(300);
+    vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
+      const names = realFs.readdirSync(dir, opts).map(entry => entry.name);
+      const no = () => false;
+      return [...names, ...(dir === join(root, "dir") ? [tooLong, "vanished"] : [])].map(name => ({
+        name, isFile: no, isDirectory: no, isSymbolicLink: no, isFIFO: no, isSocket: no, isCharacterDevice: no, isBlockDevice: no,
+      }));
+    }) as unknown as typeof readdirSync);
+    const unread = join(root, "dir", tooLong);
+    expect(await expand(`${root}/**/*.key`)).toEqual({ masks: [key, unread, linked].sort(), unlistable: [unread] });
+  });
+
+  it("reads brackets that spell no set as text and matches a set across a separator", async () => {
+    for (const name of ["[user-id].key", "[].key", "[open.key", "b.key", "r.key"]) file("d", name);
+    const nested = file("x", "y.key");
+    const at = (name: string) => join(root, "d", name);
+    const anchor = root;
+    expect((await expand(`${root}/d/[user-id].key`, { anchor })).masks).toEqual([at("[user-id].key")]);
+    expect((await expand(`${root}/d/[].key`, { anchor })).masks).toEqual([at("[].key")]);
+    expect((await expand(`${root}/d/[open*`, { anchor })).masks).toEqual([at("[open.key")]);
+    expect((await expand(`${root}/d/[a-c].key`, { anchor })).masks).toEqual([at("b.key")]);
+    expect((await expand(`${root}/x[+-9]y.key`, { anchor })).masks).toEqual([nested]);
+    expect((await expand(`${root}/x**y.key`, { anchor })).masks).toEqual([nested]);
+  });
 });
