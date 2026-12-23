@@ -27,6 +27,7 @@ describe.skipIf(process.platform !== "win32")("direct Windows start", () => {
     ["input that is not read", node, script("process.exit(3)"), { input: Buffer.alloc(3e6) }],
     ["a large exit code", node, script("process.exit(4294967295)")],
     ["an environment of its own", node, script("process.stdout.write(JSON.stringify([process.env.X, process.env.PATH, process.env.SYSTEMROOT, process.env.AVE_HOME]))"), { env: { X: "한", Path: "p", ELECTRON_RUN_AS_NODE: "1" } }],
+    ["one environment name in two spellings", node, script("process.stdout.write(JSON.stringify([process.env.PATH, process.env.AB, process.env.TEMP]))"), { env: { Path: "first", PATH: "sorted first", ab: "2", Ab: "1", TEMP: undefined, Temp: "dropped", ELECTRON_RUN_AS_NODE: "1" } }],
     ["a missing program", "C:\\missing\\program.exe", []],
     ["a missing folder", node, script(""), { cwd: "C:\\missing" }],
     ["a batch file", "C:\\missing\\program.cmd", []],

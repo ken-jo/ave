@@ -390,7 +390,7 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
       // The verified image stays pinned through exit. A helper ended at the deadline leaves whole documents and no marker, or a
       // committed directory; the next boot finishes either.
       const result = spawnProcessSync(helper, ["--commit-home-config-v1"], {
-        input,
+        input, ignoreStderr: true,
         timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {

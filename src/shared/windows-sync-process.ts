@@ -86,9 +86,13 @@ function bindNative() {
 
 function environmentBlock(env: NodeJS.ProcessEnv): Buffer {
   const values = new Map<string, string>();
-  for (const [name, value] of Object.entries(env)) {
-    // Windows names ignore case; the first spelling wins, as in Node.
-    if (value !== undefined && !values.has(name.toUpperCase())) values.set(name.toUpperCase(), `${name}=${value}`);
+  const named = new Set<string>();
+  // Windows names ignore case. As in Node, the first spelling in sorted order decides, even when it has no value.
+  for (const name of Object.keys(env).sort()) {
+    const upper = name.toUpperCase(), value = env[name];
+    if (named.has(upper)) continue;
+    named.add(upper);
+    if (value !== undefined) values.set(upper, `${name}=${value}`);
   }
   for (const name of REQUIRED_ENVIRONMENT) {
     const value = process.env[name];

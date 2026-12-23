@@ -103,7 +103,7 @@ export function protectWindowsHome(paths: readonly string[], timing?: HomeProtec
     const output = _launchForTest ? _launchForTest(input) : runWindowsNative(() => withWindowsPathKindHelper(helper => {
       // The verified executable stays pinned through exit. A timeout terminates the one-shot process.
       const result = spawnProcessSync(helper, ["--protect-home-v1"], {
-        input,
+        input, ignoreStderr: true,
         timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
         maxBuffer: 4 * 1024 * 1024,
       });
