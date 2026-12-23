@@ -948,10 +948,35 @@ describe("ConversationLoop queryLoop", () => {
     const last = results.find((m) => m.toolUseId === "tu-last");
     if (stopReason === "max_tokens") {
       expect(last?.isError).toBe(true);
-      expect(last?.content).toBe(t("be_conversationLoop.toolCallInvalidArguments", { excerpt: "" }));
+      expect(last?.content).toBe(t("be_conversationLoop.toolCallCutOff"));
     } else {
       expect(last?.content).toContain("ok");
     }
+  });
+
+  it("sends the tool-error notice after three calls in a row were cut off", async () => {
+    const invalidInput = { raw: '{"content":"long', reason: "unparsable-json" as const, rawChars: 16 };
+    const cutOff = (id: string): StreamEvent[] => [
+      { type: "tool_call", id, name: "noop", input: {}, invalidInput },
+      { type: "message_complete", stopReason: "max_tokens" },
+    ];
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps());
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider([
+      cutOff("tu-1"), cutOff("tu-2"), cutOff("tu-3"),
+      [
+        { type: "text_delta", text: "done" },
+        { type: "message_complete", stopReason: "end_turn" },
+      ],
+    ]);
+    const notices: TurnDecisionEvent[] = [];
+
+    await loop.runTurn("write it", {
+      onDecision: (event) => { if (event.kind === "progress.nudge") notices.push(event); },
+    }, undefined, { ...userKeyboardTurn() });
+
+    expect(notices).toMatchObject([{ branch: "tool-errors", data: { toolErrors: 3 } }]);
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
+    expect(results).toEqual(Array(3).fill(t("be_conversationLoop.toolCallCutOff")));
   });
 
   it("answers a call whose arguments never parsed with an error and keeps executing the rest", async () => {

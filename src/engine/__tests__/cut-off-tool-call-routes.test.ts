@@ -137,9 +137,9 @@ async function runRound(route: Route, ending: "cutOff" | "complete") {
 describe("a tool call without argument text", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each(ROUTES)("is answered as not usable when the output limit cut it off: $route", async (route) => {
+  it.each(ROUTES)("is refused when the output limit cut it off: $route", async (route) => {
     expect(await runRound(route, "cutOff")).toEqual({
-      text: "done", runs: 0, results: [t("be_conversationLoop.toolCallInvalidArguments", { excerpt: "" })],
+      text: "done", runs: 0, results: [t("be_conversationLoop.toolCallCutOff")],
     });
   });
 
