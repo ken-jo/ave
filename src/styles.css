@@ -1157,7 +1157,7 @@
 
   /* ── Text selection — themed via --selection-bg / --selection-fg ─────── */
   ::selection {
-    background-color: hsl(var(--selection-bg) / 0.4);
+    background-color: hsl(var(--selection-bg) / var(--selection-wash-alpha));
     color: hsl(var(--selection-fg));
   }
 
