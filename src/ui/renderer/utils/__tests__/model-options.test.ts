@@ -148,6 +148,18 @@ describe("provider tabs", () => {
   });
 });
 
+describe("a provider whose model list failed", () => {
+  const FAILED = { "openai\n\n": { status: "error" as const, error: "HTTP 500" } };
+  const tabOf = (catalog: ApiModelCatalog) => modelProviderTabs(catalog, [OPENAI_ROW], [], { t })[0];
+
+  it("keeps its built-in chat models and is marked as failed", () => {
+    const catalog = apiCatalog({ modelLists: FAILED });
+    expect(offered(catalog)).not.toHaveLength(0);
+    expect(tabOf(catalog)).toMatchObject({ listFailed: true });
+    expect(tabOf(catalog)).not.toHaveProperty("problem");
+  });
+});
+
 describe("favorites of both kinds in one list", () => {
   const api = offered(apiCatalog());
   const plan = subscriptionModelOptions([planView("codex", { ...CONNECTED, models: [{ id: "plan-large", label: "Plan Large" }, { id: "gpt-5.4", label: "gpt-5.4" }] })], { t });
