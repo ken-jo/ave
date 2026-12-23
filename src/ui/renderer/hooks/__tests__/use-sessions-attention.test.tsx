@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { TileSession } from "../../components/chat-group-session-registry.js";
 import { turnsEnded, turnsEndedUnseen, useCurrentSession, useTurnAttention } from "../use-sessions.js";
+import { useChatState } from "../use-chat-state.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
 
@@ -206,6 +207,28 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(api.chatSessionResume).not.toHaveBeenCalled();
     // No project to file it under: the loop's own empty session is the fresh state.
     expect(api.chatNew).not.toHaveBeenCalled();
+  });
+
+  it("a running answer that goes on and ends while the list is read is shown whole", async () => {
+    const live = { streamId: 4, frames: [
+      { type: "user_message", streamId: 4, text: "Go on", origin: "tailnet-surface" }, { type: "text_delta", streamId: 4, text: "One" },
+    ] };
+    const { api, emitChatStream } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "running", messages: [], live } as never });
+    let listRead = () => {};
+    const onSessionsChanged = vi.fn(() => new Promise<void>((resolve) => { listRead = resolve; }));
+    const { result } = renderHook(() => {
+      const chat = useChatState(api as unknown as AveApi, () => {});
+      useCurrentSession(api as unknown as AveApi, { applyInitialSession: chat.applyInitialSession, onSessionsChanged });
+      return chat;
+    });
+    await waitFor(() => expect(onSessionsChanged).toHaveBeenCalled());
+    act(() => {
+      emitChatStream({ type: "text_delta", streamId: 4, text: " two" });
+      emitChatStream({ type: "done", streamId: 4 });
+    });
+    await act(async () => { listRead(); });
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.entries).toMatchObject([{ kind: "user", text: "Go on" }, { kind: "assistant", text: "One two" }]);
   });
 
   it("a refused history read on mount applies nothing and is never read as a history", async () => {
