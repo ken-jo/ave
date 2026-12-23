@@ -554,6 +554,17 @@ describe("test-only support tracing", () => {
     expect(plan([modified(spec), { ...modified("test/e2e/ui/old.spec.ts"), status: "D", newMode: "000000" }], []).mode).toBe("full");
   });
 
+  it("selects the suites that walk the whole test tree for a change to one Playwright spec", () => {
+    const plan = selectCiTests({
+      changes: [modified("test/e2e/ui/agent-tab-pip.spec.ts")], trackedTests, mustRunTests: [], readText, baseRef: "main",
+      discoverRelated: (paths) => paths.map((source) => ({ source, tests: [] })),
+    });
+    expect(plan.mode).toBe("affected");
+    expect(plan.tests).toEqual(expect.arrayContaining([
+      "src/__tests__/main-single-instance-gate.test.ts", "src/main/__tests__/user-path.test.ts",
+    ]));
+  });
+
   it("keeps the full suite for an unimported source module beside a Playwright spec", () => {
     const plan = supportPlan([modified("test/e2e/ui/panel.spec.ts"), modified("src/a/route.ts")],
       { ...files, "test/e2e/ui/panel.spec.ts": "export {};", "src/a/route.ts": "export {};" }, "main");
@@ -882,6 +893,18 @@ describe("paths a test names", () => {
       "src/ui/renderer/",
       "test/",
     ]);
+  });
+
+  it.each([
+    ['walk("test")', ["test/"]],
+    ['readdirSync("src", { recursive: true })', ["src/"]],
+    ['listSourceFiles("src")', ["src/"]],
+    ['const roots = ["src", "test", "scripts"];', ["scripts/", "src/", "test/"]],
+    ['join(REPO, "src")', ["src/"]],
+    ['provider.getTracer("test")', []],
+    ['git(["config", "--list"])', []],
+  ])("takes a bare top-level directory as a tree scan only where it is walked: %s", (text, expected) => {
+    expect(namedRepositoryPaths("src/a/__tests__/x.test.ts", text).sort()).toEqual(expected);
   });
 
   it("matches the file, the same module under another extension, or a directory holding it", () => {

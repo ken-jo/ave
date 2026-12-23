@@ -41,7 +41,11 @@ const RELATIVE_PATH_LITERAL = /["'`](\.{1,2}\/[^"'`\s$]+)["'`]/gu;
 // Retain fixture-directory readers when split path joins hide the complete changed path.
 const FIXTURE_DIRECTORY_LITERAL = /["'`](?:[^"'`$\r\n]*\/)?fixtures(?:\/[^"'`$\r\n]*)?["'`]/u;
 // A root-level directory join names every path below that directory.
-const ROOTED_DIRECTORY_LITERAL = /\b(?:resolve|join)\(\s*[\w.]*(?:root|ROOT|Root|cwd\(\)|__dirname|dirname)[^)]*?["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
+const ROOTED_DIRECTORY_LITERAL = /\b(?:resolve|join)\(\s*[\w.]*(?:root|ROOT|Root|REPO|cwd\(\)|__dirname|dirname)[^)]*?["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
+// So does a bare directory passed to a walker or listed beside another one: walk("test"), ["src", "test"].
+const WALKED_DIRECTORY_LITERAL = /\b\w*(?:walk|readdir|glob|files)\w*\(\s*["'`](src|test|scripts|config|resources|docs)\/?["'`]/giu;
+const STRING_LIST = /\[(?:\s*["'`][^"'`\s$]+["'`]\s*,?)+\s*\]/gu;
+const DIRECTORY_ITEM = /["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
 const MODULE_EXTENSION = /\.(?:tsx?|mts|cts|mjs|cjs|jsx?)$/u;
 
 // Literal file reads and tree scans reach inputs outside the import graph.
@@ -49,6 +53,11 @@ export function namedRepositoryPaths(testPath, text) {
   const paths = new Set();
   for (const [, literal] of text.matchAll(REPO_PATH_LITERAL)) paths.add(literal);
   for (const [, directory] of text.matchAll(ROOTED_DIRECTORY_LITERAL)) paths.add(`${directory}/`);
+  for (const [, directory] of text.matchAll(WALKED_DIRECTORY_LITERAL)) paths.add(`${directory}/`);
+  for (const [list] of text.matchAll(STRING_LIST)) {
+    const directories = [...list.matchAll(DIRECTORY_ITEM)];
+    if (directories.length > 1) for (const [, directory] of directories) paths.add(`${directory}/`);
+  }
   for (const [, literal] of text.matchAll(RELATIVE_PATH_LITERAL)) {
     paths.add(posix.normalize(posix.join(posix.dirname(testPath), literal)));
   }
