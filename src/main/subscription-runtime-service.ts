@@ -854,8 +854,8 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
       }
       toolBoundary = true;
-      // Return the protocol response first, then end this remote turn. The engine executes the emitted call through its normal ToolExecutor and starts a fresh
-      // remote turn containing the Ave tool_result.
+      // End this remote turn. The engine executes the emitted call through its normal ToolExecutor and starts a fresh remote turn containing the Ave
+      // tool_result.
       setImmediate(() => {
         if (unsafeRequest) {
           queue.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed",
@@ -868,7 +868,8 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         queue.finish();
         void this.cancelActiveTurn().catch(() => undefined);
       });
-      return HOST_TOOL_ACCEPTED;
+      // An answer could let the runtime start another model request before the interrupt arrives. The interrupt ends the open call.
+      return new Promise<never>(() => undefined);
     });
 
     const turn = this.runtime.startTurn(
