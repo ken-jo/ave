@@ -1543,25 +1543,22 @@ export async function* fullStreamToStreamEvent(
         } else if (p.finishReason === "length") {
           // Preserve the output ceiling as a truncation signal for the loop.
           stopReason = "max_tokens";
-        } else if (vendor === "claude" && p.finishReason === "content-filter") {
-          // On this wire `content-filter` is a policy decline (`stop_reason:
-          // "refusal"`) delivered as a successful response, possibly after
-          // partial output. It is not an answer: the round fails so nothing
+        } else if (p.finishReason === "content-filter") {
+          // The provider declined or its filter cut the answer off, delivered
+          // as a successful response, possibly after partial output.
+          // It is not an answer: the round fails so nothing
           // streamed before the decline is committed, and "refusal" keeps the
           // fallback chain from re-sending the same declined request. The
           // decline is still billed, so its usage travels with the error.
           yield {
             type: "error",
-            error: "Provider declined the request (stop_reason: refusal)",
+            error: "Provider declined the request or its content filter stopped the answer",
             code: "provider-refusal",
             classification: "refusal",
             ...(usage ? { usage } : {}),
           };
           return;
-        } else if (
-          p.finishReason === "stop" ||
-          p.finishReason === "content-filter"
-        ) {
+        } else if (p.finishReason === "stop") {
           stopReason = "end_turn";
         } else {
           // A finish event can be synthesized at EOF with an unclassified

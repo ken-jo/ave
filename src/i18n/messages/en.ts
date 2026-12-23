@@ -1444,7 +1444,7 @@ export const en = {
   "be_streamCollector.subscriptionModelChanged": "Claude wanted to continue this answer with another model, and Ave does not change your model on its own. Rephrase the request or choose another model, then send it again.",
   "be_streamCollector.nativeRuntimeRequired": "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again.",
   "be_streamCollector.imageInputUnsupported": "Images in this conversation cannot be sent to the selected model. Switch to an image-capable model, or start a new conversation without images.",
-  "be_streamCollector.providerRefusal": "The model declined to answer this request, so nothing from this response was kept. Rephrase the request or start a new conversation to try again.",
+  "be_streamCollector.providerRefusal": "The model declined to answer, or the provider's filter stopped the answer, so nothing from this response was kept. Rephrase the request or start a new conversation to try again.",
   "be_streamCollector.streamError": "Error: {userMessage}",
   "be_streamCollector.streamEndedWithoutCompletion": "Error: Model stream ended without a completion signal. Please try again.",
 

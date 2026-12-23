@@ -94,8 +94,8 @@ describe("declined provider round", () => {
   }
 
   it.each([
-    ["en", null, "The model declined to answer this request, so nothing from this response was kept. Rephrase the request or start a new conversation to try again."],
-    ["ko", "partial answer", "모델이 이 요청에 대한 답변을 거절해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요."],
+    ["en", null, "The model declined to answer, or the provider's filter stopped the answer, so nothing from this response was kept. Rephrase the request or start a new conversation to try again."],
+    ["ko", "partial answer", "모델이 답변을 거절했거나 제공자의 필터가 답변을 중단해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요."],
   ] as const)("reports the decline in %s without keeping output or retrying (partial: %s)", async (locale, partialText, userMessage) => {
     setLocale(locale);
     const fetchResponse = vi.fn<typeof fetch>(async () => new Response(declinedStream(partialText), {
