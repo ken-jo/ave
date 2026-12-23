@@ -5,10 +5,10 @@ import { createLogger } from "../lib/logger.js";
 import { renameDirectoryOnce } from "../lib/transient-fs-lock-retry.js";
 import {
   CodexExecutableArtifactError, codexCompanionSource, copyNativeExecutableFile, hashExecutableFile, openExecutableFile,
-  verifyCodexExecutableArtifact, type CodexExecutableArtifact,
+  verifyCodexExecutableArtifact, verifySealedFiles, type CodexExecutableArtifact, type ExecutableArtifactFile,
 } from "./codex-executable-artifact.js";
 import {
-  assertCodexLocations, assertCodexPrivateRuntimeDirectory, createPrivateObjects, createPrivateTempDirectory, type CodexLocationTrustInputs,
+  assertCodexLocations, assertCodexPrivateRuntimeDirectory, createPrivateObjects, createPrivateTempDirectory,
 } from "./codex-executable-location.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import { currentProcessId, processAlive } from "./process-liveness.js";
@@ -22,25 +22,31 @@ interface CopyLayout {
   // The file every live copy has; a `.stale` copy may already have lost it.
   readonly primary: string;
   readonly files: ReadonlySet<string>;
+  // On macOS a copy may hold the CLI's app bundle instead.
+  readonly bundle: boolean;
 }
 
-function layout(prefix: CopyLayout["prefix"], names: readonly [string, ...string[]]): CopyLayout {
+const BUNDLE = "claude.app";
+const BUNDLE_EXECUTABLE = `${BUNDLE}/Contents/MacOS/claude`;
+
+function layout(prefix: CopyLayout["prefix"], names: readonly [string, ...string[]], bundle = false): CopyLayout {
   return Object.freeze({
     prefix,
     primary: names[0],
     files: new Set(names),
+    bundle,
   });
 }
 
 const exe = (platform: NodeJS.Platform, name: string): string => platform === "win32" ? `${name}.exe` : name;
-const claudeLayout = (platform: NodeJS.Platform) => layout("executable", [exe(platform, "runtime")]);
+// Earlier Ave versions ran Claude Code from copies like this; only their removal is left.
+const claudeLayout = (platform: NodeJS.Platform) => layout("executable", [exe(platform, "runtime")], platform === "darwin");
 const codexLayout = (platform: NodeJS.Platform) => layout("artifact", [exe(platform, "codex"), exe(platform, "codex-code-mode-host")]);
 
 interface CopySource {
   readonly name: string;
   readonly source: string;
   readonly contentHash: string;
-  readonly trustInputs?: CodexLocationTrustInputs;
 }
 
 export interface SubscriptionRuntimeCopy {
@@ -129,15 +135,47 @@ interface CopyContents {
   readonly bytes: number;
 }
 
+// The regular files below one bundle directory, or null when it is a link or holds anything but directories and regular files.
+async function bundleFiles(path: string, name = BUNDLE): Promise<{ readonly name: string; readonly bytes: number }[] | null> {
+  const stat = await fs.lstat(path);
+  if (stat.isFile()) return name === BUNDLE ? null : [{ name, bytes: stat.size }];
+  if (!stat.isDirectory()) return null;
+  const files: { readonly name: string; readonly bytes: number }[] = [];
+  for (const entry of await fs.readdir(path)) {
+    const nested = await bundleFiles(join(path, entry), `${name}/${entry}`);
+    if (!nested) return null;
+    files.push(...nested);
+  }
+  return files;
+}
+
+// Remove the directories an emptied bundle leaves; anything else that appeared in it, a link included, fails the removal and stays.
+async function removeEmptyDirectories(path: string): Promise<void> {
+  if (!(await fs.lstat(path)).isDirectory()) throw new Error("Unexpected entry in a runtime copy");
+  for (const entry of await fs.readdir(path)) await removeEmptyDirectories(join(path, entry));
+  await fs.rmdir(path);
+}
+
 // The contents of an Ave copy, or null when the entry is not exactly one: a real directory (never a link or junction) holding only regular
-// files, the layout's runtime files plus leases, with its primary file unless it is already claimed.
+// files, the layout's runtime files or its app bundle plus leases, with its primary file unless it is already claimed.
 async function copyContents(directory: string, copy: CopyLayout): Promise<CopyContents | null> {
   const stat = await fs.lstat(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
   const pids: number[] = [];
   const files: string[] = [];
   let bytes = 0;
+  let bundled = false;
   for (const entry of await fs.readdir(directory)) {
+    if (copy.bundle && entry === BUNDLE) {
+      const nested = await bundleFiles(join(directory, entry));
+      if (!nested) return null;
+      bundled = true;
+      for (const file of nested) {
+        files.push(file.name);
+        bytes += file.bytes;
+      }
+      continue;
+    }
     const lease = LEASE_NAME.exec(entry);
     if (!copy.files.has(entry) && !lease) return null;
     if (!lease && !/^(?:runtime|codex|codex-code-mode-host)(?:\.exe)?$/u.test(entry)) return null;
@@ -148,7 +186,9 @@ async function copyContents(directory: string, copy: CopyLayout): Promise<CopyCo
     if (lease) pids.push(Number(lease[1]));
     else files.push(entry);
   }
-  return files.includes(copy.primary) || directory.endsWith(".stale") ? { pids, files, bytes } : null;
+  if (bundled && files.includes(copy.primary)) return null;
+  const primary = bundled ? BUNDLE_EXECUTABLE : copy.primary;
+  return files.includes(primary) || directory.endsWith(".stale") ? { pids, files, bytes } : null;
 }
 
 // Remove one unreferenced copy file by file, never following links. The rename claims it first: Windows refuses it while any handle inside is
@@ -171,7 +211,8 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
     const recheck = await copyContents(claimed, copy).catch(() => null);
     if (!recheck || leased(directory, recheck.pids)) return restore();
   }
-  const files = [...contents.files].sort((left, right) => Number(right === copy.primary) - Number(left === copy.primary));
+  const isPrimary = (file: string): boolean => file === copy.primary || copy.bundle && file === BUNDLE_EXECUTABLE;
+  const files = [...contents.files].sort((left, right) => Number(isPrimary(right)) - Number(isPrimary(left)));
   for (const [index, file] of files.entries()) {
     const path = join(claimed, file);
     try {
@@ -184,6 +225,7 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
   for (const entry of await fs.readdir(claimed)) {
     const lease = join(claimed, entry);
     if (LEASE_NAME.test(entry)) await fs.unlink(lease);
+    else if (copy.bundle && entry === BUNDLE) await removeEmptyDirectories(join(claimed, entry));
   }
   await fs.rmdir(claimed);
   log.info({ event: "subscription_runtime_copy_removed", copy: basename(directory), bytes: contents.bytes, reason },
@@ -192,7 +234,7 @@ async function removeCopy(directory: string, copy: CopyLayout, reason: "unrefere
 }
 
 // Remove the root's Ave copies that no live Ave process holds, except `current`. A locked, running or leased copy stays for a later sweep.
-async function sweepStaleCopies(runtimeDirectory: string, current: string, copy: CopyLayout): Promise<void> {
+async function sweepStaleCopies(runtimeDirectory: string, current: string | null, copy: CopyLayout): Promise<void> {
   // The prefix is fixed here, whatever the layout says.
   const prefix = copy.prefix === "artifact" ? "artifact" : "executable";
   const name = new RegExp(`^${prefix}-(?:[0-9a-f]{64}|[A-Za-z0-9]{6})(?:\\.stale)?$`, "u");
@@ -212,6 +254,9 @@ async function discardStaging(staging: string, copy: CopyLayout): Promise<void> 
   }
   await fs.rmdir(staging);
 }
+
+const sealedFiles = (directory: string, sources: readonly CopySource[]): ExecutableArtifactFile[] =>
+  sources.map((file) => Object.freeze({ executable: join(directory, file.name), contentHash: file.contentHash }));
 
 function artifactOf(directory: string, sources: readonly CopySource[]): CodexExecutableArtifact {
   const [primary, companion] = sources;
@@ -242,7 +287,7 @@ async function reuseCopy(
   }
   if (verified.has(directory)) return "reused";
   try {
-    await verifyCodexExecutableArtifact(artifactOf(directory, sources), "native");
+    await verifySealedFiles(directory, sealedFiles(directory, sources));
     for (const file of sources) {
       const opened = await openExecutableFile(join(directory, file.name));
       try {
@@ -270,7 +315,7 @@ async function createCopy(
     await assertCodexPrivateRuntimeDirectory(staging, "native");
     await createPrivateObjects(async (created) => {
       for (const file of sources) {
-        const copied = await copyNativeExecutableFile(file.source, join(staging, file.name), platform, arch, "native", file.trustInputs ?? {});
+        const copied = await copyNativeExecutableFile(file.source, join(staging, file.name), platform, arch);
         created.push(copied.executable);
         if (copied.contentHash !== file.contentHash) throw new CodexExecutableArtifactError("Executable changed while copying");
       }
@@ -324,15 +369,13 @@ async function openCopy(
   });
 }
 
-// Hold a private copy of the Claude Code CLI whose bytes hash to `sourceHash`.
-export async function openClaudeCodeRuntimeCopy(
-  source: string, runtimeDirectory: string, sourceHash: string, platform: NodeJS.Platform, arch: NodeJS.Architecture,
-  trustInputs: CodexLocationTrustInputs,
-): Promise<SubscriptionRuntimeCopy & { readonly executable: string }> {
-  const copy = claudeLayout(platform);
-  const opened = await openCopy(runtimeDirectory, copy, sourceHash, [{ name: copy.primary, source, contentHash: sourceHash, trustInputs }], platform, arch);
-  return Object.freeze({ ...opened, executable: join(opened.directory, copy.primary) });
+// Ave runs the installed Claude Code CLI itself, so no copy is current; one that another Ave process still uses stays.
+export async function removeClaudeCodeCopies(runtimeDirectory: string, platform: NodeJS.Platform): Promise<void> {
+  await sweepStaleCopies(runtimeDirectory, null, claudeLayout(platform)).catch(() => undefined);
 }
+
+const copyKey = (sources: readonly CopySource[]): string =>
+  createHash("sha256").update(sources.map((file) => `${file.name}:${file.contentHash}`).join("\n")).digest("hex");
 
 // The caller already admitted `path`; the copy rehashes the bytes it copies and refuses a change.
 async function hashSource(path: string): Promise<string> {
@@ -353,7 +396,7 @@ export async function openCodexRuntimeCopy(
   const companion = await codexCompanionSource(source, platform);
   const sources: CopySource[] = [{ name: primaryName, source, contentHash: await hashSource(source) }];
   if (companion) sources.push({ name: companionName, source: companion, contentHash: await hashSource(companion) });
-  const key = createHash("sha256").update(sources.map((file) => `${file.name}:${file.contentHash}`).join("\n")).digest("hex");
+  const key = copyKey(sources);
   const copy = await openCopy(runtimeDirectory, copyLayout, key, sources, platform, arch);
   const artifact = artifactOf(copy.directory, sources);
   if (!copy.reused) {

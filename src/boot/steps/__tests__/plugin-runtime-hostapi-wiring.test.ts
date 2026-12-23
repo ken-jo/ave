@@ -28,6 +28,8 @@ import {
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../../../plugins/plugin-background-effects.js";
 import { SettingsService } from "../../../data/settings-store.js";
+import { PluginRuntime } from "../../../plugins/runtime.js";
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
@@ -95,7 +97,8 @@ vi.mock("electron", () => ({
   shell: { openExternal: vi.fn() },
 }));
 
-vi.mock("../../../plugins/runtime.js", () => ({
+vi.mock("../../../plugins/runtime.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../plugins/runtime.js")>(),
   PluginRuntime: vi.fn().mockImplementation(function (
     this: unknown,
     options: Record<string, unknown>,
@@ -524,6 +527,27 @@ describe("HostApi.config.set round-trip", () => {
       "plugin-a",
     );
   }
+
+  it("a value the plugin saves itself leaves what the host prepared in place", async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    const api = await createActiveApi(makeSettingsService(store));
+    const registry = await vi.importActual<typeof import("../../../plugins/registry.js")>("../../../plugins/registry.js");
+    runtimeTestState.readPluginRegistry.mockImplementation(registry.readPluginRegistry as never);
+    const actual = await vi.importActual<typeof import("../../../plugins/runtime.js")>("../../../plugins/runtime.js");
+    vi.mocked(PluginRuntime).mockImplementationOnce(actual.PluginRuntime as never);
+    const { runtime, config, stop } = await startPreparedRuntime("plugin-a");
+    try {
+      runtimeTestState.runtime.setConfigOverride.mockImplementation((id: string, next: Record<string, unknown>) => runtime.setConfigOverride(id, next));
+      runtimeTestState.runtime.restartPlugin.mockImplementation(((id: string, options: object) => runtime.restartPlugin(id, options)) as never);
+      await api.config.set("k", "v");
+      await vi.waitFor(async () => expect(await config()).toEqual({ k: "v", preparedTool: "/prepared/tool" }));
+      expect(store.get("plugin-a")).toEqual({ k: "v" });
+    } finally {
+      runtimeTestState.runtime.setConfigOverride.mockReset();
+      runtimeTestState.runtime.restartPlugin.mockReset();
+      await stop();
+    }
+  });
 
   it("persists via setPluginConfig, refreshes the override, restarts the plugin, and re-reads the value", async () => {
     const store = new Map<string, Record<string, unknown>>();

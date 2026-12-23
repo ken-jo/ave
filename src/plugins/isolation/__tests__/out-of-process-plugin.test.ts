@@ -1746,7 +1746,7 @@ describe("the factory's launch reaches the spawn as decided", () => {
         stderr.end(`diagnostic ${canary}\n`);
       }
       const fields = { pluginId: PROCESS_MANIFEST.id };
-      expect(info.mock.calls.filter(([, data]) => (data as { pluginId?: string } | undefined)?.pluginId === fields.pluginId)).toEqual([
+      expect(info.mock.calls.filter(([message]) => String(message).startsWith("[plugin-stderr]"))).toEqual([
         ["[plugin-stderr] diagnostic [REDACTED]", fields],
         [`[plugin-stderr] diagnostic ${canary}`, fields],
       ]);

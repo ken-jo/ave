@@ -237,7 +237,8 @@ if (isMainModule()) {
         env: {
           ...process.env,
           // Raw filesystem fixtures and their subprocesses also resolve the macOS cache from HOME.
-          ...(process.platform === "darwin" ? { HOME: scratch } : {}),
+          // The default TMPDIR runs through the /var link; git and native reads name the real path, and tests compare the two.
+          ...(process.platform === "darwin" ? { HOME: realpathSync.native(scratch) } : {}),
           AVE_TEST_SKILL_SCRIPTS_DIR: directory,
         },
       });

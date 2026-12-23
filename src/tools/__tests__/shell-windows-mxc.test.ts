@@ -30,6 +30,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
@@ -131,7 +132,9 @@ import * as policyHome from "../../shared/policy-home.js";
 import * as mxcPolicyPipe from "../../permissions/mxc-policy-pipe.js";
 import { buildHostShellExecutionPermitBinding, holdHostShellSpawnDirectory, HostShellDirectoryHoldError, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../../permissions/host-shell-execution-permit.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { pinWindowsPaths, type WindowsHoldVerdict } from "../../shared/windows-path-facts.js";
+import * as bootPathFacts from "../../shared/windows-boot-path-facts.js";
 import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
 import * as osSandbox from "../../permissions/os-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
@@ -289,6 +292,8 @@ function executePowerShell(toolContext: ToolExecutionContext, command = "Write-O
 
 withSourceHostResources();
 
+withTemporaryPolicyHome();
+
 describe("builtin shell — Windows MXC containers", () => {
   it.runIf(ORIGINAL_PLATFORM === "win32").each([1, 2])(
     "refuses a different working directory before container start %i",
@@ -314,6 +319,70 @@ describe("builtin shell — Windows MXC containers", () => {
       }
     },
   );
+
+  describe("a command launch's path questions", { skip: ORIGINAL_PLATFORM !== "win32" }, () => {
+    let root: string;
+    let project: string;
+    beforeEach(() => {
+      root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-path-questions-")));
+      project = join(root, "project");
+      mkdirSync(project);
+    });
+    afterEach(async () => {
+      vi.restoreAllMocks();
+      await cleanupTmpDir(root);
+    });
+
+    /** Runs a command in the project and records each question, in order, with whether the session was asked. */
+    async function questions(session: boolean, answered?: (paths: readonly string[]) => void) {
+      bootMxcShells();
+      const asked: { paths: readonly string[]; session: boolean }[] = [];
+      let depth = 0;
+      vi.spyOn(bootPathFacts, "withWindowsRuntimePathFacts").mockImplementation((check) => {
+        if (!session) return check();
+        depth += 1;
+        try { return check(); } finally { depth -= 1; }
+      });
+      const read = windowsPathFacts.pinWindowsPaths;
+      vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) => {
+        const rows = read(paths, options);
+        // Each launch has its own HOME.
+        asked.push({ paths: paths.map(path => path.replace(/ave-sandbox-[^\\]+/giu, "HOME")), session: depth > 0 });
+        answered?.(paths);
+        return rows;
+      });
+      const result = await new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: 7, cwd: project }, { ...context("path-questions"), cwd: project });
+      vi.mocked(bootPathFacts.withWindowsRuntimePathFacts).mockRestore();
+      vi.mocked(windowsPathFacts.pinWindowsPaths).mockRestore();
+      return { result, asked };
+    }
+
+    it("asks the same questions in the same order, each of them in the session", async () => {
+      // The first run of a process also checks its home once.
+      await questions(false);
+      const alone = await questions(false);
+      const held = await questions(true);
+      expect(held.result, held.result.output).toMatchObject({ isError: false });
+      expect(held.asked.length).toBeGreaterThan(4);
+      expect(held.asked.map(({ paths }) => paths)).toEqual(alone.asked.map(({ paths }) => paths));
+      expect(held.asked.filter(question => !question.session)).toEqual([]);
+    });
+
+    it("refuses a working folder replaced between two questions", async () => {
+      let replaced = false;
+      const { result } = await questions(true, () => {
+        // The parser is prepared first; the command's own questions follow.
+        if (replaced || mxcLaunchMock.prepare.mock.calls.length !== 1 || vi.mocked(holdHostShellSpawnDirectory).mock.calls.length !== 1) return;
+        replaced = true;
+        renameSync(project, join(root, "moved"));
+        mkdirSync(project);
+      });
+      expect(replaced).toBe(true);
+      expect(result).toMatchObject({ isError: true, metadata: UNAVAILABLE });
+      expect(result.output).toBe(`PowerShell spawn failed: ${new HostShellDirectoryHoldError().message}`);
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
+    });
+  });
 
   it.runIf(ORIGINAL_PLATFORM === "win32").each(["leaf", "ancestor"] as const)(
     "keeps the admitted %s immovable after activating the parser and payload",
@@ -913,7 +982,7 @@ describe("builtin shell — Windows MXC containers", () => {
   it("leaves the no-parse card and dispatch unchanged when a parser responds after discard", async () => {
     bootMxcShells();
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
-    const command = "Get-Content $n";
+    const command = "Get-Content $n.Name";
     const tool = new PowerShellTool();
     const execute = vi.spyOn(tool, "execute");
     const registry = new ToolRegistry();
@@ -927,7 +996,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const decode = vi.spyOn(powerShellAst, "normalizePowerShellAstSummary");
     const lateAst = JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
       commands: [{ name: "Get-Content", text: command, arguments: [
-        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" },
+        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n.Name" },
       ] }],
     });
     Object.assign(child, { kill: vi.fn(() => true) });

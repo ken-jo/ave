@@ -37,7 +37,8 @@ describe("secret exposure guidance", () => {
       toolRegistry.register(createDynamicTool({
         name: "inspect_fixture",
         description: "Inspect a sample record.",
-        source: "builtin",
+        source: "plugin",
+        pluginId: "com.example.fixture",
         category: "read",
         jsonSchema: { type: "object", properties: {} },
         execute: async () => ({ output: "sample", isError: false }),

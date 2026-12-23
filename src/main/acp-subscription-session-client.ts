@@ -1,5 +1,6 @@
 // Keeps one ACP session per active conversation using isolated directories and a picker-approved executable. The supplied MCP bridge is the only tool
 // path; native-tool or permission requests trigger rejection and teardown.
+import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -508,13 +509,14 @@ export class AcpSubscriptionSessionClient {
       this.startPromise = this.startTransport().catch(async (error: unknown) => {
         const normalized = this.normalizeStartError(error);
         await this.abortTransport(normalized);
-        throw normalized;
+        throw error instanceof SubscriptionProxyError ? error : normalized;
       });
     }
     await this.startPromise;
   }
 
   private async startTransport(): Promise<void> {
+    const proxy = await subscriptionProxyEnvironment(this.options.provider);
     let executable: string;
     try {
       executable = await this.resolveExecutable(this.options.executablePath);
@@ -529,13 +531,16 @@ export class AcpSubscriptionSessionClient {
     try {
       child = this.spawn(executable, this.runtimeArgs, {
         cwd: this.options.workspaceDir,
-        env: sanitizedAcpSubscriptionEnvironment(
-          this.options.provider,
-          this.options.runtimeHome,
-          process.env,
-          this.platform,
-          this.options.runtimeTempDir ?? join(this.options.runtimeHome, "tmp"),
-        ),
+        env: {
+          ...sanitizedAcpSubscriptionEnvironment(
+            this.options.provider,
+            this.options.runtimeHome,
+            process.env,
+            this.platform,
+            this.options.runtimeTempDir ?? join(this.options.runtimeHome, "tmp"),
+          ),
+          ...proxy,
+        },
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
         windowsHide: true,

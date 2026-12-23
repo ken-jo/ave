@@ -1121,4 +1121,101 @@ describe("PluginOperationGrantCoordinator", () => {
       reason: expect.stringContaining("stale"),
     });
   });
+
+  describe("a grant or lease presented against the wrong domain", () => {
+    const write = { ...principal, toolName: "portal_booking_write", operation: "apply", intentHash: "one" };
+    const otherAccount = { ...principal, accountScopeHash: "other-scope", accountHash: "other-account" };
+
+    it("burns a grant that is presented in another domain", () => {
+      const coordinator = new PluginOperationGrantCoordinator(() => 10);
+      const grant = coordinator.issue({ ...write, readRevision: null, expiresAt: 100 }, grantDomain);
+      const expected = { ...write, requiresRead: false };
+
+      expect(coordinator.consume(grant.token, expected, "e".repeat(64)))
+        .toEqual({ ok: false, reason: "operation grant domain mismatch", grantId: grant.grantId });
+      expect(coordinator.consume(grant.token, expected, grantDomain))
+        .toEqual({ ok: false, reason: "operation grant unknown or already consumed" });
+    });
+
+    it("refuses a grant issued without a read for an operation that requires one", () => {
+      const coordinator = new PluginOperationGrantCoordinator(() => 10);
+      const grant = coordinator.issue({ ...write, readRevision: null, expiresAt: 100 }, grantDomain);
+
+      expect(coordinator.consume(grant.token, { ...write, requiresRead: true }, grantDomain))
+        .toMatchObject({ ok: false, reason: "operation grant read requirement mismatch" });
+    });
+
+    it("does not issue a grant whose required read has no revision", () => {
+      const coordinator = new PluginOperationGrantCoordinator(() => 10);
+
+      expect(() => coordinator.issue({ ...write, readRevision: null, expiresAt: 100 }, grantDomain, requiredRead))
+        .toThrow("required read revision is missing");
+    });
+
+    it("keeps one account's domain closed to another account", async () => {
+      const coordinator = new PluginOperationGrantCoordinator(() => 10);
+      const lease = await coordinator.acquireExecutionLease(grantDomain, principal);
+
+      expect(() => coordinator.issue({ ...write, ...otherAccount, readRevision: null, expiresAt: 100 }, grantDomain))
+        .toThrow("domain owner mismatch");
+      await expect(coordinator.acquireExecutionLease(grantDomain, otherAccount)).rejects.toThrow("domain owner mismatch");
+      expect(() => coordinator.assertExecutionAuthorized(otherAccount, grantDomain)).toThrow("domain owner mismatch");
+      expect(() => coordinator.assertExecutionAuthorized(principal, grantDomain)).not.toThrow();
+      lease.release();
+    });
+
+    it("stops an admitted operation once its account is revoked", async () => {
+      const coordinator = new PluginOperationGrantCoordinator(() => 10);
+      const lease = await coordinator.acquireExecutionLease(grantDomain, principal);
+
+      coordinator.revokeAccount(principal.ownerPluginId, principal.generationId, principal.accountHash);
+
+      expect(() => coordinator.assertExecutionAuthorized(principal, grantDomain)).toThrow("account is revoked");
+      expect(() => coordinator.assertExecutionAuthorized({ ...principal, accountHash: "renewed" }, grantDomain))
+        .toThrow("domain is revoked");
+      lease.release();
+    });
+
+    it("refuses a malformed domain key", async () => {
+      const coordinator = new PluginOperationGrantCoordinator(() => 10);
+
+      await expect(coordinator.acquireExecutionLease("portal", principal)).rejects.toThrow("domain key is invalid");
+      expect(() => coordinator.issue({ ...write, readRevision: null, expiresAt: 100 }, "portal")).toThrow("domain key is invalid");
+    });
+  });
+
+  it("admits no new domain past its limit and keeps the existing ones usable", async () => {
+    const coordinator = new PluginOperationGrantCoordinator(() => 10, 1024, 2048, 1);
+    (await coordinator.acquireExecutionLease(grantDomain, principal)).release();
+
+    await expect(coordinator.acquireExecutionLease("e".repeat(64), { ...principal, accountScopeHash: "other-scope" }))
+      .rejects.toThrow("domain capacity exceeded");
+    (await coordinator.acquireExecutionLease(grantDomain, principal)).release();
+  });
+
+  it("blocks every account once it can no longer remember each interrupted one", async () => {
+    const coordinator = new PluginOperationGrantCoordinator(() => 10, 1024, 2048, 1);
+    const later = { ...principal, generationId: "gen-2", accountScopeHash: "later-scope" };
+    const untouched = { ...principal, generationId: "gen-3", accountScopeHash: "untouched-scope" };
+    coordinator.beginRead({ ...principal, readTool: requiredRead.readTool, readOperation: "today" }, grantDomain);
+    coordinator.poisonDomain(grantDomain);
+    coordinator.revokeGeneration(principal.ownerPluginId, principal.generationId);
+    const laterLease = await coordinator.acquireExecutionLease("e".repeat(64), later);
+    coordinator.poisonDomain("e".repeat(64));
+    laterLease.release();
+    coordinator.revokeGeneration(later.ownerPluginId, later.generationId);
+
+    await expect(coordinator.acquireExecutionLease("d".repeat(64), untouched)).rejects.toThrow("domain is indeterminate");
+    await expect(coordinator.acquireAccountTransitionLease(untouched)).rejects.toThrow("account scope is indeterminate");
+  });
+
+  it("does not queue work for a call that was already stopped", async () => {
+    const coordinator = new PluginOperationGrantCoordinator();
+    const active = await coordinator.acquireExecutionLease(grantDomain, principal);
+
+    await expect(coordinator.acquireExecutionLease(grantDomain, principal, AbortSignal.abort()))
+      .rejects.toBeInstanceOf(PluginOperationExecutionLeaseAbortedError);
+    active.release();
+    (await coordinator.acquireExecutionLease(grantDomain, principal)).release();
+  });
 });

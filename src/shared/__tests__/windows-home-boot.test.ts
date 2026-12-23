@@ -1,5 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { isWindowsPathKindHelperUnavailable } from "../windows-path-kind-errors.js";
 
 vi.mock("../../main/windows-path-kind-launcher.js", () => ({
@@ -60,6 +61,15 @@ describe.each(SITES)("Windows home boot request %j", (request, success) => {
     vi.stubEnv("SystemRoot", "C:\\Windows");
     vi.mocked(spawnSync).mockReturnValue(result(frame([success, "complete"])));
     expect(invoke()).toBe(success);
+  });
+
+  it("limits how long the helper may take", () => {
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    vi.mocked(spawnSync).mockReturnValue(result(frame([success, "complete"])));
+    invoke();
+    expect(spawnSync).toHaveBeenCalledWith("fixture-helper", ["--home-boot-v1"], expect.objectContaining({
+      timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
+    }));
   });
 
   it("surfaces a typed refusal as an answered request", () => {

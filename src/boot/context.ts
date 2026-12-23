@@ -1,3 +1,4 @@
+import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import type { ChatGroupLifecycle } from "./chat-group-lifecycle.js";
 import type { MainWindow } from "../main/main-window-host.js";
 import type { BootHost } from "./host-runtime.js";
@@ -93,7 +94,7 @@ export class BootContext {
   // ── Network fetch surface (setupNetworkFetch) ──────────────────────────────
   declare networkFetch: typeof fetch;
   declare singleHopNetworkFetch: HostFetchTransport;
-  declare llmFetch: typeof fetch;
+  declare providerFetch: ProviderFetch;
 
   // ── Home docs seed ─────────────────────────────────────────────────────────
   declare aveHomeDocUpgradeMarkers: AveHomeDocUpgradeMarker[];
@@ -234,7 +235,7 @@ const BOOT_CONTEXT_FIELDS = [
   "tracing",
   "networkFetch",
   "singleHopNetworkFetch",
-  "llmFetch",
+  "providerFetch",
   "aveHomeDocUpgradeMarkers",
   "pythonPath",
   "pythonRuntime",

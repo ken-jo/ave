@@ -4,6 +4,7 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
+import type { InvalidPluginConfigOption } from "../../../shared/plugin-config.js";
 import type { PluginConfigSchemaPropertySummary, PluginConfigSchemaSummary } from "../types.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { t } from "../../../i18n/runtime.js";
@@ -22,6 +23,8 @@ export interface PluginConfigSchemaFormProps {
   onSetSecret: (key: string, value: string) => Promise<void> | void;
   /** Remove only this field's saved override through its owning cleartext or secret writer. */
   onResetField: (key: string) => Promise<void> | void;
+  /** A save of this extension that this form did not start is still running. */
+  saving?: boolean;
   loading?: boolean;
   loadError?: string;
 }
@@ -32,6 +35,20 @@ export function pluginConfigFieldLabel(key: string, prop: PluginConfigSchemaProp
 
 function deriveDescription(prop: PluginConfigSchemaPropertySummary, locale: string): string | undefined {
   return resolvePluginLocalizedText(prop, prop.locales, locale, ["description"]);
+}
+
+/** A refused save whose message names the option and may be shown as it is. */
+export class PluginConfigOptionError extends Error {}
+
+export function invalidOptionError(
+  schema: PluginConfigSchemaSummary, values: PluginConfigFormValues, { key, format }: InvalidPluginConfigOption, locale: string,
+): PluginConfigOptionError {
+  const prop = schema.properties[key];
+  const reason = (prop && fieldError(prop, values[key], schema.required?.includes(key) ?? false))
+    ?? (format ? t("pluginConfigSchemaForm.errorFormat", { format }) : t("pluginConfigSchemaForm.errorInvalidValue"));
+  return new PluginConfigOptionError(t("pluginConfigSchemaForm.errorOption", {
+    option: prop ? pluginConfigFieldLabel(key, prop, locale) : key, reason,
+  }));
 }
 
 function coerceNumber(raw: string): number | undefined {
@@ -87,15 +104,15 @@ function isSameConfigValue(a: unknown, b: unknown): boolean {
  * one key at a time so the value never sits in the cleartext settings
  * payload.
  */
-/** The per-field Save for valid cleartext drafts; busy while the host writes. */
-function SaveFieldButton({ fieldId, dirty, saving, onSave }: { fieldId: string; dirty: boolean; saving: boolean; onSave: () => void }) {
+/** The per-field Save for valid cleartext drafts; busy while the host writes, and waiting while another save runs. */
+function SaveFieldButton({ fieldId, dirty, saving, waiting, onSave }: { fieldId: string; dirty: boolean; saving: boolean; waiting: boolean; onSave: () => void }) {
   const { t } = useTranslation();
   return (
     <Button
       size="sm"
       className="h-7 text-micro px-2 shrink-0"
       onClick={onSave}
-      disabled={!dirty || saving}
+      disabled={!dirty || waiting}
       data-testid={`${fieldId}:save`}
     >
       {saving ? t("pluginConfigSchemaForm.saving") : t("pluginConfigSchemaForm.save")}
@@ -111,6 +128,7 @@ export function PluginConfigSchemaForm({
   onSave,
   onSetSecret,
   onResetField,
+  saving,
   loading,
   loadError,
 }: PluginConfigSchemaFormProps) {
@@ -150,9 +168,10 @@ export function PluginConfigSchemaForm({
     });
   }, [pluginId, values, properties]);
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
-  /** Per-key saving indicator — drives the inline Save button's loading state on text / number / array / secret fields.
-   * Toggle / enum auto-save uses the parent's `saving` prop. */
+  /** The keys being saved or reset. Every save sends the whole option set, its other keys taken from `values`, so the next one
+   * waits until the running one has answered and `values` carries its result. */
   const [fieldSaving, setFieldSaving] = useState<Record<string, boolean>>({});
+  const waiting = Boolean(saving) || Object.values(fieldSaving).some(Boolean);
   const required = useMemo(() => new Set(schema.required ?? []), [schema.required]);
   const [saveErrors, setSaveErrors] = useState<Record<string, string>>({});
   const requiredSetup = propertyKeys.some((key) => {
@@ -193,35 +212,35 @@ export function PluginConfigSchemaForm({
     try {
       await onSave(payload);
       return true;
-    } catch {
-      setSaveErrors((prev) => ({ ...prev, [key]: t("pluginConfigTab.errorSave") }));
+    } catch (error) {
+      setSaveErrors((prev) => ({ ...prev, [key]: error instanceof PluginConfigOptionError ? error.message : t("pluginConfigTab.errorSave") }));
       return false;
     } finally {
       setFieldSaving((prev) => ({ ...prev, [key]: false }));
     }
   }, [onSave, t]);
 
-  // Toggles and selects have no Save button, so a refused write must not leave the refused choice on screen. The latest stored
-  // values and a per-key revision let a failure restore the stored value without overwriting a newer choice.
+  // Toggles and selects have no Save button, so a refused write must not leave the refused choice on screen: a failure restores
+  // the latest stored value.
   const storedValuesRef = useRef(values);
   storedValuesRef.current = values;
-  const immediateRevisionsRef = useRef<Record<string, number>>({});
 
   // Toggle/enum auto-save — fires onSave immediately for the changed key
   // only. The previous debounced full-draft save was retired because it
   // also caused cross-field bleed (same root cause as buildSingleKeyPayload).
+  // While another save runs the control ignores input but stays enabled:
+  // disabling it would take the keyboard focus away.
   // Toggle/enum interactions are typically one click at a time, so the
   // 200ms debounce is unnecessary; remove it to keep semantics clean.
   const updateImmediate = useCallback(
     (key: string, value: unknown) => {
+      if (waiting) return;
       dirtyKeysRef.current.add(key);
       setDraft((prev) => ({ ...prev, [key]: value }));
       if (!requiredSetup && !hasMissingRequiredSecrets && !fieldError(properties[key], value, required.has(key))) {
-        const revision = (immediateRevisionsRef.current[key] ?? 0) + 1;
-        immediateRevisionsRef.current[key] = revision;
         const owner = prevPluginIdRef.current;
         void persistCleartext(key, buildSingleKeyPayload(key, value)).then((saved) => {
-          if (saved || immediateRevisionsRef.current[key] !== revision || prevPluginIdRef.current !== owner) return;
+          if (saved || prevPluginIdRef.current !== owner) return;
           dirtyKeysRef.current.delete(key);
           setDraft((prev) => {
             const next = { ...prev };
@@ -232,7 +251,7 @@ export function PluginConfigSchemaForm({
         });
       }
     },
-    [buildSingleKeyPayload, hasMissingRequiredSecrets, persistCleartext, properties, required, requiredSetup],
+    [buildSingleKeyPayload, hasMissingRequiredSecrets, persistCleartext, properties, required, requiredSetup, waiting],
   );
 
   /** Text/number/array — set draft only; explicit per-field Save button persists. */
@@ -246,10 +265,10 @@ export function PluginConfigSchemaForm({
    *  The rejected draft stays visible with an inline error. */
   const saveField = useCallback(
     async (key: string) => {
-      if (requiredSetup || hasMissingRequiredSecrets || fieldError(properties[key], draft[key], required.has(key))) return;
+      if (waiting || requiredSetup || hasMissingRequiredSecrets || fieldError(properties[key], draft[key], required.has(key))) return;
       await persistCleartext(key, buildSingleKeyPayload(key, draft[key]));
     },
-    [buildSingleKeyPayload, draft, hasMissingRequiredSecrets, persistCleartext, properties, required, requiredSetup],
+    [buildSingleKeyPayload, draft, hasMissingRequiredSecrets, persistCleartext, properties, required, requiredSetup, waiting],
   );
 
   /** Per-field secret save — text/password input, routes to keychain. */
@@ -295,11 +314,15 @@ export function PluginConfigSchemaForm({
       loadError,
       ...(resetError ? { disabledReason: resetError } : {}),
       reset: async () => {
-        if (secret) {
+        setFieldSaving((previous) => ({ ...previous, [key]: true }));
+        try {
           await onResetField(key);
+        } finally {
+          setFieldSaving((previous) => ({ ...previous, [key]: false }));
+        }
+        if (secret) {
           setSecretDrafts((previous) => ({ ...previous, [key]: "" }));
         } else {
-          await onResetField(key);
           dirtyKeysRef.current.delete(key);
           setDraft((previous) => ({ ...previous, [key]: prop.default }));
         }
@@ -352,13 +375,13 @@ export function PluginConfigSchemaForm({
                     size="sm"
                     className="h-7 text-micro px-2 shrink-0"
                     onClick={() => void saveSecretField(key)}
-                    disabled={!(secretDrafts[key]?.length ?? 0) || Boolean(error) || Boolean(fieldSaving[key])}
+                    disabled={!(secretDrafts[key]?.length ?? 0) || Boolean(error) || waiting}
                     data-testid={`${fieldId}:save`}
                   >
                     {fieldSaving[key] ? t("pluginConfigSchemaForm.saving") : t("pluginConfigSchemaForm.save")}
                   </Button>
                   {secretsPresent[key] && !required.has(key) && (
-                    <Button size="sm" variant="outline" disabled={Boolean(fieldSaving[key])}
+                    <Button size="sm" variant="outline" disabled={waiting}
                       data-testid={`${fieldId}:delete`}
                       onClick={() => void saveSecretField(key, "")}>
                       {t("pluginConfigSchemaForm.deleteSecret")}
@@ -374,8 +397,9 @@ export function PluginConfigSchemaForm({
                 id={fieldId}
                 data-setting-id={settingId}
                 disabled={hasMissingRequiredSecrets}
+                aria-disabled={waiting}
                 size="sm"
-                className="w-full"
+                className="w-full has-[select[aria-disabled=true]]:opacity-50"
                 value={(value ?? prop.default ?? "") as string | number}
                 onChange={(e) => {
                   const raw = e.target.value;
@@ -403,6 +427,8 @@ export function PluginConfigSchemaForm({
                   id={fieldId}
                   data-setting-id={settingId}
                   disabled={hasMissingRequiredSecrets}
+                  aria-disabled={waiting}
+                  className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   checked={Boolean(value ?? prop.default ?? false)}
                   onCheckedChange={(checked) => updateImmediate(key, checked === true)}
                 />
@@ -435,6 +461,7 @@ export function PluginConfigSchemaForm({
                   fieldId={fieldId}
                   dirty={isCleartextDirty(key) && !error && !requiredSetup && !hasMissingRequiredSecrets}
                   saving={Boolean(fieldSaving[key])}
+                  waiting={waiting}
                   onSave={() => void saveField(key)}
                 />
               </div>
@@ -465,6 +492,7 @@ export function PluginConfigSchemaForm({
                   fieldId={fieldId}
                   dirty={isCleartextDirty(key) && !error && !requiredSetup && !hasMissingRequiredSecrets}
                   saving={Boolean(fieldSaving[key])}
+                  waiting={waiting}
                   onSave={() => void saveField(key)}
                 />
               </div>
@@ -483,6 +511,7 @@ export function PluginConfigSchemaForm({
                   fieldId={fieldId}
                   dirty={isCleartextDirty(key) && !error && !requiredSetup && !hasMissingRequiredSecrets}
                   saving={Boolean(fieldSaving[key])}
+                  waiting={waiting}
                   onSave={() => void saveField(key)}
                 />
               </div>
@@ -493,7 +522,7 @@ export function PluginConfigSchemaForm({
         );
       })}
       {requiredSetup && (
-        <Button data-testid={`${pluginId}:save-required`} disabled={hasDraftErrors || hasMissingRequiredSecrets || Boolean(fieldSaving.required)}
+        <Button data-testid={`${pluginId}:save-required`} disabled={hasDraftErrors || hasMissingRequiredSecrets || waiting}
           onClick={() => {
             if (hasDraftErrors || hasMissingRequiredSecrets) return;
             const payload: PluginConfigFormValues = {};

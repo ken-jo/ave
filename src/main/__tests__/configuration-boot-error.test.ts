@@ -150,7 +150,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     resourceStartupPromise: null, configureNativeWindowCoordinator: vi.fn(), showOrCreateMainWindow: vi.fn(),
     openNewMainWindow: vi.fn(), onLocaleChange: vi.fn(), readStartupLaunchState: () => ({}),
     createWindow: () => win, getMainWindow: () => win, getAppWindows: () => [win], showStartupSplash: vi.fn(() => splash),
-    updateSplashStatus: vi.fn(), ensureCorporateCaInjected: vi.fn(), readPersistedCorpCaConfigSync: vi.fn(),
+    updateSplashStatus: vi.fn(), logStartStep: vi.fn(), ensureCorporateCaInjected: vi.fn(), readPersistedCorpCaConfigSync: vi.fn(),
     registerShutdownHook: vi.fn(), setServices: vi.fn(), configureAppZoom: vi.fn(), SPLASH_HANDOFF_STATUS_KEY: "",
     installTurnEventLoopTrace: vi.fn(), readDevelopmentEnvVar: vi.fn(), installSecuritySettingsGestureTracking: vi.fn(),
     desktopSecretEncryption: {}, refreshApplicationMenu: vi.fn(), ensureTray: vi.fn(),
@@ -203,6 +203,20 @@ describe("deferred desktop startup", () => {
     expect(boot.context.setServices).toHaveBeenCalledBefore(boot.connections.startCore);
     expect(boot.registerIpcHandlers).not.toHaveBeenCalled();
     expect(boot.quit).toHaveBeenCalledOnce();
+  });
+
+  it("names the window, splash and module steps before each of them runs", async () => {
+    const splash = deferred<void>();
+    const boot = startDesktopStartup({ splash: splash.promise });
+    const createWindow = vi.spyOn(boot.context, "createWindow");
+    await afterQueuedCallbacks();
+    expect(boot.context.logStartStep.mock.calls).toEqual([["browser download policy"], ["main window"], ["splash page"]]);
+    expect(createWindow).toHaveBeenCalledOnce();
+    expect(boot.context.loadModule).not.toHaveBeenCalled();
+    splash.resolve();
+    await afterQueuedCallbacks();
+    expect(boot.context.logStartStep).toHaveBeenLastCalledWith("native modules");
+    await boot.settle(new Error("end of the test"));
   });
 
   it.each(["quit", "unavailable home"])("stays on the splash during %s", async (reason) => {

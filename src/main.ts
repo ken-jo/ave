@@ -34,6 +34,7 @@ import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
 import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
+import { logStartStep } from "./main/start-step-log.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
@@ -133,6 +134,7 @@ const resourceStartupController = new AbortController();
 
 async function main() {
   try {
+    logStartStep("browser download policy");
     await installSideBrowserPartitionPolicy(desktopResourcePath(projectRoot));
   } catch (error) {
     if (!(error instanceof SideBrowserPolicyInstallError)) throw error;
@@ -175,7 +177,9 @@ async function main() {
     });
     const headless = bootLaunch === "headless";
     const launchHidden = !headless && !preLockHomeUnavailable && readStartupLaunchState().wasOpenedAsHidden;
+    logStartStep("main window");
     const win = createWindow({ headless, launchHidden });
+    if (win) logStartStep("splash page");
     if (win) await showStartupSplash(win);
     // A missing protected home cannot hold the host lock or store service state. Keep the window available for the restart notice.
     if (preLockHomeUnavailable) {
@@ -185,11 +189,14 @@ async function main() {
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
     return loadMainStartupDependencies(
-      () => import("./desktop-boot.js").catch((cause: unknown) => {
-        // The import can fail before quit but be consumed after certificate setup.
-        if (!isAppQuitRequested()) throw cause;
-        throw new DesktopImportError("Could not load desktop boot module", { cause });
-      }),
+      () => {
+        logStartStep("native modules");
+        return import("./desktop-boot.js").catch((cause: unknown) => {
+          // The import can fail before quit but be consumed after certificate setup.
+          if (!isAppQuitRequested()) throw cause;
+          throw new DesktopImportError("Could not load desktop boot module", { cause });
+        });
+      },
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.
@@ -452,17 +459,25 @@ async function main() {
     stopMemoryRetrievalSettingWatch();
     services.memoryManager.stopMemoryEmbeddings();
   });
+  const modelListsReadAt = () => JSON.stringify(Object.entries(settingsService.get("llm").modelListCache ?? {}).map(([route, list]) => [route, list?.fetchedAt]));
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
+  let publishedModelLists = modelListsReadAt();
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);
-    if (retirement === publishedRetirement) return;
+    const modelLists = modelListsReadAt();
+    const retirementChanged = retirement !== publishedRetirement;
+    // Open windows decide on images and effort levels from the same list the engine reads.
+    if (!retirementChanged && modelLists === publishedModelLists) return;
     publishedRetirement = retirement;
-    services.refreshActiveLlmWildcard?.();
-    void services.rewireReviewerAgent?.().catch((error: unknown) => {
-      log.warn({ error }, "could not refresh reviewer after model retirement changed");
-    });
+    publishedModelLists = modelLists;
+    if (retirementChanged) {
+      services.refreshActiveLlmWildcard?.();
+      void services.rewireReviewerAgent?.().catch((error: unknown) => {
+        log.warn({ error }, "could not refresh reviewer after model retirement changed");
+      });
+    }
     void broadcastSettingsSnapshot({ settingsService, getAppWindows, getMainWindow }).catch((error: unknown) => {
-      log.warn({ error }, "could not publish model retirement settings");
+      log.warn({ error }, "could not publish model settings");
     });
   }));
 

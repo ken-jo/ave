@@ -266,11 +266,14 @@ export interface ResolvedInputModalities {
   readonly catalogEntry?: string;
 }
 
-/** Input precedence: user image choice or named entry, endpoint report, then catalog. Missing or empty reports never imply vision support. */
+/** Input precedence: user image choice or named entry, endpoint report, catalog, then the list's bare image statement. Missing or empty
+ * reports never imply vision support. */
 export function resolveInputModalities(params: {
   vendor: string;
   model: string;
   reported?: readonly string[];
+  /** The endpoint's list states only that the model takes images; it speaks for a model the catalog does not know. */
+  reportedImageInput?: boolean;
   catalogModel?: string;
   /** Implicit model matches require endpoint identity. */
   baseUrl?: string;
@@ -283,7 +286,9 @@ export function resolveInputModalities(params: {
     ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` }
     : reported && reported.length > 0
       ? { input: reported, source: "provider-reported" }
-      : hit && input ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` } : undefined;
+      : hit && input
+        ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` }
+        : params.reportedImageInput ? { input: ["text", "image"], source: "provider-reported" } : undefined;
   if (params.imageInput !== undefined) {
     const otherInputs = (resolved?.input ?? []).filter((modality) => modality !== "image");
     return { input: params.imageInput ? [...otherInputs, "image"] : otherInputs, source: "vendor-setting" };
@@ -380,6 +385,8 @@ export type ResolvedReasoningSupport =
       readonly source: "endpoint-report";
       /** The parameter the endpoint reported; absent when only a reasoning price says it reasons. */
       readonly control?: ReportedReasoningControl;
+      /** The effort levels the endpoint's list states for adaptive thinking; it names no parameter with them. */
+      readonly efforts?: readonly string[];
     }
   | {
       readonly supported: boolean;
@@ -391,10 +398,13 @@ export type ResolvedReasoningSupport =
 
 export interface ReportedReasoningFacts {
   readonly supportedParameters?: readonly string[];
+  readonly reasoningEfforts?: readonly string[];
   readonly pricing?: { readonly internalReasoning?: string };
 }
 
-/** Reasoning precedence: named entry, reported parameter or price, then established catalog identity; missing parameters are not denial. */
+/** Reasoning precedence: named entry, reported parameter or price, established catalog identity, then reported effort
+ * levels; missing parameters are not denial. Reported levels come last because the catalog also states what they leave
+ * out (numeric budgets, interleaving): they speak only for a model the catalog does not know yet. */
 export function resolveReasoningSupport(params: {
   vendor: string;
   model: string;
@@ -421,7 +431,9 @@ export function resolveReasoningSupport(params: {
   if (control !== undefined || params.reported?.pricing?.internalReasoning !== undefined) {
     return { supported: true, source: "endpoint-report", ...(control !== undefined ? { control } : {}) };
   }
-  return fromCatalog;
+  if (fromCatalog) return fromCatalog;
+  const reportedEfforts = params.reported?.reasoningEfforts;
+  return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts } : undefined;
 }
 
 /** Capability facts resolved for one route; absent fields stay unknown. */
@@ -516,6 +528,7 @@ export function resolveContextWindowForRoute(
     model,
     imageInput: llmRouteImageInput(block, model, address.credentialScope),
     ...(entry?.inputModalities !== undefined ? { reported: entry.inputModalities } : {}),
+    ...(entry?.imageInput ? { reportedImageInput: true } : {}),
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });

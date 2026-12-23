@@ -135,6 +135,7 @@ function probeRouteModelListInBackground(
   self: ConversationLoop,
   llm: LlmRouteSettings,
   presets: readonly LlmRouteProviderPreset[] | undefined,
+  options: { evenIfFresh?: boolean } = {},
 ): void {
   const address = llmRouteCatalogAddress(llm, presets);
   // Background probing must honor the same declared discovery policy as settings sync.
@@ -146,6 +147,7 @@ function probeRouteModelListInBackground(
     fetchOptions: { fetchImpl: self.deps.networkFetch },
     address,
     ...(policy ? { modelDiscoveryPolicy: policy } : {}),
+    ...options,
   }).catch((err: unknown) => {
     log.debug(`model list probe failed: ${(err as Error).message}`);
   });
@@ -267,6 +269,9 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
   if (route.source === "fallback") {
     warnFallbackContextWindowOnce(identity, model);
     probeRouteModelListInBackground(self, llmSettings, installedProviderPresets);
+  } else if (provider === "claude" && route.reasoning === undefined) {
+    // Anthropic's list states effort levels and image input, but a list saved before Ave read them holds only the window.
+    probeRouteModelListInBackground(self, llmSettings, installedProviderPresets, { evenIfFresh: true });
   }
   return {
     model,
@@ -856,7 +861,7 @@ const STUB_FIT_TARGET_SHARE = 0.9;
  * went to the current route. Unknown counts as checked: keeping a block back costs reasoning, a broken prefix fails the
  * request.
  */
-function routePrefixChecksThinking(self: ConversationLoop): boolean {
+export function routePrefixChecksThinking(self: ConversationLoop): boolean {
   const last = self.lastRequestReasoning;
   const kind = last?.identity === contextBudgetForCurrentRuntime(self).identity ? last.kind : undefined;
   return claudeThinkingIsAdaptive(kind) !== false;

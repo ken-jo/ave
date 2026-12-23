@@ -66,7 +66,19 @@ function wire(
   };
   const send = vi.fn();
   const touchSessionTranscript = vi.fn();
-  const appendScheduleRunRecord = vi.fn(memory ? memory.sessions.appendScheduleRunRecord.bind(memory.sessions) : async () => true);
+  // Settles once this many run records are stored: each follows several durable writes, like the result card below.
+  const recordWaiters: { count: number; resolve: () => void }[] = [];
+  let recorded = 0;
+  const runsRecorded = (count: number): Promise<void> => new Promise((resolve) => {
+    if (recorded >= count) resolve();
+    else recordWaiters.push({ count, resolve });
+  });
+  const appendScheduleRunRecord = vi.fn(async (...args: Parameters<MemoryManager["sessions"]["appendScheduleRunRecord"]>) => {
+    const stored = memory ? await memory.sessions.appendScheduleRunRecord(...args) : true;
+    recorded++;
+    for (const waiter of recordWaiters) if (recorded >= waiter.count) waiter.resolve();
+    return stored;
+  });
   // Resolves once `send` has been called on the channel, counting calls since its last clear. A run with real stores makes several durable
   // writes before its result card, which can outlast a polling timeout on a loaded runner, so tests await the send itself instead.
   const sentWaiters: { channel: string; resolve: () => void }[] = [];
@@ -118,7 +130,7 @@ function wire(
     },
   } as unknown as BootContext;
   const ready = wireRoutinesScheduler(ctx);
-  return { ready, handlers, send, sentOn, touchSessionTranscript, appendScheduleRunRecord, routinesStore, routinesScheduler, notificationService };
+  return { ready, handlers, send, sentOn, runsRecorded, touchSessionTranscript, appendScheduleRunRecord, routinesStore, routinesScheduler, notificationService };
 }
 
 it("broadcasts a payload-free change after the schedule breaker pause is stored", withRoutinesStore(async ({ store, dir }) => {
@@ -726,7 +738,8 @@ it("gives two fires admitted before the first link one chat and recreates it aft
     expect(memory.sessions.loadSessionMetadata(chatId)?.routineId).toBeUndefined();
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: chatId }));
     release.resolve();
-    await vi.waitFor(() => expect(memory.sessions.listScheduleRunRecords(chatId)).toHaveLength(2));
+    await live.runsRecorded(2);
+    expect(memory.sessions.listScheduleRunRecords(chatId)).toHaveLength(2);
     expect(run.mock.calls.map(([input]) => input.targetSessionId)).toEqual([chatId, chatId]);
     expect(store.list()[0]?.runs?.map((run) => run.owningChatId)).toEqual([chatId, chatId]);
 
@@ -737,10 +750,11 @@ it("gives two fires admitted before the first link one chat and recreates it aft
     const third = requiredFixture(await store.markFired(item.id));
     expect(third.targetSessionId).toBeUndefined();
     fire({ routine: { ...third } });
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+    await live.runsRecorded(3);
+    expect(run).toHaveBeenCalledTimes(3);
     const replacement = requiredFixture(store.list()[0]?.targetSessionId);
     expect(replacement).not.toBe(chatId);
-    await vi.waitFor(() => expect(memory.sessions.listScheduleRunRecords(replacement)).toHaveLength(1));
+    expect(memory.sessions.listScheduleRunRecords(replacement)).toHaveLength(1);
     expect(memory.sessions.hasSessionTranscript(chatId)).toBe(false);
     expect(memory.sessions.listScheduleRunRecords(replacement)[0]?.run).toMatchObject({ firedAt: third.lastFiredAt, owningChatId: replacement });
   } finally {

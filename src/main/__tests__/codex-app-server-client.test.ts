@@ -1,10 +1,11 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   CodexAppServerClient,
   type CodexAppServerClientOptions,
@@ -440,6 +441,17 @@ describe("CodexAppServerClient", () => {
     expect(harness.server.killed).toBe(true);
   });
 
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const harness = await createHarness(() => ({}));
+
+    await expect(harness.client.getStatus()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(harness.client.startBrowserLogin()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(harness.client.startDeviceCodeLogin()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(harness.spawnCalls).toHaveLength(0);
+  });
+
   it("projects account status without exposing account email or auth data", async () => {
     vi.stubEnv("OpenAI_Api_Key", "should-not-reach-codex");
     vi.stubEnv("CoDeX_AcCeSs_ToKeN", "should-not-reach-codex");
@@ -473,6 +485,9 @@ describe("CodexAppServerClient", () => {
       throw new Error(`Unexpected JSON-RPC request: ${String(request.method)}`);
     });
 
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
     const status = await harness.client.getStatus();
 
     expect(status).toEqual({
@@ -515,7 +530,8 @@ describe("CodexAppServerClient", () => {
       "CODEX_SQLITE_HOME",
     ]);
     expect(childEnvNames.some((name) => name.startsWith("OPENAI_") || name.startsWith("OTEL_"))).toBe(false);
-    expect(childEnvNames).not.toEqual(expect.arrayContaining(["HTTPS_PROXY", "SSL_CERT_FILE"]));
+    expect(childEnv.HTTPS_PROXY).toBe("http://proxy.test:8080");
+    expect(childEnvNames).not.toContain("SSL_CERT_FILE");
     expect(childEnv.RUST_LOG).toBe("error");
     expect(childEnv.HOME).toBe(harness.runtimeHome);
     expect(childEnv.TMPDIR).toBe(harness.runtimeTempDir);

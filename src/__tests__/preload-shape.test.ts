@@ -785,7 +785,6 @@ describe("preload contextBridge world shape lock", () => {
           "starredList": "function",
           "starredRemove": "function",
           "steerWorkBoardRun": "function",
-          "submitFeedback": "function",
           "subscriptionAcknowledgeNotice": "function",
           "subscriptionCancelLogin": "function",
           "subscriptionChooseRuntime": "function",

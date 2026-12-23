@@ -10,7 +10,7 @@ import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, open
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
-import { isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
+import { isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, isWindowsPrivateSystemRule, WINDOWS_SYSTEM_SID, pinWindowsPaths, readWindowsDacls, windowsGrantingRules, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { RESTART } from "./windows-path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
@@ -124,7 +124,8 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
     let root: WindowsDaclFacts | undefined;
     try {
       [root] = withWindowsDesktopPathFacts(() => readWindowsDacls([resolve(home)], { access: "sid-only" }));
-    } catch {
+    } catch (cause) {
+      reportWriteCheckFailure?.(writeCheckFailureFacts(cause));
       const error = homeOperationUnavailable();
       homePrivacyWriteFailure = { enforcement: "none", home, category: "helper-unavailable", reason: error.message };
       throw error;
@@ -146,6 +147,30 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
   }
   if (aveHomeRefusalReason(home) === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, action, "recovery");
   throw new WindowsAveHomeDaclRefusedError(path, action);
+}
+
+export interface AveHomeWriteCheckFailure {
+  kind: "timeout" | "exit" | "unavailable" | "other";
+  code?: string;
+  status?: number;
+}
+
+/** Fixed facts only: the error's message can name paths and the helper's own output. */
+function writeCheckFailureFacts(error: unknown): AveHomeWriteCheckFailure {
+  const { code, status } = (error ?? {}) as { code?: unknown; status?: unknown };
+  return {
+    kind: isWindowsPathKindHelperTimeout(error) ? "timeout" : typeof status === "number" ? "exit"
+      : isWindowsPathKindHelperUnavailable(error) ? "unavailable" : "other",
+    ...(typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/u.test(code) ? { code } : {}),
+    ...(typeof status === "number" ? { status } : {}),
+  };
+}
+
+let reportWriteCheckFailure: ((failure: AveHomeWriteCheckFailure) => void) | undefined;
+
+/** Boot connects the host log; the logger imports this module, so it cannot be imported here. */
+export function setAveHomeWriteCheckFailureReporter(reporter: (failure: AveHomeWriteCheckFailure) => void): void {
+  reportWriteCheckFailure = reporter;
 }
 
 /** The host sets this requirement before its provisional instance-lock filesystem work. */
@@ -1173,6 +1198,7 @@ export function _resetAveHomePrivacyForTest(): void {
   requireEffectSeal = false;
   homePrivacyWriteFailure = undefined;
   reportPrivacyRefusal = undefined;
+  reportWriteCheckFailure = undefined;
 }
 
 /** Injected for tests; production uses the real filesystem and the native helper. */

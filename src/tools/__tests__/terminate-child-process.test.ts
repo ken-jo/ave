@@ -117,6 +117,16 @@ describe("terminateChildProcess", () => {
     expect(child.kill).toHaveBeenLastCalledWith("SIGKILL");
   });
 
+  it("reports each signal and whether it was delivered", () => {
+    vi.useFakeTimers();
+    const child = fakeChild();
+    child.kill.mockImplementationOnce(() => { throw new Error("signal delivery failed"); }).mockReturnValueOnce(false);
+    const onSignal = vi.fn();
+    terminateChildProcess(child, 25, { onSignal });
+    vi.advanceTimersByTime(25);
+    expect(onSignal.mock.calls).toEqual([["SIGTERM", false], ["SIGKILL", false]]);
+  });
+
   it.skipIf(process.platform === "win32")("takes a detached child's own children down with it when asked to signal the group", async () => {
     // The shell starts a long sleep and prints its pid; only a group signal reaches the sleep, because the shell does not forward SIGTERM.
     const child = spawn("/bin/sh", ["-c", "sleep 30 & echo $!; wait"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });

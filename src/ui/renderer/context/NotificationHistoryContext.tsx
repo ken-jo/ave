@@ -21,7 +21,7 @@ export function useBannerNotice(id: string, notice: NoticeInput | null) {
       run: () => { const current = latest.current?.actions?.[index]; if (registered.current === signature && current && (current.key ?? current.label) === (action.key ?? action.label) && !current.disabled) current.run(); },
     }));
     if (registered.current !== signature) {
-      history.upsertBanner(id, { ...notice, actions });
+      history.upsertBanner(id, { ...notice, actions, onClear: () => latest.current?.onClear?.() });
       registered.current = signature;
     } else {
       if (suspended.current?.history === history && suspended.current.id === id) history.restoreBanner(id, suspended.current.records);

@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { invokeAppIpcHandlerFromFrame, makeAppIpcInvoker } from "./test-helpers.js";
+import { t } from "../../../i18n/index.js";
 import type { ApprovalGate } from "../../../permissions/approval-gate.js";
 import { EffectBoundaryDeniedError, gateMutatingEffect, runWithEffectGateContext } from "../../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -778,12 +780,20 @@ describe("ave:plugins:set-enabled", () => {
     }
   });
 
+  it("says that a switch-on waits for the previous process", async () => {
+    const { setPluginEnabled } = await setup();
+    setPluginEnabled.mockRejectedValueOnce(Object.assign(new Error("waits"), { code: "plugin-enable-deferred" }));
+    await expect(invoke("ave:plugins:set-enabled", "com.example.meeting", true)).resolves.toEqual({
+      ok: false, error: "enable-deferred", message: t("mainDialog.pluginEnableDeferred"),
+    });
+  });
+
   it("broadcasts confirmed cleanup while preserving the refused enable result", async () => {
     const { deps, setPluginEnabled, appWindows, notifyStateChange } = await setup();
     deps.pluginRuntime.isPluginEnabled.mockReturnValue(false);
     setPluginEnabled.mockImplementationOnce(async () => {
       notifyStateChange("com.example.meeting", false);
-      throw new Error("previous plugin shutdown is now confirmed for com.example.meeting; enable again");
+      throw new Error("plugin re-enable receipt verification failed: com.example.meeting");
     });
     const result = await invoke("ave:plugins:set-enabled", "com.example.meeting", true);
     expect(result).toMatchObject({ ok: false, error: "toggle-failed" });
@@ -935,6 +945,39 @@ describe("ave:plugins:config:set", () => {
     }
   });
 
+  it("saves one option beside an optional default that lacks its own format, and names an option entered wrongly", async () => {
+    const { deps, setPluginConfig } = await setup();
+    const properties = { every: { type: "integer", default: 6 }, baseUrl: { type: "string", format: "uri", default: "" } };
+    deps.pluginRuntime.getPluginManifest.mockReturnValue({ id: "plugin-config", name: "Config", configSchema: { properties } } as never);
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { every: 7 })).toEqual({ ok: true, config: { every: 7 } });
+    setPluginConfig.mockClear();
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { every: 7, baseUrl: "nowhere" })).toMatchObject({
+      ok: false, error: "plugin-config-save-failed", invalidOption: { key: "baseUrl", format: "uri" },
+    });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["options", ["ave:plugins:config:set", "plugin-config", "installed", { kept: "new" }]],
+    ["a secret that had a plain copy", ["ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "secret"]],
+  ] as const)("the restarted plugin still has what the host prepared after saving %s", async (_what, [channel, ...args]) => {
+    const { deps, setPluginConfig, restartPlugin, seedPluginConfig } = await setup();
+    const { runtime, config, stop } = await startPreparedRuntime("plugin-config");
+    try {
+      seedPluginConfig({ kept: "new", apiKey: "plain" });
+      deps.pluginRuntime.setConfigOverride.mockImplementation((id: string, next: Record<string, unknown>) => runtime.setConfigOverride(id, next));
+      restartPlugin.mockImplementation((async (id: string, options: { skipPreparation?: boolean }) => runtime.restartPlugin(id, options)) as never);
+      const result = await invoke(channel, ...args);
+      expect(result).toMatchObject({ ok: true });
+      await expect(config()).resolves.toEqual({ kept: "new", preparedTool: "/prepared/tool" });
+      // Neither the settings file nor the settings page gets the prepared value.
+      expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith("plugin-config", { kept: "new" });
+      expect(JSON.stringify([result, await invoke("ave:plugins:config:get", "plugin-config")])).not.toContain("preparedTool");
+    } finally {
+      await stop();
+    }
+  });
+
   it("waits for the shared plugin lifecycle lock before saving or restarting", async () => {
     const { withPluginInstallLock } = await import("../../../plugins/install-lifecycle.js");
     const { setPluginConfig, restartPlugin } = await setup();
@@ -988,15 +1031,30 @@ describe("ave:plugins:config:set", () => {
     expect(restartPlugin).not.toHaveBeenCalled();
   });
 
-  it("reports a saved config whose targeted runtime reload failed", async () => {
+  it.each([
+    ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("text of the extension")), "runtime reload ended with an error"],
+  ])("answers a stored config with its values when the restart %s", async (_name, fail, restartError) => {
     const { restartPlugin, setPluginConfig } = await setup();
-    restartPlugin.mockResolvedValueOnce("failed");
+    fail(restartPlugin);
+
+    const warned = vi.spyOn(console, "warn");
 
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toEqual({ ok: true, config: { kept: "new" }, restartError: `Plugin config saved but ${restartError}` });
+    expect(warned.mock.calls).toEqual([[expect.stringContaining("did not restart after its config save"), `Plugin config saved but ${restartError}`]]);
     expect(setPluginConfig).toHaveBeenCalledOnce();
+  });
+
+  it("answers a config that was not stored as failed", async () => {
+    const { restartPlugin, setPluginConfig } = await setup();
+    setPluginConfig.mockRejectedValueOnce(new Error("disk full"));
+
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
+
+    expect(result).toEqual({ ok: false, error: "plugin-config-save-failed", message: "disk full" });
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 });
 
@@ -1126,9 +1184,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-save-failed",
-      message: `Plugin config saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      ok: true,
+      restartError: "Plugin config saved but runtime reload refused: incompatible-host-protocol",
     });
     expect(harness.setPluginConfig).toHaveBeenCalledOnce();
   });
@@ -1141,9 +1198,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-secret-save-failed",
-      message: `Plugin secret saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      ok: true,
+      restartError: "Plugin secret saved but runtime reload refused: incompatible-host-protocol",
     });
   });
 
@@ -1154,9 +1210,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-save-failed",
-      message: expect.stringContaining("runtime reload returned failed"),
+      ok: true,
+      restartError: expect.stringContaining("runtime reload returned failed"),
     });
   });
 
@@ -1166,7 +1221,7 @@ describe("config and secret saves whose restart the child factory refused", () =
 
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toMatchObject({ restartError: expect.stringContaining("runtime reload returned failed") });
   });
 });
 
@@ -1224,16 +1279,30 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     expect(restartPlugin).toHaveBeenCalledOnce();
   });
 
-  it("reports a saved secret whose targeted runtime reload failed", async () => {
+  it.each([
+    ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("bad key sk-live-000")), "runtime reload ended with an error"],
+  ])("answers a stored secret as stored when the restart %s, without the secret", async (_name, fail, restartError) => {
     const { restartPlugin, setSecret, seedPluginConfig } = await setup();
     seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
-    restartPlugin.mockResolvedValueOnce("failed");
+    fail(restartPlugin);
 
     const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
-    expect(result).toMatchObject({ ok: false, error: "plugin-config-secret-save-failed" });
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toEqual({ ok: true, restartError: `Plugin secret saved but ${restartError}` });
     expect(setSecret).toHaveBeenCalledOnce();
+  });
+
+  it("answers a secret that was not stored as failed", async () => {
+    const { restartPlugin, setPluginConfig, setSecret, seedPluginConfig } = await setup();
+    seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
+    setSecret.mockRejectedValueOnce(new Error("disk full"));
+
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
+
+    expect(result).toEqual({ ok: false, error: "plugin-config-secret-save-failed", message: "disk full" });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 
   it("rejects a key the manifest does not declare secret, without touching anything", async () => {

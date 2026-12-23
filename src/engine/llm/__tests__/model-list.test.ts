@@ -17,6 +17,7 @@ import { llmRouteCatalogAddress, resolveContextWindowForRoute } from "../../../s
 import { freshAllVendorBlocks } from "../../../shared/llm-vendor-defaults.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stubs.js";
+import anthropicModelsList from "./fixtures/anthropic-models-list.json" with { type: "json" };
 import { isModelListOfBase } from "../../../shared/model-pricing.js";
 
 function makeSettingsService(overrides: {
@@ -1426,6 +1427,28 @@ describe("vendor /models paged listings", () => {
     const headers = fetchImpl.mock.calls[0]![1]!.headers as Record<string, string>;
     expect(headers).toMatchObject({ "x-api-key": "fixture-anthropic-key", "anthropic-version": "2023-06-01" });
     expect(headers).not.toHaveProperty("Authorization");
+  });
+
+  it("carries the effort levels Anthropic's list states, only beside adaptive thinking", async () => {
+    const [listed] = anthropicModelsList.data as [(typeof anthropicModelsList)["data"][number]];
+    const { effort, thinking } = listed.capabilities;
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({ has_more: false, data: [
+      { ...listed, id: "claude-opus-99" },
+      { ...listed, id: "claude-partial-99", capabilities: { ...listed.capabilities, effort: { ...effort, xhigh: null, max: { supported: false } } } },
+      { ...listed, id: "claude-budget-99", capabilities: { ...listed.capabilities, thinking: { ...thinking, types: { ...thinking.types, adaptive: { supported: false } } } } },
+      { ...listed, id: "claude-silent-99", capabilities: null },
+    ] }));
+    const result = await listLlmModelsFromSettings(
+      makeSettingsService({ provider: "claude", baseUrl: "https://api.anthropic.com/v1", secret: "fixture-anthropic-key" }) as never,
+      { vendor: "claude" },
+      guardedFetchOptions(fetchImpl),
+    );
+    expect(result.ok && result.modelEntries?.map((entry) => [entry.id, entry.reasoningEfforts])).toEqual([
+      ["claude-opus-99", ["low", "medium", "high", "xhigh", "max"]],
+      ["claude-partial-99", ["low", "medium", "high"]],
+      ["claude-budget-99", undefined],
+      ["claude-silent-99", undefined],
+    ]);
   });
 
   it("uses x-goog-api-key, keeps only generateContent models, and strips models/", async () => {

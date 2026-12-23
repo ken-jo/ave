@@ -1,3 +1,4 @@
+import type { ProviderFetch } from "../llm/marketplace-provider-fetch.js";
 import type { LLMVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type {
   GenericMessage,
@@ -364,7 +365,7 @@ export interface ConversationLoopDeps {
   notificationService?: { fire(cue: import("../../main/notification-service.js").FireOptions): void | Promise<void> };
   // Tool audits append to the shared authenticated chain.
   rewireReviewerAgent?: () => Promise<void>;
-  llmFetch?: typeof fetch;
+  providerFetch: ProviderFetch;
   // Require host outbound transport so guarded calls honor machine proxy and trust-store configuration.
   networkFetch: typeof fetch;
   // Missing tracer means no provider registration or span allocation.

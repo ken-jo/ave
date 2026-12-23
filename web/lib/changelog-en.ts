@@ -22,6 +22,417 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.17.0": [
+    {
+      kind: "h3",
+      text: "Before you update"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Ave now tidies memories by itself",
+          points: [
+            "When a memory is saved, a model decides whether to add it or to update or merge an existing one. Stale memories are retired while Ave is idle.",
+            "This makes extra model calls, by default to your current chat model. Choose another one in Settings → Model → Memory management.",
+            "Retired memories are kept in the memory panel and can be restored. Pinned memories are never retired. (#1088)"
+          ]
+        },
+        {
+          title: "Some older memories may no longer be used",
+          points: [
+            "Answers and memory search now use only notes that Ave can confirm it wrote. Older notes are admitted again once, automatically, when Ave's change history vouches for them. The rest are kept and listed in the memory panel as “Not used”.",
+            "Notes saved before 4 November 2026, when the change history began, and automatically written overviews stay unused, and the app has no way to allow them yet. Ask Ave to remember what you still need.",
+            "Ave does not save or delete memories in a turn that read outside content such as web, browser, MCP, extension or terminal results. Ask again in a new message if you want something remembered. (#1081)"
+          ]
+        },
+        {
+          title: "Browser work now runs as one script",
+          points: [
+            "Instead of calling a separate tool for every click or keystroke, the model chains actions in `browser_execute`. `browser_batch` is gone. Each action is still approved as before.",
+            "On a device without a working sandbox, these scripts used to be refused. They now run without isolation in a separate process, and the result says so.",
+            "A sub-agent limited to the old browser tool names loses browser access until you add `browser_execute`. (#1063)"
+          ]
+        },
+        {
+          title: "Direct Claude connections keep the prompt cache for an hour",
+          points: [
+            "This is meant to lower the cost of carrying on after a pause of 5 to 60 minutes. Writing the one-hour cache costs more, so a chat you return to after more than an hour can cost more than before.",
+            "Set `chat.promptCacheExtendedTtl` to `false` in the settings file to go back to five minutes. Scheduled runs and sub-agents stay at five minutes. (#1092)"
+          ]
+        },
+        {
+          title: "With PII Redaction on, more kinds of runs are redacted",
+          points: [
+            "Schedules that wake an open chat, goals that revive a chat, sub-agent reports, `ave --exec` and routines are now redacted like a message you type. The setting is off by default.",
+            "An e-mail address written in a routine's own prompt is redacted too, so check routines that send to an address. `ave --exec --output json` prints the number of redacted items to stderr. (#1168)"
+          ]
+        },
+        {
+          title: "On Windows, Ave asks for a restart when it cannot check its folder",
+          points: [
+            "If the helper that checks folder permissions at startup cannot run or answers wrongly, Ave stops there instead of asking for approval or falling back to a temporary folder. Reinstall Ave if a restart does not help. (#1030, #1033, #1036)"
+          ]
+        },
+        {
+          title: "Conversations may not work on a network that requires a proxy",
+          points: [
+            "Most models used with an API key, and subscription connections such as Claude and Codex, do not follow the system proxy or `HTTPS_PROXY` yet. On a network that reaches the internet only through a proxy, such as some company networks, conversations may not start.",
+            "A fix is planned for the next update."
+          ]
+        },
+        {
+          title: "Answers through a Claude subscription start later",
+          points: [
+            "A message takes several seconds longer than with an API key. It took about 12 seconds on Windows and about 5 seconds on macOS before the answer started. An improvement is planned for the next update."
+          ]
+        },
+        {
+          title: "The first message to a brand-new Claude model may go without the effort level you chose",
+          points: [
+            "This affects only the first use after the update of a model that Ave's list does not know yet. Once Ave has read the model's details again, your level is used."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Fixes for problems in 0.16.0"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Conversations work again with an Anthropic API key",
+          points: [
+            "In 0.16.0, every conversation over an Anthropic API key failed with an error at the first message. (#1206)"
+          ]
+        },
+        {
+          title: "Large projects are writable again on macOS",
+          points: [
+            "Since 0.16.0, sandboxed commands could not write to a project with more than 16,384 files and folders, `node_modules` included, or with about 25 linked worktrees.",
+            "Ave no longer walks the whole project before each command. One rule protects the project's own Git folder.",
+            "Adding or removing a submodule or linked worktree now asks for approval on every system. (#1162)"
+          ]
+        },
+        {
+          title: "MCP servers that could not connect now do",
+          points: [
+            "Version 0.16.0 failed to connect to servers on the current protocol version and to some older ones. Both work now.",
+            "Tool lists sent in several pages are read to the end instead of stopping after the first page, and tools of servers that don't declare them are shown. (#1155, #1159)"
+          ]
+        },
+        {
+          title: "Claude subscriptions work again with a current Claude Code",
+          points: [
+            "With Claude Code 2.1.339 to 2.1.357, conversations did not start, and on macOS signing in could show publisher or keychain errors. Signing in and talking now work, long answers are no longer cut off, and after a restart of Ave you can carry on without a manual check.",
+            "On macOS, the sign-in is kept in your login keychain, separate from the sign-in of your own Claude Code. Sign out in Ave before you remove it.",
+            "After a tool call, Ave could send a request that was not needed. This is fixed for Claude and Codex subscriptions. In 0.16.0 it may have used a little more of your plan or paid usage. (#1205, #1209, #1210, #1211, #1212)"
+          ]
+        },
+        {
+          title: "Pastes and waiting messages no longer get lost",
+          points: [
+            "Messages queued or added while an answer was running lost the text of a long paste, and so did a just-sent message that you edited and sent again. Both now keep it.",
+            "Waiting messages no longer disappear after 30 minutes.",
+            "An image cannot join a running answer and used to be dropped silently. The draft now stays, with a notice to send it after the response. (#1163)"
+          ]
+        },
+        {
+          title: "Finished browser downloads are saved",
+          points: [
+            "Now and then a download finished after you chose where to save it, but no file was saved. (#1181)"
+          ]
+        },
+        {
+          title: "Long isolated PowerShell commands run on Windows",
+          points: [
+            "In 0.16.0, an isolated PowerShell command longer than about 600 characters failed with an unclear error and left nothing in the chat. Commands of up to about 9,300 to 9,900 characters now run, depending on how deep the folder is.",
+            "Longer ones are refused before the approval card, and the model is told to split the command or run a script file. (#1157)"
+          ]
+        },
+        {
+          title: "Continue, Edit and Retry keep the conversation when they never start",
+          points: [
+            "Pressing Stop early or a failed model connection could remove the end of a conversation or its quotes. Earlier content is now replaced only once the new answer really starts. (#1144)"
+          ]
+        },
+        {
+          title: "Switching to a smaller model keeps more of a long chat",
+          points: [
+            "Most older messages used to be left out of the summary. The model you switched from now writes it, once. The summary row shows how many messages were summarized and how many were left out.",
+            "If you reopen the chat or restart Ave before the next message, the new model writes the summary as before. (#1150)"
+          ]
+        },
+        {
+          title: "Approving an extension's background work takes effect at once",
+          points: [
+            "The extension used to stay broken until you restarted Ave. It now restarts when you approve, and a notice points out extensions that still wait for your review. (#1084)"
+          ]
+        },
+        {
+          title: "Extensions are blocked less often after a stop or update",
+          points: [
+            "An extension that took more than 2 seconds to end was marked as failed and could not be started again until you restarted Ave. Ave now waits as long as ending it normally takes. This applies to extensions without their own stop handling. (#1180)"
+          ]
+        },
+        {
+          title: "Isolated PowerShell on Windows reads a file named by a variable in a Git repository",
+          points: [
+            "A simple read such as `$p = 'notes.txt'; Get-Content $p` was refused before the approval card in every ordinary Git repository. It now runs once you approve it. (#1187)"
+          ]
+        },
+        {
+          title: "Git no longer stops in isolated commands on Windows in some repositories",
+          points: [
+            "`git status` or `git commit` failed in a repository with per-worktree settings (`extensions.worktreeConfig`) turned on but no settings file. Using `git sparse-checkout` can leave a repository like that. (#1197)"
+          ]
+        },
+        {
+          title: "Extension options can be saved",
+          points: [
+            "In extensions with an empty URL option, such as Meeting and the local indexer, no option could be saved. That works now, and the extension keeps working afterwards without a restart of Ave.",
+            "If a value is wrong, Ave names the option and the reason. (#1198, #1202)"
+          ]
+        },
+        {
+          title: "An extension that stops late no longer stays marked “Failed”",
+          points: [
+            "If an extension took more than 2 seconds to stop after you saved an option, it stayed marked “Failed”, and later option changes applied only after a restart of Ave. It now recovers by itself once its old process has ended. (#1204)"
+          ]
+        },
+        {
+          title: "Saving two extension options in a row keeps the first value",
+          points: [
+            "If you saved one option of an extension and then quickly another, the first went back to its old value without a message. The second save now waits for the first. (#1204)"
+          ]
+        },
+        {
+          title: "Windows system commands run, with readable output",
+          points: [
+            "Some system commands with slash options, such as `whoami /groups`, `ipconfig /all` and `tasklist /v`, were wrongly refused as paths outside the project.",
+            "On Korean Windows, for example, Korean text printed by system commands no longer reaches the model garbled. (#1017, #1032)"
+          ]
+        },
+        {
+          title: "Copies of Claude Code and Codex no longer pile up",
+          points: [
+            "With a subscription connection, each start could leave another copy of 200 to 490 MB on disk. Ave now reuses one copy and removes old ones that are not in use. (#1062)"
+          ]
+        },
+        {
+          title: "The agent waits for a new page before reading it",
+          points: [
+            "Right after a click that opened another page, the agent could read a page that was still empty.",
+            "Some errors that stopped scripts collecting or adding up values across several pages are fixed. (#1097, #1099)"
+          ]
+        },
+        {
+          title: "The find bar no longer covers the match",
+          points: [
+            "With conversations side by side or in a narrow window, a match could stay hidden behind the bar. Side by side, only the one you are using shows matches. (#1193)"
+          ]
+        },
+        {
+          title: "Display fixes",
+          points: [
+            "The browser guide card no longer covers the page. The preview of the agent's browser could stay on the old page after a navigation.",
+            "A conversation expanded in the sidebar stays expanded when you open another view.",
+            "An app's message sent during an answer shows as a card with the app's name instead of raw tags. Your reading position no longer shifts when you leave a chat and come back.",
+            "An unfinished message edit and opened results stay as long as the chat view stays open.",
+            "The side panel's blur over web pages and the border of the browser preview card are corrected. The window behind a dialog is now dimmed evenly. (#1079, #1093, #1094, #1101, #1140, #1177, #1178, #1189, #1207)"
+          ]
+        },
+        {
+          title: "Quitting right after launch no longer hangs on macOS",
+          points: [
+            "Pressing Cmd+Q just after starting Ave could open an error dialog that kept the app from closing. (#1035)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "New features"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Long messages fold, and long pastes become cards",
+          points: [
+            "A sent message shows up to five lines, with “Show all” for the rest. A paste over 500 characters stays a card that you can open.",
+            "Copy and Find still cover the whole text, and the model receives the same content as before. (#1163)"
+          ]
+        },
+        {
+          title: "MCP servers show their real state and why they failed",
+          points: [
+            "“Connected” appears only after the server has really answered. A server that could not start stays in Settings with the reason, and a failed refresh keeps the tools you had.",
+            "One server can offer up to 2,048 tools. Beyond that it is refused, with a message that names the limit.",
+            "A remote server that drops silently can still look connected until the next request. (#1159)"
+          ]
+        },
+        {
+          title: "Choose isolation and access for each local MCP server",
+          points: [
+            "In Settings → MCP servers, turn isolation on or off per server and choose which sites a confined server may reach and which folders it may write to.",
+            "Each server has its own home folder, so sign-ins and downloads survive a restart. A confined server cannot reach local or private addresses, such as a database on the same computer. (#1141, #1156)"
+          ]
+        },
+        {
+          title: "The merge conflict card on the work board lists the steps",
+          points: [
+            "When stage results conflict, the card shows how to resolve the conflict and when to retry. (#1198)"
+          ]
+        },
+        {
+          title: "New Claude models get effort levels and image input right away",
+          points: [
+            "For a model that Ave's list does not know yet, Ave uses the effort levels and image input that Anthropic states. (#1208)"
+          ]
+        },
+        {
+          title: "Better at finding the right memory",
+          points: [
+            "Ave finds memories despite different Korean particles or English word endings, and for short follow-up questions.",
+            "Turn on “Recall memories by meaning” in Settings → Chat to also find memories that are worded differently. It is off by default and runs the model from Memory embeddings on your computer. (#1089)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Speed and cost"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Search shows results sooner",
+          points: [
+            "Notes appear as soon as they are found, and conversations follow below. On Windows the panel could stay empty for about 6 seconds.",
+            "Conversations can also be found while an answer is running. If a search cannot be answered, the panel says why. (#1191)"
+          ]
+        },
+        {
+          title: "Claude through OpenRouter costs less",
+          points: [
+            "Ave now caches the prompt instead of paying full price for the same text at every step. In one measured task of 7 requests with Claude Haiku 5.5, the cost fell from $0.0357 to $0.0098, about 73% less.",
+            "Your saving depends on the task, and the first request of a chat costs about 25% more. (#1165)"
+          ]
+        },
+        {
+          title: "Isolated commands start sooner on Windows",
+          points: [
+            "On a Windows 11 PC, the median time from sending a message to seeing the answer fell from 6.0 to 3.7 seconds for a repeated command, and from 12.5 to 10.1 seconds for the first command after a start. (#1154)"
+          ]
+        },
+        {
+          title: "Installing and switching extensions is faster on Windows",
+          points: [
+            "On one PC, an install went from about 7 to about 4 seconds, and turning an extension worker on from about 2.3 to 1.1 seconds. (#1138)"
+          ]
+        },
+        {
+          title: "Reading files takes fewer requests",
+          points: [
+            "Ave reads more at once when the model has room. In a test with a 200,000-token model, a 1,500-line file took one read instead of 12.",
+            "An unchanged file is not sent again, and independent reads and web fetches run at the same time. (#1070, #1074, #1083)"
+          ]
+        },
+        {
+          title: "Smoother with long chats and many of them",
+          points: [
+            "Finished answers are no longer redrawn while a new one streams, and the sidebar, usage view and file search read less again.",
+            "In a test with 100 chats of 2,000 messages, refreshing the chat list went from 1.4 seconds to 0.01. (#1117, #1118, #1119, #1132, #1133)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Permissions and security"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "One more check right before commands and extensions start",
+          points: [
+            "If the shell or program changed while Ave was preparing it, or its location cannot be confirmed, it does not start. (#1016, #1026, #1029)"
+          ]
+        },
+        {
+          title: "A denied write outside the project is not asked again in the same turn",
+          points: [
+            "If the model repeats exactly the same request, Ave refuses it at once and tells the model not to retry. Another path or other content, or a new message from you, brings the card back.",
+            "Some commands, such as running a script, may still ask again because Ave cannot recognise them as an outside write. (#1186)"
+          ]
+        },
+        {
+          title: "On Windows, an MCP server approved in Settings runs from any local path",
+          points: [
+            "This matches macOS and Linux. Programs that belong to Ave or to an extension still need their protected install location. (#1156)"
+          ]
+        },
+        {
+          title: "Extension approval dialogs say how programs really run",
+          points: [
+            "When you approve hooks and MCP servers, the dialog now states correctly whether they run isolated, run with your user permissions, or ask again before a start. How they run has not changed. (#1190)"
+          ]
+        },
+        {
+          title: "On Windows, isolated commands wait for the project's Git folder to be free",
+          points: [
+            "If another program is using the folder, the command does not start, and Ave asks you to close that program or try again. Git itself works as usual. (#1195)"
+          ]
+        },
+        {
+          title: "A stricter check for read-only commands",
+          points: [
+            "A shell command counts as read-only only after all of its options have been checked. (#1203)"
+          ]
+        },
+        {
+          title: "A stopped browser request is logged as cancelled",
+          points: [
+            "Pressing Stop while its approval card was open used to leave an “allow” in the permission log, although the navigation was cancelled. (#1085)"
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "For extension developers"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Declare native programs in the manifest and Ave installs them",
+          points: [
+            "List files and hashes per platform in `runtimeDependencies`. Ave downloads and verifies them, and checks them again right before a worker starts, on Windows, macOS and Linux. This needs `minAppVersion: \"0.17.0\"`.",
+            "An update that changes a download host waits for the user's review. (#1109, #1122, #1124, #1125, #1131, #1136)"
+          ]
+        },
+        {
+          title: "Hand over worker files with `publishWorkerOutput`",
+          points: [
+            "A confined worker's finished file, up to 64 MiB, can be published from its state folder to the extension's `data/` folder.",
+            "The host protocol stays at 5. Vendor the contract from the v0.17.0 tag and declare `minAppVersion: \"0.17.0\"` to use this method. (#1124)"
+          ]
+        },
+        {
+          title: "Approved background downloads can follow signed redirects",
+          points: [
+            "A download is no longer blocked when a declared host redirects to a signed address on another declared host, as GitHub release files do. This covers only requests without a body or credentials, and undeclared hosts are still refused. (#1084)"
+          ]
+        }
+      ]
+    }
+  ],
   "v0.16.0": [
     {
       kind: "h3",

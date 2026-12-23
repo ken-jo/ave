@@ -42,6 +42,7 @@ async function requestOn(route: "child" | "preset" | "generic" | "sdk-capped", e
   const originalBlock = { ...llm.vendors[llm.provider] };
   const loop = new ConversationLoop({
     ...(route === "child" ? { modelOverride: "gpt-5.4-pro" } : {}),
+    providerFetch: () => fetch,
     settingsService: {
       get: (key: string) => key === "marketplace" ? {
         installedProviderPresets: [{ providerId: "fixture-preset", baseUrl: "https://gateway.invalid/v1" }],
@@ -130,6 +131,7 @@ it("records reasoning independently of a dormant endpoint on an SDK-managed rout
   const llm = fakeLlmSettings({ provider: "vertex-ai", model: "gemini-2.5-flash-image" });
   llm.vendors["vertex-ai"].baseUrl = "https://unused.invalid/v1";
   const loop = new ConversationLoop({
+    providerFetch: () => fetch,
     settingsService: { get: () => llm, getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
     toolRegistry: new ToolRegistry(),

@@ -1,3 +1,4 @@
+import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { postNotice } from "./desktop-loopback.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../engine/telemetry/model-call-ids.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -205,7 +206,7 @@ export interface ConversationDeps {
   isSkillName?: (name: string) => boolean;
   notificationService?: NotificationService;
   rewireReviewerAgent?: () => Promise<void>;
-  llmFetch?: typeof fetch;
+  providerFetch: ProviderFetch;
   networkFetch: typeof fetch;
   subscriptionProviderFactory?: (
     selection: SubscriptionChatRuntimeSelection,
@@ -225,7 +226,7 @@ export type CommonConversationServices = Pick<ConversationDeps,
   | "pluginRuntime"
   | "pluginOperationGrants"
   | "pluginOperationIdentityProvider"
-  | "llmFetch"
+  | "providerFetch"
   | "networkFetch"
   | "subscriptionProviderFactory"
   | "broadcastPermissionConfigChanged"
@@ -246,7 +247,7 @@ function projectCommonConversationServices(deps: CommonConversationServices): Co
     pluginRuntime: deps.pluginRuntime,
     pluginOperationGrants: deps.pluginOperationGrants,
     pluginOperationIdentityProvider: deps.pluginOperationIdentityProvider,
-    llmFetch: deps.llmFetch,
+    providerFetch: deps.providerFetch,
     networkFetch: deps.networkFetch,
     subscriptionProviderFactory: deps.subscriptionProviderFactory,
     broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
@@ -420,7 +421,7 @@ export function createConversationLoop(deps: ConversationDeps,
     isSkillName: deps.isSkillName,
     notificationService: notificationService && { fire: cue => postNotice(notificationService, cue) },
     rewireReviewerAgent: deps.rewireReviewerAgent,
-    llmFetch: deps.llmFetch,
+    providerFetch: deps.providerFetch,
     networkFetch: deps.networkFetch,
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
     subscriptionProviderFactory: deps.subscriptionProviderFactory,

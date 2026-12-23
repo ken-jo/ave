@@ -18,9 +18,12 @@ import { attachMxcPluginChild, spawnMxcPluginChild } from "../mxc-plugin-child.j
 import { PluginChildInputWriteDecoder, pluginChildInputCredit } from "../plugin-child-credit.js";
 
 const terminationDebug = vi.hoisted(() => vi.fn());
+const terminationInfo = vi.hoisted(() => vi.fn());
+const terminationWarn = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/logger.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../lib/logger.js")>();
-  return { ...original, createLogger: (name: string) => ({ ...original.createLogger(name), debug: terminationDebug }) };
+  return { ...original, createLogger: (name: string) => ({ ...original.createLogger(name), debug: terminationDebug,
+    ...(name === "mxc-plugin-child" ? { info: terminationInfo, warn: terminationWarn } : {}) }) };
 });
 
 const spawn = vi.hoisted(() => vi.fn());
@@ -130,6 +133,7 @@ describe("native plugin stream ownership", () => {
     await child.waitForExit();
     const gone = vi.fn(); child.link.onGone(gone);
     await vi.waitFor(() => expect(gone).toHaveBeenCalledWith("Plugin child exited code=7 timedOut=false"));
+    expect(terminationInfo).toHaveBeenCalledWith({ pluginId: "native-probe", code: 7, elapsedMs: expect.any(Number) }, expect.any(String));
     expect(launch.release).toHaveBeenCalledOnce();
   });
 
@@ -172,6 +176,8 @@ describe("native plugin stream ownership", () => {
     child.link.terminate("revoke");
     await expect(child.waitForExit()).rejects.toBe(error);
     expect(launch.release).not.toHaveBeenCalled(); expect(gone).not.toHaveBeenCalled();
+    expect(terminationWarn).toHaveBeenCalledWith(
+      { pluginId: "native-probe", code: null, elapsedMs: expect.any(Number), error: "No terminal receipt" }, expect.any(String));
   });
 
   it("reports the start of termination once, synchronously, and replays it to late listeners", async () => {

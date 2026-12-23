@@ -31,7 +31,7 @@ import {
   type PluginProtocolUpdatePath,
 } from "./plugin-doctor-match.js";
 import { requestDirectInstall, requestUpdateReview } from "./git-marketplace/update-review-request.js";
-import { PluginConfigSchemaForm, pluginConfigFieldLabel } from "./PluginConfigSchemaForm.js";
+import { invalidOptionError, PluginConfigSchemaForm, pluginConfigFieldLabel } from "./PluginConfigSchemaForm.js";
 import { SettingsControlActions, useSettingsControls, useSettingsEditor, type SettingsControlDescriptor } from "../context/SettingsEditorContext.js";
 import { settingValuesEqual } from "../settings-modified.js";
 import { PluginPerfTab } from "./PluginPerfTab.js";
@@ -74,6 +74,16 @@ type PluginSettingsRead = {
   config?: Record<string, unknown>;
   secrets?: Record<string, boolean>;
 };
+
+/** The running settings write per extension. Kept outside the component: a page opened again during a write must wait for it. */
+const runningConfigWrites = new Map<string, Promise<unknown>>();
+
+function trackConfigWrite<T>(pluginId: string, write: Promise<T>): Promise<T> {
+  runningConfigWrites.set(pluginId, write);
+  const settled = () => { if (runningConfigWrites.get(pluginId) === write) runningConfigWrites.delete(pluginId); };
+  write.then(settled, settled);
+  return write;
+}
 
 async function readPluginSettings(pluginId: string) {
   const config = await window.ave.pluginConfig.get(pluginId);
@@ -176,6 +186,14 @@ function PluginLastAttemptRefusal({ plugin }: { plugin: PluginCardSummary }) {
 
 function isRuntimeCallablePlugin(plugin: PluginCardSummary): boolean {
   return plugin.runtimeLoaded ?? (plugin.loadStatus === "loaded");
+}
+
+/**
+ * Disable retires the plugin's generation, so a disabled plugin has no runtime, and its switch is the only way to enable it
+ * again, also while its process has not ended. Any other failed or preparing plugin has no switch.
+ */
+function hasEnabledSwitch(plugin: PluginCardSummary): boolean {
+  return isRuntimeCallablePlugin(plugin) || plugin.loadStatus === "disabled" || plugin.enableKept !== undefined;
 }
 
 function findRefreshedDoctorPlugin(
@@ -539,6 +557,22 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     setNewValue("");
   }, [formKey]);
 
+  // A write that began before this form was opened: its answer went to the earlier form, so wait for it and read again.
+  const [earlierWrite, setEarlierWrite] = useState(false);
+  useLayoutEffect(() => {
+    const write = selectedId ? runningConfigWrites.get(selectedId) : undefined;
+    setEarlierWrite(write !== undefined);
+    if (!write) return;
+    let current = true;
+    const settled = () => {
+      if (!current) return;
+      setEarlierWrite(false);
+      setRegistryRevision((revision) => revision + 1);
+    };
+    write.then(settled, settled);
+    return () => { current = false; };
+  }, [selectedId]);
+
   useEffect(() => {
     if (!selectedId) {
       setEntries([]);
@@ -571,6 +605,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     return t(secret ? "pluginConfigTab.errorSaveSecret" : "pluginConfigTab.errorSave");
   }, [t]);
 
+  const showConfigSaved = useCallback((result: { restartError?: string }) => {
+    if (result.restartError === undefined) showBanner("success", t("pluginConfigTab.successSaved"));
+    else showBanner("warning", t("pluginConfigTab.savedNotRestarted"));
+  }, [showBanner, t]);
+
   const handleAddEntry = useCallback(() => {
     let k: string;
     try {
@@ -601,7 +640,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     setSaving(true);
     try {
       const config = entriesToConfig(entries);
-      const result = await window.ave.pluginConfig.set(selectedId, sourceToken, config);
+      const result = await trackConfigWrite(selectedId, window.ave.pluginConfig.set(selectedId, sourceToken, config));
       if (!result.ok) {
         showBanner("error", result.error === "plugin-config-secret-required"
           ? t("pluginConfigSchemaForm.errorRequired")
@@ -613,7 +652,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         setEntries(configToEntries(result.config));
         setSavedConfig(result.config);
       }
-      showBanner("success", t("pluginConfigTab.successSaved"));
+      showConfigSaved(result);
       notifySaved();
     } catch (e) {
       showBanner("error", errorMessage(e) || t("pluginConfigTab.errorSave"));
@@ -623,7 +662,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       // the commit.
       void refreshPlugins();
     }
-  }, [selectedId, sourceToken, formKey, entries, showBanner, notifySaved, refreshPlugins, configWriteError, t]);
+  }, [selectedId, sourceToken, formKey, entries, showBanner, showConfigSaved, notifySaved, refreshPlugins, configWriteError, t]);
 
   useEffect(() => {
     let current = true;
@@ -641,13 +680,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
   const selectedPluginRuntimeLoaded = selectedPlugin ? isRuntimeCallablePlugin(selectedPlugin) : false;
   const selectedPluginStopping = Boolean(selectedPlugin?.stopping
     || (toggling?.pluginId === selectedPlugin?.id && toggling && !toggling.enabled));
-  // The active-state switch is shown for a callable runtime AND for a disabled
-  // plugin. Disable retires the plugin's generation, so a disabled plugin has
-  // no runtime (`runtimeLoaded: false`), and this switch is the only way to
-  // enable it again. A failed or preparing plugin has neither, and no switch.
-  const selectedPluginToggleable = selectedPlugin
-    ? selectedPluginRuntimeLoaded || selectedPlugin.loadStatus === "disabled"
-    : false;
+  const selectedPluginToggleable = selectedPlugin ? hasEnabledSwitch(selectedPlugin) : false;
+  const selectedPluginSwitchedOn = selectedPluginActive || selectedPlugin?.enableKept === true;
   // §9.2 — merge schema-declared defaults with the saved config so the typed form always shows the value the plugin will
   // actually receive (defaults first, saved overrides win).
   const mergedConfigValues = useMemo(() => {
@@ -680,6 +714,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
   }, [editorEnabled, plugins, selectedId, pluginSettingsRequestId, t]);
 
   const resetPluginField = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
+    await runningConfigWrites.get(pluginId)?.catch(() => undefined);
     const current = await window.ave.pluginConfig.get(pluginId);
     if (!current.ok) throw new Error(t("pluginConfigTab.errorLoadConfig"));
     if (current.sourceToken !== expectedSource) {
@@ -689,32 +724,36 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     }
     const next = { ...current.config };
     delete next[key];
-    const result = await window.ave.pluginConfig.set(pluginId, expectedSource, next);
+    const result = await trackConfigWrite(pluginId, window.ave.pluginConfig.set(pluginId, expectedSource, next));
     if (!result.ok) {
-      const message = configWriteError(result.error);
+      const message = result.invalidOption && current.schema
+        ? invalidOptionError(current.schema, next, result.invalidOption, locale).message : configWriteError(result.error);
       showBanner("error", message);
       throw new Error(message);
     }
+    if (result.restartError !== undefined) showConfigSaved(result);
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [configWriteError, refreshPlugins, showBanner, t]);
+  }, [configWriteError, locale, refreshPlugins, showBanner, showConfigSaved, t]);
 
   const resetPluginSecret = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
-    const result = await window.ave.pluginConfig.setSecret(pluginId, expectedSource, key, "");
+    await runningConfigWrites.get(pluginId)?.catch(() => undefined);
+    const result = await trackConfigWrite(pluginId, window.ave.pluginConfig.setSecret(pluginId, expectedSource, key, ""));
     if (!result.ok) {
       const message = configWriteError(result.error, true);
       showBanner("error", message);
       throw new Error(message);
     }
+    if (result.restartError !== undefined) showConfigSaved(result);
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [configWriteError, refreshPlugins, showBanner]);
+  }, [configWriteError, refreshPlugins, showBanner, showConfigSaved]);
 
   const registeredControls: SettingsControlDescriptor[] = [];
   for (const plugin of plugins) {
-    if (isRuntimeCallablePlugin(plugin) || plugin.loadStatus === "disabled") registeredControls.push({
+    if (hasEnabledSwitch(plugin)) registeredControls.push({
       id: `plugins.${plugin.id}.enabled`, section: "plugin-config-installed",
-      label: t("pluginConfigTab.toggleAriaLabel", { name: plugin.name }), modified: !(plugin.active ?? plugin.loadStatus !== "disabled"),
+      label: t("pluginConfigTab.toggleAriaLabel", { name: plugin.name }), modified: !plugin.enableKept && !(plugin.active ?? plugin.loadStatus !== "disabled"),
       ...(plugin.stopping || toggling?.pluginId === plugin.id ? { disabledReason: t("pluginConfigTab.statusStopping") } : {}),
       reset: async () => { const result = await handleToggleEnabled(plugin.id, true); if (!result.ok) throw new Error(t("pluginConfigTab.errorToggleEnabled")); },
     });
@@ -949,7 +988,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           {t("pluginConfigTab.statusFailed")}
                         </span>
                       )}
-                      {p.stopping && (
+                      {(p.stopping || p.enableKept) && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
                           className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
@@ -957,7 +996,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           {t("pluginConfigTab.statusStopping")}
                         </span>
                       )}
-                      {p.loadStatus === "disabled" && !p.stopping && (
+                      {p.loadStatus === "disabled" && !p.stopping && !p.enableKept && (
                         <span
                           data-testid={`plugin-config:row-status:${p.id}`}
                           className="inline-block rounded-full bg-muted px-1.5 py-px text-tiny font-medium text-muted-foreground"
@@ -1011,12 +1050,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           >
                             {t("pluginConfigTab.statusLoaded")}
                           </span>
-                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.stopping ? (
+                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.stopping || selectedPlugin.enableKept ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
                             className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
                           >
-                            {t(selectedPlugin.stopping
+                            {t(selectedPlugin.stopping || selectedPlugin.enableKept
                               ? "pluginConfigTab.statusStopping"
                               : selectedPlugin.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                           </span>
@@ -1057,14 +1096,23 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         {t("pluginConfigTab.stopping")}
                       </span>
                     )}
+                    {selectedPlugin.enableKept && !selectedPluginStopping && (
+                      <span
+                        role="status"
+                        data-testid={`plugin-config:enable-kept:${selectedPlugin.id}`}
+                        className="text-micro text-muted-foreground"
+                      >
+                        {t("mainDialog.pluginEnableDeferred")}
+                      </span>
+                    )}
                     {selectedPluginToggleable ? (
                       <label data-setting-row={`plugins.${selectedPlugin.id}.enabled`} className="flex items-center gap-1.5 text-tiny text-muted-foreground">
-                        <span>{selectedPluginActive ? t("pluginConfigTab.activeLabel") : t("pluginConfigTab.inactiveLabel")}</span>
+                        <span>{selectedPluginSwitchedOn ? t("pluginConfigTab.activeLabel") : t("pluginConfigTab.inactiveLabel")}</span>
                         <Switch
                           size="sm"
                           data-setting-id={`plugins.${selectedPlugin.id}.enabled`}
                           data-testid={`plugin-config:enabled-toggle:${selectedPlugin.id}`}
-                          checked={selectedPluginActive}
+                          checked={selectedPluginSwitchedOn}
                           disabled={selectedPluginStopping || toggling?.pluginId === selectedPlugin.id}
                           aria-busy={selectedPluginStopping || toggling?.pluginId === selectedPlugin.id}
                           onCheckedChange={(next) => void handleToggleEnabled(selectedPlugin.id, next)}
@@ -1416,6 +1464,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         schema={selectedSchema}
                         values={mergedConfigValues}
                         secretsPresent={secretsPresent}
+                        saving={earlierWrite}
                         loading={selectedConfigLoading}
                         loadError={configRead.error}
                         onResetField={(key) => {
@@ -1428,17 +1477,20 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
                           setSaving(true);
                           try {
-                            const result = await window.ave.pluginConfig.set(
+                            const result = await trackConfigWrite(selectedPlugin.id, window.ave.pluginConfig.set(
                               selectedPlugin.id,
                               sourceToken,
                               values,
-                            );
-                            if (!result.ok) throw new Error(configWriteError(result.error));
+                            ));
+                            if (!result.ok) {
+                              throw result.invalidOption ? invalidOptionError(selectedSchema, values, result.invalidOption, locale)
+                                : new Error(configWriteError(result.error));
+                            }
                             if (formKeyRef.current === formKey) {
                               setSavedConfig(result.config);
                               setEntries(configToEntries(result.config));
                             }
-                            showBanner("success", t("pluginConfigTab.successSaved"));
+                            showConfigSaved(result);
                             notifySaved();
                           } catch (e) {
                             showBanner("error", errorMessage(e) || t("pluginConfigTab.errorSave"));
@@ -1450,12 +1502,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         }}
                         onSetSecret={async (key, value) => {
                           if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
-                          const result = await window.ave.pluginConfig.setSecret(
+                          const result = await trackConfigWrite(selectedPlugin.id, window.ave.pluginConfig.setSecret(
                             selectedPlugin.id,
                             sourceToken,
                             key,
                             value,
-                          );
+                          ));
                           // A secret save may restart the plugin; its card carries the outcome either way.
                           void refreshPlugins();
                           if (!result.ok) {
@@ -1466,14 +1518,15 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           if (formKeyRef.current === formKey) {
                             setSecretsPresent((prev) => ({ ...prev, [key]: value !== "" }));
                           }
-                          showBanner("success", value === "" ? t("pluginConfigSchemaForm.secretDeleted") : t("pluginConfigTab.successSaveSecret", { key }));
+                          if (result.restartError !== undefined) showConfigSaved(result);
+                          else showBanner("success", value === "" ? t("pluginConfigSchemaForm.secretDeleted") : t("pluginConfigTab.successSaveSecret", { key }));
                           notifySaved();
                         }}
                       />
                     </fieldset>
                   </div>
                 ) : (
-                  <fieldset disabled={!sourceToken} className="flex min-w-0 flex-col gap-2">
+                  <fieldset disabled={!sourceToken || earlierWrite} className="flex min-w-0 flex-col gap-2">
                     {/* Environment variables section — schema-less plugins use the raw
                         key/value editor. Without an explicit heading the
                         user can't tell what this list represents (missing

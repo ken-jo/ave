@@ -12,6 +12,9 @@ export type PluginConfigRecord = { [key: string]: PluginConfigValue };
 export type PluginConfigSourceToken = "installed" | `local:${string}`;
 export const PLUGIN_CONFIG_SOURCE_CHANGED = "plugin-config-source-changed";
 
+/** The option a save was refused for; `format` is the declared format its value does not have. */
+export interface InvalidPluginConfigOption { key: string; format?: string }
+
 export const PLUGIN_CONFIG_RESERVED_KEYS = new Set([
   "__proto__",
   "constructor",

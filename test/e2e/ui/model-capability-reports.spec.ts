@@ -44,9 +44,9 @@ for (const locale of ["en", "ko"] as const) {
       const chooser = settings.getByTestId(TEST_IDS.llmModelSelect);
       await expect(chooser).toBeVisible();
       await chooser.click();
-      const content = settings.locator('[data-slot="select-content"]');
+      const content = settings.locator('[data-testid="llm-tab:model-popup"]');
       for (const { model, vision, tools, effortUnknown } of CASE_MODELS) {
-        const row = content.locator('[data-slot="select-item"]').filter({ has: settings.locator(`[data-model-id="${model}"]`) });
+        const row = content.locator('[data-model-row]').filter({ has: settings.locator(`[data-model-id="${model}"]`) });
         await expect(row).toBeVisible();
         await expect(row.getByTestId(`llm-tab:model-reasoning-unstated:${model}`)).toHaveCount(effortUnknown ? 1 : 0);
         if (effortUnknown) {
@@ -64,7 +64,7 @@ for (const locale of ["en", "ko"] as const) {
           await expect(badge).toHaveAttribute("title", t("llmTab.modelNoToolsHelp"));
         }
       }
-      const measure = () => [...document.querySelectorAll('[data-slot="select-content"] [data-slot="select-item"]')].map((element) => ({
+      const measure = () => [...document.querySelectorAll('[data-testid="llm-tab:model-popup"] [data-model-row]')].map((element) => ({
         model: element.querySelector('[data-model-id]')?.getAttribute("data-model-id"),
         scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
       }));
@@ -83,7 +83,7 @@ for (const locale of ["en", "ko"] as const) {
       // Reopen inline settings after the narrow layout folds them away.
       const narrowSettings = await openInlineSettings(app, mainWindow, "llm");
       await narrowSettings.getByTestId(TEST_IDS.llmModelSelect).click();
-      await expect(narrowSettings.locator('[data-slot="select-content"] [data-slot="select-item"]').first()).toBeVisible();
+      await expect(narrowSettings.locator('[data-testid="llm-tab:model-popup"] [data-model-row]').first()).toBeVisible();
       const narrowCdp = await narrowSettings.context().newCDPSession(narrowSettings);
       const narrow = await narrowCdp.send("Runtime.evaluate", {
         expression: `(${measure.toString()})()`, returnByValue: true,
@@ -97,7 +97,7 @@ for (const locale of ["en", "ko"] as const) {
       expect(pageOverflow).toBeLessThanOrEqual(0);
       await testInfo.attach("picker-row-metrics-narrow", { body: JSON.stringify({ rows: narrowRows, pageOverflow }), contentType: "application/json" });
       await testInfo.attach("picker-narrow", {
-        body: await narrowSettings.locator('[data-slot="select-content"]').screenshot(), contentType: "image/png",
+        body: await narrowSettings.locator('[data-testid="llm-tab:model-popup"]').screenshot(), contentType: "image/png",
       });
       await narrowSettings.keyboard.press("Escape");
       await setWindowSize(app, 1280, 860);
@@ -105,7 +105,7 @@ for (const locale of ["en", "ko"] as const) {
 
       for (const { model } of CASE_MODELS) {
         await chooser.click();
-        await content.locator('[data-slot="select-item"]').filter({ has: settings.locator(`[data-model-id="${model}"]`) }).click();
+        await content.locator('[data-model-row]').filter({ has: settings.locator(`[data-model-id="${model}"]`) }).click();
         await expect.poll(() => mainWindow.evaluate(async () => (await window.aveApi.getSettings()).llm.vendors.openai?.model)).toBe(model);
         await expect(chooser).toContainText(model);
       }

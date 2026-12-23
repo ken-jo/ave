@@ -351,7 +351,7 @@ test.describe('git marketplace lifecycle', () => {
         const sheet = liveByTestId(mainWindow, 'git-marketplace:sheet');
         await sheet.getByTestId('git-marketplace:plan').click();
         await sheet.getByTestId('git-marketplace:mcp-consent:notes').getByRole('checkbox').click();
-        await expect(sheet.getByTestId('git-marketplace:review')).toContainText('On this machine:');
+        await expect(sheet.getByTestId('component-start-notice')).toHaveText(t(`gitMarketplace.review.programStart.${plan.startConfinement}`));
         await sheet.getByTestId('git-marketplace:hook-consent:0').getByRole('checkbox').click();
         await test.info().attach('agent-plugin-install-review', { body: await sheet.screenshot(), contentType: 'image/png' });
         await sheet.getByTestId('git-marketplace:confirm').click();

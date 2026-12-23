@@ -40,7 +40,7 @@ import type { SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
-import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
+import type { InvalidPluginConfigOption, PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
 import type {
   SubscriptionLoginMethod,
   SubscriptionRuntimeActionResult,
@@ -177,6 +177,8 @@ export type PluginCardSummary = {
   loadStatus?: "loaded" | "preparing" | "failed" | "disabled";
   /** Retirement is in progress; a failed attempt clears this flag. */
   stopping?: boolean;
+  /** Present while the process of a switched-off plugin has not ended; true when a switch-on is kept until it has. */
+  enableKept?: boolean;
   /** Whether the plugin's tools are currently exposed to the model. */
   active?: boolean;
   /** Whether an active immutable plugin generation is currently instantiated. */
@@ -496,7 +498,7 @@ export type AvePreloadApi = {
   subscriptionAcknowledgeNotice: (provider: SubscriptionRuntimeId) => Promise<SubscriptionRuntimeActionResult>;
   subscriptionLogout: (provider: SubscriptionRuntimeId) => Promise<SubscriptionRuntimeActionResult>;
   subscriptionListModels: (provider: SubscriptionRuntimeId) => Promise<SubscriptionRuntimeModelsResult>;
-  subscriptionUseForChat: (provider: SubscriptionRuntimeId, model?: string) => Promise<SubscriptionRuntimeActionResult>;
+  subscriptionUseForChat: (provider: SubscriptionRuntimeId, model?: string) => Promise<SubscriptionRuntimeStatusResult>;
   subscriptionUseApiForChat: () => Promise<
     | { ok: true }
     | { ok: false; error: SubscriptionRuntimeErrorCode }
@@ -750,7 +752,6 @@ export type AvePreloadApi = {
     sessionId: string,
     toolUseId: string,
   ) => Promise<import("../../shared/line-diff.js").WriteDiffRecord | null>;
-  submitFeedback: (payload: { sessionId: string; messageIndex: number; rating: "up" | "down"; reason?: string }) => Promise<{ ok: boolean; error?: string }>;
   starredList: () => Promise<Array<{ id: string; sessionId: string; messageIndex: number; role: string; text: string; starredAt: string }>>;
   starredAdd: (entry: { sessionId?: string; messageIndex: number; role: string; text: string }) => Promise<{ ok: boolean; entry?: { id: string; sessionId: string; messageIndex: number; role: string; text: string; starredAt: string } }>;
   starredRemove: (opts: { id?: string; sessionId?: string; messageIndex?: number }) => Promise<{ ok: boolean }>;
@@ -1527,8 +1528,9 @@ export type AvePluginConfigApi = {
     | { ok: false; error: string; message?: string }
   >;
   set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
-    | { ok: true; config: PluginConfigRecord }
-    | { ok: false; error: string; message?: string }
+    /** `restartError`: the values are stored, but the extension did not restart with them. */
+    | { ok: true; config: PluginConfigRecord; restartError?: string }
+    | { ok: false; error: string; message?: string; invalidOption?: InvalidPluginConfigOption }
   >;
   /** Fetch the manifest's declarative settings schema. */
   getSchema: (pluginId: string) => Promise<
@@ -1541,7 +1543,8 @@ export type AvePluginConfigApi = {
    * stale cleartext mirror from `pluginConfigs`.
    */
   setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) => Promise<
-    | { ok: true }
+    /** `restartError`: the secret is stored, but the extension did not restart. It never holds text from the extension. */
+    | { ok: true; restartError?: string }
     | { ok: false; error: string; message?: string }
   >;
 

@@ -6,18 +6,20 @@ export interface TerminateChildOptions {
   /** The child leads its own process group (spawned `detached` on POSIX): signal the whole group, so
    * what it started goes with it. Ignored on Windows, where `detached` means a new console instead. */
   readonly processGroup?: boolean;
+  /** Told the outcome of each signal sent; `delivered` is false when the OS did not accept it. */
+  readonly onSignal?: (name: NodeJS.Signals, delivered: boolean) => void;
 }
 
-function signal(child: TerminableChild, name: NodeJS.Signals, group: boolean): void {
+function signal(child: TerminableChild, name: NodeJS.Signals, group: boolean): boolean {
   if (group && child.pid !== undefined && child.pid > 1) {
     try {
       process.kill(-child.pid, name);
-      return;
+      return true;
     } catch {
       // The group may already be gone; signal the child itself below.
     }
   }
-  child.kill(name);
+  return child.kill(name);
 }
 
 /** Ask a child to stop, then force it down if SIGTERM has not produced an exit. `ChildProcess.killed` only means that Node successfully sent
@@ -28,18 +30,19 @@ export function terminateChildProcess(
   options: TerminateChildOptions = {},
 ): ReturnType<typeof setTimeout> {
   const group = options.processGroup === true && process.platform !== "win32";
-  try {
-    signal(child, "SIGTERM", group);
-  } catch {
-    // A failed graceful signal does not prove the child is gone. Keep the escalation timer so a later force signal still has a chance to stop it.
-  }
+  const send = (name: NodeJS.Signals): void => {
+    let delivered = false;
+    try {
+      delivered = signal(child, name, group);
+    } catch {
+      // A failed signal does not prove the child is gone: the force signal still follows, and the caller owns the child until exit/close.
+    }
+    options.onSignal?.(name, delivered);
+  };
+  send("SIGTERM");
   const forceTimer = setTimeout(() => {
     if (group || (child.exitCode === null && child.signalCode === null)) {
-      try {
-        signal(child, "SIGKILL", group);
-      } catch {
-        // The caller retains lifecycle ownership until exit/close.
-      }
+      send("SIGKILL");
     }
   }, forceAfterMs);
   const nodeTimer = forceTimer as ReturnType<typeof setTimeout> & { unref?: () => void };
