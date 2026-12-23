@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useMemo, useState } from "react";
-import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
+import { subscriptionModelRefusesImages, supportsVision } from "../../../engine/llm/vendor-capabilities.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ConversationModelView } from "../../../shared/conversation-model.js";
 import { isLLMVendor } from "../../../shared/llm-vendor-defaults.js";
@@ -95,7 +95,7 @@ export function useConversationEnvironment(api: AveApi, env: ChatGroupEnvironmen
     const { subscriptionRuntimePolicy: settingsPolicy, llmVendor, llmModel } = env;
     // A picture the easy model cannot take moves the conversation to the model in Settings, so that one decides whether it may be attached.
     const imagesMoveUp = movesUp
-      && !(onPlan ? ownPolicy.imagesReady === true : supportsVision(projection.vendor, projection.model, projection.modalities))
+      && (active?.kind === "subscription" ? subscriptionModelRefusesImages({ provider: active.provider, model: active.model ?? undefined }) : !supportsVision(projection.vendor, projection.model, projection.modalities))
       && (settingsPolicy.subscriptionSelected ? settingsPolicy.imagesReady === true
         : llmVendor !== undefined && llmModel !== undefined && supportsVision(llmVendor, llmModel, env.llmRouteModalities));
     const policy = !imagesMoveUp ? ownPolicy : {
@@ -127,5 +127,5 @@ export function useConversationEnvironment(api: AveApi, env: ChatGroupEnvironmen
       chatReadyWithoutApiKey: ready,
       activeChatModel: own.active,
     };
-  }, [env, movesUp, own, ownPolicy]);
+  }, [active, env, movesUp, own, ownPolicy]);
 }

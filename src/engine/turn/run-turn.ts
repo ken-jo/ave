@@ -53,6 +53,7 @@ import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
 import { chatRouteUnavailableMessage, conversationLlmSettings } from "../conversation-route.js";
+import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { judgeTask, leaveEasy, mayMoveUp, watchForStuck } from "../orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
@@ -322,7 +323,7 @@ async function runTurnInSpan(
     try {
     let routeResult = routeInput(turnInput);
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
-    const userMessageId = options.userMessageId ?? randomUUID();
+    const userMessageId = options.userMessageId ?? createDlpSafeUuid();
     try {
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);

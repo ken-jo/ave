@@ -134,6 +134,14 @@ describe("the composer of a conversation with its own model", () => {
     await waitFor(() => { expect(takesPictures()).toBe(false); });
   });
 
+  it("does not open attaching for a plan that would get the picture itself", async () => {
+    const plan = { ...own, active: { kind: "subscription" as const, provider: "claude-code" as const, model: "claude-sonnet-4-5" }, reasoning: null };
+    const { api } = host(viewOf({ own: plan }));
+    const { result } = renderHook(() => useConversationEnvironment(api, env, useConversationModel(api, "s1")));
+    await waitFor(() => { expect(result.current.subscriptionRuntimeSelected).toBe(true); });
+    expect(result.current.subscriptionRuntimePolicy.imagesReady).not.toBe(true);
+  });
+
   it.each([
     ["Settings on another provider", env],
     ["Settings on a plan", { ...env, chatReasoningAvailable: false }],

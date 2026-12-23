@@ -87,7 +87,7 @@ import {
 } from "../a2a-agent-message-envelope.js";
 import { createSubscriptionUsageCollector, recordSubscriptionRoundTelemetry } from "./subscription-usage-telemetry.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { classifyProviderError } from "../llm/error-classifier.js";
+import { isConnectionFailure } from "../llm/error-classifier.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
@@ -346,6 +346,7 @@ export async function queryLoop(
     let roundFellBack = false;
     // Whether the turn already has something of an answer. Until then it may start over on another model.
     let answered = false;
+    let unreachable = false;
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
@@ -354,7 +355,10 @@ export async function queryLoop(
         onFallback: callbacks?.onFallback,
         get givesUpOn() {
           return bounds.leaveEasy && !answered
-            ? (error: unknown) => classifyProviderError(errorMessage(error)).category === "network" : undefined;
+            ? (error: unknown) => {
+              unreachable = isConnectionFailure(errorMessage(error));
+              return unreachable;
+            } : undefined;
         },
         onStatus: (status) => {
           if (status.phase === "fallback") {
@@ -1292,7 +1296,7 @@ export async function queryLoop(
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
         // The easy model cannot serve and has said nothing: the turn starts over, on the hard model when that one can be used. Everything
         // above is bound to the route, so the loop is entered anew instead of changed.
-        if (bounds.leaveEasy && !answered && UNAVAILABLE_MODEL.has(stream.classification)) {
+        if (bounds.leaveEasy && !answered && (unreachable || UNAVAILABLE_MODEL.has(stream.classification))) {
           await bounds.leaveEasy();
           return queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
             { ...bounds, leaveEasy: undefined, stuckWatch: undefined });

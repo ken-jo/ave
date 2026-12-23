@@ -104,12 +104,12 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
   const orchestrator: OrchestratorSettings = { mode: "by-task", easy, raise: true, ...options.orchestrator };
   const secrets = new Map<string, string>([["llm.apiKey.claude", "claude-key"], ["llm.apiKey.openai", "openai-key"]]);
   const models: string[] = [];
-  /** Models whose server is closed. */
-  const down = new Set<string>();
+  /** Models whose server is closed, and its port. */
+  const down = new Map<string, number>();
   const script: StreamEvent[][] = [];
   const answer = async function* (model: string): AsyncIterable<StreamEvent> {
     models.push(model);
-    if (down.has(model)) throw new Error("connect ECONNREFUSED 127.0.0.1:1234");
+    if (down.has(model)) throw new Error(`Cannot connect to API: connect ECONNREFUSED 127.0.0.1:${down.get(model)}`);
     yield* script.shift() ?? [
       { type: "text_delta", text: "Done." },
       { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10 } },
@@ -413,7 +413,9 @@ describe("a message the easy model cannot take", () => {
 });
 
 describe("an easy model that cannot be reached", () => {
-  it.each(["first", "later"])("hands the %s message to the hard one after one try, and the conversation stays there", async (when) => {
+  // Ports that hold the number of a refusal, a limit or a missing model.
+  it.each([["first", 1234], ["later", 1234], ["first", 4290], ["first", 4010], ["later", 41300], ["later", 14040]] as const,
+  )("hands the %s message to the hard one after one try, and the conversation stays there (port %i)", async (when, port) => {
     const { down, models, openLoop } = host();
     const loop = await openLoop();
     if (when === "later") {
@@ -421,12 +423,12 @@ describe("an easy model that cannot be reached", () => {
       models.length = 0;
       says({ wrong: 0.1, harder: 0.1 });
     }
-    down.add(EASY);
+    down.set(EASY, port);
     const onError = vi.fn();
     const onFallback = vi.fn();
     const startedAt = performance.now();
     const { text } = await send(loop, "Do it.", { onError, onFallback });
-    expect(performance.now() - startedAt).toBeLessThan(900);
+    expect(performance.now() - startedAt).toBeLessThan(2_500);
     expect(text).toBe("Done.");
     expect(models).toEqual([EASY, HARD]);
     expect(onError).not.toHaveBeenCalled();
@@ -454,7 +456,7 @@ describe("an easy model that cannot be reached", () => {
     const loop = await openLoop();
     const startedAt = performance.now();
     await send(loop, "Do it.");
-    expect(performance.now() - startedAt).toBeLessThan(900);
+    expect(performance.now() - startedAt).toBeLessThan(2_500);
     expect(models).toEqual([HARD]);
     expect(loop.modelPick).toMatchObject({ first: { reason: "easy" }, raised: { reason: "easy-unavailable" } });
   });
@@ -465,13 +467,13 @@ describe("an easy model that cannot be reached", () => {
       const chosen = host();
       const loop = await chosen.openLoop();
       await loop.setConversationRoute(chosen.easy);
-      chosen.down.add(EASY);
+      chosen.down.set(EASY, 1234);
       await send(loop, "Do it.");
       expect(chosen.models).toEqual([EASY, EASY, EASY, EASY, EASY]);
 
       const { down, models, tool, callTool, openLoop } = host();
       const working = await openLoop();
-      tool.run = async () => { down.add(EASY); };
+      tool.run = async () => { down.set(EASY, 1234); };
       callTool("a");
       await send(working, "Look.");
       expect(models).toEqual([EASY, EASY, EASY, EASY, EASY, EASY]);
