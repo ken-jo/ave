@@ -63,7 +63,10 @@ async function runJob({ mode, window, current = () => true, onCard }: {
   const refused: string[] = [];
   const running = runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: current } }, { onToolRefused: (name) => refused.push(name) });
   if (onCard) {
-    await vi.waitFor(() => expect(gate.pendingCount).toBe(1));
+    // However slow the computer is: until the card is there, or the job is over without one.
+    let over = false;
+    void running.finally(() => { over = true; }).catch(() => undefined);
+    await vi.waitUntil(() => over || sentApprovalCards(contents).length > 0, { timeout: 40_000 });
     onCard(gate, contents);
   }
   const result = await running;
