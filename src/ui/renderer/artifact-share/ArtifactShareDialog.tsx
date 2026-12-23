@@ -12,10 +12,11 @@ import {
   type ArtifactShareStartResult,
 } from "../../../shared/artifact-share.js";
 import { InstallCommandRow } from "../components/InstallCommandRow.js";
+import { NGROK_SIGN_IN_COMMAND } from "../../../shared/ngrok-setup.js";
 import { NgrokInstallGuide } from "../components/NgrokInstallGuide.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
 import { artifactShareApi, closeShareDialog, prepareShareAgain, stepAsideForInstall, useArtifactShare } from "./share-store.js";
-import { useMinutesLeft } from "./use-minutes-left.js";
+import { useTimeLeft } from "./use-time-left.js";
 
 type StartFailure = Extract<ArtifactShareStartResult, { ok: false }>;
 
@@ -99,14 +100,15 @@ function ShareSetup() {
         <div className="grid justify-items-start gap-1">
           <span className="text-micro text-muted-foreground">{t("artifactShare.duration")}</span>
           <Segmented aria-label={t("artifactShare.duration")} size="sm" value={String(minutes)}
-            onValueChange={(value) => setMinutes(ARTIFACT_SHARE_MINUTES.find((entry) => String(entry) === value) ?? DEFAULT_ARTIFACT_SHARE_MINUTES)}
-            options={ARTIFACT_SHARE_MINUTES.map((value) => ({ value: String(value), label: t(`artifactShare.minutes.${value}`) }))} />
+            onValueChange={(value) => setMinutes(ARTIFACT_SHARE_MINUTES.find((entry) => String(entry) === value) as ArtifactShareMinutes)}
+            options={ARTIFACT_SHARE_MINUTES.map((value) => ({ value: String(value), label: t(value === null ? "artifactShare.untilStopped" : `artifactShare.minutes.${value}`) }))} />
+          {minutes === null ? <p className="text-micro" data-testid="artifact-share-until-stopped">{t("artifactShare.untilStoppedHint")}</p> : null}
         </div>
         {installed ? null : <NgrokInstallGuide checking={busy} onCheckAgain={() => void start()} onRun={stepAsideForInstall} />}
         {needsSignIn ? (
           <div className="grid gap-2 rounded-md border border-dashed px-3 py-2 text-micro text-muted-foreground" data-testid="artifact-share-sign-in">
             <p role="alert" className="font-medium text-foreground">{t("ngrokSetup.signInNeeded")}</p>
-            <InstallCommandRow command={t("ngrokSetup.signInCommand")} testIdPrefix="ngrok-sign-in" />
+            <InstallCommandRow command={`${NGROK_SIGN_IN_COMMAND} <${t("ngrokSetup.tokenPlaceholder")}>`} testIdPrefix="ngrok-sign-in" />
           </div>
         ) : null}
         {message ? <p role="alert" className="text-destructive" data-testid="artifact-share-failure">{message}</p> : null}
@@ -129,7 +131,7 @@ function ShareSetup() {
 function CurrentShare() {
   const { t } = useTranslation();
   const { snapshot, draft } = useArtifactShare();
-  const minutes = useMinutesLeft(snapshot.state === "running" ? snapshot.endsAt : null);
+  const left = useTimeLeft(snapshot.state === "running" ? snapshot.endsAt : null);
   const close = <Button type="button" variant="outline" onClick={closeShareDialog}>{t("artifactShare.close")}</Button>;
   if (snapshot.state === "ended") {
     return (
@@ -149,7 +151,7 @@ function CurrentShare() {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{t(`artifactShare.${snapshot.mode}Running`, { minutes })}</DialogTitle>
+        <DialogTitle>{t(`artifactShare.${snapshot.mode}Running`, { left })}</DialogTitle>
         <DialogDescription className="truncate">{snapshot.title}</DialogDescription>
       </DialogHeader>
       <RunningShare url={snapshot.url} number={snapshot.number} />

@@ -6,12 +6,12 @@ export function renderedMarkdownContent(container: HTMLElement | null): Artifact
   if (!rendered) return null;
   const copy = rendered.cloneNode(true) as HTMLElement;
   // A diagram is drawn in a frame of its own; a shared page carries the drawing itself.
+  const drawings: string[] = [];
   for (const frame of copy.querySelectorAll("iframe")) {
-    const drawing = new DOMParser().parseFromString(frame.getAttribute("srcdoc") ?? "", "text/html").querySelector("svg");
-    if (drawing) frame.replaceWith(drawing);
-    else frame.remove();
+    const place = drawings.push(/<svg[\s>][\s\S]*<\/svg>/u.exec(frame.getAttribute("srcdoc") ?? "")?.[0] ?? "") - 1;
+    frame.replaceWith(document.createComment(`drawing-${place}`));
   }
   for (const control of copy.querySelectorAll("button")) control.remove();
   for (const element of copy.querySelectorAll("[data-testid]")) element.removeAttribute("data-testid");
-  return { kind: "markdown", html: copy.innerHTML };
+  return { kind: "markdown", html: copy.innerHTML.replace(/<!--drawing-(\d+)-->/gu, (_mark, place: string) => drawings[Number(place)] ?? "") };
 }

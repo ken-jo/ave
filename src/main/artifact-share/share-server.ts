@@ -28,8 +28,8 @@ export interface ShareServer {
   readonly port: number;
   /** Only in a private share. */
   readonly number?: string;
-  /** Requests are answered only for the public host, and only from this call until `endsAt`. Returns the link. */
-  open(publicBaseUrl: string, endsAt: number): string;
+  /** Requests are answered only for the public host, and only from this call until `endsAt`; null has no end of its own. Returns the link. */
+  open(publicBaseUrl: string, endsAt: number | null): string;
   close(): Promise<void>;
 }
 
@@ -132,7 +132,7 @@ export async function startShareServer({ mode, document, onTooManyWrongNumbers }
     port: (server.address() as AddressInfo).port,
     ...(number === undefined ? {} : { number }),
     open(publicBaseUrl, endsAt) {
-      closesAt = endsAt;
+      closesAt = endsAt ?? Number.POSITIVE_INFINITY;
       publicUrl = new URL(publicBaseUrl);
       return `${publicUrl.origin}${base}`;
     },

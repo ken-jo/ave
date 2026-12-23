@@ -2,20 +2,20 @@ import { Link } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ToolbarStatusItem } from "../components/ToolbarStatusIndicator.js";
 import { artifactShareApi, dismissShareNotice, openShareDialog, useArtifactShare } from "./share-store.js";
-import { useMinutesLeft } from "./use-minutes-left.js";
+import { useTimeLeft } from "./use-time-left.js";
 
 /** The title band's sign for a share: which kind runs and for how long still, how it ended, or that its setup waits. */
 export function useShareStatusItem(): ToolbarStatusItem | null {
   const { t } = useTranslation();
   const { snapshot, dialogOpen, installing } = useArtifactShare();
-  const minutes = useMinutesLeft(snapshot.state === "running" ? snapshot.endsAt : null);
+  const left = useTimeLeft(snapshot.state === "running" ? snapshot.endsAt : null);
   const base = { id: "artifact-share", icon: Link };
   const show = { onClick: () => openShareDialog(), testId: "artifact-share-show" };
   if (snapshot.state === "running") {
     return {
       ...base,
       tone: snapshot.mode === "public" ? "warning" : "info",
-      label: t(`artifactShare.${snapshot.mode}Running`, { minutes }),
+      label: t(`artifactShare.${snapshot.mode}Running`, { left }),
       message: t(`artifactShare.${snapshot.mode}Audience`),
       actions: [
         { ...show, label: t("artifactShare.showLink") },

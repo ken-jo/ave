@@ -13,7 +13,7 @@ vi.mock("../../../lib/logger.js", () => {
   return { createLogger: () => logger, logger };
 });
 
-function shareInput(mode: ArtifactShareMode, minutes = 15): CheckedShareStart {
+function shareInput(mode: ArtifactShareMode, minutes: number | null = 15): CheckedShareStart {
   const checked = checkShareStart({ mode, minutes, title: "Page", content: { kind: "html", html: "<p>shown</p>", allowScripts: false } });
   if (!checked) throw new Error("not shareable");
   return checked;
@@ -59,15 +59,15 @@ describe("artifact share", () => {
     const before = Date.now();
     expect(await service.start(shareInput("private", 60))).toEqual({ ok: true });
     const { endsAt, number, url } = running(service);
-    expect(endsAt - before).toBeGreaterThanOrEqual(3_600_000);
-    expect(endsAt - before).toBeLessThan(3_660_000);
+    expect(Number(endsAt) - before).toBeGreaterThanOrEqual(3_600_000);
+    expect(Number(endsAt) - before).toBeLessThan(3_660_000);
     expect(url).not.toContain(number);
     expect(tunnel.start).toHaveBeenCalledWith({ port: expect.any(Number), feature: "artifact-share" });
     expect(await service.start(shareInput("public"))).toEqual({ ok: false, error: "already-sharing" });
     await service.stop();
   });
 
-  it.each<[ArtifactShareEndReason, (setup: { service: ArtifactShareService; tunnel: ReturnType<typeof tunnelInProcess>; path: string; number: string }) => Promise<unknown> | void]>([
+  it.each<[ArtifactShareEndReason, (setup: { service: ArtifactShareService; tunnel: ReturnType<typeof tunnelInProcess>; path: string; number: string }) => unknown]>([
     ["stopped", ({ service }) => service.stop()],
     ["tunnel-died", ({ tunnel }) => tunnel.die()],
     ["too-many-tries", async ({ tunnel, path, number }) => {
@@ -86,6 +86,7 @@ describe("artifact share", () => {
     await vi.waitFor(() => expect(service.snapshot()).toEqual({ state: "ended", mode: "private", title: "Page", reason }));
     await vi.waitFor(async () => expect(await visit(tunnel.port(), path)).toBe("closed"));
     expect(onChanged).toHaveBeenCalled();
+    expect(tunnel.start).toHaveBeenCalledTimes(1);
     if (reason !== "tunnel-died") expect(tunnel.stop).toHaveBeenCalledWith("artifact-share");
   });
 
@@ -99,6 +100,23 @@ describe("artifact share", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(service.snapshot()).toMatchObject({ state: "ended", reason: "expired" });
     expect(tunnel.stop).toHaveBeenCalledWith("artifact-share");
+  });
+
+  it("stays open for days when it has no set time, until it is stopped", async () => {
+    const tunnel = tunnelInProcess();
+    const service = createArtifactShareService(tunnel, () => undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await service.start(shareInput("private", null));
+    const { endsAt, url, number = "" } = running(service);
+    expect(endsAt).toBeNull();
+    await vi.advanceTimersByTimeAsync(3 * 24 * 3_600_000);
+    const path = new URL(url).pathname;
+    const wrong = String((Number(number) + 1) % 1_000_000).padStart(6, "0");
+    expect(await visit(tunnel.port(), path, wrong)).toBe(403);
+    expect(tunnel.start).toHaveBeenCalledTimes(1);
+    await service.stop();
+    expect(service.snapshot()).toMatchObject({ state: "ended", reason: "stopped" });
+    expect(await visit(tunnel.port(), path)).toBe("closed");
   });
 
   it("notices the end after the computer slept over it", async () => {

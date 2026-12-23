@@ -989,7 +989,8 @@ The user's own ngrok carries the address (`src/main/ngrok-tunnel.ts`). Ave neith
 installs it nor reads its configuration or token, and holds one tunnel at a time
 for the whole app. A share starts only with a native click in the app window; no
 tool, Local API, CLI, MCP or Tailnet caller reaches its channels. It ends when the
-user stops it, at the chosen time, when ngrok ends, or when Ave quits. The page
+user stops it, at the chosen time if there is one, when ngrok ends, or when Ave
+quits; it is never restarted under another address. The page
 passes through ngrok's servers, which can read it. ngrok's local API on this
 computer is open to the user's other programs; that is a known limit.
 

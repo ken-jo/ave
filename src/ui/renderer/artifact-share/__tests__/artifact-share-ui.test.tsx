@@ -87,6 +87,17 @@ describe("sharing an artifact", () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: "private", minutes: 60, title: "Page", content: { kind: "html", html: "<p>x</p>", allowScripts: true } }));
   });
 
+  it("can stay open until it is stopped, and says so before the start and while it runs", async () => {
+    const dialog = await openSetup();
+    expect(screen.queryByTestId("artifact-share-until-stopped")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "끌 때까지" }));
+    expect(screen.getByTestId("artifact-share-until-stopped")).toHaveTextContent("중지하거나 Ave를 끝낼 때까지 열려 있습니다.");
+    fireEvent.click(screen.getByTestId("artifact-share-start"));
+    await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ minutes: null })));
+    show({ ...RUNNING, mode: "private", number: "012345", endsAt: null });
+    await waitFor(() => expect(screen.getByTestId("artifact-share-dialog")).toHaveTextContent("프라이빗 공유 중 · 끌 때까지"));
+  });
+
   it("says before a public share that anyone with the link can see it and that ngrok's servers and terms apply", async () => {
     const dialog = await openSetup("public");
     expect(within(dialog).getByTestId("artifact-share-audience")).toHaveTextContent("링크를 가진 사람은 누구나 볼 수 있습니다.");

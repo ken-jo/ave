@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { onTestFinished } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { findHostProgram } from "../../shared/host-program-path.js";
@@ -38,7 +39,7 @@ export async function fakeNgrok({ startTimeoutMs = 15_000, addressFrom = "api", 
   return {
     program: {
       executable: node,
-      leadingArgs: [resolve("src/__tests__/support/fake-ngrok-program.mjs"), optionsPath],
+      leadingArgs: [fileURLToPath(new URL("./fake-ngrok-program.mjs", import.meta.url)), optionsPath],
       localApiPorts: [apiPort],
       startTimeoutMs,
     },

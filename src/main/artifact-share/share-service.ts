@@ -64,8 +64,9 @@ export function createArtifactShareService(tunnels: ShareTunnels, onChanged: () 
         await tunnel.stop();
         return { ok: true };
       }
-      const endsAt = Date.now() + minutes * 60_000;
+      const endsAt = minutes === null ? null : Date.now() + minutes * 60_000;
       const waitForEnd = () => {
+        if (endsAt === null) return;
         const left = endsAt - Date.now();
         if (left <= 0) void end("expired");
         else timer = setTimeout(waitForEnd, Math.min(left, EXPIRY_CHECK_MS));

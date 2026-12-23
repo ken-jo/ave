@@ -14,3 +14,6 @@ const COMMANDS: readonly SubscriptionRuntimeInstallCommand[] = [
 ];
 
 export const NGROK_INSTALL_GUIDANCE: Pick<SubscriptionRuntimeInstallGuidance, "commands"> = { commands: COMMANDS };
+
+/** ngrok's own sign-in, which the user runs with their token. */
+export const NGROK_SIGN_IN_COMMAND = "ngrok config add-authtoken";

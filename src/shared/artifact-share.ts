@@ -2,7 +2,8 @@ import type { RenderHtmlThemeTokens } from "./render-html-preview.js";
 
 export type ArtifactShareMode = "private" | "public";
 
-export const ARTIFACT_SHARE_MINUTES = [15, 60, 240] as const;
+/** null: until the user stops it. */
+export const ARTIFACT_SHARE_MINUTES = [15, 60, 240, null] as const;
 export type ArtifactShareMinutes = (typeof ARTIFACT_SHARE_MINUTES)[number];
 export const DEFAULT_ARTIFACT_SHARE_MINUTES: ArtifactShareMinutes = 60;
 
@@ -12,7 +13,7 @@ export type ArtifactShareContent =
   | { kind: "markdown"; html: string }
   | { kind: "image"; dataUrl: string };
 
-export interface ArtifactShareStartInput {
+interface ArtifactShareStartInput {
   mode: ArtifactShareMode;
   minutes: ArtifactShareMinutes;
   title: string;
@@ -23,14 +24,14 @@ export interface ArtifactShareStartInput {
 export type TunnelFeature = "artifact-share" | "worker-link";
 
 export type ArtifactShareEndReason = "stopped" | "expired" | "too-many-tries" | "tunnel-died";
-export type ArtifactShareFailure =
+type ArtifactShareFailure =
   | "not-installed" | "not-signed-in" | "limit-reached" | "start-failed"
   | "input-invalid" | "already-sharing" | "unauthorized-frame" | "user-keyboard-required";
 
 export type ArtifactShareSnapshot =
   | { state: "idle" }
   | { state: "starting"; mode: ArtifactShareMode; title: string }
-  | { state: "running"; mode: ArtifactShareMode; title: string; url: string; number?: string; endsAt: number }
+  | { state: "running"; mode: ArtifactShareMode; title: string; url: string; number?: string; endsAt: number | null }
   | { state: "ended"; mode: ArtifactShareMode; title: string; reason: ArtifactShareEndReason };
 
 export type ArtifactShareStartResult =
