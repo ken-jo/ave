@@ -98,7 +98,7 @@ test("the tag installer job matches main's Linux packaging baseline", () => {
   }
   delete installers.steps.find(({ name }) => name === "Packaged escape gate")["timeout-minutes"];
   assert.equal(createHash("sha256").update(JSON.stringify(installers)).digest("hex"),
-    "0a11698a801fbb74dc36a5e02c5cfbcfb78432f1a07fd41eb93d490c36da2ed3");
+    "69b4485c90cccbce69840d69827400020316f8af4e36dc70e4a6d9a38f25d358");
 });
 
 test("the packaged version is a dev prerelease even when the short SHA has a leading zero", () => {

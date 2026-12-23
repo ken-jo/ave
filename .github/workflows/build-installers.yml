@@ -217,6 +217,7 @@ jobs:
         shell: bash
     env: &installer-env
       INSTALLER_TARGET: ${{ matrix.target }}
+      AVE_SOURCE_MAPS: "1"
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
@@ -359,6 +360,16 @@ jobs:
           for asset in "Ave-$version-windows-x64-setup.exe" "Ave-$version-windows-x64-setup.exe.blockmap" "Ave-$version-win-x64.zip" latest.yml; do
             test -s "release/$asset"
           done
+      # Reads the positions in problem reports. Never a release asset: the publisher downloads the installers by name.
+      # 90 days is the longest a public repository can keep an artifact.
+      - name: Keep the window's source maps
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ave-${{ matrix.target }}-source-maps
+          path: build-evidence/source-maps
+          if-no-files-found: error
+          retention-days: 90
       - &installer-upload
         name: Upload installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
