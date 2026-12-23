@@ -185,7 +185,8 @@ export interface IssueAddress {
 }
 
 /** A space as one character instead of three. */
-const queryValue = (value: string) => encodeURIComponent(value).replaceAll("%20", "+");
+/** As `new URL` writes it, which encodes the apostrophe too: the measured address is the opened one. */
+const queryValue = (value: string) => encodeURIComponent(value).replaceAll("%20", "+").replaceAll("'", "%27");
 
 export function issueAddress(problem: ReportedProblem, text: string, platform: string): IssueAddress {
   const start = `${NEW_ISSUE}?template=${ISSUE_FORM}&title=${queryValue(`[App report] ${KIND_TITLES[problem.kind]}`)}`;

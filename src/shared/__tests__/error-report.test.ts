@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { validateExternalUrl } from "../external-url.js";
 import {
   composeErrorReport, describeErrorMessage, isReportableTurnFailure, issueAddress, ownStackFrames,
   type ErrorReportContext, type ErrorReportKind, type ReportedProblem,
@@ -94,6 +95,13 @@ describe("issue address", () => {
     const address = issueAddress({ kind: "crash" }, "a".repeat(length), platform);
     expect(address.complete).toBe(false);
     expect(new URL(address.url).searchParams.has("report")).toBe(false);
+  });
+
+  it("measures the address as it is opened, with apostrophes encoded", () => {
+    const problem = { kind: "crash" } as Parameters<typeof issueAddress>[0];
+    const { url } = issueAddress(problem, "It didn't and couldn't.", "darwin");
+    expect(validateExternalUrl(url)).toEqual({ ok: true, url });
+    expect(new URL(url).searchParams.get("report")).toBe("It didn't and couldn't.");
   });
 
   it("counts the encoded length of other scripts and survives half a character", () => {
