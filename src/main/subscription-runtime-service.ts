@@ -16,6 +16,7 @@ import {
   DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES,
   MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH,
   isSubscriptionRuntimeId,
+  isSubscriptionRuntimeProvableOnUse,
   normalizeSubscriptionUsageTelemetry,
   subscriptionRuntimeDescriptor,
   type SubscriptionChatRuntimeSelection,
@@ -1092,6 +1093,8 @@ type SubscriptionRuntimeCatalog = {
   models: SubscriptionRuntimeModel[];
 };
 
+type TurnProof = { readonly status: SubscriptionRuntimeStatus; readonly safetyEpoch: number };
+
 type CachedRead<T> = { readonly value: T; readonly expiresAt: number };
 
 function isSettledStatus(status: SubscriptionRuntimeStatus): boolean {
@@ -1109,6 +1112,7 @@ export class SubscriptionRuntimeService {
   private readonly cachedCatalogs = new Map<SubscriptionRuntimeId, CachedRead<SubscriptionRuntimeCatalog>>();
   private readonly readGenerationByProvider = new Map<SubscriptionRuntimeId, number>();
   private readonly mutationsInFlight = new Map<SubscriptionRuntimeId, number>();
+  private claudeCodeTurnProof: Promise<TurnProof> | null = null;
   // Terminal per-instance guard for callers that retained a service reference during shutdown.
   private stopped = false;
   private stopPromise: Promise<void> | null = null;
@@ -1469,6 +1473,28 @@ export class SubscriptionRuntimeService {
     });
   }
 
+  // Claude turns that start together share one check: a second verify() would revoke the first turn's proof.
+  private proveForTurn(provider: SubscriptionRuntimeId): Promise<TurnProof> {
+    if (!isClaudeCodeSubscriptionProviderId(provider)) return this.checkAndProve(provider);
+    this.claudeCodeTurnProof ??= this.checkAndProve(provider).finally(() => { this.claudeCodeTurnProof = null; });
+    return this.claudeCodeTurnProof;
+  }
+
+  private async checkAndProve(provider: SubscriptionRuntimeId): Promise<TurnProof> {
+    let safetyEpoch = this.safetyEpoch(provider);
+    let status = await this.getStatus(provider);
+    if (status.connection !== "connected") notifyStatusChanged(provider);
+    this.assertSafetyEpochCurrent(provider, safetyEpoch);
+    // A persisted selection survives app restart, while the in-memory safety proof intentionally does not. Re-prove only for an explicit model turn.
+    if (!status.capabilities.chat && isSubscriptionRuntimeProvableOnUse(status)) {
+      status = await this.verify(provider);
+      this.assertRunning();
+      safetyEpoch = this.safetyEpoch(provider);
+      if (status.capabilities.chat || status.connection !== "connected") notifyStatusChanged(provider);
+    }
+    return { status, safetyEpoch };
+  }
+
   // Opens one main-owned, Ave-governed session after rechecking availability.
   async openTextSession(
     selection: SubscriptionChatRuntimeSelection,
@@ -1494,17 +1520,7 @@ export class SubscriptionRuntimeService {
     ) {
       throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
     }
-    let safetyEpoch = this.safetyEpoch(safeSelection.provider);
-    let status = await this.getStatus(safeSelection.provider);
-    if (status.connection !== "connected") notifyStatusChanged(safeSelection.provider);
-    this.assertSafetyEpochCurrent(safeSelection.provider, safetyEpoch);
-    // A persisted selection survives app restart, while the in-memory safety proof intentionally does not. Re-prove only for an explicit model turn.
-    if (!status.capabilities.chat && isConnectedAndReady(status)) {
-      status = await this.verify(safeSelection.provider);
-      this.assertRunning();
-      safetyEpoch = this.safetyEpoch(safeSelection.provider);
-      if (status.capabilities.chat || status.connection !== "connected") notifyStatusChanged(safeSelection.provider);
-    }
+    const { status, safetyEpoch } = await this.proveForTurn(safeSelection.provider);
     if (!status.capabilities.chat) throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
 
     let effectiveSelection = safeSelection;
@@ -1693,6 +1709,8 @@ export class SubscriptionRuntimeService {
     status: { readonly runtime: SubscriptionRuntimeState; readonly connection: SubscriptionConnectionState },
   ): void {
     if (isConnectedAndReady(status)) return;
+    // Signed in but unproven contradicts no proof: a read like this must not cancel the one a turn is making.
+    if (!this.safelyVerified.has(provider) && isSubscriptionRuntimeProvableOnUse({ provider, runtime: status.runtime, connection: status.connection })) return;
     // A cached projection carries the proof; only losing one makes it stale.
     if (this.safelyVerified.has(provider)) this.invalidateCachedReads(provider);
     this.revokeSafety(provider);
