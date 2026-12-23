@@ -5602,6 +5602,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
   }
   if (usedBindings.size !== bindings.size) return;
   const resolvedAst = { ...ast, commands: resolvedCommands };
+  const enclosingReads = new Set<string>();
   const pathJudgment = withLocalityDecision(() => {
     const violation = findPowerShellAstPathViolationInDecision(resolvedAst, cwd, project, [], true, command, undefined, enclosingReadRoot);
     if (violation) return { violation };
@@ -5610,10 +5611,13 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
     for (const { value, label } of targets) {
       const absolute = resolveShellFilesystemPath(value, cwd);
       const canonical = canonicalizePathForMatch(absolute);
-      const enclosingRead = enclosingReadRoot !== undefined && isWindowsPathAtOrUnder(absolute, enclosingReadRoot)
-        && isWindowsPathAtOrUnder(canonical, enclosingReadRoot);
-      if (!enclosingRead && (!isWindowsPathAtOrUnder(absolute, project) || !isWindowsPathAtOrUnder(canonical, project))) {
-        return { violation: { kind: "sandbox-boundary", reason: "PowerShell path is outside the project", candidate: label } satisfies ShellPathPolicyViolation };
+      const within = (root: string) => isWindowsPathAtOrUnder(absolute, root) && isWindowsPathAtOrUnder(canonical, root);
+      if (!within(project)) {
+        if (enclosingReadRoot === undefined || !within(enclosingReadRoot)) {
+          return { violation: { kind: "sandbox-boundary", reason: "PowerShell path is outside the project", candidate: label } satisfies ShellPathPolicyViolation };
+        }
+        // The spelling the command opens: when it passes a link, it differs from the admitted target and the launch is refused.
+        enclosingReads.add(win32Path.resolve(canonicalizePathForMatch(cwd), value));
       }
       const protectedName = [absolute, canonical].some(path => {
         const spelling = `/${path.replaceAll("\\", "/").toLowerCase()}/`;
@@ -5627,7 +5631,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
   // Pin the expected variable values before the child issues any read.
   const guard = [...guards].map(([name, value]) => `(${name} -isnot [string] -or ${name} -cne ${quotePowerShellPath(value)})`).join(" -or ");
   const guardedCommand = `${command.slice(0, end)}; if (${guard}) { throw 'PowerShell path value changed' }${command.slice(end)}`;
-  return { resolvedAst, guardedCommand, analysisCommand: analysisCommands.join("; ") };
+  return { resolvedAst, guardedCommand, enclosingReads: [...enclosingReads], analysisCommand: analysisCommands.join("; ") };
 }
 
 interface PreparedPowerShellVariableRead extends PinnedContainerParse {
@@ -5678,7 +5682,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const { filesystem, vacantWriteDenies } = powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite);
     const policy = boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
-      ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
+      ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
       protectedReadScan: scan, assertWorkingDirectory }));
     const prepared: PreparedPowerShellVariableRead = {
       ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, refusal,

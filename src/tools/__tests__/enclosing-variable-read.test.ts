@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
@@ -23,6 +23,7 @@ import * as policyHome from "../../shared/policy-home.js";
 import { ToolExecutor } from "../executor.js";
 import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolRegistry } from "../registry.js";
+import * as shellLaunch from "../mxc-shell-launch.js";
 import { PowerShellTool } from "../shell-tools.js";
 
 const LAUNCHER = "fixture-wxc-exec.exe";
@@ -145,18 +146,19 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     } finally { transport.mockRestore(); }
   }
   const refused = { isError: true, launches: 0 };
+  const incomplete = { ...refused, cards: 0, content: expect.stringContaining("Use a literal") };
+  const granted = ({ filesystem }: Awaited<ReturnType<typeof run>>) =>
+    [...filesystem?.readwritePaths ?? [], ...filesystem?.readonlyPaths ?? []].filter(path => mxc.isWindowsPathAtOrUnder(path, dirname(root))
+      && ![join(base, "mxc-cache"), join(project, ".git")].some(other => mxc.isWindowsPathAtOrUnder(path, other)));
 
-  it("answers a literal and a variable read alike and denies the protected names", async () => {
+  it("answers a literal and a variable read alike and grants only the named file", async () => {
     const literal = await run("Get-Content ..\\docs\\a.md");
     const variable = await run("$p='..\\docs\\a.md'; Get-Content $p");
     for (const read of [literal, variable]) {
       expect(read).toMatchObject({ isError: false, launches: 1, cards: literal.cards, content: expect.stringContaining("payload output") });
-      expect(read.filesystem?.readonlyPaths).toContain(root);
     }
-    expect(variable.filesystem?.readwritePaths.filter(path => mxc.isWindowsPathAtOrUnder(path, root))).toEqual([project]);
-    expect(variable.filesystem?.deniedPaths).toEqual(expect.arrayContaining([".git", ".env", "id_ed25519"].map(name => join(root, name))));
-    const readable = [...variable.filesystem?.readonlyPaths ?? [], ...variable.filesystem?.readwritePaths ?? []];
-    expect(readable.filter(path => mxc.isWindowsPathAtOrUnder(join(base, "beside"), path))).toEqual([]);
+    expect(literal.filesystem?.readonlyPaths).toContain(root);
+    expect(granted(variable)).toEqual([project, join(root, "docs", "a.md")]);
   });
 
   it("reads a linked worktree without its store", async () => {
@@ -169,23 +171,26 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     writeFileSync(join(worktree, "a.md"), "fixture");
     const read = await run("$p='..\\a.md'; Get-Content $p");
     expect(read).toMatchObject({ isError: false, launches: 1 });
-    expect(read.filesystem?.readonlyPaths).toContain(worktree);
-    expect(read.filesystem?.deniedPaths).toContain(join(worktree, ".git"));
-    const readable = [...read.filesystem?.readonlyPaths ?? [], ...read.filesystem?.readwritePaths ?? []];
-    expect(readable.filter(path => mxc.isWindowsPathAtOrUnder(path, root) || mxc.isWindowsPathAtOrUnder(root, path))).toEqual([]);
+    expect(granted(read)).toEqual([project, join(worktree, "a.md")]);
+    const whole = await run("$p='..'; Get-ChildItem $p");
+    expect(granted(whole)).toEqual([project, worktree]);
+    expect(whole.filesystem?.deniedPaths).toContain(join(worktree, ".git"));
   });
 
   it("keeps a project read to the project", async () => {
     const discover = vi.spyOn(discovery, "discoverEnclosingRepository");
-    linkSync(join(root, ".env"), join(root, "docs", "linked.txt"));
+    git("init", "-q", "--", join(project, "nested"));
+    writeFileSync(join(project, "nested", ".git", "objects", "one"), "");
+    linkSync(join(project, "nested", ".git", "objects", "one"), join(project, "nested", ".git", "objects", "two"));
     const read = await run("$p='notes.txt'; Get-Content $p");
     expect(read).toMatchObject({ isError: false, launches: 1 });
-    expect(read.filesystem?.readonlyPaths).not.toContain(root);
+    expect(granted(read)).toEqual([project]);
     expect(discover).not.toHaveBeenCalled();
   });
 
-  it("refuses a write", async () => {
-    expect(await run("$p='..\\docs\\a.md'; Set-Content $p x")).toMatchObject(refused);
+  it("refuses a write before a container starts, also after its card is allowed", async () => {
+    expect(await run("$p='..\\docs\\a.md'; Set-Content $p x")).toMatchObject({ ...refused, cards: 1,
+      content: expect.stringContaining("is outside the sandbox boundary") });
   });
 
   it("refuses a folder beside the repository", async () => {
@@ -204,21 +209,78 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     }
   });
 
-  it.each([
-    ["junction", () => symlinkSync(join(base, "beside"), join(root, "docs", "linked"), "junction")],
-    ["hard link", () => linkSync(join(base, "beside", "b.md"), join(root, "docs", "linked.md"))],
-  ] as const)("refuses when the enclosing repository holds a link: %s", async (_kind, link) => {
-    link();
-    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ ...refused, cards: 0, content: expect.stringContaining("Use a literal") });
-    expect(await run("$p='notes.txt'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
+  it("grants a named folder and denies the protected names below it", async () => {
+    git("init", "-q", "--", join(root, "docs", "nested"));
+    writeFileSync(join(root, "docs", ".env"), "fixture");
+    const read = await run("$p='..\\docs'; Get-ChildItem $p");
+    expect(read).toMatchObject({ isError: false, launches: 1 });
+    expect(granted(read)).toEqual([project, join(root, "docs")]);
+    expect(read.filesystem?.deniedPaths).toEqual(expect.arrayContaining([join(root, "docs", ".env"), join(root, "docs", "nested", ".git")]));
+    const whole = await run("$p='..'; Get-ChildItem $p");
+    expect(granted(whole)).toEqual([project, root]);
+    expect(whole.filesystem?.deniedPaths).toEqual(expect.arrayContaining([".git", ".env", "id_ed25519"].map(name => join(root, name))));
   });
 
-  it("refuses an incomplete scan", async () => {
-    for (let index = 0; index < 101; index++) {
-      mkdirSync(join(root, "docs", `d${index}`));
-      for (let file = 0; file < 100; file++) writeFileSync(join(root, "docs", `d${index}`, `${file}.md`), "");
+  it.each([
+    ["many loose objects", (store: string) => { for (let index = 0; index < 1_100; index++) writeFileSync(join(store, "objects", `${index}`), ""); }],
+    ["a hard-linked object", (store: string) => {
+      writeFileSync(join(store, "objects", "one"), "");
+      linkSync(join(store, "objects", "one"), join(store, "objects", "two"));
+    }],
+  ] as const)("does not walk a denied store with %s", async (_kind, fill) => {
+    git("init", "-q", "--", join(root, "docs", "nested"));
+    fill(join(root, "docs", "nested", ".git"));
+    expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject({ isError: false, launches: 1 });
+  });
+
+  it("refuses a hard link from a denied store to a readable name", async () => {
+    git("init", "-q", "--", join(root, "docs", "nested"));
+    linkSync(join(root, "docs", "nested", ".git", "config"), join(root, "docs", "linked.md"));
+    expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject(incomplete);
+  });
+
+  it("refuses a target inside a bare store", async () => {
+    git("init", "-q", "--bare", "--", join(root, "docs", "store"));
+    for (const name of ["config", "hooks", "HEAD"]) {
+      expect(await run(`$p='..\\docs\\store\\${name}'; Get-Item $p`), name).toMatchObject(incomplete);
     }
-    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ ...refused, cards: 0, content: expect.stringContaining("Use a literal") });
-    expect(await run("$p='notes.txt'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
-  }, 60_000);
+  });
+
+  it("refuses a planted Git file, a missing target and a pattern", async () => {
+    mkdirSync(join(root, "docs", "planted"));
+    writeFileSync(join(root, "docs", "planted", ".git"), `gitdir: ${join(base, "beside")}\n`);
+    for (const path of ["..\\docs", "..\\docs\\absent.md", "..\\docs\\*.md"]) {
+      expect(await run(`$p='${path}'; Get-ChildItem $p`), path).toMatchObject(refused);
+    }
+  });
+
+  it.each([
+    ["junction", "docs", () => symlinkSync(join(base, "beside"), join(root, "docs", "linked"), "junction")],
+    ["path through a junction", "alias\\a.md", () => symlinkSync(join(root, "docs"), join(root, "alias"), "junction")],
+    ["hard link", "docs\\linked.md", () => linkSync(join(base, "beside", "b.md"), join(root, "docs", "linked.md"))],
+    ["hard link below", "docs", () => linkSync(join(base, "beside", "b.md"), join(root, "docs", "linked.md"))],
+  ] as const)("refuses a link at or below the target: %s", async (_kind, path, link) => {
+    link();
+    expect(await run(`$p='..\\${path}'; Get-Item $p`)).toMatchObject(incomplete);
+    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
+  });
+
+  it("limits a named folder, not the repository around a named file", async () => {
+    for (let index = 0; index < 1_001; index++) writeFileSync(join(root, "docs", `${index}.md`), "");
+    expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject(incomplete);
+    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
+  });
+
+  it.each([
+    ["a protected name", () => writeFileSync(join(root, "docs", ".env"), "fixture")],
+    ["a link", () => linkSync(join(base, "beside", "b.md"), join(root, "docs", "linked.md"))],
+  ] as const)("does not start when %s appears after the check", async (_kind, change) => {
+    const observe = shellLaunch.observeMxcShellFilesystem;
+    vi.spyOn(shellLaunch, "observeMxcShellFilesystem").mockImplementationOnce((...args) => {
+      const policy = observe(...args);
+      change();
+      return policy;
+    });
+    expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject(refused);
+  });
 });

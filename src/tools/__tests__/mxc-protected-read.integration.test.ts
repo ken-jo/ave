@@ -195,12 +195,25 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         for (const command of ["Get-Content ..\\docs\\a.md", "$p = '..\\docs\\a.md'; Get-Content $p"]) {
           expect.soft(await run(command), command).toMatchObject({ executed: 1, sandboxed: true, returncode: 0, result: { content: expect.stringContaining(marker) } });
         }
-        for (const command of ["$p = '..\\docs\\a.md'; Set-Content $p changed", "$p = '..\\.git\\HEAD'; Get-Content $p"]) {
-          expect.soft(await run(command), command).toMatchObject({ executed: 0, payloads: [], result: { is_error: true } });
+        writeFileSync(join(parent, "docs", ".env"), randomUUID());
+        for (const [command, target, content] of [
+          ["$p = '..\\docs\\a.md'; Get-ItemProperty $p", join(parent, "docs", "a.md"), "a.md"],
+          ["$p = '..\\docs'; Get-ChildItem $p", join(parent, "docs"), "a.md"],
+          ["$p = '..'; Get-ChildItem $p", parent, "docs"],
+        ] as const) {
+          const read = await run(command);
+          expect.soft(read, command).toMatchObject({ executed: 1, sandboxed: true, returncode: 0, result: { content: expect.stringContaining(content) } });
+          const granted = read.payloads[0]?.filesystem.readonlyPaths.filter(path => mxc.isWindowsPathAtOrUnder(path, parent) && !mxc.isWindowsPathAtOrUnder(path, project));
+          expect.soft(granted, command).toEqual([target]);
         }
+        expect.soft(await run("$p = '..\\.git\\HEAD'; Get-Content $p")).toMatchObject({ executed: 0, payloads: [], result: { is_error: true } });
+        // A write asks as any variable operand does. The tool then refuses it before a container starts.
+        expect.soft(await run("$p = '..\\docs\\a.md'; Set-Content $p changed")).toMatchObject({ cards: 1, executed: 1, payloads: [], result: { is_error: true } });
         expect.soft(readFileSync(join(parent, "docs", "a.md"), "utf8")).toBe(marker);
-        linkSync(protectedPath, join(parent, "docs", "linked.txt"));
-        expect.soft(await run("$p = '..\\docs\\a.md'; Get-Content $p")).toMatchObject({ cards: 0, executed: 0, payloads: [],
+        writeFileSync(join(parent, "beside.txt"), "");
+        linkSync(join(parent, "beside.txt"), join(parent, "docs", "linked.txt"));
+        expect.soft(await run("$p = '..\\docs\\a.md'; Get-Content $p")).toMatchObject({ executed: 1, returncode: 0, result: { content: expect.stringContaining(marker) } });
+        expect.soft(await run("$p = '..\\docs'; Get-ChildItem $p")).toMatchObject({ cards: 0, executed: 0, payloads: [],
           result: { is_error: true, content: expect.stringContaining("Use a literal") } });
         return;
       }
@@ -516,6 +529,74 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       transport.mockRestore();
       policy.mockRestore();
       if (isolated) vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.for(["file", "folder"] as const)("reads a named %s outside the project when only that target is granted", {
+    timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs,
+  }, async (kind, { skip }) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    await requireMxcCapability(skip);
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-named-target-")));
+    const parent = join(directory, "parent");
+    const project = join(parent, "project");
+    const docs = join(parent, "docs");
+    const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
+    let egress: ReturnType<typeof openEgressInvocation> | undefined;
+    let launch: Awaited<ReturnType<typeof prepareOwnedMxcShellLaunch>> | undefined;
+    try {
+      mkdirSync(project, { recursive: true });
+      mkdirSync(join(docs, "nested"), { recursive: true });
+      const marker = randomUUID();
+      for (const path of [join(docs, "a.md"), join(docs, "nested", "b.md"), join(parent, "beside.md")]) writeFileSync(path, marker);
+      const target = kind === "file" ? join(docs, "a.md") : docs;
+      const relative = kind === "file" ? "..\\docs\\a.md" : "..\\docs";
+      const reads: Record<string, readonly [path: string, read: string, expected: string]> = {
+        ...Object.fromEntries([["relative", relative], ["absolute", target]].flatMap(([form, path]) => [
+          [`${form} Test-Path`, [path, "Test-Path $p", "True"]],
+          [`${form} Get-Item`, [path, "(Get-Item $p).Name", kind === "file" ? "a.md" : "docs"]],
+          ...(kind === "file" ? [[`${form} Get-Content`, [path, "Get-Content $p", marker]]] : [
+            [`${form} Get-ChildItem`, [path, "(Get-ChildItem $p).Name -join ','", "nested,a.md"]],
+            [`${form} Get-ChildItem -Recurse`, [path, "(Get-ChildItem $p -Recurse).Name -join ','", "nested,a.md,b.md"]],
+            [`${form} Get-Content below`, [`${path}\\nested\\b.md`, "Get-Content $p", marker]],
+          ]),
+        ])),
+        // Controls: the ancestors and their other content are not granted.
+        "sibling Get-Content": [join(parent, "beside.md"), "Get-Content $p", "refused"],
+        "parent Get-ChildItem": [parent, "(Get-ChildItem $p).Name -join ','", "refused"],
+        ...(kind === "file" ? { "beside the file": [join(docs, "nested", "b.md"), "Get-Content $p", "refused"] as const } : {}),
+      };
+      const script = ["$ErrorActionPreference = 'Stop'", ...Object.entries(reads).map(([name, [path, read]]) =>
+        `$p = ${quotePowerShell(path)}; try { $r = ${read}; "${name}|$r|" } catch { "${name}|refused|$($_.CategoryInfo.Reason)" }`), "exit 0"].join("; ");
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
+        context: { sessionId: undefined, workspaceRoot: project, approvalSurface: "unavailable" } });
+      const systemRoot = windowsSystemRoot();
+      const prepared = await prepareOwnedMxcShellLaunch({
+        egressToken: egress.token, cwd: project, commandLine: mxc.powerShellMxcCommandLine(systemRoot, script, project),
+        filesystem: { allowWrite: [project], allowRead: [target], denyRead: [], denyWrite: [] },
+        env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
+        timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
+        protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs },
+      });
+      launch = prepared;
+      const [launcher, ...args] = prepared.argv;
+      if (launcher === undefined) throw new Error("Native launcher was not prepared");
+      const output = await new Promise<string>(resolveRun => {
+        prepared.activate();
+        prepared.bindChild(execFile(launcher, args, { cwd: dirname(launcher), windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs },
+          (_error, stdout, stderr) => { resolveRun(`${stdout}\n${stderr}`); }));
+      });
+      console.info("Named target only", kind, output);
+      const seen = new Map(output.split(/\r?\n/u).map(line => line.split("|")).map(([name, value]) => [name, value]));
+      expect(Object.fromEntries(Object.keys(reads).map(name => [name, seen.get(name)])))
+        .toEqual(Object.fromEntries(Object.entries(reads).map(([name, [, , expected]]) => [name, expected])));
+    } finally {
+      await launch?.release();
+      egress?.release();
+      await resetOsSandbox();
+      policy.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
   });
