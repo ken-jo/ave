@@ -21,12 +21,13 @@ function powershellArguments(macro: string): string {
 
 /**
  * Run a macro's command line over a made-up process list; a stop only prints the process id. Like a CIM instance, a
- * custom object has no `Count` of its own in Windows PowerShell 5.1.
+ * custom object has no `Count` of its own in Windows PowerShell 5.1. Process ids count from 1; `ownId` is `$pid`.
  */
-function runOverMadeUpProcesses(macro: string, installDirectory: string, paths: string[]) {
-  const list = paths.map((path, index) => `[pscustomobject]@{Path='${path}';ProcessId=${index + 1}}`).join(",");
+function runOverMadeUpProcesses(macro: string, installDirectory: string, paths: string[], ownId: number | "" = 99) {
+  const list = paths.map((path, index) => `[pscustomobject]@{Path='${path}';ProcessId=[uint32]${index + 1}}`).join(",");
   const command = powershellArguments(macro)
     .replaceAll("$INSTDIR", () => installDirectory)
+    .replaceAll("$pid", String(ownId))
     .replace(PROCESS_LIST, () => `@(${list})`)
     .replace(STOP, () => "$_.ProcessId");
   // Never query or stop a real process here, whatever the template becomes.
@@ -59,5 +60,21 @@ describe("installer process lookup", () => {
     expect(runOverMadeUpProcesses("KILL_PROCESS", install, [...foreign, ...own]).ids).toEqual([4, 5]);
     // NSIS reads a drive root in $INSTDIR as "D:".
     expect(runOverMadeUpProcesses("KILL_PROCESS", "D:", [...foreign, ...own]).ids).toEqual([3]);
+  });
+
+  it("knows its own process id before the first search", () => {
+    const check = readRepoFile("build/installer.nsh").split("!macro customCheckAppRunning")[1]?.split("!macroend")[0] ?? "";
+    expect(check).toMatch(/^(?:(?!FIND_PROCESS|KILL_PROCESS)[\s\S])*\$\{GetProcessInfo\} 0 \$pid [\s\S]*FIND_PROCESS[\s\S]*KILL_PROCESS/u);
+  });
+
+  // An uninstaller started in place runs from the folder it searches.
+  it.skipIf(process.platform !== "win32")("leaves out the process that runs the search", () => {
+    const install = "C:\\Program Files\\Ave";
+    const paths = [`${install}\\Uninstall Ave.exe`, `${install}\\Ave.exe`];
+    expect(runOverMadeUpProcesses("FIND_PROCESS", install, paths.slice(0, 1), 1).status, "itself").toBe(1);
+    expect(runOverMadeUpProcesses("FIND_PROCESS", install, paths, 1).status, "itself and another").toBe(0);
+    expect(runOverMadeUpProcesses("KILL_PROCESS", install, paths, 1).ids).toEqual([2]);
+    expect(runOverMadeUpProcesses("FIND_PROCESS", install, paths.slice(0, 1), "").status, "id unknown").toBe(0);
+    expect(runOverMadeUpProcesses("KILL_PROCESS", install, paths, "").ids).toEqual([1, 2]);
   });
 });
