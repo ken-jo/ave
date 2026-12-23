@@ -7,14 +7,20 @@ interface Disposable {
 }
 
 const liveTerminals = new Map<string, Disposable>();
-const initialCommands = new Map<string, string>();
-
-/** The user's handoff belongs to the new tab's first live view. */
-export function stageTerminalCommand(tabId: string, command: string): void {
-  initialCommands.set(tabId, command);
+/** Text for a new terminal's first prompt. `submit`: the user already chose to run it, so Enter follows. */
+export interface StagedCommand {
+  readonly command: string;
+  readonly submit: boolean;
 }
 
-export function takeTerminalCommand(tabId: string): string | undefined {
+const initialCommands = new Map<string, StagedCommand>();
+
+/** The user's handoff belongs to the new tab's first live view. */
+export function stageTerminalCommand(tabId: string, command: string, { submit = false }: { submit?: boolean } = {}): void {
+  initialCommands.set(tabId, { command, submit });
+}
+
+export function takeTerminalCommand(tabId: string): StagedCommand | undefined {
   const command = initialCommands.get(tabId);
   initialCommands.delete(tabId);
   return command;

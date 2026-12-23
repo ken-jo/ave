@@ -3,7 +3,10 @@ import { windowsPowerShellEnv } from "../../src/shared/windows-powershell-env.js
 import { randomUUID } from "node:crypto";
 import {
   lstatSync,
+  mkdtempSync,
   realpathSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +16,7 @@ import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 import {
   assertDisposableSmokeGate,
+  assertHostedGitPlacement,
   assertLimitedUninstallResult,
   assertUninstallDialogReport,
   assertRuntimeNotificationArtifactsRemoved,
@@ -2176,4 +2180,15 @@ describe("NSIS app-running macro parity", () => {
     ];
     expect(macroBody(readRepoFile("build/installer.nsh"), "customCheckAppRunning")).toEqual(expected);
   });
+});
+
+it("names setup's own exit code and message when Git was not placed", () => {
+  const installDir = mkdtempSync(join(tmpdir(), "ave-git-failure-"));
+  try {
+    writeFileSync(join(installDir, "git-install-failure.txt"), "exit 2\r\nAve git: download failed: (504) Gateway Timeout.\r\n");
+    expect(() => assertHostedGitPlacement({ installDir }))
+      .toThrow("Setup did not install Git: exit 2\r\nAve git: download failed: (504) Gateway Timeout.");
+  } finally {
+    rmSync(installDir, { recursive: true });
+  }
 });

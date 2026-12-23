@@ -17,6 +17,8 @@ import { subscriptionRuntimeDescriptor } from "../../../../shared/subscription-r
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { getVendorOption } from "../../constants.js";
+import { SettingsEditorFieldset, SettingsEditorProvider } from "../../context/SettingsEditorContext.js";
+import { DEFAULT_SETTINGS } from "../../../../data/settings-defaults.js";
 import { activeLlmRouteModel, freshAllVendorBlocks, llmImageInputKey, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../../shared/llm-vendor-defaults.js";
 import { resolveContextWindowForRoute } from "../../../../shared/context-budget.js";
 import { supportsVision } from "../../../../engine/llm/vendor-capabilities.js";
@@ -1522,6 +1524,47 @@ describe("LlmTab provider cards", () => {
 
     const card = screen.getByTestId("llm-tab:connection:openai");
     expect(card).toContainElement(screen.getByTestId("llm-tab:save-providers"));
+  });
+
+  it("keeps a key field usable while a settings broadcast reads the stored keys again", async () => {
+    const answers: Array<ReturnType<typeof deferred<boolean>>> = [];
+    let hold = false;
+    const hasApiKey = vi.fn((vendor: string) => {
+      if (!hold) return Promise.resolve(vendor === "openai");
+      const answer = deferred<boolean>();
+      answers.push(answer);
+      return answer.promise;
+    });
+    const { api } = profileApi({ vendors: { openai: { model: "gpt-5.4" } } }, {
+      hasApiKey, getSettingsDefaults: vi.fn(async () => structuredClone(DEFAULT_SETTINGS)),
+    });
+    const editor = (reloadEpoch: number) => (
+      <SettingsEditorProvider api={api as never} modifiedOnly={false} reloadEpoch={reloadEpoch}>
+        <SettingsEditorFieldset><TabHarness api={api} props={{ vendor: "openai", model: "gpt-5.4" }} hooks={hooks} /></SettingsEditorFieldset>
+      </SettingsEditorProvider>
+    );
+    const hooks = makeHooks();
+    const view = render(editor(0));
+    fireEvent.click(await screen.findByTestId("llm-tab:connection:openai:toggle"));
+    const key = screen.getByTestId("llm-api-key-input");
+    await waitFor(() => expect(key).toBeEnabled());
+
+    hold = true;
+    await act(async () => { await api.updateSettings({ llm: { pinnedModels: [] } }); });
+    // A disabled field loses the keyboard in the browser, even when it is enabled again at once.
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    expect(key).toBeEnabled();
+    await act(async () => { for (const answer of answers.splice(0)) answer.resolve(false); });
+    expect(key).toBeEnabled();
+    await waitFor(() => expect(screen.getByTestId("llm-tab:api-key-status")).toHaveTextContent(t("llmTab.apiKeyNotSet")));
+
+    // A reload of the whole editor has no answer yet and still locks.
+    view.rerender(editor(1));
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    expect(key).toBeDisabled();
+    hold = false;
+    await act(async () => { for (const answer of answers.splice(0)) answer.resolve(true); });
+    await waitFor(() => expect(key).toBeEnabled());
   });
 
   it("gives a configured OpenAI key its own API row, apart from the subscription row", async () => {

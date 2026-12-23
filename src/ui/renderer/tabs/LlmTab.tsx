@@ -1070,6 +1070,10 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   // A mount's first read may take the answer the editor holds for the current settings view; every later one follows a change
   // this tab made or saw (a key saved or deleted here, a broadcast) and asks the store again.
   const credentialPresenceReadsRef = useRef(0);
+  // The editor locks its fields while a control is loading, and a locked field loses the keyboard. Only a read with no answer
+  // yet for this reload counts as loading; a re-read after a broadcast keeps the answer it has until the new one arrives.
+  const credentialPresenceAnsweredForRef = useRef<{ epoch: number | undefined } | null>(null);
+  const reloadEpoch = editor?.reloadEpoch;
   useEffect(() => {
     let cancelled = false;
     const candidates = credentialCandidateKey.split("\n").filter(Boolean);
@@ -1080,21 +1084,24 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       setCredentialedProviderIds((current) => current === held ? current : held);
       setCredentialPresenceError(undefined);
       setCredentialPresenceLoading(false);
+      credentialPresenceAnsweredForRef.current = { epoch: reloadEpoch };
       return () => { cancelled = true; };
     }
     const read = async (): Promise<ReadonlySet<string>> => {
       const entries = await Promise.all(candidates.map(async (providerId) => { const present = await api.hasApiKey(providerId); if (typeof present !== "boolean") throw new Error("Invalid credential presence response"); return [providerId, present] as const; }));
       return new Set(entries.filter(([, present]) => present).map(([id]) => id));
     };
-    setCredentialPresenceLoading(true);
+    const answered = credentialPresenceAnsweredForRef.current;
+    if (answered === null || answered.epoch !== reloadEpoch) setCredentialPresenceLoading(true);
     void (editorCache ? editorCache.load(cacheKey, read, { fresh }) : read()).then((ids) => {
       if (cancelled || credentialPresenceKeyRef.current !== credentialPresenceKey) return;
       setCredentialedProviderIds(ids);
       setCredentialPresenceError(undefined);
+      credentialPresenceAnsweredForRef.current = { epoch: reloadEpoch };
     }).catch(() => { if (!cancelled && credentialPresenceKeyRef.current === credentialPresenceKey) setCredentialPresenceError(t("settingsEditor.secretPresenceFailed")); })
       .finally(() => { if (!cancelled && credentialPresenceKeyRef.current === credentialPresenceKey) setCredentialPresenceLoading(false); });
     return () => { cancelled = true; };
-  }, [api, credentialCandidateKey, credentialPresenceKey, editorCache, t]);
+  }, [api, credentialCandidateKey, credentialPresenceKey, editorCache, reloadEpoch, t]);
   const fallbackProviderKey = useMemo(
     () => [...new Set(fallbackChain.map((entry) => entry.provider).filter(Boolean))]
       .sort()
