@@ -1,11 +1,12 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { configureHostResources } from "../../../main/host-resources.js";
+import { canonicalizePathForMatch } from "../../../permissions/sensitive-paths.js";
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
 import { expectForeignFramesRefused, pageInvoker } from "./test-helpers.js";
@@ -33,7 +34,7 @@ const register = (windowId?: number) => registerWorkspaceHandlers({
 } as never);
 
 // As main does at start-up: on Windows the settings folder is checked by a helper program found there.
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+beforeAll(() => configureHostResources({ resourcePath: join(savedCwd, "resources"), isPackaged: false }));
 beforeEach(async () => {
   setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
   handlers.clear();
@@ -76,7 +77,7 @@ it("gives a dropped folder's token to the page that dropped it, for one use and 
   const stolen = await drop();
   expect(await invoke(workspace.pickRoot, page(2), { ackToken: stolen })).toEqual({ ok: false, error: "ack-unknown" });
   const ackToken = await drop();
-  expect(await invoke(workspace.pickRoot, page(1), { ackToken, path: join(root, "home"), asker: 2 })).toMatchObject({ ok: true, added: dropped });
+  expect(await invoke(workspace.pickRoot, page(1), { ackToken, path: join(root, "home"), asker: 2 })).toMatchObject({ ok: true, added: canonicalizePathForMatch(dropped) });
   expect(await invoke(workspace.pickRoot, page(1), { ackToken })).toEqual({ ok: false, error: "ack-unknown" });
   expect(electron.open).not.toHaveBeenCalled();
 });
