@@ -289,7 +289,7 @@ describe("mandatory sandbox control-file writes", () => {
     const project = join(root, "project");
     const marker = join(project, ".git");
     const store = join(marker, "modules", "real");
-    const target = join(root, "elsewhere");
+    const target = join(root, "target");
     for (const link of [
       join(marker, "worktrees"), join(marker, "modules"), join(marker, "worktrees", "w"), join(marker, "modules", "sub"),
       join(marker, "modules", "group", "sub"), join(store, "worktrees"), join(store, "modules"), join(store, "worktrees", "w"),
@@ -615,6 +615,90 @@ describe("mandatory sandbox control-file writes", () => {
     mkdirSync(join(project, ".git"), { recursive: true });
     writeFileSync(join(project, ".git", "config"), '[core]\n hooksPath = "%(prefix)/hooks"\n');
     expect(() => buildMandatorySandboxWritePolicy([project])).toThrow("Unsupported sandbox Git configuration path");
+  });
+
+  it.each([
+    ["an unknown escape", 'hooksPath = "a\\q"\n', "Invalid sandbox Git configuration path escape"],
+    ["another account's home", "hooksPath = ~other/hooks\n", "Named-home"],
+    ["a line that continues past the end of the file", "hooksPath = hooks\\", "Invalid sandbox Git configuration continuation"],
+  ])("refuses a hook path with %s instead of leaving its target writable", (_label, setting, message) => {
+    mkdirSync(join(root, "project", ".git"), { recursive: true });
+    writeFileSync(join(root, "project", ".git", "config"), `[core]\n ${setting}`);
+    expect(() => buildMandatorySandboxWritePolicy([join(root, "project")])).toThrow(message);
+  });
+
+  it("joins a hook path continued on the next line", () => {
+    const project = join(root, "project");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "config"), '[core]\n hooksPath = "custom-\\\nhooks"\n');
+    expect(nativeDenyRows(buildMandatorySandboxWritePolicy([project]).denyWrite)).toContain(join(project, "custom-hooks"));
+  });
+
+  it("follows included files that name each other once, and refuses a chain that goes too deep", () => {
+    const project = join(root, "project");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const include = (from: string, to: string) => writeFileSync(join(project, ".git", from), `[include]\n path = ${to}\n[core]\n hooksPath = ${from}-hooks\n`);
+    include("config", "second");
+    include("second", "config");
+    const denies = nativeDenyRows(buildMandatorySandboxWritePolicy([project]).denyWrite);
+    for (const name of ["config-hooks", "second-hooks"]) expect(denies).toContain(join(project, name));
+    for (let index = 0; index < 12; index += 1) include(index === 0 ? "config" : `level-${index}`, `level-${index + 1}`);
+    expect(() => buildMandatorySandboxWritePolicy([project])).toThrow("include depth exceeded");
+  });
+
+  it("refuses an empty common directory, and denies a .git file that points nowhere", () => {
+    const project = join(root, "project");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git", "commondir"), "\n");
+    expect(() => buildMandatorySandboxWritePolicy([project])).toThrow("Invalid sandbox Git common directory");
+    rmSync(join(project, ".git"), { recursive: true });
+    writeFileSync(join(project, ".git"), "plain text");
+    const policy = buildMandatorySandboxWritePolicy([project]);
+    expect(policy.allowWrite).toEqual([project]);
+    expect(nativeDenyRows(policy.denyWrite)).toContain(join(project, ".git"));
+  });
+
+  it.each([[".git"], [".git", "HEAD"]])("does not take an unreadable %s %s for a folder without a repository", async (...names) => {
+    const project = join(root, "project");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const unreadable = join(project, ...names);
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.spyOn(filesystem, "lstatSync").mockImplementation(((path, options) => {
+      if (String(path) === unreadable) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      return actual.lstatSync(path, options);
+    }) as typeof filesystem.lstatSync);
+    expect(() => findNonRepositoryWriteRoots([project])).toThrow("Access denied");
+    expect(() => buildMandatorySandboxWritePolicy([project])).toThrow("Access denied");
+  });
+
+  it("does not classify a folder whose .git is a link", () => {
+    mkdirSync(join(root, "target"));
+    mkdirSync(join(root, "project"));
+    symlinkSync(join(root, "target"), join(root, "project", ".git"), "junction");
+    expect(() => findNonRepositoryWriteRoots([join(root, "project")])).toThrow("markers are unsupported");
+  });
+
+  it("gives a write grant on one file no rows for names below it", () => {
+    const file = join(root, "notes.txt");
+    writeFileSync(file, "text");
+    const policy = withPlatform("win32", () => buildMandatorySandboxWritePolicy([file]));
+    expect(policy.allowWrite).toEqual([file]);
+    expect(policy.windowsRequiredWriteDenies).toEqual([]);
+  });
+
+  it("keeps a repeated deny once on macOS, and a network path below a denied folder", () => {
+    const parent = join(root, "protected");
+    mkdirSync(parent);
+    const network = "\\\\server\\share";
+    const entries = withPlatform("darwin", () => compactSandboxWriteDenies([parent, { path: parent, literal: true }, network, `${network}\\child`]));
+    expect(entries).toHaveLength(3);
+    expect(entries.slice(1)).toEqual([network, `${network}\\child`]);
+  });
+
+  it("compares POSIX grants by their own spelling", () => {
+    const within = (path: string) => withPlatform("linux", () => isGrantPathWithin(join(root, "Work"), path));
+    expect([join(root, "Work"), join(root, "Work", "a"), join(root, "Work", "..a"), join(root, "Work-2"), root].map(within))
+      .toEqual([true, true, true, false, false]);
   });
 
   // The shared floor's own list, so a new entry cannot fall off the sandbox floor unnoticed; `.git/*` controls are covered by the Git tests below.
