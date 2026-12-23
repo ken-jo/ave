@@ -275,7 +275,7 @@ describe("SettingsService upstream proxy (main-owned)", () => {
 
   it("defaults to the system settings and is not written by patch()", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("upstreamProxy")).toEqual({ mode: "system", manualUrl: "", bypass: "", resolvesNames: false });
+    expect(service.get("upstreamProxy")).toEqual({ mode: "system", manualUrl: "", bypass: "", resolvesNames: false, widenedFrom: null });
     await service.patch({ upstreamProxy: { mode: "manual", manualUrl: "http://p.test:1" } } as never);
     expect(service.get("upstreamProxy").mode).toBe("system");
   });
@@ -285,7 +285,7 @@ describe("SettingsService upstream proxy (main-owned)", () => {
       upstreamProxy: { mode: "manual", manualUrl: " http://user:secret@proxy.test:3128 ", bypass: 7, resolvesNames: "yes" },
     }), "utf-8");
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("upstreamProxy")).toEqual({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false });
+    expect(service.get("upstreamProxy")).toEqual({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false, widenedFrom: "manual" });
     writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ upstreamProxy: { mode: "pac" } }), "utf-8");
     expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy").mode).toBe("system");
   });
@@ -294,17 +294,35 @@ describe("SettingsService upstream proxy (main-owned)", () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     const changed = vi.fn();
     service.onChanged("upstreamProxy", changed);
-    await service.set("upstreamProxy", { mode: "off", manualUrl: "", bypass: "", resolvesNames: false });
+    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass: "", resolvesNames: false, widenedFrom: null });
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(service.get("upstreamProxy").mode).toBe("off");
+    expect(service.get("upstreamProxy").mode).toBe("manual");
   });
 
   it.each([" * ", "\t* ", " ", "*"])("preserves bypass text %j across save and reload", async (bypass) => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass, resolvesNames: false });
+    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass, resolvesNames: false, widenedFrom: null });
     expect(service.get("upstreamProxy").bypass).toBe(bypass);
     const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     expect(reloaded.get("upstreamProxy").bypass).toBe(bypass);
+  });
+
+  it.each([
+    [{ mode: "off" }, { mode: "system", widenedFrom: "off" }],
+    [{ mode: "manual", manualUrl: "http://proxy.test:80" }, { mode: "manual", widenedFrom: "manual" }],
+    [{ mode: "system" }, { mode: "system", widenedFrom: null }],
+    [undefined, { mode: "system", widenedFrom: null }],
+    // Written by this version: a proxy entered here is no change to tell about.
+    [{ mode: "manual", manualUrl: "http://proxy.test:80", widenedFrom: null }, { mode: "manual", widenedFrom: null }],
+  ])("tells a person who had a sandbox-only proxy or \"off\" once, from %j", async (upstreamProxy, expected) => {
+    writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ ...(upstreamProxy ? { upstreamProxy } : {}) }), "utf-8");
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(service.get("upstreamProxy")).toMatchObject(expected);
+    // Still pending after another setting was saved, gone once it was seen.
+    await service.patch({ diagnostics: { ...service.get("diagnostics"), logRetentionDays: 9 } });
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy")).toMatchObject(expected);
+    await service.set("upstreamProxy", { ...service.get("upstreamProxy"), widenedFrom: null });
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy")).toMatchObject({ mode: expected.mode, widenedFrom: null });
   });
 });
 
@@ -1660,9 +1678,9 @@ describe("SettingsService role presets", () => {
     expect(service.get("chat").autoCompact).toBe(false);
   });
 
-  it("defaults idle preference refresh off and normalizes the flag to boolean only", async () => {
+  it("defaults idle preference refresh on and normalizes the flag to boolean only", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("features")?.idlePreferenceRefresh).toBe(false);
+    expect(service.get("features")?.idlePreferenceRefresh).toBe(true);
 
     await service.patch({ features: { idlePreferenceRefresh: false } });
     expect(service.get("features")?.idlePreferenceRefresh).toBe(false);
@@ -1675,9 +1693,9 @@ describe("SettingsService role presets", () => {
     expect(service.get("features")?.idlePreferenceRefresh).toBe(true);
   });
 
-  it("defaults idle long-term-memory consolidation off and accepts booleans only", async () => {
+  it("defaults idle long-term-memory consolidation on and accepts booleans only", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("features")?.idleMemoryConsolidation).toBe(false);
+    expect(service.get("features")?.idleMemoryConsolidation).toBe(true);
 
     await service.patch({ features: { idleMemoryConsolidation: false } });
     expect(service.get("features")?.idleMemoryConsolidation).toBe(false);
@@ -1688,6 +1706,58 @@ describe("SettingsService role presets", () => {
 
     await service.patch({ features: { idleMemoryConsolidation: true } });
     expect(service.get("features")?.idleMemoryConsolidation).toBe(true);
+  });
+
+  describe("the due-date reminder in a file from a version whose default was off", () => {
+    const untouched = { enabled: false, osNotification: false, visibility: "user-visible", seenByUser: false };
+    const load = (choice?: object) => {
+      if (choice) writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ alerts: { osNotificationsEnabled: true, kinds: { "@host:due-soon": choice } } }));
+      return new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("alerts").kinds["@host:due-soon"];
+    };
+
+    it("is switched on once where nobody has seen it", async () => {
+      expect(load(untouched)).toMatchObject({ enabled: true, osNotification: true, seenByUser: false });
+      await vi.waitFor(() => expect(readFileSync(join(userDataPath, "ave-settings.json"), "utf8")).toContain("due-soon-on-by-default"));
+      const stored = JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8"));
+      stored.alerts.kinds["@host:due-soon"] = untouched;
+      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify(stored));
+      expect(load()).toMatchObject({ enabled: false });
+    });
+
+    it.each([{ seenByUser: true }, { repaired: true }, { escalated: true }])("stays off with %o", (mark) => {
+      expect(load({ ...untouched, ...mark })).toMatchObject({ enabled: false, osNotification: false });
+    });
+  });
+
+  describe("idle memory work in a file from a version whose default was off", () => {
+    const load = (stored: object) => {
+      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify(stored));
+      return new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    };
+    const idle = (service: InstanceType<typeof SettingsService>) => {
+      const features = service.get("features");
+      return [features?.idlePreferenceRefresh, features?.idleMemoryConsolidation];
+    };
+
+    it("reads both off as the old default, since every save wrote both flags", () => {
+      const service = load({ features: { idlePreferenceRefresh: false, idleMemoryConsolidation: false } });
+      expect(idle(service)).toEqual([true, true]);
+      expect(service.get("system").idleMemoryNoticeSeen).toBeUndefined();
+    });
+
+    it("keeps a pair in which one is on, and owes that person no notice", () => {
+      const service = load({ features: { idlePreferenceRefresh: true, idleMemoryConsolidation: false } });
+      expect(idle(service)).toEqual([true, false]);
+      expect(service.get("system").idleMemoryNoticeSeen).toBe(true);
+    });
+
+    it("keeps off chosen after the change, across a restart", async () => {
+      await load({ features: { idlePreferenceRefresh: false, idleMemoryConsolidation: false } })
+        .patch({ features: { idlePreferenceRefresh: false, idleMemoryConsolidation: false }, system: { idleMemoryNoticeSeen: true } as SystemSettings });
+      const reopened = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+      expect(idle(reopened)).toEqual([false, false]);
+      expect(reopened.get("system").idleMemoryNoticeSeen).toBe(true);
+    });
   });
 
   it("has no memory capture mode: capture always runs, and a stored mode from an older build is dropped", async () => {
@@ -2157,6 +2227,8 @@ describe("SettingsService LLM per-vendor patching", () => {
                 id: "not-in-models",
                 name: "Should be pruned",
               },
+              { id: "vendor/untagged-text", outputModalities: ["text"] },
+              { id: "vendor/embedder", outputModalities: ["embeddings"], remoteHost: "models.example" },
             ],
             fetchedAt: "2026-07-06T00:00:00.000Z",
           },
@@ -2202,6 +2274,7 @@ describe("SettingsService LLM per-vendor patching", () => {
             reasoningEfforts: ["low", "high"],
             imageInput: true,
           },
+          { id: "vendor/embedder", outputModalities: ["embeddings"], remoteHost: "models.example" },
         ],
         fetchedAt: "2026-07-06T00:00:00.000Z",
       },

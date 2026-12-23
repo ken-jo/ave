@@ -8,7 +8,7 @@ The code packages described here are called extensions in user-facing copy.
 Status: proposed design, not implemented. Owner decisions recorded in this
 page: the alert *mechanism* is raised to the host contract; each plugin
 declares what it alerts on in its manifest and detects it itself; the host
-owns delivery; every alert kind is opt-in; the `assistant` plugin
+owns delivery; every plugin alert kind is opt-in; the `assistant` plugin
 dissolves into the plugins that own its signals. Line references are against
 ave `origin/main` at `ccf81ced5` and the official marketplace monorepo at
 `origin/main` `6a4d3b3` (2026-09-25: `plugins/assistant/source` 0.11.3,
@@ -493,7 +493,15 @@ turn it on. This guarantee is about kind entries, and it holds for as long
 as the entry exists: a repaired entry is never pruned for absence (above);
 what a damaged retired record means is under Migration.
 
-**Opt-in is the rule, and it is a visible loss.** Every kind in this page
+**Opt-in is the rule, with two exceptions (owner decision 2026-12-23).**
+The built-in Work Board `due-soon` kind is on by default, card and system
+notification, because the person set the due date themselves; a stored
+untouched "off" is switched on once, and "off" on a row the person has seen
+stays. A failed turn, which is not an alert kind, sends one system
+notification while no Ave window is in front, as a finished turn does. Both
+obey "Allow OS notifications", which stops every system notification of the
+app. Nothing else is on without the person's choice, and for plugins the rule
+is a visible loss. Every plugin kind in this page
 declares `defaultEnabled: false`, including the successors of the OS
 notifications that `mail` (`email.new`, `email.action.needed`) and
 `meeting` (`meeting.summary.created`, `meeting.summary.degraded`) send today

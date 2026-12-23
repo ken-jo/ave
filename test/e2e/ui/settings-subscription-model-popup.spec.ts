@@ -5,7 +5,7 @@ import { openInlineSettings } from './inline-settings.js';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 
-// Subscription catalogs share the model chooser and must fit its trigger and available viewport.
+// Subscription catalogs share the model chooser and must fit its trigger or, in a narrow window, the viewport.
 
 const MODEL_COUNT = 40;
 
@@ -117,7 +117,7 @@ async function openSubscriptionModelPopup(
 }
 
 for (const width of [1200, 620]) {
-  test(`subscription model popup stays inside the settings pane @${width}`, async ({
+  test(`subscription model popup stays inside the settings pane or a narrow window @${width}`, async ({
     app,
     mainWindow,
   }) => {
@@ -130,12 +130,14 @@ for (const width of [1200, 620]) {
     expect(m.itemCount).toBeGreaterThanOrEqual(MODEL_COUNT);
     expect(m.pane).not.toBeNull();
 
-    // The chooser must align with its trigger and stay inside the settings pane.
-    expect(m.popupLeftMinusPaneLeft).toBeGreaterThanOrEqual(0);
-    expect(m.popupRightMinusPaneRight).toBeLessThanOrEqual(0);
-    expect(m.popupLeftMinusTriggerLeft).toBeGreaterThanOrEqual(-1);
-
-    expect(m.popupRightMinusWindow).toBeLessThanOrEqual(0);
+    if (width >= SETTINGS_NARROW_ENTER_WIDTH) {
+      expect(m.popupLeftMinusPaneLeft).toBeGreaterThanOrEqual(0);
+      expect(m.popupRightMinusPaneRight).toBeLessThanOrEqual(0);
+      expect(m.popupLeftMinusTriggerLeft).toBeGreaterThanOrEqual(-1);
+    }
+    // A narrow field has no room for provider tabs beside the names, so the popup is wider than the pane there.
+    expect(m.popup.left).toBeGreaterThanOrEqual(7);
+    expect(m.popupRightMinusWindow).toBeLessThanOrEqual(-7);
     expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth + 1);
 
     // Horizontal clipping makes over-wide rows inaccessible.

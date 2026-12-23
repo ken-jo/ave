@@ -19,6 +19,7 @@ const log = createLogger("ave");
 // inline. The `plugin` kind remains available to explicit plugin notification requests.
 export const NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
   "turn-end",
+  "turn-failed",
   "routine",
   "ask-user",
   "approval",
@@ -51,6 +52,8 @@ export const IPC_NOTIFICATION_CLICKED = CHANNELS.notification.clicked;
 // Cooldowns reset on restart and bound bursts; zero-cooldown lifecycle kinds always fire.
 const COOLDOWN_MS_BY_KIND: Record<NotificationKind, number> = {
   "turn-end": 30_000,
+  // Apart from turn-end, so a success just before cannot hide a failure; a session goal can fail many rounds in a row.
+  "turn-failed": 30_000,
   approval: 2_000,
   routine: 0,
   "ask-user": 0,
@@ -61,7 +64,7 @@ const COOLDOWN_MS_BY_KIND: Record<NotificationKind, number> = {
 };
 
 // Kinds whose sound is a renderer accessibility signal (`src/shared/accessibility-signals.ts`); their OS banners are silent.
-const SIGNAL_OWNED_SOUND_KINDS: ReadonlySet<NotificationKind> = new Set(["turn-end", "approval"]);
+const SIGNAL_OWNED_SOUND_KINDS: ReadonlySet<NotificationKind> = new Set(["turn-end", "turn-failed", "approval"]);
 
 // Minimal Electron Notification surface used by the service. Exposed as an injectable factory so tests can stub it without spinning Electron.
 interface NotificationLike {
@@ -204,15 +207,15 @@ export class NotificationService {
 
     const win = this.getMainWindow();
     const focusGateActive = !opts.bypassFocusGate && this.canShowToast(win);
-    // The completion record is always available in history. Its OS cue remains background-only and obeys the master setting.
-    const turnEndOsSuppression = opts.kind !== "turn-end" ? undefined
-      : !this.isOsNotificationsEnabled() ? "os-notifications-disabled"
-      : focusGateActive ? "foreground" : undefined;
+    // The master setting stops every OS notification. A turn's outcome is always recorded in history, and its OS cue remains background-only.
+    const turnOutcome = opts.kind === "turn-end" || opts.kind === "turn-failed";
+    const osSuppression = !this.isOsNotificationsEnabled() ? "os-notifications-disabled"
+      : turnOutcome && focusGateActive ? "foreground" : undefined;
 
     // Audit cooldown suppression; bypass escapes it while consuming the next slot. History-only completions leave the OS slot untouched.
     // Use monotonic elapsed time so clock changes cannot suppress later notifications.
     const cooldownMs = COOLDOWN_MS_BY_KIND[opts.kind] ?? 0;
-    if (cooldownMs > 0 && turnEndOsSuppression === undefined) {
+    if (cooldownMs > 0 && !(turnOutcome && osSuppression !== undefined)) {
       const last = this.lastFiredAt.get(opts.kind) ?? 0;
       const now = performance.now();
       const elapsedMs = now - last;
@@ -264,9 +267,9 @@ export class NotificationService {
       }
     }
 
-    if (turnEndOsSuppression !== undefined) {
-      // A history-only completion must not consume the OS cooldown or prevent a later background completion cue.
-      this.logSuppression(opts.kind, 0, turnEndOsSuppression);
+    if (osSuppression !== undefined && !(focusGateActive && recorded && !turnOutcome)) {
+      // A history-only outcome must not consume the OS cooldown or prevent a later background cue.
+      this.logSuppression(opts.kind, 0, osSuppression);
       if (recorded) this.logDelivery("in-app", opts.kind);
       return recorded;
     }

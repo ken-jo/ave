@@ -180,6 +180,7 @@ export type PreviewDocumentError =
   | "busy"
   | "superseded"
   | "parse-limit"
+  | "parse-timeout"
   | "read-failed";
 
 export type PreviewReadDocumentResult =

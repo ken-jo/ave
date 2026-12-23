@@ -73,6 +73,7 @@ const {
   installSideBrowserPartitionPolicy,
   isSideBrowserContents,
   isSideBrowserPopupUrlAllowed,
+  gateSiteNotifications,
 } = await import("../side-browser-webview.js");
 const { buildPersistentBrowserUserAgent } = await import("../browser-user-agent.js");
 const { BrowserDownloadStagingError } = await import("../browser/browser-download-staging.js");
@@ -251,6 +252,23 @@ describe("side browser webview attach policy", () => {
     expect(check(null, "media", "https://site.example", details)).toBe(false);
     expect(check({ ...contents, session: electronMock.otherSession }, "media", "https://site.example", details)).toBe(false);
     expect(workspace.requestPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a site notify only while Ave's system notifications are allowed", async () => {
+    await installSideBrowserPartitionPolicy(RESOURCES);
+    const request = electronMock.sideBrowserSession.setPermissionRequestHandler.mock.calls[0]?.[0];
+    const check = electronMock.sideBrowserSession.setPermissionCheckHandler.mock.calls[0]?.[0];
+    const contents = { id: 71, session: electronMock.sideBrowserSession, isDestroyed: () => false, getURL: () => "https://site.example/page" };
+    const details = { requestingUrl: "https://site.example/page", isMainFrame: true };
+    expect(check(contents, "notifications", "https://site.example", details)).toBe(true);
+    gateSiteNotifications(() => false);
+    try {
+      expect(check(contents, "notifications", "https://site.example", details)).toBe(false);
+      const answered = vi.fn();
+      request(contents, "notifications", answered, details);
+      expect(answered).toHaveBeenCalledWith(false);
+      expect(workspace.requestPermission).not.toHaveBeenCalled();
+    } finally { gateSiteNotifications(() => true); }
   });
 
   it("removes staged downloads a previous run left at install, and observes each admitted download as staged", async () => {

@@ -7,6 +7,7 @@ export const SETTINGS_TABS = [
   "startup",
   "shortcuts",
   "permissions",
+  "proxy",
   "remote-surfaces",
   "roles",
   "usage",
@@ -31,6 +32,7 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   startup: "settingsContent.tabStartup",
   shortcuts: "settingsContent.tabShortcuts",
   permissions: "settingsContent.tabPermissions",
+  proxy: "settingsContent.tabProxy",
   "remote-surfaces": "settingsContent.tabRemoteSurfaces",
   roles: "settingsContent.tabRoles",
   usage: "settingsContent.tabUsage",
@@ -78,6 +80,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
     "permissions-rules",
     "permissions-directories",
   ],
+  proxy: ["proxy-connection"],
   "remote-surfaces": [
     "remote-tailnet",
     "remote-tailnet-observer",
@@ -97,7 +100,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   "plugin-config": ["plugin-config-installed", "plugin-config-performance"],
   marketplace: ["marketplace-inventory", "marketplace-maintenance"],
   "getting-started": ["getting-started-milestones", "getting-started-guides", "getting-started-approvals", "getting-started-visibility", "getting-started-release-notes", "getting-started-extras"],
-  about: ["about-system-info", "about-updates", "chat-documents"],
+  about: ["about-system-info", "about-updates", "about-report", "chat-documents"],
 };
 
 /** Strict membership: is this the id of a tab this build actually ships? Separate from `normalizeSettingsTab`, which answers "llm" for anything it cannot place. That answer is right

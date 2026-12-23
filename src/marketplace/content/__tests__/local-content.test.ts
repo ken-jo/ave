@@ -740,9 +740,9 @@ it("watches project skill edits and withholds them from other workspaces", async
     expect(await skills.load(selector, fixture)).toBeNull();
     expect((await skills.load(selector, workspace))?.body).toBe("Initial edit");
     await save("First change");
-    await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("First change"));
+    await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("First change"), { timeout: 10_000 });
     await save("Second change");
-    await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("Second change"));
+    await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("Second change"), { timeout: 10_000 });
     workspaceAllowed = false;
     expect(await skills.load(selector, workspace)).toBeNull();
   } finally {

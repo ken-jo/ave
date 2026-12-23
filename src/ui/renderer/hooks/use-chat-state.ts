@@ -320,7 +320,7 @@ export function useChatState(
         const thought = thoughtRef.current;
         const text = streamRef.current;
         setEntries((p) => settleAssistantRound(p, text, thought, {
-          type: "error", message: ev.error || t("useChatState.unknownError"), systemNotice: ev.systemNotice,
+          type: "error", message: ev.error || t("useChatState.unknownError"), systemNotice: ev.systemNotice, failureCategory: ev.failureCategory,
         }));
         streamRef.current = "";
         thoughtRef.current = "";

@@ -1,3 +1,4 @@
+import { ProxyWidenedNotice } from "./components/ProxyWidenedNotice.js";
 import { isSecondaryMainWindow } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
@@ -8,6 +9,7 @@ import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
+import { CrashNotice } from "./components/CrashNotice.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
@@ -21,6 +23,7 @@ import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
 import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncementBanner.js";
+import { IdleMemoryNotice } from "./components/IdleMemoryNotice.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
 import { NoticeLiveRegion, NoticeToast } from "./components/StatusBar.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./components/FloatingRightLane.js";
@@ -328,7 +331,8 @@ export function App() {
   const { hydrated: workspaceHydrated } = useMainLayout(api, chatGroups, mainSurfaces);
   // Watch every terminal for attention notifications, including hidden terminals.
   const terminalNotificationTitle = useCallback(() => t("mainPanels.terminalNotificationTitle"), [t]);
-  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle);
+  const osNotificationsAllowed = useCallback(async () => (await api.getSettings()).alerts?.osNotificationsEnabled !== false, [api]);
+  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle, osNotificationsAllowed);
 
   /** Window controls address the focused tile, including search, streaming status and tour prefills. */
   // Split along the longer pixel dimension; tree fractions alone cannot identify it.
@@ -1496,6 +1500,10 @@ export function App() {
     retiredLlmProvider,
     deprecatedLlmModel,
     dismissDeprecatedLlmModel,
+    idleMemoryNoticeVisible,
+    idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
+    markIdleMemoryNotice,
     subscriptionRuntimePolicy,
     refresh: refreshLlmSettings,
     settingsLoaded,
@@ -1512,6 +1520,15 @@ export function App() {
     : llmReadyWithoutApiKey;
   // Hide billing/context projections until the authoritative runtime snapshot loads.
   const apiUsageProjectionAvailable = settingsLoaded && !subscriptionRuntimeSelected;
+  const handleIdleMemoryNoticeSeen = useCallback(() => {
+    void markIdleMemoryNotice("seen").catch(() => {
+      statusPushToast({ severity: "error", message: t("useSettingsOrchestration.saveFailed") });
+    });
+  }, [markIdleMemoryNotice, statusPushToast, t]);
+  // Not saved means not told: the idle work keeps waiting and the next session records it.
+  const handleIdleMemoryNoticeDelivered = useCallback(() => { void markIdleMemoryNotice("delivered").catch(() => {}); }, [markIdleMemoryNotice]);
+  const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "chat", section: "chat-experimental" }), [navigateToSettingsPath]);
+  const openMemoryView = useCallback(() => setActiveView("memory"), [setActiveView]);
   const effectiveLlmReady = useMemo(
     () => {
       // Subscription readiness alone authorizes sending; pending or failed selections must not fall back to stale API keys.
@@ -2916,7 +2933,12 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <IdleMemoryNotice visible={idleMemoryNoticeVisible} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
+            {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
+            onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
+          <ProxyWidenedNotice />
+          <CrashNotice />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>

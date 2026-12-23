@@ -1304,6 +1304,8 @@ keeps its own rules (§11).
        configuration chose it. A literal proxy address is its own one
        answer, judged the same way (IPv4-mapped and NAT64 forms included).
      - Any other PAC kind fails `SOURCE_UNREACHABLE` reason `proxy`.
+     - A proxy entered in Ave is used instead of the PAC answer, with its user
+       name and password; it fails with reason `entered-proxy`.
      - Beyond a proxy that resolves the target itself, the proxy is trusted.
        `trusted-proxy.test.ts` pins that boundary.
    - **git over http(s)**:
@@ -1770,7 +1772,7 @@ Environment (both modes):
 
 Config flags: `-c protocol.file.allow=never -c submodule.recurse=false
 -c core.fsmonitor=false -c core.hooksPath=<empty dir> -c http.followRedirects=false
--c http.proxy=<PAC> -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false
+-c http.proxy= (no proxy; an address goes into GIT_CONFIG_KEY_0/VALUE_0) -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false
 -c gc.auto=0 -c maintenance.auto=false` (automatic gc could prune a commit that
 an install still references once the pin has moved on), plus
 `-c credential.helper=` on a call that answers with a stored token (below).

@@ -1,6 +1,6 @@
 import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
-import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
+import { replayedReasoningContent, selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
 import { hostTpmDefault } from "../shared/model-host-policy.js";
 import {
   getUsableContext,
@@ -199,7 +199,7 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   if (message.role === "assistant") {
     return serializeMessageForEstimation({
       ...message,
-      thought: undefined,
+      thought: replayedReasoningContent(message, vendor),
       thinkingBlocks: message.meta?.replayedThinkingWithheld === true ? [] : selectAssistantWireThinkingBlocks(message.thinkingBlocks, vendor),
     });
   }

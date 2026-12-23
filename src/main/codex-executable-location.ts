@@ -118,7 +118,8 @@ export interface CodexLocationTrustInputs {
   readonly requireRootOwnership?: boolean;
   readonly capSidPath?: string;
   readonly readCapSidFile?: (path: string) => Promise<string | null>;
-  // Exact package-layout directories only; the caller must authenticate the sealed native bytes before execution.
+  // Exact directories a package manager's group may write to, for native programs only: {@link homebrewLocationTrust}. Whoever is in that group can
+  // replace the program, so a runtime that can check its publisher does so as well.
   readonly groupWritableSourceDirectories?: ReadonlySet<string>;
 }
 

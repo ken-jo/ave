@@ -96,9 +96,9 @@ describe("runPreflightGuard — estimate-based trigger", () => {
     }));
     const compactArgs = vi.mocked(compactWithBoundary).mock.calls[0]?.[0];
     const generate = vi.spyOn(loop, "generateCompactionText").mockResolvedValue("originating summary");
-    await expect(compactArgs?.memoryReviewer.review("recap", "history", { systemPrompt: "recap contract" }))
+    await expect(compactArgs?.memoryReviewer.review("recap", "history", { systemPrompt: "recap contract", rejectCutOff: true }))
       .resolves.toBe("originating summary");
-    expect(generate).toHaveBeenCalledWith("history", expect.stringContaining("recap contract"), undefined, 1_200);
+    expect(generate).toHaveBeenCalledWith("history", expect.stringContaining("recap contract"), undefined, 4_000, true);
     expect(compactArgs).not.toHaveProperty("llm");
     expect(compactArgs).not.toHaveProperty("model");
     expect(compactOccurredCb).toHaveBeenCalled();

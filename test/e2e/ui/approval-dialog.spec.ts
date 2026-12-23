@@ -6,28 +6,21 @@ import { setWindowSize } from "./seeded-electron.js";
 import { waitForApprovalArming } from "./approval-keyboard.js";
 import { liveByTestId } from './live-locator.js';
 
-type DockPlacement = 'above-composer' | 'over-composer';
-
-/** The decision buttons a card keeps topmost at their own centres in either placement. */
+/** The decision buttons a card keeps topmost at their own centres. */
 const DECISION_BUTTON_IDS = ['deny-button', 'allow-session-button', 'approve-button'];
 
-/** A pending card stacks above its composer, which stays visible and focusable, or covers it in a pane too short for both.
- * The fixture fixes which one; either way the card's own decision buttons are on top and its composer cannot sit above it. */
-async function expectDockOverComposerContract(dock: Locator, composerDock: Locator, expected: DockPlacement): Promise<void> {
-  await expect(dock).toHaveAttribute('data-approval-dock-placement', expected);
-  if (expected === 'over-composer') {
-    await expect(composerDock).toHaveAttribute('inert', '');
-    await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
-  } else {
-    await expect(composerDock).not.toHaveAttribute('inert', '');
-    await expect(composerDock).not.toHaveAttribute('aria-hidden', 'true');
-  }
+/** A pending card stands over its conversation's composer, which is hidden and disabled behind it, and keeps its own decision
+ * buttons on top. */
+async function expectDockOverComposerContract(dock: Locator, composerDock: Locator): Promise<void> {
+  await expect(composerDock).toHaveAttribute('inert', '');
+  await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
+  await expect(composerDock).toBeHidden();
   const composerHandle = await composerDock.elementHandle();
-  await expect.poll(() => dock.evaluate((element, { stacked, ids, composerDock }) => {
+  await expect.poll(() => dock.evaluate((element, { ids, composerDock }) => {
     const root = element as HTMLElement;
     const composerPlacement = composerDock as HTMLElement | null;
-    const input = composerPlacement?.querySelector<HTMLElement>('[data-testid="composer-input-bar"]');
-    if (!composerPlacement || !input) return 'missing composer';
+    const frame = composerPlacement?.querySelector<HTMLElement>('[data-testid="composer-frame"]');
+    if (!composerPlacement || !frame) return 'missing composer';
     for (const id of ids) {
       const button = root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
       if (!button) return `missing ${id}`;
@@ -36,15 +29,12 @@ async function expectDockOverComposerContract(dock: Locator, composerDock: Locat
       if (hit === null || !(hit === button || button.contains(hit))) return `${id} covered`;
     }
     const dockRect = root.getBoundingClientRect();
-    const composerRect = composerPlacement.getBoundingClientRect();
-    if (!stacked) return dockRect.bottom > composerRect.top ? 'ok' : 'covering card leaves the composer uncovered';
-    if (dockRect.bottom > composerRect.top + 1) return 'card overlaps composer';
-    // The input bar's centre may sit under the composer's own question overlay; it must not sit under an approval card.
-    const inputRect = input.getBoundingClientRect();
-    const composerHit = document.elementFromPoint(inputRect.left + inputRect.width / 2, inputRect.top + inputRect.height / 2);
-    if (composerHit === null || !composerPlacement.contains(composerHit)) return 'composer covered';
-    return composerHit.closest('[data-testid="approval-dock"]') === null ? 'ok' : 'composer covered by a card';
-  }, { stacked: expected === 'above-composer', ids: DECISION_BUTTON_IDS, composerDock: composerHandle })).toBe('ok');
+    const frameRect = frame.getBoundingClientRect();
+    if (dockRect.top > composerPlacement.getBoundingClientRect().top + 1) return 'composer rises above the card';
+    if (dockRect.bottom < frameRect.bottom - 1) return 'composer reaches below the card';
+    if (dockRect.left > frameRect.left + 1 || dockRect.right < frameRect.right - 1) return 'composer is wider than the card';
+    return 'ok';
+  }, { ids: DECISION_BUTTON_IDS, composerDock: composerHandle })).toBe('ok');
 }
 
 /** Waits past the question card's scheduled focus frame, then reports whether focus is still inside `dock`. */
@@ -295,31 +285,12 @@ test('approval dock floats over the route without changing its layout', async ({
   await mainWindow.getByTestId(TEST_IDS.viewPathBack).click();
   await expect(workBoardPanel).toBeHidden();
   const composerDock = mainWindow.locator('[data-composer-placement]').first();
-  const composerInput = mainWindow.getByTestId(TEST_IDS.composerInputBar).first();
-  await expect(composerDock).toBeVisible();
-  await expect(composerInput).toBeVisible();
-  // An 841px window leaves room for the card above the composer.
-  await expectDockOverComposerContract(dock, composerDock, 'above-composer');
+  await expectDockOverComposerContract(dock, composerDock);
   await expect(dock).toBeVisible();
-  // The composer stays usable for drafting, but neither Enter nor the send-now shortcut sends while the card waits: the draft
-  // stays put and no user message reaches the conversation.
-  const userMessages = mainWindow.getByTestId('user-message-bubble');
-  const userMessagesBefore = await userMessages.count();
-  const composerTextarea = composerDock.getByTestId(TEST_IDS.composerTextarea);
-  await composerTextarea.click();
-  await composerTextarea.fill('drafted while the card waits');
-  await composerTextarea.press('Enter');
-  await composerTextarea.press('ControlOrMeta+Enter');
-  await expect(composerTextarea).toHaveValue('drafted while the card waits');
-  await expect(composerDock.getByTestId('composer-send-button')).toBeDisabled();
-  await expect(userMessages).toHaveCount(userMessagesBefore);
-  await expect(dock).toBeVisible();
-  await expect(panel).toHaveAttribute('data-approval-request-id', 'approval-dock-e2e');
-  await composerTextarea.fill('');
   await panel.focus();
   await expect(panel).toBeFocused();
 
-  // Approval floats above the composer and takes precedence over simultaneous questions.
+  // Approval takes precedence over a simultaneous question, which waits in the composer behind the card.
   await withPageWindow(app, mainWindow,(win, sid) => {
     win.webContents.send('ave:ask-user-question:request', {
       id: 'approval-dock-question-overlap-e2e',
@@ -332,26 +303,12 @@ test('approval dock floats over the route without changing its layout', async ({
     });
   }, sessionId);
   const questionOverlay = mainWindow.getByTestId(TEST_IDS.questionOverlay);
-  await expect(questionOverlay).toBeVisible();
-  await expectDockOverComposerContract(dock, composerDock, 'above-composer');
+  await expect(questionOverlay).toBeAttached();
+  await expect(questionOverlay).toBeHidden();
+  await expectDockOverComposerContract(dock, composerDock);
   // The question does not pull keyboard focus while the card is pending, including after its scheduled focus frame.
   expect(await focusStaysInDockAfterFrames(dock)).toBe(true);
   await expect(questionOverlay.locator(":focus")).toHaveCount(0);
-  await expect.poll(() => dock.evaluate((element) => {
-    const root = element as HTMLElement;
-    const question = document.querySelector<HTMLElement>('[data-testid="question-overlay"]');
-    if (!question) return false;
-    const dockRect = root.getBoundingClientRect();
-    const questionRect = question.getBoundingClientRect();
-    const overlapTop = Math.max(dockRect.top, questionRect.top);
-    const overlapBottom = Math.min(dockRect.bottom, questionRect.bottom);
-    // A card stacked above the composer may not overlap the question at all; nothing covers it then.
-    if (overlapBottom - overlapTop <= 0) return true;
-    const x = Math.max(dockRect.left, questionRect.left)
-      + Math.min(dockRect.width, questionRect.width) / 2;
-    const y = overlapTop + (overlapBottom - overlapTop) / 2;
-    return document.elementFromPoint(x, y)?.closest('[data-testid="approval-dock"]') === root;
-  })).toBe(true);
 
   // Resolving approval must focus the pending question rather than the obscured composer.
   await waitForApprovalArming();
@@ -363,6 +320,7 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(firstQuestionChoice).toBeFocused();
   await expect(composerDock).not.toHaveAttribute('inert', '');
   await expect(composerDock).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(questionOverlay).toBeVisible();
 
   await withPageWindow(app, mainWindow,(win, sid) => {
     win.webContents.send('ave:approval:request', {
@@ -383,7 +341,7 @@ test('approval dock floats over the route without changing its layout', async ({
   await expect(dock).toBeVisible();
   await expect(panel).toHaveAttribute('data-approval-request-id', 'approval-dock-layout-continuation-e2e');
   await expect(panel).toBeFocused();
-  await expectDockOverComposerContract(dock, composerDock, 'above-composer');
+  await expectDockOverComposerContract(dock, composerDock);
 
   // At minimum height, scroll only the card body while header and decisions remain visible.
   await openWorkBoard();
@@ -593,9 +551,9 @@ test('a queued row waits while the card is pending: Send now stays disabled unti
   await expect(queuedRow).toHaveCount(0);
 });
 
-for (const { width, composerHeight, placement } of [
-  { width: 450, composerHeight: 130, placement: 'above-composer' },
-  { width: 390, composerHeight: 390, placement: 'over-composer' },
+for (const { width, composerHeight } of [
+  { width: 450, composerHeight: 130 },
+  { width: 390, composerHeight: 390 },
 ]) {
   test(`expanded approval Help keeps both decisions in the visible dock at ${width}px`, async ({ app, mainWindow }, testInfo) => {
     const sessionId = await currentSessionId(mainWindow);
@@ -629,7 +587,6 @@ for (const { width, composerHeight, placement } of [
 
     const dock = mainWindow.getByTestId(TEST_IDS.approvalDock);
     const evidence = dock.locator('[data-testid="tool-approval-card"] > section');
-    await expect(dock).toHaveAttribute('data-approval-dock-placement', placement);
     await expect(dock.getByTestId('approval-help-why')).toBeAttached();
     await expect(evidence).toHaveCSS('overflow-y', 'visible');
     const expectVisibleDecisions = async () => {
@@ -695,7 +652,6 @@ test('a short split pane keeps a lane approval above a covering shell dock whose
   const pane = mainWindow.getByTestId('pane').filter({ has: dock });
   const composerDock = pane.locator('[data-composer-placement]');
   // The wrapped footer leaves the decisions below the fold, so the full contract (every button on top) is checked after wheeling.
-  await expect(dock).toHaveAttribute('data-approval-dock-placement', 'over-composer');
   await expect(composerDock).toHaveAttribute('inert', '');
   await expect(composerDock).toHaveAttribute('aria-hidden', 'true');
 
@@ -711,7 +667,6 @@ test('a short split pane keeps a lane approval above a covering shell dock whose
   });
   const laneCard = pane.getByTestId('approval-lane-card');
   await expect(laneCard).toBeVisible();
-  await expect(dock).toHaveAttribute('data-approval-dock-placement', 'over-composer');
   await expect(composerDock).toHaveAttribute('inert', '');
 
   // The lane sits wholly above the dock, the dock's footer needs scrolling, and the command still reads in the evidence box
