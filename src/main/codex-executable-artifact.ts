@@ -6,7 +6,6 @@ import {
   assertCodexExecutableLocation,
   assertCodexLocations,
   type CodexLocationRequest,
-  type CodexLocationTrustInputs,
 } from "./codex-executable-location.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
@@ -75,14 +74,6 @@ export async function hashExecutableFile(handle: FileHandle): Promise<string> {
   return hash.digest("hex");
 }
 
-export async function copyExecutableFile(
-  source: string,
-  executable: string,
-): Promise<ExecutableArtifactFile> {
-  await assertCodexExecutableLocation(source);
-  return copyAdmittedExecutableFile(source, executable);
-}
-
 // Copy a source whose location the caller already admitted, for example in one batch.
 async function copyAdmittedExecutableFile(
   source: string,
@@ -124,9 +115,8 @@ export async function copyNativeExecutableFile(
   platform: NodeJS.Platform,
   arch: NodeJS.Architecture,
   routeKind: CodexLocationRequest["routeKind"] = "native",
-  trustInputs: CodexLocationTrustInputs = {},
 ): Promise<ExecutableArtifactFile> {
-  await assertCodexExecutableLocation(source, routeKind, trustInputs);
+  await assertCodexExecutableLocation(source, routeKind);
   const artifact = await copyAdmittedExecutableFile(source, executable);
   const copied = await openExecutableFile(executable);
   try {
