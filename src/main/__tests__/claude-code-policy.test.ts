@@ -71,6 +71,13 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./subscription-answer-text.js": ["SubscriptionAnswerText", "SubscriptionAnswerEvent"],
     "./subscription-service-failure.js": ["subscriptionServiceFailureNamed", "SubscriptionServiceFailure"],
   },
+  "subscription-answer-text.ts": {},
+  "subscription-event-queue.ts": { "../engine/llm/types.js": ["StreamEvent"] },
+  "subscription-service-failure.ts": {
+    "../shared/subscription-runtime.js": ["SubscriptionRuntimeErrorCode"],
+    "../shared/is-record.js": ["isRecord"],
+    "./subscription-transport-error-diagnostics.js": ["diagnosticStatus", "diagnosticText", "directRecords"],
+  },
   "claude-code-executable.ts": {
     "./codex-executable-artifact.js": ["openExecutableFile"],
     "./codex-executable-location.js": ["assertCodexExecutableLocation", "CodexLocationTrustInputs"],
