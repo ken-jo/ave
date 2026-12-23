@@ -27,7 +27,7 @@ export async function recordingTarget() {
 }
 
 /** Sends everything to `targetPort`, whatever host was asked for. `asked` has one entry per request: what it sent as its password. */
-export async function passwordProxy(targetPort: number, accepts: { username: string; password: string } = PROXY_USER) {
+export async function passwordProxy(targetPort: number, accepts: { username: string; password: string } = PROXY_USER, refusesAfterMs = 0) {
   const state = { authorization: `Basic ${Buffer.from(`${accepts.username}:${accepts.password}`).toString("base64")}` };
   const asked: Array<{ url: string; carried: "none" | "right" | "wrong" }> = [];
   const admitted = (request: http.IncomingMessage) => {
@@ -53,7 +53,7 @@ export async function passwordProxy(targetPort: number, accepts: { username: str
   server.on("connect", (request, socket) => {
     socket.on("error", () => undefined);
     if (!admitted(request)) {
-      socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\nContent-Length: 0\r\n\r\n');
+      setTimeout(() => socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\nContent-Length: 0\r\n\r\n'), refusesAfterMs);
       return;
     }
     const upstream = net.connect(targetPort, "127.0.0.1", () => { socket.write("HTTP/1.1 200 OK\r\n\r\n"); socket.pipe(upstream).pipe(socket); });
