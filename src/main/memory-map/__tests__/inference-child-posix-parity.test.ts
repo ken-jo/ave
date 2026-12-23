@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { expect, it, vi } from 'vitest';
+import { posixExecutableReadRoot } from '../../../shared/posix-executable-read-root.js';
+import { hostExecutable } from '../../host-resources.js';
 import { MemoryMapHostError } from '../errors.js';
 import { runInferenceChild } from '../inference-child.js';
 import { MODEL_FILES } from '../model-manifest.js';
@@ -59,6 +61,9 @@ it.runIf(process.platform === 'linux' || process.platform === 'darwin')('finishe
       .resolves.toBe('fixture-result');
     expect(state.assertReady).toHaveBeenCalledTimes(readsAtSpawn);
     expect(readsAtSpawn).toBe(1);
+    // Without this grant the child reads its own runtime only while the sandbox's carve reaches the app's folder.
+    const command = hostExecutable();
+    expect(state.offlineSpawn).toHaveBeenCalledWith(expect.objectContaining({ command, readRoots: [posixExecutableReadRoot(command)] }));
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
