@@ -1527,7 +1527,8 @@ export type AvePluginConfigApi = {
     | { ok: false; error: string; message?: string }
   >;
   set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
-    | { ok: true; config: PluginConfigRecord }
+    /** `restartError`: the values are stored, but the extension did not restart with them. */
+    | { ok: true; config: PluginConfigRecord; restartError?: string }
     | { ok: false; error: string; message?: string; invalidOption?: InvalidPluginConfigOption }
   >;
   /** Fetch the manifest's declarative settings schema. */

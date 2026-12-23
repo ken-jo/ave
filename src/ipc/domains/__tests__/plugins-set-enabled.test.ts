@@ -1031,15 +1031,27 @@ describe("ave:plugins:config:set", () => {
     expect(restartPlugin).not.toHaveBeenCalled();
   });
 
-  it("reports a saved config whose targeted runtime reload failed", async () => {
+  it.each([
+    ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("still stopping")), "still stopping"],
+  ])("answers a stored config with its values when the restart %s", async (_name, fail, restartError) => {
     const { restartPlugin, setPluginConfig } = await setup();
-    restartPlugin.mockResolvedValueOnce("failed");
+    fail(restartPlugin);
 
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toEqual({ ok: true, config: { kept: "new" }, restartError: expect.stringContaining(restartError) });
     expect(setPluginConfig).toHaveBeenCalledOnce();
+  });
+
+  it("answers a config that was not stored as failed", async () => {
+    const { restartPlugin, setPluginConfig } = await setup();
+    setPluginConfig.mockRejectedValueOnce(new Error("disk full"));
+
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
+
+    expect(result).toEqual({ ok: false, error: "plugin-config-save-failed", message: "disk full" });
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 });
 
@@ -1169,9 +1181,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-save-failed",
-      message: `Plugin config saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      ok: true,
+      restartError: `Plugin config saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
     });
     expect(harness.setPluginConfig).toHaveBeenCalledOnce();
   });
@@ -1197,9 +1208,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-save-failed",
-      message: expect.stringContaining("runtime reload returned failed"),
+      ok: true,
+      restartError: expect.stringContaining("runtime reload returned failed"),
     });
   });
 
@@ -1209,7 +1219,7 @@ describe("config and secret saves whose restart the child factory refused", () =
 
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toMatchObject({ restartError: expect.stringContaining("runtime reload returned failed") });
   });
 });
 

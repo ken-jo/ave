@@ -4954,6 +4954,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigTab.errorKeyExists": "키 \"{key}\"가 이미 존재합니다.",
   "pluginConfigTab.errorSave": "저장 실패",
   "pluginConfigTab.successSaved": "설정이 저장되었습니다.",
+  "pluginConfigTab.savedNotRestarted": "설정은 저장되었지만 익스텐션이 새 설정으로 다시 시작되지 않았습니다. 상태는 목록에 표시됩니다.",
   "pluginConfigTab.errorApiUnavailable": "API를 사용할 수 없습니다.",
   "pluginConfigTab.doctorButton": "Doctor",
   "pluginConfigTab.doctorTitle": "익스텐션 복구 가능",

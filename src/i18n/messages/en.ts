@@ -4952,6 +4952,7 @@ export const en = {
   "pluginConfigTab.errorKeyExists": "Key \"{key}\" already exists.",
   "pluginConfigTab.errorSave": "Failed to save",
   "pluginConfigTab.successSaved": "Settings saved.",
+  "pluginConfigTab.savedNotRestarted": "Settings saved, but the extension did not restart with them. Its status is shown in the list.",
   "pluginConfigTab.errorApiUnavailable": "API is unavailable.",
   "pluginConfigTab.doctorButton": "Doctor",
   "pluginConfigTab.doctorTitle": "Extension repair available",

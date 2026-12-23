@@ -597,6 +597,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     return t(secret ? "pluginConfigTab.errorSaveSecret" : "pluginConfigTab.errorSave");
   }, [t]);
 
+  const showConfigSaved = useCallback((result: { restartError?: string }) => {
+    if (result.restartError === undefined) showBanner("success", t("pluginConfigTab.successSaved"));
+    else showBanner("warning", t("pluginConfigTab.savedNotRestarted"));
+  }, [showBanner, t]);
+
   const handleAddEntry = useCallback(() => {
     let k: string;
     try {
@@ -639,7 +644,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         setEntries(configToEntries(result.config));
         setSavedConfig(result.config);
       }
-      showBanner("success", t("pluginConfigTab.successSaved"));
+      showConfigSaved(result);
       notifySaved();
     } catch (e) {
       showBanner("error", errorMessage(e) || t("pluginConfigTab.errorSave"));
@@ -649,7 +654,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       // the commit.
       void refreshPlugins();
     }
-  }, [selectedId, sourceToken, formKey, entries, showBanner, notifySaved, refreshPlugins, configWriteError, t]);
+  }, [selectedId, sourceToken, formKey, entries, showBanner, showConfigSaved, notifySaved, refreshPlugins, configWriteError, t]);
 
   useEffect(() => {
     let current = true;
@@ -723,9 +728,10 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       showBanner("error", message);
       throw new Error(message);
     }
+    if (result.restartError !== undefined) showConfigSaved(result);
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [configWriteError, locale, refreshPlugins, showBanner, t]);
+  }, [configWriteError, locale, refreshPlugins, showBanner, showConfigSaved, t]);
 
   const resetPluginSecret = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
     await runningConfigWrites.get(pluginId)?.catch(() => undefined);
@@ -1471,7 +1477,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                               setSavedConfig(result.config);
                               setEntries(configToEntries(result.config));
                             }
-                            showBanner("success", t("pluginConfigTab.successSaved"));
+                            showConfigSaved(result);
                             notifySaved();
                           } catch (e) {
                             showBanner("error", errorMessage(e) || t("pluginConfigTab.errorSave"));

@@ -1,6 +1,7 @@
 import "../../../../test/renderer/setup.js";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { t } from "../../../i18n/runtime.js";
 import { PluginConfigTab } from "../tabs/PluginConfigTab.js";
 import { PluginBackgroundEffectsPrompt } from "../dialogs/PluginBackgroundEffectsPrompt.js";
 import { PluginConfigSchemaForm } from "../tabs/PluginConfigSchemaForm.js";
@@ -1177,7 +1178,7 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
 });
 
 describe("PluginConfigTab — option saves in a row", () => {
-  type Answer = "stored" | "refused";
+  type Answer = "stored" | "stored, not restarted" | "refused";
   /** A host that stores the whole option set it is sent, once the test answers the write. */
   function host() {
     const configSchema = { properties: { first: { type: "string" as const }, second: { type: "string" as const } } };
@@ -1185,8 +1186,8 @@ describe("PluginConfigTab — option saves in a row", () => {
     const answers: Array<(answer: Answer) => Promise<void>> = [];
     const set = vi.fn((_id: string, _source: string, config: Record<string, unknown>) => new Promise((resolve) => {
       answers.push(async (answer) => act(async () => {
-        if (answer === "stored") store.config = config;
-        resolve(answer === "stored" ? { ok: true, config } : { ok: false, error: "plugin-config-save-failed" });
+        if (answer !== "refused") store.config = config;
+        resolve(answer !== "refused" ? { ok: true, config, ...(answer === "stored" ? {} : { restartError: "still stopping" }) } : { ok: false, error: "plugin-config-save-failed" });
       }));
     }));
     Object.assign(window.ave, { pluginConfig: {
@@ -1203,7 +1204,7 @@ describe("PluginConfigTab — option saves in a row", () => {
     return page;
   }
 
-  it.each([["stored", { first: "a2", second: "b2" }], ["refused", { first: "a", second: "b2" }]] as const)(
+  it.each([["stored", { first: "a2", second: "b2" }], ["stored, not restarted", { first: "a2", second: "b2" }], ["refused", { first: "a", second: "b2" }]] as const)(
     "sends the second option with the answered state of the first (%s)", async (answer, stored) => {
       const { store, answers } = host();
       await openPage();
@@ -1218,6 +1219,17 @@ describe("PluginConfigTab — option saves in a row", () => {
       await answers[1]("stored");
       expect(store.config).toEqual(stored);
     });
+
+  it("shows the stored value and says that the extension did not restart", async () => {
+    const { store, answers } = host();
+    await openPage();
+    fireEvent.change(input("first"), { target: { value: "a2" } });
+    fireEvent.click(saveButton("first"));
+    await answers[0]("stored, not restarted");
+    expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
+    expect(screen.queryByText(t("pluginConfigTab.errorSave"))).toBeNull();
+    expect(input("first")).toHaveValue(store.config.first);
+  });
 
   it.each(["another extension", "another page"])("waits for the running save after coming back from %s", async (left) => {
     const { store, answers, set } = host();
@@ -2084,7 +2096,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(loaded);
       const set = vi.fn(async () => {
         live.record({ ...loaded, lastAttemptRefusal: refusalOf("restart", "declares no served protocol") });
-        return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: declares no served protocol" };
+        return { ok: true as const, config: {}, restartError: "Plugin config saved but runtime reload refused: declares no served protocol" };
       });
       Object.defineProperty(window, "ave", { value: { pluginConfig: { get: mockGet, set } }, writable: true, configurable: true });
       stubPluginCards(live.cards);
@@ -2119,7 +2131,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(withSchema);
       const set = vi.fn(async () => {
         live.record({ ...withSchema, lastAttemptRefusal: refusalOf("restart", "schema save refused") });
-        return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: schema save refused" };
+        return { ok: true as const, config: {}, restartError: "Plugin config saved but runtime reload refused: schema save refused" };
       });
       Object.defineProperty(window, "ave", {
         value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSchema.configSchema, config: {} })), set, setSecret: vi.fn(), listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
@@ -2168,7 +2180,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
         .mockImplementationOnce(() => new Promise((resolve) => { answerOlderRead = resolve; }))
         .mockResolvedValue([loaded]);
       const set = vi.fn()
-        .mockResolvedValueOnce({ ok: false, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: older" })
+        .mockResolvedValueOnce({ ok: true, config: { apiKey: "abc" }, restartError: "Plugin config saved but runtime reload refused: older" })
         .mockResolvedValue({ ok: true, config: { apiKey: "abc" } });
       Object.defineProperty(window, "ave", { value: { pluginConfig: { get: mockGet, set } }, writable: true, configurable: true });
       stubPluginCards(cards);

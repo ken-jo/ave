@@ -659,20 +659,28 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
         return { manifest, savedConfig, local };
       });
       if ("ok" in persisted) return persisted;
-      if (persisted.local) return { ok: true as const, config: persisted.savedConfig };
-      // Host config writes may restart safely; see plugins/config-restart-policy.ts.
-      if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
-        throw new Error(`Plugin instance changed before config reload: ${pluginId}`);
+      const stored = { ok: true as const, config: persisted.savedConfig };
+      if (persisted.local) return stored;
+      // The values are stored from here on, so a restart that does not happen is reported beside them, never as a failed save.
+      try {
+        // Host config writes may restart safely; see plugins/config-restart-policy.ts.
+        if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
+          throw new Error(`Plugin instance changed before config reload: ${pluginId}`);
+        }
+        const restartAttemptedAt = new Date().toISOString();
+        const restartResult = await pluginRuntime.restartPlugin(
+          canonicalId,
+          { skipPreparation: true },
+        );
+        if (restartResult !== "started") {
+          throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "config", restartResult, restartAttemptedAt));
+        }
+      } catch (err) {
+        const restartError = errMessage(err);
+        log.warn(`plugin did not restart after its config save (${canonicalId}): %s`, restartError);
+        return { ...stored, restartError };
       }
-      const restartAttemptedAt = new Date().toISOString();
-      const restartResult = await pluginRuntime.restartPlugin(
-        canonicalId,
-        { skipPreparation: true },
-      );
-      if (restartResult !== "started") {
-        throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "config", restartResult, restartAttemptedAt));
-      }
-      return { ok: true as const, config: persisted.savedConfig };
+      return stored;
     } catch (err) {
       return pluginConfigError("plugin-config-save-failed", (err as Error).message);
     }
