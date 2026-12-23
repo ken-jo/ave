@@ -433,7 +433,7 @@ describe("host-renderer-only IPC channels", () => {
 
     test.each(table)("%s %s does not refuse the host renderer", async (domain, channel, args) => {
       // These channels admit only a registered app window's main frame.
-      const event = domain === "chat" || domain === "preview" || domain === "tour" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
+      const event = domain === "chat" || domain === "preview" || domain === "tour" || domain === "work-board" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
         || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
         ? registeredHostEvent() : hostFrameEvent();
       if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });

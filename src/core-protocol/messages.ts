@@ -525,6 +525,10 @@ export type DockSlotUpdate =
   | { panelId: string; height: number }
   | { panelId: string; reason: "requested" | "user-closed" | "renderer-gone" | "plugin-stopped" | "host-shutdown" };
 
+export interface UiOpenPathParams extends CoreRequestParams {
+  readonly path: string;
+}
+
 export interface UiOpenExternalParams extends CoreRequestParams {
   readonly url: string;
 }
@@ -540,8 +544,10 @@ export interface MemoryProgressParams {
 
 export type StateChangedParams =
   /** Only "read it again": pairing codes, bot names and conversations stay out of notices. */
-  | { readonly change: "telegram" | "tailnetSharing" | "prompts" }
-  | { readonly change: "sessionTasks" | "sessionGoal"; readonly payload: JsonObject };
+  | { readonly change: "telegram" | "tailnetSharing" | "prompts" | "workApprovals" | "workTemplates" }
+  | { readonly change: "sessionTasks" | "sessionGoal" | "workItem" | "workRunStarted" | "workRunFinished"; readonly payload: JsonObject }
+  /** Only for windows whose board shows this project. */
+  | { readonly change: "workRunFailed"; readonly payload: { readonly itemId: number; readonly reason: string; readonly at: string }; readonly projectRoot?: string };
 
 // ── MCP, terminal, app state ────────────────────────────────────────────────
 
