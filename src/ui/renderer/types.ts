@@ -461,13 +461,19 @@ export type AvePreloadApi = {
   /** Whether and how a new conversation gets its model by task. */
   orchestrator: () => Promise<import("../../shared/orchestrator.js").OrchestratorReadResult>;
   orchestratorSet: (settings: import("../../shared/orchestrator.js").OrchestratorSettings) => Promise<import("../../shared/orchestrator.js").OrchestratorSetResult>;
+  /** Which model reads outside tool results first, and what it holds back. */
+  safetyFilter: () => Promise<import("../../shared/safety-filter.js").SafetyFilterRead>;
+  safetyFilterSet: (settings: import("../../shared/safety-filter.js").SafetyFilterSettings) => Promise<import("../../shared/safety-filter.js").SafetyFilterSet>;
+  heldResult: (result: { sessionId: string; id: string }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;
+  /** Show the model a result that was held back, once, or keep it hidden. */
+  heldResultAnswer: (result: { sessionId: string; id: string; answer: "shown" | "kept" }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;
   /** The route a row of the model list has now, with the address its messages go to. */
   chatRoute: (choice: import("../../shared/orchestrator.js").ConversationModelChoice) => Promise<import("../../shared/orchestrator.js").ChatRouteResult>;
   decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
   /** Test the model with a fixed harmless question and save it when it answers. */
   decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;
   decisionModelCheck: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelCheckResult>;
-  decisionModelRemove: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelRemoveResult>;
+  decisionModelRemove: (ref: import("../../shared/decision-model.js").DecisionModelRef, use: import("../../shared/decision-model.js").DecisionUse) => Promise<import("../../shared/decision-model.js").DecisionModelRemoveResult>;
   pickSettingsDirectory: () => Promise<{ ok: true; path: string | null } | { ok: false; error: string }>;
   updateSettings: (patch: DeepPartial<Omit<AppSettings, "llm"> & {
     llm: Omit<AppSettings["llm"], "modelListCache">;

@@ -1,0 +1,117 @@
+// What the safety filter held back, and the passages the person sees. Kept apart from the conversation and out of reach of the agent's
+// file tools and shell (src/permissions/sensitive-paths.ts): whatever reads a session's rows finds only the mark there.
+import { createHash } from "node:crypto";
+import { readdir, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { createLogger } from "../lib/logger.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import type { HeldResultDetail } from "../shared/safety-filter.js";
+
+const log = createLogger("held-results");
+const namespace = openFeatureNamespace("safety-filter", undefined, { role: "authority" });
+const MAX_RECORDS = 50;
+const ID = /^[0-9a-f-]{36}$/;
+
+export interface HeldRecord extends HeldResultDetail {
+  toolName: string;
+  /** Only while the person can still show it. */
+  content?: string;
+}
+
+const folderOf = (sessionId: string) => createHash("sha256").update(sessionId).digest("hex").slice(0, 32);
+const fileOf = (sessionId: string, id: string) => join(folderOf(sessionId), `${id}.json`);
+const read = (sessionId: string, id: string) => namespace.readJson<HeldRecord | null>(fileOf(sessionId, id), null);
+
+/** Records still being completed. */
+const open = new Map<string, Promise<void>>();
+/** Results the person chose to show and no request carried yet, per conversation. Read from disk once per run of the app. */
+const shown = new Map<string, Promise<Set<string>>>();
+
+async function write(sessionId: string, id: string, record: HeldRecord): Promise<void> {
+  await namespace.childDir(folderOf(sessionId));
+  await namespace.writeJson(fileOf(sessionId, id), record);
+}
+
+async function dropOldest(sessionId: string): Promise<void> {
+  const folder = join(namespace.dir, folderOf(sessionId));
+  const names = await readdir(folder);
+  if (names.length <= MAX_RECORDS) return;
+  const aged = await Promise.all(names.map(async (name) => ({ name, at: (await stat(join(folder, name))).mtimeMs })));
+  for (const { name } of aged.sort((a, b) => a.at - b.at).slice(0, names.length - MAX_RECORDS)) await rm(join(folder, name), { force: true });
+}
+
+/** Keeps a result for the person beside the turn, which waits for neither the file nor the passage. */
+export function keepForPerson(sessionId: string, id: string, record: HeldRecord, findPassage: () => Promise<string | undefined>): void {
+  const work = (async () => {
+    await write(sessionId, id, record);
+    const passage = await findPassage();
+    if (passage) await write(sessionId, id, { ...record, passage });
+    await dropOldest(sessionId);
+  })().catch((error: unknown) => { log.warn({ err: error }, "could not keep what the safety filter found"); }).finally(() => { open.delete(id); });
+  open.set(id, work);
+}
+
+export async function readHeldResult(sessionId: string, id: string): Promise<HeldResultDetail | undefined> {
+  if (!ID.test(id)) return undefined;
+  await open.get(id);
+  const record = await read(sessionId, id);
+  if (!record) return undefined;
+  const { source, passage, answer, canShow } = record;
+  return { source, ...(passage ? { passage } : {}), ...(answer ? { answer } : {}), ...(canShow ? { canShow } : {}) };
+}
+
+function shownIn(sessionId: string): Promise<Set<string>> {
+  let ids = shown.get(sessionId);
+  if (!ids) {
+    ids = (async () => {
+      const names = await readdir(join(namespace.dir, folderOf(sessionId))).catch(() => []);
+      const waiting = new Set<string>();
+      for (const name of names) {
+        const id = name.slice(0, -".json".length);
+        const record = ID.test(id) ? await read(sessionId, id) : null;
+        if (record?.answer === "shown" && record.content !== undefined) waiting.add(id);
+      }
+      return waiting;
+    })();
+    shown.set(sessionId, ids);
+  }
+  return ids;
+}
+
+/** The person's one answer. False when the result is gone or already has another answer. */
+export async function answerHeldResult(sessionId: string, id: string, answer: "shown" | "kept"): Promise<boolean> {
+  if (!ID.test(id)) return false;
+  await open.get(id);
+  const waiting = await shownIn(sessionId);
+  const record = await read(sessionId, id);
+  if (!record?.canShow) return false;
+  const { content, canShow: _asked, ...rest } = record;
+  await write(sessionId, id, { ...rest, answer, ...(answer === "shown" ? { content } : {}) });
+  if (answer === "shown") waiting.add(id);
+  return true;
+}
+
+/** What the person chose to show since the last request. The caller calls `delivered` once the conversation holds it. */
+export async function takeShownResults(sessionId: string): Promise<{ results: HeldRecord[]; delivered: () => Promise<void> }> {
+  const waiting = await shownIn(sessionId);
+  const taken: { id: string; record: HeldRecord }[] = [];
+  for (const id of waiting) {
+    const record = await read(sessionId, id);
+    if (record?.content !== undefined) taken.push({ id, record });
+  }
+  return {
+    results: taken.map(({ record }) => record),
+    delivered: async () => {
+      for (const { id, record: { content: _delivered, ...rest } } of taken) {
+        waiting.delete(id);
+        await write(sessionId, id, rest);
+      }
+    },
+  };
+}
+
+/** Goes with the conversation. */
+export async function deleteHeldResults(sessionId: string): Promise<void> {
+  shown.delete(sessionId);
+  await rm(join(namespace.dir, folderOf(sessionId)), { recursive: true, force: true });
+}

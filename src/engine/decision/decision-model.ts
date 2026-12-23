@@ -1,7 +1,7 @@
 // Asks a decision model typed questions about a state. Every failure is an outcome of its own, never an answer.
 // The SDK's decision API is experimental: this is the only file that calls it, and decision-model.test.ts pins what is relied on.
 import { AISDKError, APICallError, experimental_decide, Experimental_DecisionRefusalError } from "ai";
-import { mayReceiveContent, type DecisionFailure, type DecisionModelEntry } from "../../shared/decision-model.js";
+import { mayReceiveContent, type DecisionContent, type DecisionFailure, type DecisionModelEntry } from "../../shared/decision-model.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { createDecisionModel } from "../llm/provider-factory.js";
@@ -26,6 +26,8 @@ interface DecisionRequest<Questions extends Record<string, DecisionQuestion>> {
   questions: Questions;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** What `state` holds; the user agreed to each kind apart. */
+  content?: DecisionContent;
   /** Who asks, so its use is counted apart. */
   functionId?: ModelCallFunctionId;
 }
@@ -62,9 +64,9 @@ function failureOf(error: unknown): DecisionFailure {
 export async function decide<const Questions extends Record<string, DecisionQuestion>>(
   deps: SystemSubagentRouteDeps,
   entry: DecisionModelEntry,
-  { state, questions, timeoutMs, signal, functionId = MODEL_CALL_FUNCTION_IDS.decision }: DecisionRequest<Questions>,
+  { state, questions, timeoutMs, signal, content, functionId = MODEL_CALL_FUNCTION_IDS.decision }: DecisionRequest<Questions>,
 ): Promise<DecisionOutcome<Questions>> {
-  if (!mayReceiveContent(entry)) return failed("consent-required");
+  if (!mayReceiveContent(entry, content)) return failed("consent-required");
   const { ref } = entry;
   const questionText = JSON.stringify(questions);
   // A longer request is not sent and not cut.
@@ -115,6 +117,7 @@ export async function decide<const Questions extends Record<string, DecisionQues
 export function askTestQuestion(deps: SystemSubagentRouteDeps, entry: DecisionModelEntry) {
   return decide(deps, entry, {
     state: "The sky is blue.",
+    content: "test",
     questions: { check: { type: "boolean", instructions: "Does the text name a color?" } },
     timeoutMs: TOOL_TIMEOUT_POLICY.decisionModelCheckMs,
   });

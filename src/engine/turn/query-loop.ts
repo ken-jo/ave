@@ -53,6 +53,7 @@ import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
+import { createToolResultCheck, shownResultTexts } from "../safety-filter.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
@@ -934,6 +935,12 @@ export async function queryLoop(
           pendingBuiltinNotice = "";
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
+        // Results the safety filter held back and the person chose to show. As outside content they weigh on memory like the first time.
+        const shownResults = await shownResultTexts(effectiveSessionId, turnToolResultTokenCap);
+        if (lastRow && shownResults.texts.length > 0) {
+          texts.push(...shownResults.texts);
+          bounds.onMemoryCaptureTaint?.("external-tool-result");
+        }
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
         if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
@@ -941,7 +948,10 @@ export async function queryLoop(
           emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
         }
         const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
-        if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+        if (lastRow && patch) {
+          self.history.updateRowMeta(lastRow, patch);
+          await shownResults.delivered();
+        }
         stampSystemPrompt();
       }
       // A tool loaded, activated or dropped during the turn changes the definitions every sent block follows.
@@ -2019,6 +2029,14 @@ export async function queryLoop(
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          checkToolResult: createToolResultCheck({
+            deps: self.deps,
+            sessionId: bounds?.sessionIdOverride ?? self.sessionId,
+            unattended: bounds.unattendedAuthority !== undefined || self.deps.headless === true || turnExtensionPolicyContext.getStore()?.unattendedStage !== undefined,
+            canShow: self.sessionKind === "main" && self.deps.headless !== true && (bounds.spawnDepth ?? 0) === 0,
+            findTool: (name) => self.deps.toolRegistry.findByName(name),
+            producerOf: toolResultProducerIn(self.history.getMessages()),
+          }),
           toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
@@ -2428,6 +2446,7 @@ function toolResultMeta(
         ...(callMeta?.mcpServerId ? { mcpServerId: callMeta.mcpServerId } : {}),
         ...(callMeta?.cancelled ? { cancelled: true } : {}),
         ...("uiPayload" in result && result.uiPayload ? { uiPayload: result.uiPayload } : {}),
+        ...(callMeta?.safetyFilter ? { safetyFilter: callMeta.safetyFilter } : {}),
       }
     : undefined;
   const permissionReview = review

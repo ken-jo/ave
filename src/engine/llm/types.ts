@@ -125,6 +125,8 @@ export interface MessageMeta {
     pluginId?: string;
     mcpServerId?: string;
     uiPayload?: import("../../mcp/types.js").McpUiPayload;
+    /** What the safety filter says about the result, for the person only. */
+    safetyFilter?: import("../../shared/safety-filter.js").SafetyFilterMark;
     /** Stopped by the user mid-flight — a deliberate halt, not a failure. */
     cancelled?: boolean;
   };

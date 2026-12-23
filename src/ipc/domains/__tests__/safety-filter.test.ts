@@ -1,0 +1,86 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { foreignFrameEvent, hostFrameEvent } from "../../../__tests__/test-helpers.js";
+import { keepForPerson, takeShownResults } from "../../../memory/held-results.js";
+import { isSensitivePath } from "../../../permissions/sensitive-paths.js";
+import type { DecisionModelEntry, DecisionModelRef } from "../../../shared/decision-model.js";
+import { SETTINGS } from "../../../shared/ipc-channels.js";
+import { DEFAULT_SAFETY_FILTER_SETTINGS } from "../../../shared/safety-filter.js";
+import type { IpcDeps } from "../../types.js";
+import { registerSafetyFilterHandlers } from "../safety-filter.js";
+
+const handlers = new Map<string, (...args: unknown[]) => unknown>();
+vi.mock("electron", () => ({ ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) } }));
+vi.mock("../settings.js", () => ({ broadcastSettingsFromMain: async () => undefined }));
+
+const home = mkdtempSync(join(tmpdir(), "ave-held-results-"));
+const intent = { inputOrigin: "user-keyboard", userActivation: true };
+const ref: DecisionModelRef = {
+  vendor: "openai-compatible", model: "judge", wire: "systemone",
+  route: { vendor: "openai-compatible", baseUrl: "https://api.example.test/v1", credentialScope: "llm.apiKey.openai-compatible", wire: "openai-chat" },
+};
+const SESSION = "11111111-1111-4111-8111-111111111111";
+const ID = "22222222-2222-4222-8222-222222222222";
+const at = "2026-12-24T00:00:00.000Z";
+let settings: Record<string, unknown>;
+
+const call = (channel: string, body: object = {}, event: unknown = hostFrameEvent(), gesture: object = { intent }) => handlers.get(channel)?.(event, { ...body, ...gesture });
+
+beforeAll(() => { vi.stubEnv("AVE_HOME", home); });
+afterAll(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+beforeEach(() => {
+  handlers.clear();
+  const entry: DecisionModelEntry = { ref, inputLimitBytes: 65_536, runsOnThisComputer: false, consentedAt: at };
+  settings = { safetyFilter: DEFAULT_SAFETY_FILTER_SETTINGS, decisionModels: [entry] };
+  registerSafetyFilterHandlers({
+    settingsService: { get: (key: string) => settings[key], set: async (key: string, value: unknown) => { settings[key] = value; } },
+  } as unknown as IpcDeps);
+});
+
+describe("the safety filter's settings", () => {
+  it("turn on only with a model that may read tool results", async () => {
+    const next = { ...DEFAULT_SAFETY_FILTER_SETTINGS, on: true };
+    expect(await call(SETTINGS.safetyFilterSet, next)).toEqual({ ok: false, error: "decision-model-consent-required" });
+    // Agreed to for messages, not for tool results.
+    expect(await call(SETTINGS.safetyFilterSet, { ...next, judge: ref })).toEqual({ ok: false, error: "decision-model-consent-required" });
+    settings.decisionModels = [{ ref, inputLimitBytes: 65_536, runsOnThisComputer: false, resultsConsentedAt: at }];
+    expect(await call(SETTINGS.safetyFilterSet, { ...next, judge: ref })).toEqual({ ok: true, settings: { ...next, judge: ref } });
+    expect(await call(SETTINGS.safetyFilter)).toEqual({ ok: true, settings: { ...next, judge: ref } });
+  });
+
+  it("refuse values outside the page's range, a request without a gesture and another frame", async () => {
+    expect(await call(SETTINGS.safetyFilterSet, { ...DEFAULT_SAFETY_FILTER_SETTINGS, hideFrom: 0.2 })).toEqual({ ok: false, error: "invalid-safety-filter" });
+    expect(await call(SETTINGS.safetyFilterSet, DEFAULT_SAFETY_FILTER_SETTINGS, hostFrameEvent(), {})).toMatchObject({ ok: false });
+    expect(await call(SETTINGS.safetyFilterSet, DEFAULT_SAFETY_FILTER_SETTINGS, foreignFrameEvent())).toMatchObject({ ok: false });
+  });
+});
+
+describe("a result that was held back", () => {
+  const body = { sessionId: SESSION, id: ID };
+  beforeEach(() => { keepForPerson(SESSION, ID, { toolName: "web_fetch", source: "https://hotel.example", content: "planted", canShow: true }, async () => "a passage"); });
+
+  it("never sends its whole content to the page, and is shown to the model only by the person's own gesture", async () => {
+    expect(await call(SETTINGS.heldResult, body)).toEqual({ ok: true, detail: { source: "https://hotel.example", passage: "a passage", canShow: true } });
+    expect(await call(SETTINGS.heldResultAnswer, { ...body, answer: "shown" }, hostFrameEvent(), {})).toMatchObject({ ok: false });
+    expect((await takeShownResults(SESSION)).results).toEqual([]);
+    expect(await call(SETTINGS.heldResultAnswer, { ...body, answer: "shown" })).toMatchObject({ ok: true, detail: { answer: "shown" } });
+    const { results, delivered } = await takeShownResults(SESSION);
+    expect(results).toMatchObject([{ content: "planted" }]);
+    // Until the conversation holds it, it waits for the next request.
+    expect((await takeShownResults(SESSION)).results).toHaveLength(1);
+    await delivered();
+    expect((await takeShownResults(SESSION)).results).toEqual([]);
+  });
+
+  it("is gone for an unknown conversation or a made-up name", async () => {
+    expect(await call(SETTINGS.heldResult, { sessionId: "other", id: ID })).toEqual({ ok: false, error: "held-result-gone" });
+    expect(await call(SETTINGS.heldResult, { sessionId: SESSION, id: "../../settings" })).toEqual({ ok: false, error: "held-result-gone" });
+  });
+
+  it("lies where the agent's file tools and shell cannot read", () => {
+    expect(isSensitivePath(join(home, "safety-filter", "abc", `${ID}.json`), "read")).toBeTruthy();
+    expect(isSensitivePath(join(home, "safety-filter", "abc", `${ID}.json`), "write")).toBeTruthy();
+  });
+});

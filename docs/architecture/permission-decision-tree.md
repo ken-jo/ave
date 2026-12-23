@@ -394,6 +394,8 @@ image and verified cleanup, with no claim of pre-launch image-identity proof
 or of name-based denies following an object renamed by a same-user host
 process while the holder lives.
 
+안전 필터: 모델에 전달되는 도구 결과를 숨기거나 표시할 뿐, 어떤 권한 결정도 바꾸지 않는다.
+
 ## Mode behaviour matrix (owner clarification 2026-10-30)
 
 Modes are behaviour, not labels. Each column matches the reference hosts' equivalent mode.
