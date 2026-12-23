@@ -453,7 +453,7 @@ describe("GitMarketplaceTab package sheet", () => {
     const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:hook-kit");
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
-    expect(review).toHaveTextContent("그 시작도 허용해야만 격리 없이 시작됩니다");
+    expect(review).toHaveTextContent("격리 없이 시작하기 전에 Ave가 묻습니다");
     expect(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')).toBeEnabled();
   });
 

@@ -41,8 +41,8 @@ read when Ave starts.
 |---|---|
 | Off | Starts on the host with your permissions, with no further question |
 | On, macOS or Linux, container ready | Runs in the container |
-| On, Windows, container ready | Runs in the container. A program that the container does not accept is refused. An installed Ave can ask to run it once without isolation while someone is at the desktop; a development build refuses it |
-| On, no container available | Starts without isolation only after a person allows that start. With nobody present it does not start |
+| On, Windows, container ready | Runs in the container. A program that the container does not accept, for example some programs installed outside Ave, is refused. For a hook, an installed Ave can ask to run it once without isolation while someone is at the desktop. A server is ordinarily just refused, because approval and reload start it outside a chat turn. A development build asks for neither |
+| On, no container available | Ave asks before it starts without isolation. With nobody present it does not start |
 | Isolation check running or failed | Refused |
 
 When extension confinement is turned off, parts that were approved while it was on run

@@ -86,13 +86,17 @@ function renderLocalReview(startConfinement: LocalExecutionReview["startConfinem
 
 it.each(["off", "contained", "contained-or-ask", "contained-or-refused", "ask", "refused"] as const)(
   "says how a local server and a local hook start while the host reports %s", (state) => {
-    const sentence = t(`gitMarketplace.review.programStart.${state}`);
-    for (const [servers, hooks, pending] of [
-      [{ notes: stdioServer }, [], { pendingMcp: ["notes"], pendingHooks: [] }],
-      [{}, [hookPart({})], { pendingMcp: [], pendingHooks: [0] }],
+    // Only a hook can be asked about: a server starts outside a chat turn.
+    const serverState = state === "contained-or-ask" ? "contained-or-refused" : state;
+    for (const [servers, hooks, pending, shown] of [
+      [{ notes: stdioServer }, [], { pendingMcp: ["notes"], pendingHooks: [] }, serverState],
+      [{ notes: stdioServer }, [hookPart({ handlerType: "http", command: [] })], { pendingMcp: ["notes"], pendingHooks: [] }, serverState],
+      [{ notes: stdioServer }, [hookPart({})], { pendingMcp: ["notes"], pendingHooks: [] }, serverState],
+      [{}, [hookPart({})], { pendingMcp: [], pendingHooks: [0] }, state],
+      [{ notes: stdioServer }, [hookPart({})], { pendingMcp: ["notes"], pendingHooks: [0] }, state],
     ] as const) {
       const view = renderLocalReview(state, servers, [...hooks], { pendingMcp: [...pending.pendingMcp], pendingHooks: [...pending.pendingHooks] });
-      expect(screen.getByTestId("component-start-notice").textContent).toBe(sentence);
+      expect(screen.getByTestId("component-start-notice").textContent).toBe(t(`gitMarketplace.review.programStart.${shown}`));
       view.unmount();
     }
   });
