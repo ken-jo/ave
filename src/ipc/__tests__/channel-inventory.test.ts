@@ -122,6 +122,7 @@ const SERVICE_KEYS: (string | symbol)[] = [
   "pythonRuntime",
   "pythonPath",
   "singleHopNetworkFetch",
+  "providerFetch",
   "pluginRuntime",
   "pluginMarketplace",
   "settingsService",

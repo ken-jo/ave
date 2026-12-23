@@ -171,7 +171,8 @@ function withCompactSummaryInLatestBoundary(
   return messages;
 }
 
-/** Ensure forked or legacy history carries its summary in one boundary row; repeated application is inert. */
+/** Ensure forked or legacy history carries its summary in one boundary row; repeated application is inert. A row added or
+ * rewritten in front of the others changes what their signed thinking was produced after, so they lose it. */
 export function withSummaryBoundary(
   messages: GenericMessage[],
   source: { compactNum: number; summary: string | undefined; trigger?: "auto-compact" | "manual"; createdAt?: string },
@@ -179,7 +180,8 @@ export function withSummaryBoundary(
   const summary = source.summary;
   if (summary === undefined || summary.length === 0) return messages;
   if (messages.some((m) => m.role === "user" && m.meta?.compactBoundary === true)) {
-    return withCompactSummaryInLatestBoundary(messages, summary);
+    const migrated = withCompactSummaryInLatestBoundary(messages, summary);
+    return migrated === messages ? messages : withoutReplayedReasoning(migrated, true);
   }
   const createdAt = source.createdAt === undefined ? Number.NaN : new Date(source.createdAt).getTime();
   const boundaryRow: GenericMessage = {
@@ -198,7 +200,7 @@ export function withSummaryBoundary(
       },
     },
   };
-  return [boundaryRow, ...messages];
+  return [boundaryRow, ...withoutReplayedReasoning(messages, true)];
 }
 
 const MAX_PARSE_RETRY = 1;

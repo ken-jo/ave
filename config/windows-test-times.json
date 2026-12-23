@@ -806,7 +806,6 @@
     "src/main/__tests__/routines-store.test.ts": 4515,
     "src/main/__tests__/routines-template-run.test.ts": 16073,
     "src/main/__tests__/run-classification.test.ts": 133,
-    "src/main/__tests__/safe-llm-fetch.test.ts": 29,
     "src/main/__tests__/seed-ave-home-docs.test.ts": 3238,
     "src/main/__tests__/session-goal-revival.test.ts": 10,
     "src/main/__tests__/session-goal-store.test.ts": 12,

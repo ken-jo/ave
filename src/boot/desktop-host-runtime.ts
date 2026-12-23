@@ -1,12 +1,14 @@
 import { approvalPresentationDenial, installApprovalCardPresenters } from "../permissions/approval-presentation.js";
 import { desktopApprovalCardPresenters, pickNativeFiles } from "../main/desktop-approval-presentation.js";
 import { closeMainWindowDocuments } from "../main/main-window-host.js";
+import tls from "node:tls";
 import { app, BaseWindow, nativeImage, Notification, powerMonitor, session, shell } from "electron";
 import { createDeviceCodePresentation } from "../main/device-code-dialog.js";
 import { desktopSecretEncryption } from "../main/desktop-secret-encryption.js";
 import { browserCapturePixelRatio } from "../main/browser/browser-capture-desktop.js";
 import { browserGuestOwnerWindow } from "../main/browser/browser-guest-owner.js";
 import { createDesktopNetworkFetch } from "./steps/desktop-network-fetch.js";
+import { createProviderTransport } from "../main/provider-transport.js";
 import { prepareDesktopRelease } from "./steps/desktop-release.js";
 import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopFloatingDock, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
@@ -57,6 +59,8 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
   // executable, whatever id the app sets. An isolated start of another copy therefore never creates it and keeps notifications in the app.
   const osNotifications = () => !isIsolatedCopyStart();
   const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
+  const resolveProxy = desktopProxy(url => session.defaultSession.resolveProxy(url));
+  const providers = createProviderTransport({ resolveProxy, configuredEndpointCa: () => tls.getCACertificates("system") });
   logStartStep("system language");
   const host: BootHost = {
     execPath: process.execPath,
@@ -67,10 +71,12 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     isPackaged: app.isPackaged,
     encryption: desktopEncryption(desktopSecretEncryption),
     ...createDesktopNetworkFetch(),
-    resolveProxy: desktopProxy(url => session.defaultSession.resolveProxy(url)),
+    providerFetch: providers.providerFetch,
+    resolveProviderRoutes: providers.resolveProviderRoutes,
+    resolveProxy,
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),
-    close: async () => {},
+    close: providers.close,
     desktop: {
       hasSingleInstanceLock: () => app.hasSingleInstanceLock(),
       getAppWindows,

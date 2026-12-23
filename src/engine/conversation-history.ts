@@ -524,6 +524,10 @@ export class ConversationHistory {
       }
     }
     this.commit(normalizeToolPairInvariant(capped).messages, { via: "transform", ...(declared ? { declared } : {}) });
+    for (const row of this.messages.filter(({ meta }) => meta?.imageNotSaved === true)) {
+      this.withholdReplayedThinkingAfter(row);
+      this.updateRowMeta(row, { imageNotSaved: undefined });
+    }
     // Restored rows were capped elsewhere (a reload, a summary); only the ceiling bounds them.
     this.unmarkedToolResultBound = MAX_TOOL_RESULT_TOKENS;
     this.trim();

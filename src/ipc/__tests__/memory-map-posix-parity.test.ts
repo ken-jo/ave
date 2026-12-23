@@ -1,3 +1,4 @@
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deferred } from '../../__tests__/support/deferred.js';
 import { collectPermissionEvents } from '../../__tests__/support/permission-events.js';
@@ -62,6 +63,7 @@ const platform = process.platform;
 const deps = {
   conversationLoop: { getSessionId: () => "fixture-session", getHistory: () => ({ length: 0, getMessages: () => [] }) },
   memoryManager: { sessions: { searchSessions: state.search, searchSessionsWithCurrentPolicy: async () => [] } },
+  providerFetch: unusedProviderFetch,
   settingsService: { get: () => ({ source: 'provider' }), set: vi.fn() },
   getMainWindow: () => null,
 } as unknown as IpcDeps;

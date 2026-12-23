@@ -22,6 +22,8 @@ const RELEASE_FETCH = (async () => { throw new Error("Unexpected release metadat
 // Direct dependencies are reviewed capabilities; a new helper must reopen this policy review.
 const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   "claude-code-subscription-client.ts": {
+    // Yields the proxy address Ave resolved, never a credential.
+    "./subscription-proxy.js": ["SubscriptionProxyError", "subscriptionProxyEnvironment"],
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "./oauth-login.js": ["OAuthLoginAttempt", "OpenOAuthLogin"],
     "node:fs": ["constants", "promises"],
@@ -42,6 +44,7 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./subscription-runtime-copies.js": ["removeClaudeCodeCopies"],
   },
   "claude-code-conversation-runtime.ts": {
+    "./subscription-proxy.js": ["SubscriptionProxyError", "subscriptionProxyEnvironment"],
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "node:crypto": ["randomUUID"],
     "node:fs": ["promises"],
@@ -98,7 +101,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "fdd5463310806c21f042acb5ef6e46b7c7344d206f21245a2a30fd64142e73ee"
+    "streamTurn": "e7363c9018cae37bbf1b4e861bb9cddd828277639cc1d2dc487252376ec94c82"
   },
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",

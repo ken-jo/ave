@@ -67,7 +67,7 @@ vi.mock("electron", () => ({
     getPreferredSystemLanguages: io.systemLanguages,
   },
   powerMonitor: {},
-  session: { fromPartition: vi.fn() },
+  session: { fromPartition: vi.fn(), defaultSession: { setProxy: vi.fn(async () => undefined) } },
 }));
 vi.mock("../host-instance-lock.js", () => ({ acquireHostInstanceLock: io.acquireHostInstanceLock }));
 vi.mock("../../boot.js", () => ({ bootstrap: io.sharedBootstrap }));

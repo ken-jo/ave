@@ -1,9 +1,10 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import { RuntimeProcessFixture as FakeRuntimeProcess } from "./support/runtime-process.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { makeRecordedSpawn } from "../../__tests__/test-helpers.js";
 import {
   AcpSubscriptionRuntimeClient,
@@ -118,6 +119,25 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
     renameSync(runtimeTempDir, `${runtimeTempDir}-moved`);
     await expect(client.startDeviceCodeLogin()).rejects.toMatchObject({ code: "acp-operation-failed" });
     expect(spawnCalls).toHaveLength(0);
+  });
+
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const { client, spawnCalls } = createLoginHarness();
+    await expect(client.startDeviceCodeLogin()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(client.verify()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(spawnCalls).toHaveLength(0);
+  });
+
+  it("starts the child on the proxy Ave resolved, not the inherited one", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
+    const { client, spawnCalls } = createLoginHarness();
+    await client.startDeviceCodeLogin();
+
+    expect(spawnCalls[0]?.options.env).toMatchObject({ HTTPS_PROXY: "http://proxy.test:8080" });
   });
 
   it("uses only the fixed Kimi device-code argv and never projects untrusted runtime output", async () => {

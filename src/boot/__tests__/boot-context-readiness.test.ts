@@ -13,7 +13,7 @@ describe("BootContext readiness", () => {
     });
 
     expect(() => assertBootContextReady(ctx)).toThrowError(
-      /boot-context-incomplete: missing tracing, networkFetch, singleHopNetworkFetch, llmFetch/,
+      /boot-context-incomplete: missing tracing, networkFetch, singleHopNetworkFetch, providerFetch/,
     );
     expect(() => assertBootContextReady(ctx)).toThrowError(/rationaleHostService/);
     expect(() => assertBootContextReady(ctx)).toThrowError(/rationaleHostWiring/);

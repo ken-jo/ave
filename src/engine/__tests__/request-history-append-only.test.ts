@@ -523,6 +523,86 @@ describe("request history is append-only", () => {
     expect(before.messages.some((row) => row.role === "assistant" && row.thinkingBlocks?.some((block) => block.signature === "sig-after"))).toBe(true);
   });
 
+  it.each([
+    ["after the turn's final save", false],
+    // A host exit in the middle of the turn leaves only the rows progress saves appended one by one.
+    ["when only progress saves ran", true],
+  ])("stops replaying signed thinking after a tool image the saved session no longer has, %s", async (_label, progressOnly) => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    let loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const signed = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    const signatures = (index: number) => provider.requests.at(index)?.messages.flatMap((row) =>
+      row.role === "assistant" ? (row.thinkingBlocks ?? []).map((block) => block.signature) : []);
+    provider.script.push(signed(toolCall("toolu_shot", "shot"), "shot"), signed(toolCall("toolu_after", "small"), "after"), answer("seen"));
+    await loop.runTurn("take a screenshot", undefined, undefined, { ...userKeyboardTurn() });
+    expect(signatures(-1)).toEqual(["sig-shot", "sig-after"]);
+
+    let sessionId = loop.sessionId;
+    if (progressOnly) {
+      const rows = loop.getHistory().getMessages();
+      sessionId = "7c0b9a52-1d3e-4f60-8a7b-2c4d6e8f0a1b";
+      await repository.saveSession(sessionId, rows.slice(0, 1));
+      for (let end = 2; end <= rows.length; end++) await repository.appendSessionProgress(sessionId, rows.slice(0, end));
+    }
+    const reopen = async () => {
+      loop = makeLoop(repository, provider);
+      await loop.resetAndResume(sessionId);
+    };
+    await reopen();
+    provider.script.push(signed(toolCall("toolu_next", "small"), "next"), answer("ok"));
+    await loop.runTurn("thanks", undefined, undefined, { ...userKeyboardTurn() });
+    expect(signatures(-2)).toEqual(["sig-shot"]);
+    // Produced after the image was gone, so it stays valid through the next reopen.
+    await reopen();
+    provider.script.push(answer("bye"));
+    await loop.runTurn("bye", undefined, undefined, { ...userKeyboardTurn() });
+    expect(signatures(-1)).toEqual(["sig-shot", "sig-next"]);
+  });
+
+  it("repeats attached images and files byte for byte after a reload and after a rewind, so signed thinking stays valid", async () => {
+    const repository = new SessionRepository({ aveDir: dir });
+    const provider = new RecordingProvider();
+    let loop = makeLoop(repository, provider);
+    await loop.resetAndResume(SESSION_ID);
+    const signed = (events: StreamEvent[], label: string): StreamEvent[] => events.map((event) =>
+      event.type === "message_complete" ? { ...event, thinkingBlocks: [{ thinking: `reasoning ${label}`, signature: `sig-${label}` }] } : event);
+    const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const attachments = [
+      { type: "image" as const, image: `data:image/png;base64,${pixel}`, mimeType: "image/png" },
+      { type: "file" as const, data: `data:application/pdf;base64,${Buffer.from("%PDF-1.4\n%%EOF").toString("base64")}`, mimeType: "application/pdf" },
+    ];
+    provider.script.push(signed(toolCall("toolu_a", "small"), "a"), signed(toolCall("toolu_b", "medium"), "b"), answer("seen"));
+    await loop.runTurn("look at these", undefined, undefined, { ...userKeyboardTurn(), attachments });
+    const sent = await wireBlocks("claude", provider.requests.at(-1) as Recorded);
+    expect(sent.join()).toContain(pixel);
+    expect(sent.join()).toContain("application/pdf");
+    expect(sent.join()).toContain("sig-b");
+
+    const sessionId = loop.sessionId;
+    loop = makeLoop(repository, provider);
+    await loop.resetAndResume(sessionId);
+    provider.script.push(answer("yes"));
+    await loop.runTurn("again", undefined, undefined, { ...userKeyboardTurn() });
+    expect(firstBreak(sent, await wireBlocks("claude", provider.requests.at(-1) as Recorded))).toBe(-1);
+
+    // Editing a message truncates the history before it (chat rewind) and sends the new text.
+    const rows = loop.getHistory().getMessages();
+    loop.getHistory().truncate(rows.findLastIndex((row) => row.role === "user"));
+    await repository.saveSession(sessionId, loop.getHistory().getMessages());
+    for (const reopened of [false, true]) {
+      if (reopened) {
+        loop = makeLoop(repository, provider);
+        await loop.resetAndResume(sessionId);
+      }
+      provider.script.push(answer("edited"));
+      await loop.runTurn("edited question", undefined, undefined, { ...userKeyboardTurn() });
+      expect(firstBreak(sent, await wireBlocks("claude", provider.requests.at(-1) as Recorded))).toBe(-1);
+    }
+  });
+
   it("compacts a turn whose images reach the per-request bound, below the token threshold", async () => {
     const repository = new SessionRepository({ aveDir: dir });
     const provider = new RecordingProvider();

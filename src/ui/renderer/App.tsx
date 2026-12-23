@@ -14,7 +14,8 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
-import { ReleaseBadge } from "./components/ReleaseBadge.js";
+import { ReleaseNotice } from "./components/ReleaseNotice.js";
+import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -169,6 +170,7 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
+import { subscriptionRuntimeInstallCommand } from "../../shared/subscription-runtime.js";
 import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
@@ -1220,11 +1222,14 @@ export function App() {
 
   // A file explorer outside the main area (the side panel's tree) asks for a terminal in a folder: it opens beside the
   // focused pane when the canvas has room, otherwise in that pane, as the folder view's own "open terminal here" does.
-  useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command }) => {
+  // An install command from settings opens the same way, in the project folder.
+  useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command, installCommand }) => {
+    const run = installCommand && subscriptionRuntimeInstallCommand(installCommand.runtimeId, installCommand.commandIndex);
     const projectRoot = requestedProjectRoot ?? surfaceProjectRoot();
     if (!projectRoot) return;
-    const terminal = mainSurfaces.create("terminal", { cwd: dir, projectRoot });
+    const terminal = mainSurfaces.create("terminal", { cwd: dir ?? projectRoot, projectRoot });
     if (command !== undefined) stageTerminalCommand(terminal.tabId, command);
+    else if (run !== undefined) stageTerminalCommand(terminal.tabId, run, { submit: true });
     const location: ViewLocation = { view: "terminal", surface: terminal.tabId };
     const paneId = chatGroups.focusedId;
     const beside = chatGroups.canSplit && chatGroups.splitFits(paneId, "row", measuredCanvasSize(chatGroupCanvasRef.current))
@@ -1889,6 +1894,12 @@ export function App() {
     guideFocusRequestedRef.current = false;
     return requested;
   }, []);
+  const { markReleaseSeen } = onboarding;
+  // Seen is recorded once the notes are on screen, not on the click.
+  const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
+    { tab: "getting-started", section: "getting-started-release-notes" },
+    () => markReleaseSeen(id),
+  ), [markReleaseSeen, navigateToSettingsPath]);
   const openGettingStartedFocused = useCallback(() => {
     guideFocusRequestedRef.current = true;
     setGuideFocusRequestSeq((seq) => seq + 1);
@@ -2905,6 +2916,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>
@@ -3006,16 +3018,6 @@ export function App() {
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
-                  releaseBadge={onboarding.releaseBadge ? (
-                    <ReleaseBadge
-                      scenarioId={onboarding.releaseBadge}
-                      onOpen={(id) => navigateToSettingsPath(
-                        { tab: "getting-started", section: "getting-started-release-notes" },
-                        () => onboarding.markReleaseSeen(id),
-                      )}
-                      onDismiss={onboarding.markReleaseSeen}
-                    />
-                  ) : null}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell

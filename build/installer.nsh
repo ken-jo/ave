@@ -76,15 +76,24 @@ Function aveInstallMarketplaceGit
   IfErrors ave_git_extract_failed
   StrCpy $R6 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
   DetailPrint "Ave: downloading git for marketplaces (official MinGit release, sha256-pinned)…"
-  nsExec::ExecToLog '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR" -GitArchSha256 "${AVE_GIT_ARCH_SHA256}"'
+  nsExec::ExecToStack '"$R6" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\${AVE_GIT_INSTALL_SCRIPT}" -InstallDir "$INSTDIR" -DownloadDir "$INSTDIR" -GitArchSha256 "${AVE_GIT_ARCH_SHA256}"'
   Pop $R7
+  Pop $R8
   ; Plain StrCmp: this file is included before LogicLib, so ${If} is unavailable inside a Function.
   StrCmp $R7 "0" ave_git_done ave_git_query_failed
 
   ave_git_extract_failed:
     StrCpy $R7 "1"
+    StrCpy $R8 "setup could not extract the download script or its helper"
   ave_git_query_failed:
     DetailPrint "Ave: git was not installed (exit $R7); marketplaces will use a system git if one is installed. Reinstall while online to retry."
+    DetailPrint "$R8"
+    ; A silent setup shows no details, so the reason also stays beside the app until the next install or uninstall clears $INSTDIR.
+    ClearErrors
+    FileOpen $R9 "$INSTDIR\git-install-failure.txt" w
+    IfErrors ave_git_done
+    FileWrite $R9 "exit $R7$\r$\n$R8"
+    FileClose $R9
 
   ave_git_done:
   Delete "$PLUGINSDIR\ave-git-arch.exe"

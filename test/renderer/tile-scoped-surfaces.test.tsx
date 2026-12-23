@@ -2566,7 +2566,7 @@ describe("notices with two tiles", () => {
     const { container, emitNotificationToast } = await renderApp({ hasApiKey: true });
     await splitIntoTwoTiles(container);
     await act(async () => { emitNotificationToast({ id: "main:1", createdAt: Date.now(), kind: "system", title: "완료", body: "창 전체에 한 번" }); });
-    await waitFor(() => expect(screen.getByTestId("notification-bell-count")).toHaveTextContent("1"));
+    await waitFor(() => expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 1개$/));
     expect(toasts(container)).toHaveLength(0);
     expect(container.querySelectorAll('[data-testid="composer-toast-dock"] [data-testid="status-toast"]')).toHaveLength(0);
     fireEvent.click(screen.getByTestId("notification-bell"));

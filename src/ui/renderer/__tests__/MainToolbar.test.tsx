@@ -1,6 +1,7 @@
 import { setContainerWidths } from "../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
 import { MainToolbar } from "../MainToolbar.js";
 import { ThemeProvider } from "../theme/ThemeProvider.js";
@@ -35,22 +36,43 @@ function renderWithProvider(props: Parameters<typeof MainToolbar>[0]) {
   );
 }
 
-/** The band's own controls, in the order the row is asserted to hold them. */
-const TRACKED_TOOLBAR_IDS = [
-  "app-update-badge-available",
-  "marketplace-update-action",
-  "bootstrap-status-pill",
-  "dev-tools-toggle",
-];
+const FAILED = { phase: "complete" as const, installed: [], failed: [{ id: "local-indexer", error: "npm run postinstall" }] };
+
+function DismissibleFailure() {
+  const [status, setStatus] = useState<typeof FAILED | null>(FAILED);
+  return <TooltipProvider><MainToolbar {...defaultProps({ bootstrapStatus: { status, onDismiss: () => setStatus(null), onRetry: vi.fn(), onOpenPermissions: vi.fn() } })} /></TooltipProvider>;
+}
 
 describe("MainToolbar", () => {
   // The band hosts right-aligned lifecycle and development controls. The search / star / export controls + the
   // collapse toggle moved into the floating sidebar's cluster strip next to the
   // traffic lights (see Sidebar.tsx / Sidebar tests).
-  it("keeps status pills inline without an overflow button on wide screens", () => {
-    renderWithProvider(defaultProps({ appUpdateState: { kind: "available", version: "9.9.9" } }));
-    expect(screen.queryByTestId("toolbar-status-overflow")).toBeNull();
-    expect(screen.getByRole("button", { name: /9.9.9/ })).toBe(screen.getByTestId("app-update-badge-available"));
+  it("explains an app update before anything runs, in a wide band too", async () => {
+    const onInstall = vi.fn();
+    const onSkip = vi.fn();
+    renderWithProvider(defaultProps({ appUpdateState: { kind: "downloaded", version: "9.9.9" }, onInstallAppUpdate: onInstall, onSkipAppUpdate: onSkip }));
+    const user = userEvent.setup();
+    expect(screen.queryByTestId("toolbar-more-menu-trigger")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /9\.9\.9/ }));
+    expect(onInstall).not.toHaveBeenCalled();
+    expect(screen.getByTestId("app-update-skip")).toHaveAccessibleName(t("mainToolbar.skipUpdateAriaLabel", { version: "9.9.9" }));
+    expect(screen.getByTestId("app-update-skip")).toHaveAttribute("title", t("mainToolbar.skipUpdateTitle", { version: "9.9.9" }));
+    await user.click(screen.getByTestId("app-update-badge-downloaded"));
+    await waitFor(() => expect(onInstall).toHaveBeenCalledOnce());
+    expect(onSkip).not.toHaveBeenCalled();
+  });
+
+  it("asks for the direct-send targets again when the narrow menu opens", async () => {
+    await act(async () => { setContainerWidths({ canvasWidth: 360 }); });
+    vi.stubGlobal("__aveDevMode", true);
+    const targets = vi.fn(async () => ({ ok: true, targets: [] as Array<{ targetAgentId: number; label: string }> }));
+    vi.stubGlobal("aveApi", { remoteA2a: { targets, status: vi.fn(async () => ({ ok: false })) } });
+    renderWithProvider(defaultProps({ onOpenDevTools: vi.fn() }));
+    await waitFor(() => expect(targets).toHaveBeenCalledOnce());
+    targets.mockResolvedValue({ ok: true, targets: [{ targetAgentId: 7, label: "Peer" }] });
+    await userEvent.setup().click(await screen.findByTestId("toolbar-more-menu-trigger"));
+    expect(await screen.findByTestId("remote-a2a-trigger")).toBeVisible();
+    expect(targets).toHaveBeenCalledTimes(2);
   });
 
   it("puts back / forward and then the location on its leading edge", () => {
@@ -76,67 +98,90 @@ describe("MainToolbar", () => {
     expect(screen.queryByTestId("sidebar-collapse-toggle")).toBeNull();
   });
 
-  it("uses a counted overflow menu on narrow screens and preserves each update action", async () => {
+  const UPDATE = { key: { sourceId: "ave", kind: "plugin" as const, name: "meeting" }, displayName: "Meeting", from: "1.0.0", to: "2.0.0", state: "manual" as const };
+
+  it("folds every state into one icon on narrow screens, the most serious in front, and keeps each action", async () => {
     await act(async () => { setContainerWidths({ canvasWidth: 360 }); });
     const onReview = vi.fn();
     const onDownload = vi.fn();
-    const updates = [{ key: { sourceId: "ave", kind: "plugin" as const, name: "meeting" }, displayName: "Meeting", from: "1.0.0", to: "2.0.0", state: "manual" as const }];
-    renderWithProvider(defaultProps({ appUpdateState: { kind: "available", version: "9.9.9" }, onDownloadAppUpdate: onDownload, pluginUpdates: { updates, onSkip: vi.fn(), onReview } }));
+    renderWithProvider(defaultProps({
+      appUpdateState: { kind: "available", version: "9.9.9" }, onDownloadAppUpdate: onDownload,
+      pluginUpdates: { updates: [UPDATE], onSkip: vi.fn(), onReview },
+      bootstrapStatus: { status: FAILED, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
+    }));
     const user = userEvent.setup();
-    expect(await screen.findByTestId("toolbar-status-overflow-count")).toHaveTextContent("2");
-    expect(screen.getByTestId("toolbar-status-overflow")).toHaveAccessibleName(/\(2\)|\(2개\)/);
+    const indicator = await screen.findByTestId("toolbar-status-indicator");
+    await waitFor(() => expect(indicator.textContent).toBe(""));
+    expect(indicator).toHaveAccessibleName(/local-indexer.*2/);
+    // No command to offer, so there is no menu, and none of the states hides in one.
+    expect(screen.queryByTestId("toolbar-more-menu-trigger")).toBeNull();
     expect(screen.queryByTestId("marketplace-update-action")).toBeNull();
-    await user.click(await screen.findByTestId("toolbar-status-overflow"));
-    expect(screen.getByTestId("marketplace-update-action")).toHaveAttribute("role", "menuitem");
+    await user.click(indicator);
+    expect(screen.getAllByTestId("toolbar-status-row").map((row) => row.dataset.status)).toEqual(["bootstrap", "app-update", "extension-updates"]);
     await user.click(screen.getByTestId("marketplace-update-action"));
-    expect(onReview).toHaveBeenCalledWith(updates);
-    await user.click(await screen.findByTestId("toolbar-status-overflow"));
+    await waitFor(() => expect(onReview).toHaveBeenCalledWith([UPDATE]));
+    await user.click(indicator);
     await user.click(screen.getByTestId("app-update-badge-available"));
-    expect(onDownload).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onDownload).toHaveBeenCalledOnce());
   });
 
-  it("keeps popup status controls usable from the overflow menu", async () => {
+  it("holds only commands in the narrow menu and gives it no number", async () => {
+    await act(async () => { setContainerWidths({ canvasWidth: 360 }); });
+    vi.stubGlobal("__aveDevMode", true);
+    renderWithProvider(defaultProps({
+      onOpenDevTools: vi.fn(),
+      bootstrapStatus: { status: FAILED, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
+    }));
+    const user = userEvent.setup();
+    const trigger = await screen.findByTestId("toolbar-more-menu-trigger");
+    expect(trigger.textContent).toBe("");
+    expect(trigger).toHaveAccessibleName("더 많은 메뉴");
+    await user.click(trigger);
+    expect(screen.getAllByRole("menuitem").map((item) => item.dataset.testid)).toEqual(["dev-tools-toggle"]);
+  });
+
+  it("closes the explanation with Escape back to the indicator, and hands focus to the notices button when the state is closed", async () => {
+    render(<DismissibleFailure />);
+    const user = userEvent.setup();
+    const indicator = screen.getByTestId("toolbar-status-indicator");
+    indicator.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("toolbar-status-indicator-popover")).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(indicator).toHaveFocus());
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByTestId("bootstrap-status-dismiss"));
+    await waitFor(() => expect(screen.queryByTestId("toolbar-status-indicator")).toBeNull());
+    expect(screen.getByTestId("notification-bell")).toHaveFocus();
+  });
+
+  it("keeps popup commands usable from the narrow menu", async () => {
     await act(async () => { setContainerWidths({ canvasWidth: 360 }); });
     render(<TooltipProvider><ThemeProvider initialAppearance={{ ...DEFAULT_APPEARANCE, zoomLevel: 1 }}><MainToolbar {...defaultProps()} /></ThemeProvider></TooltipProvider>);
     const user = userEvent.setup();
-    await user.click(await screen.findByTestId("toolbar-status-overflow"));
+    await user.click(await screen.findByTestId("toolbar-more-menu-trigger"));
     await user.keyboard("{ArrowDown}{Enter}");
     expect(screen.getByTestId("zoom-controls")).toBeVisible();
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("zoom-controls")).toBeNull();
     await user.keyboard("{Escape}");
-    expect(screen.queryByTestId("toolbar-status-menu")).toBeNull();
+    expect(screen.queryByTestId("toolbar-more-menu")).toBeNull();
   });
 
-  it("lines the lifecycle pills up in one row, app update first", () => {
+  it("gives a wide band one labelled indicator for every state too", async () => {
     renderWithProvider(defaultProps({
       appUpdateState: { kind: "available", version: "9.9.9" },
-      pluginUpdates: {
-        updates: [{ key: { sourceId: "ave", kind: "plugin", name: "meeting" }, displayName: "Meeting", from: "1.0.0", to: "2.0.0", state: "manual" }],
-        onSkip: vi.fn(),
-        onReview: vi.fn(),
-      },
-      bootstrapStatus: {
-        status: { phase: "complete", installed: [], failed: [{ id: "meeting", error: "tarball 404" }] },
-        onDismiss: vi.fn(),
-        onRetry: vi.fn(),
-        onOpenPermissions: vi.fn(),
-      },
+      pluginUpdates: { updates: [UPDATE], onSkip: vi.fn(), onReview: vi.fn() },
+      bootstrapStatus: { status: FAILED, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
     }));
-
-    const toolbar = screen.getByTestId("main-toolbar");
-    const order = Array.from(toolbar.querySelectorAll("[data-testid]"))
-      .map((el) => el.getAttribute("data-testid"))
-      .filter((id): id is string => id !== null && TRACKED_TOOLBAR_IDS.includes(id));
-
-    expect(order).toEqual([
-      "app-update-badge-available",
-      "marketplace-update-action",
-      "bootstrap-status-pill",
-    ]);
+    const indicator = screen.getByTestId("toolbar-status-indicator");
+    expect(indicator).toHaveTextContent("익스텐션 설치 실패+2");
+    expect(screen.queryByTestId("app-update-badge-available")).toBeNull();
+    await userEvent.setup().click(indicator);
+    expect(screen.getAllByTestId("toolbar-status-row").map((row) => row.dataset.status)).toEqual(["bootstrap", "app-update", "extension-updates"]);
   });
 
-  it("keeps a lifecycle pill out of the band while its subject is at rest", () => {
+  it("keeps the indicator out of the band while every subject is at rest", () => {
     renderWithProvider(defaultProps({
       pluginUpdates: {
         updates: [],
@@ -146,9 +191,7 @@ describe("MainToolbar", () => {
       bootstrapStatus: { status: null, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
     }));
 
-    expect(screen.queryByTestId("marketplace-update-action")).toBeNull();
-    expect(screen.queryByTestId("bootstrap-status-pill")).toBeNull();
-    expect(screen.queryByTestId("app-update-badge-available")).toBeNull();
+    expect(screen.queryByTestId("toolbar-status-indicator")).toBeNull();
   });
 
   it("draws the Dev badge as the band's shared status pill, keyboard hint and all", () => {
