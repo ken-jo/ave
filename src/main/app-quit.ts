@@ -492,6 +492,7 @@ export async function runAppShutdownCleanup(options: {
     }
 
     await shutdownHost?.close();
+    log.info("shutdown cleanup completed");
     // LAST step (happy path): flush any remaining buffered logs, then close the production log file sink after every shutdown step has logged.
     await flushLogDestinations();
     closeFileLogSink();
