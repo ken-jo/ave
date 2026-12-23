@@ -214,13 +214,13 @@ export function bindTranscriptSelection(
   const point = (runs: Run[], node: Node | null, offset: number, start = true) => {
     const run = runs.find(candidate => candidate.node === node);
     if (run) return { turn: run.turn, offset: run.offset + offset };
-    // Native selection may end between inline elements. The offset then
+    // Native selection may end between elements, or in one without text of its own. The offset then
     // counts children, not characters. Resolve toward the selected text.
-    if (node?.nodeType !== Node.ELEMENT_NODE || node === root || node === root.querySelector('[role="log"]')) return;
+    if (!node || !root.contains(node) || node === root || node === root.querySelector('[role="log"]')) return;
     const boundary = doc.createRange();
     boundary.setStart(node, offset);
     boundary.collapse(true);
-    const eligible = (item: Run) => node.contains(item.node) && boundary.comparePoint(item.node, 0) === (start ? 1 : -1);
+    const eligible = (item: Run) => boundary.comparePoint(item.node, 0) === (start ? 1 : -1);
     const edge = start ? runs.find(eligible) : runs.findLast(eligible);
     return edge && { turn: edge.turn, offset: edge.offset + (start ? 0 : edge.node.length) };
   };

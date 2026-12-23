@@ -1071,6 +1071,14 @@ describe("transcript window", () => {
       expect(document.getSelection()?.anchorOffset).toBe(1);
     });
 
+    it("keeps the end of a selection that the browser puts between two elements", () => {
+      const { around, text, row, select, copy } = selectable(300);
+      const next = row(301) as HTMLElement;
+      select(text(299), 0, next, 0);
+      around(400);
+      expect(copy()).toBe("299\n300");
+    });
+
     it("holds a row that starts below the blank space and runs past the lower edge", () => {
       const { host, settle, around, scrollTo, visible } = mountRows(rows(600), () => 520);
       around(300);
