@@ -55,12 +55,3 @@ export async function independentNgrok(): Promise<number> {
   onTestFinished(() => { child.kill("SIGKILL"); });
   return vi.waitFor(() => seen().pid, 15_000);
 }
-
-export function processIsRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}

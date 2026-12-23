@@ -1,6 +1,7 @@
 import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fakeNgrok, independentNgrok, processIsRunning } from "../../../__tests__/support/fake-ngrok.js";
+import { fakeNgrok, independentNgrok } from "../../../__tests__/support/fake-ngrok.js";
+import { processIsRunning } from "../../../__tests__/support/process-is-running.js";
 import type { ArtifactShareEndReason, ArtifactShareMinutes, ArtifactShareMode, ArtifactShareSnapshot } from "../../../shared/artifact-share.js";
 import { _startNgrokTunnelForTest, NgrokTunnelError, stopNgrokTunnel, type NgrokTunnel } from "../../ngrok-tunnel.js";
 import { checkShareStart, type CheckedShareStart } from "../share-input.js";
