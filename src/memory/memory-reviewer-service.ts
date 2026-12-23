@@ -51,6 +51,8 @@ export interface MemoryReviewerCallOptions {
   maxTokens?: number;
   systemPrompt?: string;
   signal?: AbortSignal;
+  /** Reject with `CutOffAnswerError` when the answer ended at its output limit. */
+  rejectCutOff?: boolean;
   /** Recheck the host task and source before a queued request reaches the provider. */
   canStart?: () => boolean;
   /** A trusted host recap keeps its originating chat route while using this service's queue and prompt contract. */
@@ -217,6 +219,7 @@ export class MemoryReviewerService {
     return await oneShot(entry.prompt, {
       maxTokens: normalizeMaxTokens(entry.task, entry.options.maxTokens),
       systemPrompt: buildMemoryReviewerSystemPrompt(entry.task, entry.options.systemPrompt),
+      ...(entry.options.rejectCutOff ? { rejectCutOff: true } : {}),
       ...(entry.options.signal ? { signal: entry.options.signal } : {}),
     });
   }

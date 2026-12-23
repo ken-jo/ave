@@ -41,6 +41,9 @@ interface SampleSeededMarker {
   count?: number;
 }
 
+/** Marks the items Ave puts on an empty board. Until the person renames one it is not their work. */
+export const SAMPLE_TITLE_PREFIX = "[Sample] ";
+
 function sampleItems(nowMs: number): Array<{
   input: WorkItemCreateInput;
   run?: { plan: string; output: string };
@@ -49,7 +52,7 @@ function sampleItems(nowMs: number): Array<{
   return [
     {
       input: {
-        title: "[Sample] Draft the weekly work report",
+        title: `${SAMPLE_TITLE_PREFIX}Draft the weekly work report`,
         detail:
           "Collect this week's completed and in-progress items into a weekly report draft. Open the card and choose Run; the agent will plan, request approval, and draft the report after approval.",
         priority: "high",
@@ -59,7 +62,7 @@ function sampleItems(nowMs: number): Array<{
     },
     {
       input: {
-        title: "[Sample] Organize competitor research",
+        title: `${SAMPLE_TITLE_PREFIX}Organize competitor research`,
         detail:
           "The agent is researching sources and drafting a comparison table. The In Progress column shows the live execution state.",
         priority: "medium",
@@ -69,7 +72,7 @@ function sampleItems(nowMs: number): Array<{
     },
     {
       input: {
-        title: "[Sample] Summarize the Q2 retrospective",
+        title: `${SAMPLE_TITLE_PREFIX}Summarize the Q2 retrospective`,
         detail: "A completed example where a subagent ran autonomously after approval and saved the result.",
         priority: "medium",
         status: "completed",

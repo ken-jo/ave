@@ -28,6 +28,7 @@ function terminalSource() {
 }
 
 const label = (tabId: string) => `title ${tabId}`;
+const allowed = async () => true;
 
 describe("parseTerminalNotifications", () => {
   it("reads OSC 9 and OSC 777 notify, ended by BEL or ST", () => {
@@ -62,7 +63,7 @@ describe("useTerminalAttentionWatcher", () => {
 
   it("marks an unseen terminal unread, and a sequence split across chunks still counts once", () => {
     const source = terminalSource();
-    const { unmount } = renderHook(() => useTerminalAttentionWatcher(source, label));
+    const { unmount } = renderHook(() => useTerminalAttentionWatcher(source, label, allowed));
     source.emit("terminal:1", "out \x1b]9;bui");
     expect(getTerminalAttention().size).toBe(0);
     source.emit("terminal:1", `ld done${BEL} more`);
@@ -74,7 +75,7 @@ describe("useTerminalAttentionWatcher", () => {
 
   it("does not ring for a terminal being looked at, and seeing one reads it", () => {
     const source = terminalSource();
-    renderHook(() => useTerminalAttentionWatcher(source, label));
+    renderHook(() => useTerminalAttentionWatcher(source, label, allowed));
     setTerminalAttended("terminal:1", true);
     source.emit("terminal:1", `\x1b]9;seen${BEL}`);
     expect(getTerminalAttention().has("terminal:1")).toBe(false);
@@ -87,7 +88,7 @@ describe("useTerminalAttentionWatcher", () => {
 
   it("skips the scrollback a re-attaching view is replayed", () => {
     const source = terminalSource();
-    renderHook(() => useTerminalAttentionWatcher(source, label));
+    renderHook(() => useTerminalAttentionWatcher(source, label, allowed));
     setTerminalReplaying("terminal:1", true);
     source.emit("terminal:1", `old \x1b]9;already seen${BEL}`);
     setTerminalReplaying("terminal:1", false);
@@ -96,7 +97,7 @@ describe("useTerminalAttentionWatcher", () => {
     expect(getTerminalAttention().get("terminal:1")?.message).toBe("new");
   });
 
-  it("tells the OS only while the window is not focused, and window focus reads what is in view", () => {
+  it("tells the OS only while the window is not focused, and window focus reads what is in view", async () => {
     const shown: Array<{ title: string; body: string | undefined }> = [];
     vi.stubGlobal("Notification", class {
       constructor(title: string, options?: { body?: string }) {
@@ -104,7 +105,7 @@ describe("useTerminalAttentionWatcher", () => {
       }
     });
     const source = terminalSource();
-    renderHook(() => useTerminalAttentionWatcher(source, label));
+    renderHook(() => useTerminalAttentionWatcher(source, label, allowed));
 
     source.emit("terminal:2", `\x1b]9;while focused${BEL}`);
     expect(shown).toEqual([]);
@@ -112,6 +113,7 @@ describe("useTerminalAttentionWatcher", () => {
     focused = false;
     setTerminalAttended("terminal:1", true);
     source.emit("terminal:1", `\x1b]9;while away${BEL}`);
+    await Promise.resolve();
     expect(shown).toEqual([{ title: "title terminal:1", body: "while away" }]);
     // In view but the window was elsewhere: unread until the window comes back.
     expect(getTerminalAttention().has("terminal:1")).toBe(true);
@@ -119,5 +121,19 @@ describe("useTerminalAttentionWatcher", () => {
     window.dispatchEvent(new Event("focus"));
     expect(getTerminalAttention().has("terminal:1")).toBe(false);
     expect(getTerminalAttention().has("terminal:2")).toBe(true);
+  });
+
+  it("shows no system notification while they are switched off, and still marks the terminal", async () => {
+    const shown = vi.fn();
+    vi.stubGlobal("Notification", class { constructor() { shown(); } });
+    const source = terminalSource();
+    const off = vi.fn(async () => false);
+    renderHook(() => useTerminalAttentionWatcher(source, label, off));
+    focused = false;
+    source.emit("terminal:1", `\x1b]9;while away${BEL}`);
+    await vi.waitFor(() => expect(off).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(shown).not.toHaveBeenCalled();
+    expect(getTerminalAttention().has("terminal:1")).toBe(true);
   });
 });

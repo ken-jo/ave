@@ -10,6 +10,9 @@ export type IdleState =
   | "PAUSED"
   | "RESUME_DELAY";
 
+/** The scan ended only because the CPU is busy; the person is still away. */
+export const CPU_BUSY_REASON = "cpu-busy";
+
 export interface PowerMonitorLike {
   getSystemIdleTime(): Promise<number>;
 
@@ -59,6 +62,7 @@ export class IdleSchedulerService {
   private prevCpuTimes: ReturnType<typeof os.cpus> = [];
 
   private sampleGeneration = 0;
+  private pausedForHeat = false;
   private powerSubscribed = false;
   private readonly listeners: Array<{ event: string; handler: (...args: unknown[]) => void }> = [];
   private readonly stateChangeListeners = new Set<IdleStateChangeListener>();
@@ -102,7 +106,11 @@ export class IdleSchedulerService {
         this.subscribeListener(pm, "thermal-state-change", (...args: unknown[]) => {
           const thermalState = args[0];
           if (thermalState === "critical" || thermalState === "serious") {
+            if (this.state === "PAUSED" || this.state === "RESUME_DELAY") return;
+            this.pausedForHeat = true;
             this._transition("PAUSED", `thermal-${thermalState}`);
+          } else if (this.pausedForHeat && this.state === "PAUSED") {
+            this._transition("RUNNING", "thermal-recovered");
           }
         });
       } catch {
@@ -247,6 +255,7 @@ export class IdleSchedulerService {
     if (this.state === newState) return;
     const old = this.state;
     this.state = newState;
+    if (old === "PAUSED") this.pausedForHeat = false;
     this.logger(`[idle-scheduler] ${old} → ${newState} (${reason})`);
 
     // Notify listeners (boot.ts wires the RoutineEngine handoff here). Swallow listener errors — scheduler must never throw.
@@ -277,7 +286,7 @@ export class IdleSchedulerService {
 
     // CPU spike 감지 (10초 평균 상회) → THROTTLED
     if (this.state === "IDLE_SCAN" && this.cpuEma > this.cpuSpikeThreshold) {
-      this._transition("THROTTLED", `cpu-spike ${this.cpuEma.toFixed(2)}`);
+      this._transition("THROTTLED", `${CPU_BUSY_REASON} ${this.cpuEma.toFixed(2)}`);
       return;
     }
 
@@ -315,7 +324,8 @@ export class IdleSchedulerService {
       );
     } else if (!conditionsMet && this.state === "IDLE_SCAN") {
       // 조건 불충족 시 RUNNING 복귀 (THROTTLED는 별도 트리거)
-      this._transition("RUNNING", "conditions no longer met");
+      // A busy CPU ends the scan but not the work it started: a model on this machine is itself the load.
+      this._transition("RUNNING", idleOk && conversationOk && onAC ? CPU_BUSY_REASON : "conditions no longer met");
     } else if (this.state === "THROTTLED") {
       // THROTTLED 상태에서 일정 시간 keystroke 없고 조건 충족 시 IDLE_SCAN 재진입. cycle 1 MED: keystrokeCooldownMs 전용 상수 사용 (기존: conversationCooldownMs 재사용).
       const sinceKey = Date.now() - this.lastKeystrokeAt;
