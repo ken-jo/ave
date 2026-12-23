@@ -23,7 +23,7 @@ import type {
 import type { InputStatusRow } from "../../hooks/use-input-status-row.js";
 import { TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";
 import { getLlmThinkingBudgetRungs } from "../../../../shared/llm-vendor-defaults.js";
-import { readRepoFile } from "../../../../__tests__/test-helpers.js";
+import { deferred, readRepoFile } from "../../../../__tests__/test-helpers.js";
 import { mergeLlmPatch } from "../../../../data/settings-normalization.js";
 import type { LLMSettingsPatch } from "../../../../data/settings-store.js";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
@@ -1057,6 +1057,115 @@ describe("model card (status-row model cell)", () => {
     expect(card).toBeInTheDocument();
   });
 
+  /** Picks the plan model with the answer held back, and closes the card on it. */
+  const pickPlanAndClose = async (view: ReturnType<typeof renderBar>) => {
+    const answer = deferred<Awaited<ReturnType<AveApi["subscriptionUseForChat"]>>>();
+    subscriptionUseForChat.mockReturnValue(answer.promise);
+    const card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId("model-picker-tab:codex")));
+    fireEvent.click(await findOption(card, "codex::plan-large"));
+    expect(await findOption(card, "codex::plan-large")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(card, { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
+    return answer;
+  };
+
+  it("says why a pick was refused after the card was closed on it, and again in the next card", async () => {
+    const view = renderBar();
+    const answer = await pickPlanAndClose(view);
+    await act(async () => { answer.resolve({ ok: false, error: "subscription-runtime-unauthenticated" }); });
+    const reason = t(ERROR_MESSAGE_KEYS["subscription-runtime-unauthenticated"]);
+    expect(view.getByRole("alert")).toHaveTextContent(reason);
+    await openPicker(view);
+    expect(view.getByTestId("model-quick-picker-refusal")).toHaveTextContent(reason);
+    fireEvent.keyDown(view.getByTestId("model-quick-picker"), { key: "Escape" });
+    await waitFor(() => expect(view.queryByRole("alert")).toBeNull());
+  });
+
+  it("keeps a reopened card open, with the pick still on its way, when the earlier pick finishes", async () => {
+    const view = renderBar();
+    const answer = await pickPlanAndClose(view);
+    const card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId("model-picker-tab:codex")));
+    expect(await findOption(card, "codex::plan-large")).toHaveAttribute("aria-disabled", "true");
+    await act(async () => { answer.resolve({ ok: true, status: signedIn("codex") }); });
+    expect(card).toBeInTheDocument();
+    expect(await findOption(card, "codex::plan-large")).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("leaves a subscription that main applied after this window last heard from it", async () => {
+    updateSettings.mockResolvedValue(onSubscription("plan-large"));
+    const view = renderBar();
+    fireEvent.click(await findOption(await openPicker(view), "api:openai-compatible::qwen3.8-27b-nvfp4"));
+    await waitFor(() => expect(subscriptionUseApiForChat).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not let an API pick still being saved undo a newer subscription pick in another pane", async () => {
+    getSettings.mockResolvedValue(onSubscription(null));
+    const saved = deferred<unknown>();
+    updateSettings.mockReturnValue(saved.promise);
+    const older = renderBar({ sessionId: "chat-a" });
+    fireEvent.click(await findOption(await openPicker(older), "api:openai-compatible::qwen3.8-27b-nvfp4"));
+    older.unmount();
+    const newer = renderBar({ sessionId: "chat-b" });
+    const card = await openPicker(newer);
+    fireEvent.click(await waitFor(() => newer.getByTestId("model-picker-tab:codex")));
+    fireEvent.click(await findOption(card, "codex::plan-large"));
+    await act(async () => { saved.resolve(onSubscription(null)); });
+    expect(subscriptionUseForChat).toHaveBeenCalledWith("codex", "plan-large");
+    expect(subscriptionUseApiForChat).not.toHaveBeenCalled();
+  });
+
+  /** The endpoint's own route plus an installed gateway, both with a listed model. */
+  const settingsWithGateway = (presetId?: string) => {
+    const base = settingsWithPins();
+    const listing = (models: string[], baseUrl: string) => ({
+      vendor: "openai-compatible", baseUrl, endpoint: `${baseUrl}/models`, models, fetchedAt: "2026-08-27T00:00:00.000Z",
+    });
+    return {
+      ...base,
+      marketplace: { installedProviderPresets: [{
+        providerId: "example-gateway", label: "Example Gateway", baseUrl: "https://gateway.example.test/v1",
+        defaultModel: "gateway-model", modelOptions: ["gateway-model"], requiresApiKey: true,
+      }] },
+      ...(presetId ? { activeChatModel: { ...base.activeChatModel, model: "gateway-model", marketplaceProviderPresetId: presetId } } : {}),
+      llm: {
+        ...base.llm,
+        ...(presetId ? { marketplaceProviderPresetId: presetId } : {}),
+        vendors: { ...base.llm.vendors, "openai-compatible": { ...base.llm.vendors["openai-compatible"], presetModels: { "example-gateway": "gateway-model" } } },
+        modelListCache: {
+          ...base.llm.modelListCache,
+          "openai-compatible\nhttps://gateway.example.test/v1\nexample-gateway": listing(["gateway-model"], "https://gateway.example.test/v1"),
+        },
+      },
+    };
+  };
+  const GATEWAY_ROW = "api:marketplace-provider:example-gateway";
+
+  it("saves a gateway model under its gateway, and picking the plain endpoint leaves the gateway", async () => {
+    hasApiKey.mockResolvedValue(true);
+    getSettings.mockResolvedValue(settingsWithGateway());
+    const view = renderBar();
+    let card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId(`model-picker-tab:${GATEWAY_ROW}`)));
+    fireEvent.click(await findOption(card, `${GATEWAY_ROW}::gateway-model`));
+    expect(updateSettings).toHaveBeenLastCalledWith({ llm: {
+      provider: "openai-compatible", marketplaceProviderPresetId: "example-gateway",
+      vendors: { "openai-compatible": { presetModels: { "example-gateway": "gateway-model" } } },
+    } });
+    view.unmount();
+
+    getSettings.mockResolvedValue(settingsWithGateway("example-gateway"));
+    const onGateway = renderBar();
+    card = await openPicker(onGateway);
+    fireEvent.click(await waitFor(() => onGateway.getByTestId("model-picker-tab:api:openai-compatible")));
+    fireEvent.click(await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4"));
+    expect(updateSettings).toHaveBeenLastCalledWith({ llm: {
+      provider: "openai-compatible", marketplaceProviderPresetId: "",
+      vendors: { "openai-compatible": { model: "qwen3.8-27b-nvfp4" } },
+    } });
+  });
+
   it("closes on the model already in use without saving it again", async () => {
     const view = renderBar();
     const card = await openPicker(view);
@@ -1127,6 +1236,40 @@ describe("model card (status-row model cell)", () => {
     });
     fireEvent.click(view.getByTestId("model-picker-tab:favorites"));
     expect(optionValues(card)).toContain("codex::plan-large");
+  });
+
+  it("takes a star back and says so when it was not saved", async () => {
+    updateSettings.mockRejectedValue(new Error("write failed"));
+    const view = renderBar();
+    const card = await openPicker(view);
+    await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4");
+    await act(async () => { fireEvent.click(view.getByTestId("model-picker-star:api:openai-compatible::qwen3.8-27b-nvfp4")); });
+    expect(view.getByTestId("model-quick-picker-refusal")).toHaveTextContent(t("modelPicker.saveFailed"));
+    expect(optionValues(card)).toContain("api:openai-compatible::qwen3.8-27b-nvfp4");
+  });
+
+  it("opens the provider settings from Connect", async () => {
+    getSettings.mockResolvedValue(onSubscription("plan-large"));
+    subscriptionRuntimeStatus.mockImplementation(async (provider) => ({ ok: true, status: { ...signedIn(provider), connection: "signed-out" } }));
+    const requests: SettingsSectionRequest[] = [];
+    const unregister = handleSettingsSectionRequests((request) => { requests.push(request); });
+    try {
+      const view = renderBar();
+      await openPicker(view);
+      fireEvent.click(await view.findByTestId("model-picker-tab:codex"));
+      fireEvent.click(await view.findByTestId("model-picker-connect"));
+      expect(requests).toEqual([{ tab: "llm", section: MODEL_PROVIDERS_SECTION }]);
+      expect(view.queryByTestId("model-quick-picker")).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("returns focus to the reasoning chip that opened the card", async () => {
+    const view = renderBar({ enableThinkingChat: true });
+    fireEvent.click(view.getByTestId("iab-status-reasoning"));
+    fireEvent.keyDown(await view.findByTestId("model-quick-picker"), { key: "Escape" });
+    await waitFor(() => expect(view.getByTestId("iab-status-reasoning")).toHaveFocus());
   });
 
   it("returns focus to the chip on Escape", async () => {

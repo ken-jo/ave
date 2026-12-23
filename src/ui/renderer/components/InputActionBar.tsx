@@ -842,6 +842,25 @@ function ModelQuickPicker({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const openingRef = useRef(0);
+  const [pendingPick, setPendingPick] = useState<string | null>(null);
+  // A refusal that arrives after the card closed is shown beside the model until a card has shown it.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const changeOpen = useCallback((next: boolean) => {
+    if (next) openingRef.current += 1;
+    else setRefusal(null);
+    setOpen(next);
+  }, []);
+  const handlePick = async (picked: string, save: () => Promise<string | null>) => {
+    const opening = openingRef.current;
+    setRefusal(null);
+    setPendingPick(picked);
+    const refused = await save();
+    setPendingPick(null);
+    if (refused !== null) setRefusal(refused);
+    // A card opened since then is not this pick's to close.
+    else if (opening === openingRef.current) changeOpen(false);
+  };
   // The chip sits outside the card, so Radix would treat a click on it as "outside"; dismiss, then the click reopens: a flicker. The card is
   // told the chip is not outside, and the chip toggles like the trigger does. Whichever of the two opened the card gets focus back when it closes.
   const chipRef = useRef<HTMLButtonElement>(null);
@@ -852,9 +871,9 @@ function ModelQuickPicker({
     if (!drawn) return;
     return handleModelPickerRequests(sessionId, () => {
       openedByChipRef.current = false;
-      setOpen(true);
+      changeOpen(true);
     });
-  }, [drawn, sessionId]);
+  }, [changeOpen, drawn, sessionId]);
   // Held from mount, so opening never waits for a read that checks a subscription's connection.
   const [settings, setSettings] = useState<AppSettings | null>(null);
   useEffect(() => {
@@ -873,13 +892,16 @@ function ModelQuickPicker({
   const { level, levelLabels, currentLabel, custom, apply } = useReasoningLevel({ enabled: enableThinking, onToggle: onToggleThinking });
 
   const openSettings = (section: string) => {
-    setOpen(false);
+    changeOpen(false);
     if (!requestSettingsSection({ tab: "llm", section })) onOpenModelSettings();
   };
 
   const reasoningLabel = t("bottomActionRow.reasoning");
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={changeOpen}>
+      {refusal === null || open ? null : (
+        <span role="alert" className="shrink-0 text-destructive" data-testid="iab-status-model-refusal">{refusal}</span>
+      )}
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -907,7 +929,7 @@ function ModelQuickPicker({
           title={`${reasoningLabel}: ${currentLabel}`}
           onClick={() => {
             openedByChipRef.current = !open;
-            setOpen(!open);
+            changeOpen(!open);
           }}
           className={`flex shrink-0 cursor-pointer items-center transition-colors duration-(--motion-fast) ease-standard hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
         >
@@ -933,7 +955,11 @@ function ModelQuickPicker({
         {settings ? (
           <ModelPickerCard
             settings={settings}
-            onPicked={() => setOpen(false)}
+            pendingValue={pendingPick}
+            refusal={refusal}
+            onPick={(picked, save) => { void handlePick(picked, save); }}
+            onRefusal={setRefusal}
+            onPicked={() => changeOpen(false)}
             onOpenProvider={() => openSettings(MODEL_PROVIDERS_SECTION)}
           />
         ) : null}

@@ -1,29 +1,20 @@
-import { useState } from "react";
 import { useChatModelCatalog } from "../hooks/use-chat-model-catalog.js";
 import type { AppSettings } from "../types.js";
 import { ModelPickerList } from "./ModelPickerList.js";
 
-/** The composer's model list: a pick takes effect at once, and a refused one says why and leaves the list open. */
-export function ModelPickerCard({ settings, onPicked, onOpenProvider }: {
+/** The composer's model list: a pick takes effect at once. Its opener keeps the pending pick and the refusal, which outlive the card. */
+export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRefusal, onPicked, onOpenProvider }: {
   settings: AppSettings;
+  pendingValue: string | null;
+  refusal: string | null;
+  /** `save` answers null once the pick took, else the reason to show. */
+  onPick: (picked: string, save: () => Promise<string | null>) => void;
+  onRefusal: (reason: string | null) => void;
+  /** The user confirmed the model already in use. */
   onPicked: () => void;
   onOpenProvider: () => void;
 }) {
   const { options, tabs, value, pinned, pick, togglePin } = useChatModelCatalog(settings);
-  const [pendingValue, setPendingValue] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const handlePick = async (picked: string) => {
-    if (picked === value) {
-      onPicked();
-      return;
-    }
-    setRefusal(null);
-    setPendingValue(picked);
-    const refused = await pick(picked);
-    setPendingValue(null);
-    if (refused === null) onPicked();
-    else setRefusal(refused);
-  };
   return (
     <>
       <ModelPickerList
@@ -32,10 +23,13 @@ export function ModelPickerCard({ settings, onPicked, onOpenProvider }: {
         value={value}
         pinned={pinned}
         pendingValue={pendingValue}
-        onPick={(picked) => { void handlePick(picked); }}
+        onPick={(picked) => {
+          if (picked === value) onPicked();
+          else onPick(picked, () => pick(picked));
+        }}
         onTogglePin={(option) => {
-          setRefusal(null);
-          void togglePin(option).then(setRefusal);
+          onRefusal(null);
+          void togglePin(option).then((refused) => { if (refused !== null) onRefusal(refused); });
         }}
         onOpenProvider={onOpenProvider}
       />

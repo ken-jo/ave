@@ -31,6 +31,9 @@ import {
 
 const NO_PINS: readonly string[] = [];
 
+/** Counts the picks of every pane in this window, so an older one can tell it was overtaken. */
+let latestPick = 0;
+
 /** Every provider that is set up and its models, from what settings already hold; connection answers refine it as they arrive. */
 export function useChatModelCatalog(settings: AppSettings) {
   const { t } = useTranslation();
@@ -104,9 +107,14 @@ export function useChatModelCatalog(settings: AppSettings) {
     : activeChatModel.kind === "api" ? unifiedValue(apiProviderId(activeRowId), activeChatModel.model) : "";
 
   /** Null when the change was saved, else the reason to show. */
-  const save = async (patch: Parameters<typeof api.updateSettings>[0]): Promise<string | null> => {
+  const save = async (
+    patch: Parameters<typeof api.updateSettings>[0],
+    onSaved?: (saved: AppSettings) => void,
+  ): Promise<string | null> => {
     const saved = await api.updateSettings(patch);
-    return isIpcErrorResult(saved) ? formatIpcError(saved.error, undefined) : null;
+    if (isIpcErrorResult(saved)) return formatIpcError(saved.error, undefined);
+    onSaved?.(saved);
+    return null;
   };
   const guarded = async (change: () => Promise<string | null>): Promise<string | null> => {
     try {
@@ -119,6 +127,7 @@ export function useChatModelCatalog(settings: AppSettings) {
   const pick = (picked: string) => guarded(async () => {
     const parsed = parseUnifiedValue(picked);
     if (!parsed) return null;
+    const turn = ++latestPick;
     if (isSubscriptionRuntimeId(parsed.providerId)) {
       const result = await api.subscriptionUseForChat(parsed.providerId, parsed.modelId || undefined);
       return result.ok ? null : t(ERROR_MESSAGE_KEYS[result.error]);
@@ -127,6 +136,8 @@ export function useChatModelCatalog(settings: AppSettings) {
     const pickedPreset = marketplaceProviderPresetIdFromSecretId(rowId);
     const vendor = pickedPreset ? "openai-compatible" : rowId;
     if (!isLLMVendor(vendor)) return null;
+    // What main holds after the patch; this window may not have heard of a subscription applied just before it.
+    let leavesSubscription = runtime !== null;
     const refused = await save({
       llm: {
         provider: vendor,
@@ -134,8 +145,11 @@ export function useChatModelCatalog(settings: AppSettings) {
           ? { marketplaceProviderPresetId: pickedPreset ?? "" } : {}),
         vendors: { [vendor]: pickedPreset ? { presetModels: { [pickedPreset]: parsed.modelId } } : { model: parsed.modelId } },
       },
+    }, (saved) => {
+      const active = saved.llm?.activeChatRuntime;
+      if (active) leavesSubscription = active.kind === "subscription";
     });
-    if (refused !== null || runtime === null) return refused;
+    if (refused !== null || !leavesSubscription || turn !== latestPick) return refused;
     // Leaving a subscription has its own request; the settings patch refuses a runtime change.
     const switched = await api.subscriptionUseApiForChat();
     return switched.ok ? null : t(ERROR_MESSAGE_KEYS[switched.error]);
