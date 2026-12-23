@@ -35,6 +35,7 @@ import * as factsJob from "../../shared/windows-boot-path-facts-job.js";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
 import * as osSandbox from "../os-sandbox.js";
 import { admitMxcExtensionFilesystem } from "../os-sandbox.js";
@@ -194,23 +195,6 @@ function runMxcRequest(env: Record<string, string>, request: unknown): {
   } catch {
     throw new Error(`Container runner produced no result: status ${String(child.status)} ${child.stderr.slice(0, 400)}`);
   }
-}
-
-function finishedHolder(request: Parameters<typeof mxcRequestDigest>[0]): OwnedMxcExtensionProcess {
-  const owned: OwnedMxcExtensionProcess = {
-    workerStatus: { state: "unknown" },
-    id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-    completion: new Promise(() => {}),
-    diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
-    startEvidence: { requestDigest: mxcRequestDigest(request), evidence: {
-      installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
-      uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
-    } },
-    fenceInput: vi.fn(),
-    retryDisposal: async () => owned.dispose(),
-    dispose: async () => {},
-  };
-  return owned;
 }
 
 const MCP_DATA_SERVER = [
@@ -909,7 +893,19 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         expect(refusals.renameIn).toBe("EPERM");
         expect(role === "plugin-child" ? ["EPERM"] : ["EPERM", "EBUSY"]).toContain(refusals.rootRename);
         expect(protectedPaths.some(existsSync)).toBe(false);
-        const owned = finishedHolder(request);
+        const owned: OwnedMxcExtensionProcess = {
+          workerStatus: { state: "unknown" },
+          id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+          completion: new Promise(() => {}),
+          diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
+          startEvidence: { requestDigest: mxcRequestDigest(request), evidence: {
+            installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
+            uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
+          } },
+          fenceInput: vi.fn(),
+          retryDisposal: async () => owned.dispose(),
+          dispose: async () => {},
+        };
         options.onOwned?.(owned);
         return owned;
       });
@@ -944,71 +940,68 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
   it("runs a local package's hook from its own read-only generation with the others and the rest of runtime closed",
     { timeout: 120_000 }, async (context) => {
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
-      await requireMxcCapability(context.skip);
+      const mxc = await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
       publishVerifiedLauncher();
       await prepareNativeHolderHome();
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-local-hook-")));
-      fixtureBootstrap.path = join(root, "ave-job.exe");
-      copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), fixtureBootstrap.path);
+      const workspace = join(root, "project");
+      fixtureBootstrap.path = join(root, "resources", "windows-job", process.arch, "ave-job.exe");
       const runtime = join(aveHome(), "runtime");
       const generations = join(runtime, "local-generations");
       const own = join(generations, "a".repeat(64), "component-0");
       const sibling = join(generations, "b".repeat(64), "component-0");
       const other = join(runtime, "example-tool");
-      const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
-      const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
+      const pluginId = "local-example";
+      const data = join(aveHome(), "agent-plugin-data", pluginId);
       const start = vi.mocked(spawnMxcExtensionProcess);
-      let release: (() => Promise<void>) | undefined;
       try {
-        for (const directory of [own, sibling, other]) {
-          mkdirSync(directory, { recursive: true });
-          writeFileSync(join(directory, "known.txt"), "fixture");
-        }
+        for (const directory of [own, sibling, other, data, workspace, dirname(fixtureBootstrap.path)]) mkdirSync(directory, { recursive: true });
+        copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), fixtureBootstrap.path);
+        for (const directory of [own, sibling, other]) writeFileSync(join(directory, "known.txt"), "fixture");
         const entry = join(own, "hook.cjs");
         writeFileSync(entry, `
 const { readFileSync, readdirSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
-const [own, sibling, other, generations] = process.argv.slice(2);
+const { dirname, join } = require("node:path");
+const [sibling, other] = process.argv.slice(2);
+const own = process.env.PLUGIN_ROOT;
 const denied = (action) => { try { action(); return false; } catch (error) { return ["EPERM", "EACCES"].includes(error.code); } };
-writeFileSync(join(process.env.HOME, "result.json"), JSON.stringify({
+writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
   own: readFileSync(join(own, "known.txt"), "utf8"),
   create: denied(() => writeFileSync(join(own, "new.txt"), "x")),
   modify: denied(() => writeFileSync(join(own, "known.txt"), "x")),
   sibling: denied(() => readFileSync(join(sibling, "known.txt"))),
   other: denied(() => readFileSync(join(other, "known.txt"))),
-  list: denied(() => readdirSync(generations)),
+  list: denied(() => readdirSync(dirname(dirname(own)))),
 }));
 `);
-        const systemRoot = windowsSystemRoot();
-        const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
-        let observed: unknown;
+        sandboxCapability.setWindowsSandboxSubstrate(planWindowsSandbox({
+          shellRequested: false, workerRequested: true, mxc, extensionMxc: { state: "available" }, windowsBuild: null,
+        }).substrate);
+        let container: ReturnType<typeof runMxcRequest> | undefined;
         start.mockReset().mockImplementationOnce(async (request, options) => {
           options.beforeSpawn();
-          const home = request.environment?.HOME;
-          if (home === undefined) throw new Error("The admitted holder request has no HOME");
-          const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
-          expect(result).toMatchObject({ exitCode: 0 });
-          observed = JSON.parse(readFileSync(join(home, "result.json"), "utf8"));
-          const owned = finishedHolder(request);
-          options.onOwned?.(owned);
-          return owned;
+          container = runMxcRequest(mxcSupervisorEnvironment({ SYSTEMROOT: windowsSystemRoot(), TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
+          throw new Error("The container has already run");
         });
-        const holder = await spawnMxcBundledHolder({
-          label: "hook:local-example", command: realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node")),
-          args: [entry, own, sibling, other, generations], baseEnv, holderEnv: {}, cwd: own,
-          allowRead: [own], ownedReadRoots: [own], allowWrite: [],
-          egressOwner: { kind: "worker", role: "hook", pluginId: "local-example" },
-        });
-        release = holder.release;
-        expect(observed).toEqual({ own: "fixture", create: true, modify: true, sibling: true, other: true, list: true });
+        const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
+        const result = await runOneHookScript({
+          id: "local:pre", hookType: "pre", command: [command, entry, sibling, other], hookPath: entry, configDir: own, source: "config",
+          pluginOwner: { pluginId, pluginVersion: "1.0.0", activationId: "a", generationId: "a".repeat(64), localId: "0", fingerprint: "fixture" },
+          confinement: { kind: "bundled", pluginId, dataDir: data, generationRoot: own },
+          isPluginActivationCurrent: () => true,
+        }, {
+          hookType: "pre", toolName: "fs_write", source: "builtin", category: "write", input: {}, sessionId: "fixture", trustOrigin: "user-keyboard",
+        }, { cwd: workspace });
+        expect(container, result.reason).toMatchObject({ exitCode: 0 });
+        expect(JSON.parse(readFileSync(join(data, "result.json"), "utf8")))
+          .toEqual({ own: "fixture", create: true, modify: true, sibling: true, other: true, list: true });
         expect(readdirSync(own).sort()).toEqual(["hook.cjs", "known.txt"]);
       } finally {
-        await release?.();
         start.mockReset();
-        getPlan.mockRestore();
         fixtureBootstrap.path = "";
-        for (const directory of [root, generations, other]) rmSync(directory, { recursive: true, force: true });
+        sandboxCapability.__resetWindowsSandboxSubstrateForTest();
+        for (const directory of [root, generations, other, data]) rmSync(directory, { recursive: true, force: true });
       }
     });
 

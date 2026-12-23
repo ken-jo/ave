@@ -243,7 +243,8 @@ function admitAtLaunchBoundary(spec: MxcConfinedChildSpec): never {
         }),
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [win32.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot, spec.dependency);
+      }, spec.filesystemOwnership, spec.stagingRoot, spec.dependency,
+      spec.egressOwner.role === "hook" || spec.egressOwner.role === "mcp-server");
       return rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" ? () => {} : undefined);
     });
@@ -565,7 +566,7 @@ describe("Windows extension holder request admission", () => {
       writeFixture(win32.join(RUNTIME, "example-tool", "tool.exe"));
     });
 
-    const expectOwnGenerationOnly = (generation = GENERATION) => {
+    const expectOnlyPackageRead = (generation: string) => {
       if (outcome instanceof Error) throw outcome;
       assertMxcExtensionRequest(outcome);
       expect(outcome.filesystem.readonlyPaths.filter(inPackageStorage)).toEqual([generation]);
@@ -580,37 +581,35 @@ describe("Windows extension holder request admission", () => {
         confinement: { kind: "bundled", pluginId: "local-agent-plugin/sample", dataDir: PLUGIN_DATA, generationRoot: generation },
       }, HOOK_PAYLOAD, { cwd: WORKSPACE });
       expect(captured, result.reason).toHaveLength(1);
-      expectOwnGenerationOnly(generation);
+      expectOnlyPackageRead(generation);
     });
 
-    it("is the only package storage a local package's MCP server reads, never writes", async () => {
+    it.each([
+      ["is the only package storage a local package's MCP server reads, never writes", GENERATION, STOP_AT_REQUEST.message],
+      ["stays closed to a server that only names a program inside it", undefined, "must already be admitted"],
+    ])("%s", async (_label, bundledPayloadRoot, message) => {
       const id = "local-fixture";
       const command = win32.join(GENERATION, "hook.exe");
-      const client = new McpClient({ id, transport: "stdio", command, cwd: GENERATION, bundledPayloadRoot: GENERATION },
+      const client = new McpClient({ id, transport: "stdio", command, ...(bundledPayloadRoot ? { cwd: GENERATION, bundledPayloadRoot } : {}) },
         governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), new ToolRegistry(), unusedNetworkFetch);
       try {
-        await expect(client.connect()).rejects.toThrow(STOP_AT_REQUEST.message);
-        expectOwnGenerationOnly();
+        await expect(client.connect()).rejects.toThrow(message);
+        expect(captured).toHaveLength(1);
+        if (bundledPayloadRoot) expectOnlyPackageRead(bundledPayloadRoot);
       } finally {
         await client.disconnect();
       }
     });
 
-    it.each([
-      ["a sibling generation", { allowRead: [GENERATION, SIBLING] }, /outside this holder's owned roots/],
-      ["the folder of all generations", { allowRead: [GENERATION, GENERATIONS] }, /reaches another holder/],
-      ["a write to its own generation", { allowRead: [GENERATION], allowWrite: [GENERATION] }, /outside this holder's (?:owned|captured write) roots/],
-    ] as const)("refuses a holder that asks for %s", (_label, grants, refusal) => {
-      expect(() => withLocalityDecision(() => admitMxcExtensionFilesystem({ allowWrite: [], ...grants },
-        { readRoots: [GENERATION], writeRoots: [], hostStorageRoots: [] }))).toThrow(refusal);
-    });
-
-    it("cannot be declared by another plugin's worker", async () => {
-      driveFixture.parent = { confinement: "windows-mxc" } as MxcConfinedChildSpawn;
-      await expect(runWithWindowsMxcWorkerParent(driveFixture.parent, () => spawnWorker({
-        pluginId: "sample", workerId: "fixture", command: IMAGE, allowReadPaths: [PLUGIN, GENERATION], control: "output-only-v1",
-      }))).rejects.toThrow(/beyond the plugin's own roots/);
-      expect(captured).toEqual([]);
+    it("withholds every other package's generation and their folder, and refuses a write", () => {
+      const admit = (allowRead: readonly string[], allowWrite: readonly string[], packageProcess: boolean, own = GENERATION) =>
+        withLocalityDecision(() => rankMxcFilesystem(admitMxcExtensionFilesystem({ allowRead, allowWrite },
+          { readRoots: [own], writeRoots: [], hostStorageRoots: [] }, undefined, undefined, packageProcess).model));
+      const reads = [GENERATION, SIBLING, GENERATIONS, win32.join(RUNTIME, "example-tool"), RESOURCES];
+      expect(admit(reads, [], true).readonly.filter(inPackageStorage)).toEqual([GENERATION]);
+      expect(admit(reads, [], true, SIBLING).readonly.filter(inPackageStorage)).toEqual([SIBLING]);
+      expect(admit(reads, [], false).readonly.filter(inPackageStorage)).toEqual([]);
+      expect(() => admit([GENERATION], [GENERATION], true)).toThrow(/captured write roots/);
     });
   });
 
@@ -645,7 +644,7 @@ describe("Windows extension holder request admission", () => {
 });
 
 describe("Windows shell request admission", () => {
-  it.each(["command", "parser", "oversized workspace", "sealed read", "sealed write"] as const)("ranks the production PowerShell filesystem for %s", mode => {
+  it.each(["command", "parser", "oversized workspace", "sealed read", "sealed write", "local package read", "local package write"] as const)("ranks the production PowerShell filesystem for %s", mode => {
     const parser = mode === "parser";
     const runtimeRoot = mxcRuntimeRootFloorPath();
     const home = win32.join(runtimeRoot, "homes", "ave-shell-fixture");
@@ -662,13 +661,14 @@ describe("Windows shell request admission", () => {
         cwd: WORKSPACE, sandboxHome: home, filesystem,
         ...(parser ? { rowScope: [WORKSPACE, home] } : {}),
       });
-      if (mode === "sealed read" || mode === "sealed write") {
-        const cwd = win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", "a".repeat(64));
+      if (mode.startsWith("sealed") || mode.startsWith("local package")) {
+        const cwd = mode.startsWith("sealed") ? win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", "a".repeat(64))
+          : win32.join(AVE_HOME, "runtime", "local-generations", "a".repeat(64), "component-0");
         mkdirSync(cwd, { recursive: true });
         const { observation: { grants } } = observeMxcShellFilesystem({
           cwd, sandboxHome: home, filesystem: {
             ...filesystem, allowRead: [...filesystem.allowRead, cwd],
-            allowWrite: mode === "sealed write" ? [...filesystem.allowWrite, cwd] : filesystem.allowWrite,
+            allowWrite: mode.endsWith("write") ? [...filesystem.allowWrite, cwd] : filesystem.allowWrite,
           },
         });
         expect(grants.readonly).not.toContain(cwd);

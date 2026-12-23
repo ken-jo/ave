@@ -99,7 +99,7 @@ const reallowed = (): string[] => [
   join(aveHome(), "mcp-data", "example-server"),
   join(aveHome(), "runtime", "python-envs", "example"),
   join(aveHome(), "runtime", "uv"),
-  ...(process.platform === "win32" ? [devHolderCopy(), localComponent()] : []),
+  ...(process.platform === "win32" ? [devHolderCopy()] : []),
 ];
 // A development build's staged holder copy is re-opened on Windows only.
 const devHolderCopy = (): string => join(aveHome(), "runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef");
@@ -129,7 +129,8 @@ const withheld = (): string[] => [
   join(aveHome(), "future-child", "alice.txt"),
   join(aveHome(), "runtime", "local-generations"),
   join(aveHome(), "runtime", "local-generations", "unsealed"),
-  ...(process.platform === "win32" ? [] : [devHolderCopy(), localComponent()]),
+  localComponent(),
+  ...(process.platform === "win32" ? [] : [devHolderCopy()]),
 ];
 
 afterEach(() => setProcessPlatform(HOST_PLATFORM));
@@ -160,16 +161,16 @@ describe("the Ave home re-allow table", () => {
     expect(AVE_HOME_READ_REALLOWS.every((row) => row.why.length > 0)).toBe(true);
   });
 
-  it("re-opens one local package generation on Windows, never the folder that holds them", () => {
+  it("re-opens one local package generation to its own processes only, never the folder that holds them", () => {
     const generation = ["runtime", "local-generations", "b".repeat(64)];
-    expect(isAveHomeReadReallowed(generation, "win32")).toBe(true);
-    expect(isAveHomeReadReallowed([...generation, "component-0", "hook.cjs"], "win32")).toBe(true);
+    const packageReads = (segments: readonly string[]) => isAveHomeReadReallowed(segments, "win32", undefined, false, true);
+    expect(packageReads(generation)).toBe(true);
+    expect(packageReads([...generation, "component-0", "hook.cjs"])).toBe(true);
     for (const closed of [["runtime"], ["runtime", "local-generations"], ["runtime", "local-generations", "unsealed"],
       ["runtime", "local-generations", "b".repeat(63)], ["runtime", "other", "b".repeat(64)]]) {
-      expect(isAveHomeReadReallowed(closed, "win32"), closed.join("/")).toBe(false);
+      expect(packageReads(closed), closed.join("/")).toBe(false);
     }
-    // Holders there are not held to this list, so no decision changes.
-    for (const platform of ["darwin", "linux"] as const) expect(isAveHomeReadReallowed(generation, platform)).toBe(false);
+    for (const platform of ["win32", "darwin", "linux"] as const) expect(isAveHomeReadReallowed(generation, platform)).toBe(false);
   });
 
   it("re-opens container staging on no platform", () => {
@@ -177,9 +178,9 @@ describe("the Ave home re-allow table", () => {
       expect(isAveHomeReadReallowed(["mxc-staging", "0123456789abcdef0123456789abcdef", "home"], platform)).toBe(false);
       expect(isAveHomeReadReallowed(["workspace"], platform)).toBe(true);
     }
-    // Every row applies everywhere but a local package's generation and a development build's Windows holder copy.
-    expect(AVE_HOME_READ_REALLOWS.filter((row) => row.platforms !== undefined).map((row) => [row.segments.slice(0, 2), row.platforms]))
-      .toEqual([[["runtime", "local-generations"], ["win32"]], [["runtime", "mxc-dev-holder"], ["win32"]]]);
+    // Every row applies everywhere but a development build's Windows holder copy.
+    expect(AVE_HOME_READ_REALLOWS.filter((row) => row.platforms !== undefined).map((row) => [row.segments, row.platforms]))
+      .toEqual([[["runtime", "mxc-dev-holder"], ["win32"]]]);
     expect(isAveHomeReadReallowed(["runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef"], "win32")).toBe(true);
     for (const platform of ["darwin", "linux"] as const) {
       expect(isAveHomeReadReallowed(["runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef"], platform)).toBe(false);
