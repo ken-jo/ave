@@ -8195,6 +8195,8 @@ export const en = {
   "pluginConfigSchemaForm.errorRequired": "This field is required.",
   "pluginConfigSchemaForm.errorInvalidValue": "Enter a valid value.",
   "pluginConfigSchemaForm.errorInteger": "Enter a whole number.",
+  "pluginConfigSchemaForm.errorFormat": "Must have the format \"{format}\".",
+  "pluginConfigSchemaForm.errorOption": "{option}: {reason}",
   "pluginConfigSchemaForm.deleteSecret": "Delete secret",
   "pluginConfigSchemaForm.secretDeleted": "Secret deleted.",
   "usageDashboard.invalidDateRange": "Choose a start date on or before the end date.",

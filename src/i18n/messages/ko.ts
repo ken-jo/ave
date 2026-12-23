@@ -8197,6 +8197,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigSchemaForm.errorRequired": "필수 항목입니다.",
   "pluginConfigSchemaForm.errorInvalidValue": "올바른 값을 입력해 주세요.",
   "pluginConfigSchemaForm.errorInteger": "정수를 입력해 주세요.",
+  "pluginConfigSchemaForm.errorFormat": "{format} 형식이어야 합니다.",
+  "pluginConfigSchemaForm.errorOption": "{option}: {reason}",
   "pluginConfigSchemaForm.deleteSecret": "비밀 값 삭제",
   "pluginConfigSchemaForm.secretDeleted": "비밀 값이 삭제되었습니다.",
   "usageDashboard.invalidDateRange": "시작일이 종료일보다 늦지 않도록 선택하세요.",

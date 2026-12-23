@@ -935,6 +935,18 @@ describe("ave:plugins:config:set", () => {
     }
   });
 
+  it("saves one option beside an optional default that lacks its own format, and names an option entered wrongly", async () => {
+    const { deps, setPluginConfig } = await setup();
+    const properties = { every: { type: "integer", default: 6 }, baseUrl: { type: "string", format: "uri", default: "" } };
+    deps.pluginRuntime.getPluginManifest.mockReturnValue({ id: "plugin-config", name: "Config", configSchema: { properties } } as never);
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { every: 7 })).toEqual({ ok: true, config: { every: 7 } });
+    setPluginConfig.mockClear();
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { every: 7, baseUrl: "nowhere" })).toMatchObject({
+      ok: false, error: "plugin-config-save-failed", invalidOption: { key: "baseUrl", format: "uri" },
+    });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+  });
+
   it("waits for the shared plugin lifecycle lock before saving or restarting", async () => {
     const { withPluginInstallLock } = await import("../../../plugins/install-lifecycle.js");
     const { setPluginConfig, restartPlugin } = await setup();
