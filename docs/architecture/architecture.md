@@ -1835,9 +1835,8 @@ fetch and the updater first sign their session in with one `HEAD` without a key.
 A saved password is tested with one `CONNECT` before it is stored. When the
 proxy later refuses it, Ave holds it back from every following request until a new
 one is saved or a check succeeds, and clears the sessions' remembered sign-ins.
-Chromium does not tell that a request already carried it, so a page that signed in
-earlier sends the refused password twice; sessions that ask at the same moment do
-so each. A password that cannot be
+Until then Chromium attaches the old password by itself, once for every connection
+it is opening at that moment: a page with 20 hosts can send it 20 times. A password that cannot be
 decrypted counts as none; the proxy still applies. The
 renderer gets the user name and whether a password is stored, never the
 password. Remote agents (A2A) do not use the proxy. The public-address guard still looks names up on this

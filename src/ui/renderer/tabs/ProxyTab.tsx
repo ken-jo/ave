@@ -133,7 +133,8 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
             setChosenMode(next);
             // Manual waits for Save unless an address is stored.
             if (next === "manual" && !view?.settings.manualUrl) return;
-            void save({ mode: next }).then((saved) => { if (!saved) setChosenMode(null); });
+            // A refused "manual" keeps its form open: the new password goes there.
+            void save({ mode: next }).then((saved) => { if (!saved && next !== "manual") setChosenMode(null); });
           }}
         >
           {UPSTREAM_PROXY_MODES.map((value) => (
