@@ -2318,7 +2318,10 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filt
   };
 }
 
-function assertHostedGitPlacement({ installDir }) {
+export function assertHostedGitPlacement({ installDir }) {
+  // build/installer.nsh leaves the script's exit code and message here when Git was not placed.
+  const failure = join(installDir, "git-install-failure.txt");
+  if (existsSync(failure)) throw new Error(`Setup did not install Git: ${readFileSync(failure, "utf8").trim()}`);
   const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
   const gitDir = join(installDir, "git");
   // Match the pinned archive layout checked by build/install-windows-git.ps1.
