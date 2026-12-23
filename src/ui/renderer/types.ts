@@ -61,6 +61,7 @@ import type { GitRuntimeApi } from "../../shared/git-runtime.js";
 import type { InstalledContentApi } from "../../shared/installed-content.js";
 import type { TelegramConnectionOwnerApi } from "../../shared/telegram-connection.js";
 import type { CliCommandApi } from "../../shared/cli-command.js";
+import type { ArtifactShareApi } from "../../shared/artifact-share.js";
 import type { RolePreset } from "../../data/role-presets.js";
 import type {
   AssistantAgentSummary,
@@ -449,6 +450,8 @@ export type AvePreloadApi = {
   telegramConnection: TelegramConnectionOwnerApi;
   /** Settings › Local API: install or remove the `ave` command. */
   cliCommand: CliCommandApi;
+  /** Share an artifact by link. Absent while the feature is switched off. */
+  artifactShare?: ArtifactShareApi;
 
   notifyPluginTheme: (payload: {
     bundleId: string;

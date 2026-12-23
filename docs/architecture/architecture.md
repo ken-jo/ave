@@ -972,6 +972,27 @@ pieces such as the Settings pipeline are handed in by the desktop host, so the
 headless host refuses what it cannot run. This section records only the boundary
 the rest of the host depends on.
 
+### Artifact link sharing
+
+Sharing one artifact by link has its own HTTP server (`src/main/artifact-share`),
+apart from every ingress above. It listens on a random loopback port, holds one
+document built from what the user saw at the click, and serves two paths under an
+unguessable prefix: Ave's page and, in a sandboxed frame without that page's
+origin, the document. It reads no files, answers only for the public host name
+and accepts only `GET`, `HEAD` and, in a private share, the number form. A private
+share answers with nothing of the artifact until the visitor has entered its
+random six-digit number; ten wrong numbers, counted over all visitors, end it. The
+number is shown in the user's window only: it is in no log, tool result or
+conversation.
+
+The user's own ngrok carries the address (`src/main/ngrok-tunnel.ts`). Ave neither
+installs it nor reads its configuration or token, and holds one tunnel at a time
+for the whole app. A share starts only with a native click in the app window; no
+tool, Local API, CLI, MCP or Tailnet caller reaches its channels. It ends when the
+user stops it, at the chosen time, when ngrok ends, or when Ave quits. The page
+passes through ngrok's servers, which can read it. ngrok's local API on this
+computer is open to the user's other programs; that is a known limit.
+
 ## Project Identity
 
 Project identity is not inferred from `process.cwd()`. Ave is a desktop app,

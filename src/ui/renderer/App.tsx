@@ -17,6 +17,7 @@ import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-pr
 import { ReleaseNotice } from "./components/ReleaseNotice.js";
 import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
+import { ArtifactShareDialog } from "./artifact-share/ArtifactShareDialog.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
@@ -3452,6 +3453,7 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
+            <ArtifactShareDialog />
             <PluginBackgroundEffectsPrompt onNotice={statusPushToast} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
