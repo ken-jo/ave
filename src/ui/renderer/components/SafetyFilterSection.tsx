@@ -117,6 +117,7 @@ function SafetyFilterRows({ api, appSettings, filter, onOpenProviders }: { api: 
               job="decision"
               triggerId={`${id}-judge`}
               testId="safety-filter-judge"
+              runsOnThisComputer={!draft && judge?.runsOnThisComputer === true}
               options={choices.options}
               tabs={choices.tabs}
               value={draft?.option.value ?? judgeOption?.value ?? ""}
