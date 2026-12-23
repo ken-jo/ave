@@ -52,7 +52,10 @@ Tests: `src/plugins/__tests__/plugin-perf-stats.test.ts`.
 
 ## LLM usage and cost
 
-Aggregation: `src/engine/usage-stats.ts`, reading saved assistant turn summaries.
+Aggregation: `src/engine/usage-stats.ts`, reading the saved assistant turn
+summaries of the main, side chat and subagent stores, plus the record of
+background calls below. A message copied between stores counts once, for the
+main conversation.
 
 - Pricing: each request records its price when it is served
   (`src/shared/model-pricing.ts`: a user correction, the endpoint's own report
@@ -64,6 +67,9 @@ Aggregation: `src/engine/usage-stats.ts`, reading saved assistant turn summaries
 - Summary (`computeUsageSummary`): today, this week, this month, per vendor,
   per model, a daily trend, the top 5 conversations by priced spend and the
   top 5 by tokens. `auditIncomplete` flags partial coverage from the available saved summaries; its costs are shown as unknown.
+- Background (`UsageSummary.background`): the use outside the main
+  conversations, one row per kind. It is part of every total and the trend but
+  has no place among the top conversations.
 - Monthly projection (`computeMonthlyProjection(trend)`): mean daily cost over
   the days present in the trend, multiplied by 30. Returns 0 for an empty
   trend and `undefined` when any day has an unknown-cost request.
@@ -77,7 +83,21 @@ IPC: `ave:usage:range`, `ave:usage:daily-summary`, `ave:usage:export-csv`,
 `ave:usage:pricing-overrides`. The Local API answers `ave:usage:summary`. Renderer:
 `src/ui/renderer/components/UsageDashboard.tsx`.
 
-Tests: `src/engine/__tests__/usage-stats.test.ts`.
+### Background calls
+
+Model calls outside a turn (memory work, compaction, suggested replies,
+permission review, work reports, plugins, the usage summary) have no saved
+summary. `streamBackgroundCall` (`src/engine/background-usage.ts`) reports each
+one when it ends, and `BackgroundUsageLog` appends it to
+`usage/background.jsonl`: time, call class, model, token counts, and the price
+of that moment or the subscription count. A row never holds text, names, paths
+or ids, so deleting a conversation leaves it alone. The file is capped at 8 MiB
+by dropping its oldest rows. A call without reported usage, such as one that
+was cut off, is stored as unknown cost. A request refused before any output is
+not stored, and a failed write never changes the call.
+
+Tests: `src/engine/__tests__/usage-stats.test.ts`,
+`src/engine/__tests__/background-usage.test.ts`.
 
 ## Per-request model usage (local tracing)
 

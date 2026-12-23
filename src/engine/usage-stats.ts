@@ -13,6 +13,9 @@ import { isLLMVendor, type LLMVendor } from "./llm/types.js";
 import { normalizeAiSdkUsageForCost } from "./llm/pricing.js";
 import { LEGACY_ROUTE_UNRECORDED, parseResolvedModelPricing, recordedUsageSegmentPricing, type RecordedModelPricing, type UnknownModelPricingReason } from "../shared/model-pricing.js";
 import { averageDailyCost, computeCost } from "../shared/pricing-data.js";
+import { BACKGROUND_USAGE_KINDS, type BackgroundUsageKind } from "../shared/background-usage-kinds.js";
+import type { BackgroundUsageLog, BackgroundUsageRow } from "./background-usage-log.js";
+import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 
 export interface UsageTurnEntry {
   timestamp: string;
@@ -25,6 +28,8 @@ export interface UsageTurnEntry {
   subscriptionUsage?: unknown;
   route?: string;
   input?: string;
+  /** Set when the entry is not a turn of the main conversations; it then has no place among the top conversations. */
+  background?: BackgroundUsageKind;
 }
 
 export interface UsageTotals {
@@ -89,6 +94,13 @@ interface SubscriptionUsageSummary {
   sources: Record<SubscriptionUsageSource, SubscriptionUsageTotals>;
 }
 
+/** One kind of background use, in the page's two separate accounts: priced calls and subscription tokens. */
+export interface BackgroundUsageTotals {
+  kind: BackgroundUsageKind;
+  usage: UsageTotals;
+  subscription: SubscriptionUsageTotals;
+}
+
 export interface UsageSummary {
   /** Coverage can omit unsaved sessions or turns without persisted summaries. */
   auditIncomplete?: true;
@@ -103,6 +115,8 @@ export interface UsageSummary {
   /** Activity with or without a recorded price, ranked by total tokens. */
   topConversationsByTokens: UsageConversation[];
   subscription: SubscriptionUsageSummary;
+  /** The kinds with any use. The totals above already include them. */
+  background: BackgroundUsageTotals[];
   generatedAt: string;
 }
 
@@ -255,6 +269,7 @@ export function computeUsageSummary(
   const trendMap = new Map<string, UsageTrendPoint>();
   const convMap = new Map<string, UsageConversation>();
   const pricedConvMap = new Map<string, UsageConversation>();
+  const backgroundMap = new Map<BackgroundUsageKind, BackgroundUsageTotals>();
 
   const subscription = {
     today: emptySubscriptionTotals(),
@@ -273,8 +288,18 @@ export function computeUsageSummary(
     const ts = new Date(e.timestamp);
     if (Number.isNaN(ts.getTime())) continue;
     const dKey = localDateKey(ts);
+    const subscriptionSegments = parseSubscriptionUsageSegments(e);
+    const segments = parseUsageSegments(e);
+    if (segments.length === 0 && subscriptionSegments.length === 0) continue;
 
-    for (const telemetry of parseSubscriptionUsageSegments(e)) {
+    let background = e.background && backgroundMap.get(e.background);
+    if (e.background && !background) {
+      background = { kind: e.background, usage: emptyTotals(), subscription: emptySubscriptionTotals() };
+      backgroundMap.set(e.background, background);
+    }
+
+    for (const telemetry of subscriptionSegments) {
+      if (background) addSubscriptionTo(background.subscription, telemetry);
       if (dKey === todayKey) addSubscriptionTo(subscription.today, telemetry);
       if (dKey >= weekKey) addSubscriptionTo(subscription.thisWeek, telemetry);
       if (dKey >= monthKey) addSubscriptionTo(subscription.thisMonth, telemetry);
@@ -303,15 +328,15 @@ export function computeUsageSummary(
       addSubscriptionTo(trendPoint, telemetry);
     }
 
-    const segments = parseUsageSegments(e);
     if (segments.length === 0) continue;
 
-    let c = convMap.get(e.sessionId);
-    if (!c) {
-      c = { sessionId: e.sessionId, turns: 0, firstInput: e.input, ...emptyTotals() };
+    let owner = background?.usage;
+    if (!owner) {
+      const c = convMap.get(e.sessionId) ?? { sessionId: e.sessionId, turns: 0, firstInput: e.input, ...emptyTotals() };
       convMap.set(e.sessionId, c);
+      c.turns += 1;
+      owner = c;
     }
-    c.turns += 1;
 
     let countedPricedTurn = false;
     for (const segment of segments) {
@@ -352,8 +377,8 @@ export function computeUsageSummary(
         trendMap.set(dKey, t);
       }
       addTo(t, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
-      addTo(c, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
-      if (cost !== undefined && Number.isFinite(cost)) {
+      addTo(owner, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, vendor, cost, unknownPricingReason);
+      if (!background && cost !== undefined && Number.isFinite(cost)) {
         let priced = pricedConvMap.get(e.sessionId);
         if (!priced) {
           priced = { sessionId: e.sessionId, turns: 0, firstInput: e.input, ...emptyTotals() };
@@ -395,6 +420,7 @@ export function computeUsageSummary(
     topConversations,
     topConversationsByTokens,
     subscription,
+    background: BACKGROUND_USAGE_KINDS.flatMap((kind) => backgroundMap.get(kind) ?? []),
     generatedAt: now.toISOString(),
   };
 }
@@ -412,6 +438,26 @@ interface SessionUsageRow {
   messageId?: string;
   entry: UsageTurnEntry;
 }
+
+/** Use outside the main conversations. */
+export interface BackgroundUsageSources {
+  sideChat?: UsageSessionSource;
+  subagent?: UsageSessionSource;
+  calls?: Pick<BackgroundUsageLog, "read">;
+}
+
+const BACKGROUND_KIND_BY_FUNCTION: Readonly<Record<string, BackgroundUsageKind>> = {
+  [MODEL_CALL_FUNCTION_IDS.memoryReview]: "memory",
+  [MODEL_CALL_FUNCTION_IDS.compaction]: "compaction",
+  [MODEL_CALL_FUNCTION_IDS.suggestedReplies]: "suggestedReplies",
+  [MODEL_CALL_FUNCTION_IDS.reviewer]: "permission",
+  [MODEL_CALL_FUNCTION_IDS.judge]: "permission",
+  [MODEL_CALL_FUNCTION_IDS.selector]: "permission",
+  [MODEL_CALL_FUNCTION_IDS.rationaleReview]: "permission",
+  [MODEL_CALL_FUNCTION_IDS.workReport]: "workReport",
+  [MODEL_CALL_FUNCTION_IDS.plugin]: "plugin",
+  [MODEL_CALL_FUNCTION_IDS.usageSummary]: "usageSummary",
+};
 
 type SessionUsageIndex = Map<string, { version: string; rows: SessionUsageRow[] }>;
 const sessionUsageCache = new WeakMap<UsageSessionSource, SessionUsageIndex>();
@@ -453,6 +499,16 @@ function toUsageTurn(sessionId: string, timestamp: string, summary: Record<strin
   };
 }
 
+function backgroundCallEntry(row: BackgroundUsageRow): UsageTurnEntry {
+  return {
+    ...toUsageTurn("", row.at, {
+      ...(row.usage ? { usageByModel: [row.usage] } : {}),
+      ...(row.subscription ? { subscriptionUsage: [row.subscription] } : {}),
+    }),
+    background: BACKGROUND_KIND_BY_FUNCTION[row.kind] ?? "other",
+  };
+}
+
 function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex, id: string): SessionUsageRow[] {
   const cached = cache.get(id);
   let loaded: ReturnType<SessionRepository["loadSessionForUsage"]>;
@@ -491,21 +547,19 @@ function sessionUsageRows(sessions: UsageSessionSource, cache: SessionUsageIndex
   return rows;
 }
 
-export async function getUsageRange(
+async function collectSessionUsage(
   sessions: UsageSessionSource,
-  opts: UsageRangeOptions,
-  now: Date = new Date(),
-): Promise<UsageSummary> {
+  inRange: (at: Date) => boolean,
+  counted: Set<string>,
+  background?: BackgroundUsageKind,
+): Promise<UsageTurnEntry[]> {
   const entries: UsageTurnEntry[] = [];
-  const counted = new Set<string>();
-  // Sessions outside this repository and turns without summaries have no measurable usage.
-  const incomplete = { auditIncomplete: true as const };
   let listed: ReturnType<UsageSessionSource["listSessions"]>;
   try {
     listed = sessions.listSessions({ kind: "all" });
   } catch (error) {
     if (!(error instanceof InvalidSessionFilenameError) && !isSessionIoError(error)) throw error;
-    return { ...computeUsageSummary(entries, now), ...incomplete };
+    return entries;
   }
   const cache: SessionUsageIndex = sessionUsageCache.get(sessions) ?? new Map();
   sessionUsageCache.set(sessions, cache);
@@ -515,16 +569,39 @@ export async function getUsageRange(
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Reapply local dates and cross-session deduplication in the current listing order.
     for (const { createdAt, messageId, entry } of sessionUsageRows(sessions, cache, id)) {
-      const date = localDateKey(new Date(createdAt));
-      if (date < opts.dateFrom || date > opts.dateTo) continue;
+      if (!inRange(new Date(createdAt))) continue;
       if (messageId) {
         if (counted.has(messageId)) continue;
         counted.add(messageId);
       }
-      entries.push(entry);
+      entries.push(background ? { ...entry, background } : entry);
     }
   }
-  return { ...computeUsageSummary(entries, now), ...incomplete };
+  return entries;
+}
+
+export async function getUsageRange(
+  sessions: UsageSessionSource,
+  opts: UsageRangeOptions,
+  now: Date = new Date(),
+  background: BackgroundUsageSources = {},
+): Promise<UsageSummary> {
+  const inRange = (at: Date): boolean => {
+    const date = localDateKey(at);
+    return date >= opts.dateFrom && date <= opts.dateTo;
+  };
+  // A side chat or subagent that starts from copied messages keeps their ids; the main conversations are read first and count them.
+  const counted = new Set<string>();
+  const entries = await collectSessionUsage(sessions, inRange, counted);
+  for (const kind of ["sideChat", "subagent"] as const) {
+    const source = background[kind];
+    if (source) entries.push(...await collectSessionUsage(source, inRange, counted, kind));
+  }
+  for (const row of await background.calls?.read() ?? []) {
+    if (inRange(new Date(row.at))) entries.push(backgroundCallEntry(row));
+  }
+  // Unsaved sessions and turns without summaries have no measurable usage.
+  return { ...computeUsageSummary(entries, now), auditIncomplete: true };
 }
 
 export function computeMonthlyProjection(trend: UsageTrendPoint[]): number | undefined {
@@ -538,7 +615,8 @@ export function getUsageSummary(
   sessions: UsageSessionSource,
   days: number = 60,
   now: Date = new Date(),
+  background?: BackgroundUsageSources,
 ): Promise<UsageSummary> {
   const today = localDateKey(now);
-  return getUsageRange(sessions, { dateFrom: shiftLocalDateKey(today, -days), dateTo: today }, now);
+  return getUsageRange(sessions, { dateFrom: shiftLocalDateKey(today, -days), dateTo: today }, now, background);
 }

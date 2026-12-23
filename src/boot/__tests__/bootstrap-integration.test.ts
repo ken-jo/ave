@@ -852,6 +852,7 @@ describe("bootstrap() integration lock", () => {
         "approvalGate",
         "askUserQuestionGate",
         "autoUpdaterStop",
+        "backgroundUsage",
         "bashAstValidator",
         "chatGroupLifecycle",
         "conversationLoop",

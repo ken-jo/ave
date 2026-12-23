@@ -11,6 +11,7 @@ import type { AveHomeDocUpgradeMarker } from "../main/seed-ave-home-docs.js";
 import type { PythonRuntimeBootstrapper } from "../main/python-runtime.js";
 import type { BashAstValidator } from "../main/bash-ast-validator.js";
 import type { SettingsService } from "../data/settings-store.js";
+import type { BackgroundUsageSources } from "../engine/usage-stats.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
 import type { MemoryCaptureService } from "../memory/memory-capture-service.js";
 import type { MemorySaveNotices } from "../memory/memory-save-notices.js";
@@ -192,6 +193,7 @@ export class BootContext {
   declare paneChatLoops: PaneChatLoops;
   /** The side-chat store; the conversation list reads it beside the main one. */
   declare sideChatMemoryManager: MemoryManager;
+  declare backgroundUsage: BackgroundUsageSources;
   declare listChatGroupLoops: () => ConversationLoop[];
   declare findLoopBySessionId: (sessionId: string) => ConversationLoop | undefined;
   declare chatGroupLifecycle: ChatGroupLifecycle;
@@ -304,6 +306,7 @@ const BOOT_CONTEXT_FIELDS = [
   "sideChatConversationLoop",
   "paneChatLoops",
   "sideChatMemoryManager",
+  "backgroundUsage",
   "listChatGroupLoops",
   "findLoopBySessionId",
   "chatGroupLifecycle",

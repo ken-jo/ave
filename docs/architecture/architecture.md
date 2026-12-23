@@ -2061,6 +2061,13 @@ Insights is the default home for calendar-based activity review:
 - starred items for the selected day;
 - conversation and project activity summaries.
 
+Token usage covers the main, side chat and subagent conversations and the model
+calls Ave makes on its own, such as memory work, compaction and permission
+review. Those calls have no transcript, so each is recorded when it ends in
+`usage/background.jsonl` (`src/engine/background-usage-log.ts`): counts and price
+only, never text, names, paths or ids. The usage page lists them by kind and
+counts them in its totals (see `docs/references/observability-guide.md`).
+
 Daily narratives are generated through host IPC and must fail closed to the
 deterministic UI fallback when no provider is configured or generation fails.
 

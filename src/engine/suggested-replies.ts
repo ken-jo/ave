@@ -6,6 +6,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { LLMSettings } from "../data/settings-store.js";
 import { computeCost, normalizeAiSdkUsageForCost, resolveModelPricing } from "./llm/pricing.js";
 import type { LLMProvider, StructuredOutputRequest, TokenUsage } from "./llm/types.js";
+import { reportBackgroundCall } from "./background-usage.js";
 import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import { TransientStructuredOutputError } from "./llm/structured-output-error.js";
 
@@ -68,6 +69,10 @@ function prefix(text: string, limit: number): string {
   return Array.from(text.slice(0, limit * 2)).slice(0, limit).join("");
 }
 
+const reportCall = (route: SuggestionModelRoute, usage?: TokenUsage): void => reportBackgroundCall({
+  kind: MODEL_CALL_FUNCTION_IDS.suggestedReplies, vendor: route.provider.vendor, model: route.model, ...(usage ? { usage } : {}),
+});
+
 function recordUsage(route: SuggestionModelRoute, pricingOverrides: LLMSettings["pricingOverrides"], usage: TokenUsage): void {
   const vendor = route.provider.vendor;
   const pricing = resolveModelPricing(vendor, route.model, resolvePricingOverrides(pricingOverrides), {
@@ -120,6 +125,7 @@ export async function generateSuggestedReplies(
 ): Promise<string[]> {
   if (!route.provider.generateStructured || route.provider.subscriptionRuntime || signal.aborted) return [];
   const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.suggestedRepliesMs)]);
+  let reported = false;
   const request: StructuredOutputRequest = {
     model: route.model,
     catalogModel: route.catalogModel,
@@ -131,7 +137,11 @@ export async function generateSuggestedReplies(
     schema: WIRE_SCHEMA,
     outputTokenLimit: OUTPUT_TOKEN_LIMIT,
     abortSignal,
-    onUsage: (usage) => recordUsage(route, pricingOverrides, usage),
+    onUsage: (usage) => {
+      reported = true;
+      reportCall(route, usage);
+      recordUsage(route, pricingOverrides, usage);
+    },
     functionId: MODEL_CALL_FUNCTION_IDS.suggestedReplies,
     reasoningEffort: SUGGESTION_REASONING_EFFORT,
   };
@@ -142,6 +152,8 @@ export async function generateSuggestedReplies(
       const parsed = SuggestionOutput.safeParse(output);
       return !abortSignal.aborted && parsed.success ? parsed.data.suggestions : [];
     } catch (error) {
+      // Cut off while the model was answering: it was paid for, but nobody says how much.
+      if (abortSignal.aborted && !reported) reportCall(route);
       // A transient failure may be retried once on the same route; anything else would fail the same way again.
       // Only a failure the provider marks transient (429, 5xx, a dropped connection) earns a second attempt.
       if (!(error instanceof TransientStructuredOutputError)) {

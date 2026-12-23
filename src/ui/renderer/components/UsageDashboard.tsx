@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { Fragment, useEffect, useState, useCallback, useRef } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Card, CardContent, CardHeader, CardTitle } from "../../../components/ui/card.js";
 import { Input } from "../../../components/ui/input.js";
@@ -196,7 +196,10 @@ export function UsageDashboard({
   const sparkPoints = summary.trend.map((p) => p.totalTokens);
   const projectionEndpointPriceUnavailable = summary.trend.some((point) => point.endpointPriceUnavailableTurns);
   const projectionLegacyRouteUnrecorded = summary.trend.some((point) => point.legacyRouteUnrecordedTurns);
-  const unpricedRequests = summary.trend.reduce((total, point) => total + (point.unknownCostTurns ?? 0), 0);
+  const background = summary.background ?? [];
+  // The ranking lists conversations only, so requests in the background are not missing from it.
+  const unpricedRequests = summary.trend.reduce((total, point) => total + (point.unknownCostTurns ?? 0), 0)
+    - background.reduce((total, { usage }) => total + (usage.unknownCostTurns ?? 0), 0);
   const dailyCost = summary.auditIncomplete ? undefined : averageDailyCost(summary.trend);
   const displayCost = (usage: Parameters<typeof formatUsageCost>[0]) =>
     formatUsageCost(usage, t);
@@ -289,6 +292,43 @@ export function UsageDashboard({
                     <td>{displayCost(m)}</td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="background-usage">
+        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.background")}</CardTitle></CardHeader>
+        <CardContent className="px-3 pb-3">
+          <p className="mb-2 text-micro text-muted-foreground">{t("usageDashboard.backgroundNote")}</p>
+          {background.length === 0 ? <div className="text-micro text-muted-foreground">{t("usageDashboard.noData")}</div> : (
+            <table className="w-full text-micro">
+              <thead><tr className="text-left text-muted-foreground"><th className="py-1">{t("usageDashboard.colKind")}</th><th>{t("usageDashboard.colTokens")}</th><th>{t("usageDashboard.colCache")}</th><th>{t("usageDashboard.colCost")}</th></tr></thead>
+              <tbody>
+                {background.map(({ kind, usage, subscription: plan }) => {
+                  const label = t(`usageDashboard.backgroundKind.${kind}`);
+                  return (
+                    <Fragment key={kind}>
+                      {(usage.hasPricedCost || usage.unknownCostTurns) && (
+                        <tr className="border-t">
+                          <td className="py-1">{label}</td>
+                          <td>{formatTokens(usage.totalTokens)}</td>
+                          <td className="text-muted-foreground">{formatCacheBreakdown(usage)}</td>
+                          <td>{displayCost(usage)}</td>
+                        </tr>
+                      )}
+                      {plan.segments > 0 && (
+                        <tr className="border-t">
+                          <td className="py-1">{t("usageDashboard.backgroundSubscription", { kind: label })}</td>
+                          <td>{formatTokens(plan.totalTokens)}</td>
+                          <td className="text-muted-foreground">{formatCacheBreakdown(plan)}</td>
+                          <td>{t("usageDashboard.subscriptionSegments", { count: String(plan.segments) })}</td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           )}

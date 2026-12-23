@@ -288,7 +288,7 @@ type SubscriptionUsageSummaryShape = {
   sources: Record<SubscriptionUsageSource, SubscriptionUsageTotals>;
 };
 
-export type UsageSummaryShape = Pick<UsageSummary, "auditIncomplete" | "topConversationsByTokens"> & {
+export type UsageSummaryShape = Pick<UsageSummary, "auditIncomplete" | "topConversationsByTokens"> & Partial<Pick<UsageSummary, "background">> & {
   today: UsageTotals;
   thisWeek: UsageTotals;
   thisMonth: UsageTotals;

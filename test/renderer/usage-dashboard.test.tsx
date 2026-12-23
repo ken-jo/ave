@@ -1,8 +1,11 @@
 import "./setup.js";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { makeMockAveApi } from "./mock-ave-api.js";
 import { t } from "../../src/i18n/runtime.js";
+import { ko } from "../../src/i18n/messages/ko.js";
+import { messages } from "../../src/i18n/messages/index.js";
+import { BACKGROUND_USAGE_KINDS } from "../../src/shared/background-usage-kinds.js";
 import type { UsageSummaryShape } from "../../src/ui/renderer/types.js";
 import { computeUsageSummary } from "../../src/engine/usage-stats.js";
 import { shortSessionId } from "../../src/shared/session-lookup.js";
@@ -88,6 +91,42 @@ function workspaceStatsApi(overrides: Record<string, unknown> = {}) {
   api.exportUsageCsv = vi.fn(async () => ({ ok: true, filePath: "/tmp/ave-usage.csv" }));
   return api;
 }
+
+describe("UsageDashboard — background", () => {
+  const at = new Date().toISOString();
+  const unpriced = { vendorProvider: "openai", vendorModel: "m", tokenUsage: { inputTokens: 0, outputTokens: 0 }, pricing: { source: "unknown" } };
+
+  it("lists each kind, keeps subscription use on its own line and leaves the ranking to conversations", async () => {
+    const summary = computeUsageSummary([
+      { timestamp: at, sessionId: "talk", input: "hello", usageByModel: [{ ...unpriced, tokenUsage: { inputTokens: 5, outputTokens: 5 }, pricing: { source: "user", rates: { inputPer1M: 1, outputPer1M: 1 } } }] },
+      { timestamp: at, sessionId: "", background: "memory", usageByModel: [{ ...unpriced, tokenUsage: { inputTokens: 1_000_000, outputTokens: 0 }, pricing: { source: "user", rates: { inputPer1M: 2, outputPer1M: 2 } } }] },
+      { timestamp: at, sessionId: "", background: "memory", subscriptionUsage: [{ provider: "claude-code", model: "claude-sonnet-4-6", source: "provider-reported", billable: false, inputTokens: 300, outputTokens: 40, totalTokens: 340 }] },
+      { timestamp: at, sessionId: "", background: "permission", usageByModel: [unpriced] },
+    ]);
+    await renderDashboard(usageDashboardApi(summary));
+    const card = await screen.findByTestId("background-usage");
+    const rows = within(card).getAllByRole("row").slice(1).map((row) => row.textContent);
+    const kind = (name: string) => t(`usageDashboard.backgroundKind.${name}`);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain(kind("memory"));
+    expect(rows[0]).toContain("$2");
+    expect(rows[1]).toContain(t("usageDashboard.backgroundSubscription", { kind: kind("memory") }));
+    expect(rows[1]).toContain("340");
+    expect(rows[1]).not.toContain("$");
+    expect(rows[2]).toContain(kind("permission"));
+    expect(rows[2]).toContain(t("be_costEstimator.costUnknown"));
+    expect(card).toHaveTextContent(t("usageDashboard.backgroundNote"));
+    expect(summary.today.cost).toBeCloseTo(2.00001);
+    expect(summary.topConversationsByTokens.map((row) => row.sessionId)).toEqual(["talk"]);
+    expect(screen.queryByText(t("usageDashboard.unpricedRequestsExcluded", { count: 1 }))).toBeNull();
+  });
+
+  it("names every kind in both languages", () => {
+    for (const kind of BACKGROUND_USAGE_KINDS) {
+      for (const catalog of [messages.en, ko]) expect(Object.hasOwn(catalog, `usageDashboard.backgroundKind.${kind}`), kind).toBe(true);
+    }
+  });
+});
 
 describe("UsageDashboard — workspace stats section", () => {
   it("renders all 5 workspace stat cards with their counts", async () => {

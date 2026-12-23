@@ -23,6 +23,7 @@ import {
   type PermissionSettingsFile,
 } from "../../permissions/permission-settings-store.js";
 import type { LLMProvider, LLMVendor, StreamEvent, TokenUsage } from "../../engine/llm/types.js";
+import { streamBackgroundCall } from "../../engine/background-usage.js";
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { createLogger } from "../../lib/logger.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
@@ -57,7 +58,7 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
   }): Promise<LlmCompletionResult> {
     let text = "";
     let usage: TokenUsage | undefined;
-    const stream = this.provider.streamTurn({
+    const stream = streamBackgroundCall(this.provider, {
       model: params.model,
       systemPrompt: params.systemPrompt,
       messages: [{ role: "user", content: params.userPrompt }],
