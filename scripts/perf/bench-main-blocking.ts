@@ -3,7 +3,7 @@
  *
  *   bun scripts/perf/bench-main-blocking.ts [--json] [--iterations=7]
  *
- * Boots the real windowless service graph in-process (createNodeBootHost + createWindowlessHost) on a throwaway
+ * Boots the real windowless service graph in-process (createNodeBootHost + bootstrap) on a throwaway
  * HOME, Ave home and user-data folder, then runs the same turn per iteration through `runStreamedTurn`, the entry the
  * desktop chat handler uses:
  *   - a scripted model (no network) asks for 20 tool calls, one per round, cycling read_file, grep_files, bash
@@ -145,7 +145,8 @@ const { configureHostResources } = await import("../../src/main/host-resources.j
 const { projectRoot } = await import("../../src/main/main-paths.js");
 const { acquireHostInstanceLock } = await import("../../src/main/host-instance-lock.js");
 const { createNodeBootHost } = await import("../../src/boot/node-host-runtime.js");
-const { createWindowlessHost } = await import("../../src/main/windowless-host.js");
+const { bootstrap } = await import("../../src/boot.js");
+const { setServices } = await import("../../src/main/app-state.js");
 const { approvalSurfaceResolver } = await import("../../src/boot/approval-surface.js");
 const { desktopApprovalCardPresenters } = await import("../../src/main/desktop-approval-presentation.js");
 const { installApprovalCardPresenters } = await import("../../src/permissions/approval-presentation.js");
@@ -163,9 +164,9 @@ configureHostResources(resources);
 await acquireHostInstanceLock();
 const bootStarted = performance.now();
 const host = await createNodeBootHost({ ...resources, userDataPath: userData, keyFilePath: keyFile });
-const runtime = await createWindowlessHost(projectRoot, host);
+const services = await bootstrap(projectRoot, null, () => null, "headless", host);
+setServices(services);
 const bootMs = performance.now() - bootStarted;
-const { services } = runtime;
 const loop = services.conversationLoop;
 
 // The stand-in renderer: the approval gate delivers each card here and the "user" answers allow-once on the next
@@ -297,7 +298,7 @@ try {
     runtime: first.delay.runtime,
     resolutionMs: first.delay.resolutionMs,
     setup: {
-      graph: "createWindowlessHost (real services), stand-in renderer answering allow-once, approval surface interactive",
+      graph: "bootstrap (real services), stand-in renderer answering allow-once, approval surface interactive",
       fixtureFiles: FOLDERS * FILES_PER_FOLDER,
       sessionMessages: SESSION_MESSAGES,
       toolCalls: TOOL_CALLS,
