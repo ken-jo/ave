@@ -12,6 +12,7 @@ import {
   SUBAGENT_MAX_ROUNDS_MAX,
   isSubAgentMaxRounds,
 } from "../../../shared/subagent-policy.js";
+import { AgentSetupLink } from "../components/AgentSetupLink.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { BusyEnterMode } from "../hooks/use-settings-orchestration.js";
@@ -55,12 +56,6 @@ export interface ChatTabProps {
   setBusyEnterMode: (value: BusyEnterMode) => void;
   streamSmoothing: "none" | "word" | "char";
   setStreamSmoothing: (v: "none" | "word" | "char") => void;
-  idlePreferenceRefresh?: boolean;
-  setIdlePreferenceRefresh?: (v: boolean) => void;
-  idleMemoryConsolidation?: boolean;
-  setIdleMemoryConsolidation?: (v: boolean) => void;
-  memoryRetrievalEmbeddings?: boolean;
-  setMemoryRetrievalEmbeddings?: (v: boolean) => void;
   suggestedRepliesEnabled?: boolean;
   setSuggestedRepliesEnabled?: (enabled: boolean) => void;
   automaticSkillMemory?: boolean;
@@ -85,12 +80,6 @@ export function ChatTab({
   setBusyEnterMode,
   streamSmoothing,
   setStreamSmoothing,
-  idlePreferenceRefresh,
-  setIdlePreferenceRefresh,
-  idleMemoryConsolidation,
-  setIdleMemoryConsolidation,
-  memoryRetrievalEmbeddings,
-  setMemoryRetrievalEmbeddings,
   suggestedRepliesEnabled,
   setSuggestedRepliesEnabled,
   automaticSkillMemory,
@@ -250,64 +239,7 @@ export function ChatTab({
           </Badge>
         }
       >
-        <div className="flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.idlePreferenceRefresh">
-          <Switch
-            checked={idlePreferenceRefresh ?? false}
-            disabled={!settingsLoaded}
-            aria-label={t("chatTab.idleRefreshLabel")}
-            data-testid="idle-preference-refresh-toggle"
-            data-setting-id="features.idlePreferenceRefresh"
-            className="shrink-0"
-            onCheckedChange={(checked) => {
-              setIdlePreferenceRefresh?.(checked === true);
-            }}
-          />
-          <div className="space-y-0.5">
-            <p className="text-body-sm font-medium">{t("chatTab.idleRefreshLabel")}</p>
-            <p className="text-dense text-muted-foreground">
-              {t("chatTab.idleRefreshHint")}
-            </p>
-          </div>
-        </div>
-        <div className="mt-3 flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.idleMemoryConsolidation">
-          <Switch
-            checked={idleMemoryConsolidation ?? false}
-            disabled={!settingsLoaded}
-            aria-label={t("chatTab.idleMemoryConsolidationLabel")}
-            data-testid="idle-memory-consolidation-toggle"
-            data-setting-id="features.idleMemoryConsolidation"
-            className="shrink-0"
-            onCheckedChange={(checked) => {
-              setIdleMemoryConsolidation?.(checked === true);
-            }}
-          />
-          <div className="space-y-0.5">
-            <p className="text-body-sm font-medium">{t("chatTab.idleMemoryConsolidationLabel")}</p>
-            <p className="text-dense text-muted-foreground">
-              {t("chatTab.idleMemoryConsolidationHint")}
-            </p>
-          </div>
-        </div>
-        <div className="mt-3 flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.memoryRetrievalEmbeddings">
-          <Switch
-            checked={memoryRetrievalEmbeddings ?? false}
-            disabled={!settingsLoaded}
-            aria-label={t("chatTab.memoryRetrievalEmbeddingsLabel")}
-            data-testid="memory-retrieval-embeddings-toggle"
-            data-setting-id="features.memoryRetrievalEmbeddings"
-            className="shrink-0"
-            onCheckedChange={(checked) => {
-              setMemoryRetrievalEmbeddings?.(checked === true);
-            }}
-          />
-          <div className="space-y-0.5">
-            <p className="text-body-sm font-medium">{t("chatTab.memoryRetrievalEmbeddingsLabel")}</p>
-            <p className="text-dense text-muted-foreground">
-              {t("chatTab.memoryRetrievalEmbeddingsHint")}
-            </p>
-          </div>
-        </div>
-        <div className="mt-3 flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.automaticSkillMemory">
+        <div className="flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.automaticSkillMemory">
           <Switch
             checked={automaticSkillMemory ?? true}
             disabled={!settingsLoaded}
@@ -377,6 +309,8 @@ export function ChatTab({
           </div>
         </div>
       </SettingsSection>
+
+      <AgentSetupLink text={t("agentSetup.movedMemory")} />
 
       <SettingsSection
         data-settings-section="chat-privacy"

@@ -1009,7 +1009,7 @@ describe("model card (status-row model cell)", () => {
     const choose = vi.fn(async () => null);
     const card = await openPicker(renderBar({}, undefined, {
       value: null, choose,
-      view: { sessionId: "s", own: null, pick: null, automatic: false, picksHere, hard: "qwen3.8-27b-gguf", easy: null },
+      view: { sessionId: "s", own: null, pick: null, automatic: false, auto: "setup", picksHere, hard: "qwen3.8-27b-gguf", easy: null },
     }));
     const row = await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4");
     await act(async () => { fireEvent.click(row); });

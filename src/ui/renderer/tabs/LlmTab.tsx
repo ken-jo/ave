@@ -1,6 +1,6 @@
 import { settingValuesEqual } from "../settings-modified.js";
-import { PERMISSION_JUDGE_CACHE_KEY, useAppSettingsControls, useSettingsControls, useSettingsEditor } from "../context/SettingsEditorContext.js";
-import { requirePersistedResult, useSettingsPersistence } from "../hooks/use-settings-persistence.js";
+import { useAppSettingsControls, useSettingsControls, useSettingsEditor } from "../context/SettingsEditorContext.js";
+import { useSettingsPersistence } from "../hooks/use-settings-persistence.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { CUSTOM_PROVIDER_WIRES, customProviderWire, type CustomProviderWire } from "../../../shared/custom-provider.js";
@@ -68,10 +68,6 @@ import { SettingsHelpPopover, SettingsPageHeader, SettingsSection } from "../com
 import { PricingOverridesSection } from "./PricingOverridesSection.js";
 import { ModelCatalogRefreshSection } from "./ModelCatalogRefreshSection.js";
 import { useTranslation, type I18nContextValue } from "../../../i18n/react.js";
-import { compactionModelSelection } from "../../../shared/compaction-model.js";
-import { memoryManagerModelSelection } from "../../../shared/memory-manager-model.js";
-import { sameSystemSubagentModel } from "../../../shared/system-subagent-model.js";
-import type { PermissionJudgeSnapshot } from "../../../shared/permission-judge-settings.js";
 import {
   SUBSCRIPTION_RUNTIME_ROW_PARTNER,
   openAiLoginTypeFor,
@@ -124,7 +120,7 @@ import {
   apiModelOption,
   rowModelChoices,
 } from "../utils/model-options.js";
-import { SystemSubagentModelSelect, type SystemModel } from "../components/SystemSubagentModelSelect.js";
+import { AgentSetupLink } from "../components/AgentSetupLink.js";
 import { UnifiedModelSelect } from "../components/UnifiedModelSelect.js";
 import { formatTokensExact } from "../../../lib/cost-format.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -474,19 +470,16 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const { t } = useTranslation();
   const persistence = useSettingsPersistence(onSaved);
   const editor = useSettingsEditor();
-  useAppSettingsControls(["llm-providers", "llm-compaction", "llm-memory-manager", "llm-fallback"]);
-  // Inside the settings view the tab starts from what the editor already holds: its settings, and the credential and judge
-  // answers it read for them. Mounting the tab again, by opening it or by a search that shows every panel, reads nothing.
+  useAppSettingsControls(["llm-providers", "llm-fallback"]);
+  // Inside the settings view the tab starts from what the editor already holds: its settings, and the credential
+  // answer it read for them. Mounting the tab again, by opening it or by a search that shows every panel, reads nothing.
   const [mountView] = useState(() => {
     const settings = editor?.settings ?? null;
     if (!settings || !editor) return null;
     const modelListCache = settings.llm?.modelListCache ?? {};
     const modelLists = reconcileModelListStatesWithCache({}, modelListStatesFromCache(modelListCache, marketplaceProviderPresets));
-    const judge = editor.cache.peek<Awaited<ReturnType<typeof window.ave.permission.judgeGet>>>(PERMISSION_JUDGE_CACHE_KEY);
     return {
       settings, modelListCache, modelLists,
-      compaction: compactionModelSelection(settings.llm, settings.marketplace?.installedProviderPresets),
-      judgeSnapshot: judge?.ok ? judge : null,
       credentialedProviderIds: editor.cache.peek<ReadonlySet<string>>(credentialPresenceCacheKey(credentialCandidateKeyFor(marketplaceProviderPresets))),
     };
   });
@@ -684,71 +677,6 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const subscription = useSubscriptionProviders(api);
   // Mirrored from settings rather than held locally: another window may pin a model too, and the chooser must show one truth.
   const [pinnedModels, setPinnedModels] = useState<readonly string[]>(mountView?.settings.llm?.pinnedModels ?? []);
-  const [compactionModel, setCompactionModel] = useState<SystemModel | null>(mountView?.compaction.model ?? null);
-  const savedCompactionSelectionRef = useRef<ReturnType<typeof compactionModelSelection> | null>(mountView?.compaction ?? null);
-  const [compactionUnavailableSelection, setCompactionUnavailableSelection] = useState<string | undefined>(mountView?.compaction.unavailableLabel);
-  const [compactionSnapshot, setCompactionSnapshot] = useState<PermissionJudgeSnapshot | null>(mountView?.judgeSnapshot ?? null);
-  const [compactionOptionsFailed, setCompactionOptionsFailed] = useState(false);
-  const [compactionSaving, setCompactionSaving] = useState(false);
-  const [compactionSaveFailed, setCompactionSaveFailed] = useState(false);
-  const compactionModelDirtyRef = useRef(false);
-  // The memory manager model shares the compaction picker's option snapshot and save rules; null follows the chat model.
-  const [memoryManagerModel, setMemoryManagerModel] = useState<SystemModel | null>(
-    mountView ? memoryManagerModelSelection(mountView.settings.llm) : null);
-  const savedMemoryManagerModelRef = useRef<SystemModel | null | undefined>(
-    mountView ? memoryManagerModelSelection(mountView.settings.llm) : undefined);
-  const [memoryManagerSaving, setMemoryManagerSaving] = useState(false);
-  const [memoryManagerSaveFailed, setMemoryManagerSaveFailed] = useState(false);
-  const memoryManagerModelDirtyRef = useRef(false);
-  const handleMemoryManagerModelChange = async (nextModel: SystemModel | null) => {
-    if (memoryManagerSaving || JSON.stringify(nextModel) === JSON.stringify(memoryManagerModel)) return;
-    if (savedMemoryManagerModelRef.current === undefined) { setMemoryManagerSaveFailed(true); return; }
-    setMemoryManagerSaving(true);
-    setMemoryManagerSaveFailed(false);
-    memoryManagerModelDirtyRef.current = true;
-    setMemoryManagerModel(nextModel);
-    try {
-      const result = requirePersistedResult(await api.updateSettings({ llm: { memoryManagerModelSelection: nextModel } }));
-      memoryManagerModelDirtyRef.current = false;
-      const saved = memoryManagerModelSelection(result.llm);
-      savedMemoryManagerModelRef.current = saved;
-      setMemoryManagerModel(saved);
-    } catch {
-      memoryManagerModelDirtyRef.current = false;
-      setMemoryManagerModel(savedMemoryManagerModelRef.current ?? null);
-      setMemoryManagerSaveFailed(true);
-    } finally {
-      setMemoryManagerSaving(false);
-    }
-  };
-  const handleCompactionModelChange = async (nextModel: SystemModel | null) => {
-    if (compactionSaving || JSON.stringify(nextModel) === JSON.stringify(compactionModel) && !compactionUnavailableSelection) return;
-    if (savedCompactionSelectionRef.current === null) { setCompactionSaveFailed(true); return; }
-    setCompactionSaving(true);
-    setCompactionSaveFailed(false);
-    compactionModelDirtyRef.current = true;
-    setCompactionModel(nextModel);
-    setCompactionUnavailableSelection(undefined);
-    try {
-      const result = requirePersistedResult(await api.updateSettings({ llm: { compactionModelSelection: nextModel } }));
-      compactionModelDirtyRef.current = false;
-      const selection = compactionModelSelection(result.llm, result.marketplace?.installedProviderPresets);
-      savedCompactionSelectionRef.current = selection;
-      setCompactionModel(selection.model);
-      setCompactionUnavailableSelection(selection.unavailableLabel);
-      onSaved();
-    } catch {
-      compactionModelDirtyRef.current = false;
-      const selection = savedCompactionSelectionRef.current;
-      if (selection !== null) {
-        setCompactionModel(selection.model);
-        setCompactionUnavailableSelection(selection.unavailableLabel);
-      }
-      setCompactionSaveFailed(true);
-    } finally {
-      setCompactionSaving(false);
-    }
-  };
   /** Key open credential forms by row identity to avoid rendering under a stale vendor; multiple rows may remain expanded. */
   const [openRowIds, setOpenRowIds] = useState<readonly string[]>([]);
   /** The sign-in method the user picked on a card that offers two (a provider with both a subscription and
@@ -779,28 +707,10 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   useEffect(() => {
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
-    let compactionOptionsRevision = 0;
-    const refreshJudge = (fresh = false) => {
-      const revision = ++compactionOptionsRevision;
-      const readJudge = () => window.ave.permission.judgeGet();
-      void Promise.resolve().then(() => editorCache ? editorCache.load(PERMISSION_JUDGE_CACHE_KEY, readJudge, { fresh }) : readJudge()).then((result) => {
-        if (cancelled || providerSnapshotKeyRef.current !== providerSnapshotKey || revision !== compactionOptionsRevision) return;
-        if (result.ok) {
-          setCompactionSnapshot(result);
-          setCompactionOptionsFailed(false);
-        } else {
-          setCompactionOptionsFailed(true);
-        }
-      }).catch(() => {
-        if (!cancelled && providerSnapshotKeyRef.current === providerSnapshotKey && revision === compactionOptionsRevision) setCompactionOptionsFailed(true);
-      });
-    };
-    const unsubscribeJudge = window.ave?.permission?.onConfigChanged?.(() => refreshJudge(true));
     const applySettings = (settings: Awaited<ReturnType<AveApi["getSettings"]>>) => {
-      refreshJudge();
       // Content-compared, like the credential set below it: a broadcast arrives for every settings write, and a fresh object identity
       // each time would re-run every effect that reads a row's endpoint; including the one that asks endpoints for their catalogues.
-      // The mount already started from these settings; only the judge answer above may still be outstanding.
+      // The mount already started from these settings.
       if (appliedSettingsRef.current === settings) return;
       appliedSettingsRef.current = settings;
       setSavedVendorBlocks((current) => {
@@ -810,15 +720,6 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       setSavedFallbackChain(settings.llm.fallbackChain);
       setSettingsRevision((current) => current + 1);
       setPinnedModels(settings.llm?.pinnedModels ?? []);
-      const compactSelection = compactionModelSelection(settings.llm, settings.marketplace?.installedProviderPresets);
-      savedCompactionSelectionRef.current = compactSelection;
-      if (!compactionModelDirtyRef.current) {
-        setCompactionModel(compactSelection.model);
-        setCompactionUnavailableSelection(compactSelection.unavailableLabel);
-      }
-      const memoryManagerSelection = memoryManagerModelSelection(settings.llm);
-      savedMemoryManagerModelRef.current = memoryManagerSelection;
-      if (!memoryManagerModelDirtyRef.current) setMemoryManagerModel(memoryManagerSelection);
       const cache = settings.llm?.modelListCache ?? {};
       setSavedModelListCache((current) => settingValuesEqual(current, cache) ? current : cache);
       const cachedStates = modelListStatesFromCache(cache, marketplaceProviderPresets);
@@ -831,7 +732,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     if (editorCache) {
       // The editor reads and follows the settings document; a broadcast reaches this tab through it.
       if (editorSettings) applySettings(editorSettings);
-      return () => { cancelled = true; unsubscribeJudge?.(); };
+      return () => { cancelled = true; };
     }
     void (async () => {
       try {
@@ -850,7 +751,6 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     return () => {
       cancelled = true;
       unsubscribe?.();
-      unsubscribeJudge?.();
     };
   }, [api, editorCache, editorSettings, marketplaceProviderPresets, providerSnapshotKey, t]);
   const providerSelectOptions = useMemo(
@@ -2291,57 +2191,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       </SettingsSection>
 
       {/* Section B — Extended Thinking / Reasoning */}
-      <SettingsSection title={t("compactionSettings.title")} id="llm-compaction" data-setting-id="llm.compactionModelSelection" data-settings-section="llm-compaction" badge={<ImmediateBadge />}>
-        <div className="space-y-2">
-          <Label htmlFor="compaction-model">{t("compactionSettings.model")}</Label>
-          <SystemSubagentModelSelect
-            id="compaction-model"
-            descriptionId="compaction-model-description"
-            snapshot={compactionSnapshot}
-            value={compactionModel ?? undefined}
-            unavailableSelection={compactionUnavailableSelection}
-            unsetLabel={t("compactionSettings.currentModel")}
-            placeholder={t("compactionSettings.currentModel")}
-            unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
-            disabled={!settingsLoaded || !compactionSnapshot || compactionSaving}
-            onOpenProvider={openProviderFromChooser}
-            onChange={(model) => { void handleCompactionModelChange(model ?? null); }}
-          />
-          <p id="compaction-model-description" className="text-micro text-muted-foreground">
-            {t("compactionSettings.description")}
-          </p>
-          {(compactionUnavailableSelection || (compactionModel && compactionSnapshot && !compactionSnapshot.modelOptions.some(
-            (option) => sameSystemSubagentModel(option, compactionModel),
-          ))) && <p role="alert" data-testid="compaction-model-unavailable" className="text-micro text-destructive">{t("compactionSettings.selectedUnavailable")}</p>}
-          {compactionOptionsFailed && <p role="alert" className="text-micro text-destructive">{t("permissionJudge.readFailed")}</p>}
-          {compactionSaveFailed && <p role="alert" className="text-micro text-destructive">{t("compactionSettings.saveFailed")}</p>}
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title={t("memoryManagerSettings.title")} id="llm-memory-manager" data-setting-id="llm.memoryManagerModelSelection" data-settings-section="llm-memory-manager" badge={<ImmediateBadge />}>
-        <div className="space-y-2">
-          <Label htmlFor="memory-manager-model">{t("memoryManagerSettings.model")}</Label>
-          <SystemSubagentModelSelect
-            id="memory-manager-model"
-            descriptionId="memory-manager-model-description"
-            snapshot={compactionSnapshot}
-            value={memoryManagerModel ?? undefined}
-            unsetLabel={t("memoryManagerSettings.currentModel")}
-            placeholder={t("memoryManagerSettings.currentModel")}
-            unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
-            disabled={!settingsLoaded || !compactionSnapshot || memoryManagerSaving}
-            onOpenProvider={openProviderFromChooser}
-            onChange={(model) => { void handleMemoryManagerModelChange(model ?? null); }}
-          />
-          <p id="memory-manager-model-description" className="text-micro text-muted-foreground">
-            {t("memoryManagerSettings.description")}
-          </p>
-          {memoryManagerModel && compactionSnapshot && !compactionSnapshot.modelOptions.some(
-            (option) => sameSystemSubagentModel(option, memoryManagerModel),
-          ) && <p role="alert" data-testid="memory-manager-model-unavailable" className="text-micro text-destructive">{t("memoryManagerSettings.selectedUnavailable")}</p>}
-          {memoryManagerSaveFailed && <p role="alert" className="text-micro text-destructive">{t("memoryManagerSettings.saveFailed")}</p>}
-        </div>
-      </SettingsSection>
+      <AgentSetupLink text={t("agentSetup.movedModels")} />
 
       <SettingsSection
         data-settings-section="llm-thinking"

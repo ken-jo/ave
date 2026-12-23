@@ -485,6 +485,7 @@ describe("preload contextBridge world shape lock", () => {
           "chatQueueInput": "function",
           "chatRetryEffort": "function",
           "chatRewindTo": "function",
+          "chatRoute": "function",
           "chatSend": "function",
           "chatSessionDelete": "function",
           "chatSessionDeleteMany": "function",

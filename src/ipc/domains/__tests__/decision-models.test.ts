@@ -10,6 +10,8 @@ import { registerDecisionModelHandlers } from "../decision-models.js";
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({ ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) } }));
 
+vi.mock("../settings.js", () => ({ broadcastSettingsFromMain: async () => undefined }));
+
 const intent = { inputOrigin: "user-keyboard", userActivation: true };
 const baseUrl = "http://localhost:9000/v1";
 const ref: DecisionModelRef = {

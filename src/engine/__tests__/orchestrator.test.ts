@@ -186,6 +186,31 @@ describe("a new conversation gets its model by its task", () => {
     expect(asked[0]?.questions).not.toMatch(/someone|secret folder|Private/);
   });
 
+  it("goes back to what was decided when the person gives the choice back, without asking again", async () => {
+    const { models, openLoop } = host();
+    const loop = await openLoop();
+    await send(loop, "Rename this file.");
+    await loop.setConversationRoute(undefined);
+    await send(loop, "On the hard one.");
+    expect(models).toEqual([EASY, HARD]);
+    await loop.resumeModelPick();
+    expect(loop.modelPick?.pinned).toBeUndefined();
+    says({ wrong: 0.1, harder: 0.1 });
+    await send(loop, "And back.");
+    expect(models).toEqual([EASY, HARD, EASY]);
+    expect(asked.filter(({ questions }) => questions.includes("easy"))).toHaveLength(1);
+  });
+
+  it("judges the first message after an empty chat's own model was given back", async () => {
+    const { models, openLoop } = host();
+    const loop = await openLoop();
+    await loop.setConversationRoute(undefined);
+    await loop.resumeModelPick();
+    expect(loop.modelPick).toBeUndefined();
+    await send(loop, "Rename this file.");
+    expect(models).toEqual([EASY]);
+  });
+
   it("cuts a long first message at 8,000 characters", async () => {
     const { openLoop } = host();
     await send(await openLoop(), "가".repeat(9_000));

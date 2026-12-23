@@ -4,6 +4,7 @@ import { SETTINGS } from "../../shared/ipc-channels.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createCoreChannels } from "../core-command.js";
 import type { IpcDeps } from "../types.js";
+import { broadcastSettingsFromMain } from "./settings.js";
 
 /** One fixed harmless question, also for an entry that is not saved yet. */
 async function checkModel(deps: IpcDeps, entry: DecisionModelEntry): Promise<DecisionModelCheckResult> {
@@ -43,6 +44,7 @@ export function registerDecisionModelHandlers(deps: IpcDeps): void {
     if (kept.length >= MAX_DECISION_MODELS) return { ok: false, error: "decision-model-limit" };
     const models = [...kept, entry];
     await settingsService.set("decisionModels", models);
+    await broadcastSettingsFromMain();
     return { ...checked, models };
   });
 
@@ -55,6 +57,7 @@ export function registerDecisionModelHandlers(deps: IpcDeps): void {
     if (!isDecisionModelRef(ref)) return { ok: false, error: "invalid-decision-model" };
     const models = others(ref);
     await settingsService.set("decisionModels", models);
+    await broadcastSettingsFromMain();
     return { ok: true, models };
   });
 }

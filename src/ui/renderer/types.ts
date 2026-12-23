@@ -461,6 +461,8 @@ export type AvePreloadApi = {
   /** Whether and how a new conversation gets its model by task. */
   orchestrator: () => Promise<import("../../shared/orchestrator.js").OrchestratorReadResult>;
   orchestratorSet: (settings: import("../../shared/orchestrator.js").OrchestratorSettings) => Promise<import("../../shared/orchestrator.js").OrchestratorSetResult>;
+  /** The route a row of the model list has now, with the address its messages go to. */
+  chatRoute: (choice: import("../../shared/orchestrator.js").ConversationModelChoice) => Promise<import("../../shared/orchestrator.js").ChatRouteResult>;
   decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
   /** Test the model with a fixed harmless question and save it when it answers. */
   decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;

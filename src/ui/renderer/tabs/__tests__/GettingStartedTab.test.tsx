@@ -145,7 +145,7 @@ describe("GettingStartedRailButton", () => {
   it.each([
     ["state is not read yet", null],
     ["the user hid it", { ...DEFAULT_TOUR_STATE, guideHidden: true }],
-    ["every milestone is complete", {
+    ["every milestone but the extra one is complete", {
       ...DEFAULT_TOUR_STATE,
       guideMilestones: { "provider-ready": DONE, "first-reply": DONE, "first-tool-tab": DONE, "first-knowledge-view": DONE },
     }],

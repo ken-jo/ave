@@ -11,7 +11,6 @@ beforeEach(() => {
 
 function renderChatTab(overrides: Partial<Parameters<typeof ChatTab>[0]> = {}) {
   const setSubAgentAutonomousWake = vi.fn();
-  const setIdleMemoryConsolidation = vi.fn();
   const setProcessingDisplayLevel = vi.fn();
   const setBusyEnterMode = vi.fn();
   const onImmediateChange = vi.fn();
@@ -25,10 +24,6 @@ function renderChatTab(overrides: Partial<Parameters<typeof ChatTab>[0]> = {}) {
       setBusyEnterMode={setBusyEnterMode}
       streamSmoothing="none"
       setStreamSmoothing={vi.fn()}
-      idlePreferenceRefresh
-      setIdlePreferenceRefresh={vi.fn()}
-      idleMemoryConsolidation={false}
-      setIdleMemoryConsolidation={setIdleMemoryConsolidation}
       subAgentAutonomousWake={false}
       setSubAgentAutonomousWake={setSubAgentAutonomousWake}
       piiRedactEnabled={false}
@@ -40,7 +35,6 @@ function renderChatTab(overrides: Partial<Parameters<typeof ChatTab>[0]> = {}) {
   );
   return {
     setSubAgentAutonomousWake,
-    setIdleMemoryConsolidation,
     setProcessingDisplayLevel,
     setBusyEnterMode,
     onImmediateChange,
@@ -120,36 +114,6 @@ describe("ChatTab autonomous sub-agent wake", () => {
   });
 });
 
-describe("ChatTab idle long-term-memory consolidation", () => {
-  it("defaults off and makes the idle-only, manual-Roles behavior explicit", () => {
-    const { setIdleMemoryConsolidation } = renderChatTab();
-    const toggle = screen.getByTestId("idle-memory-consolidation-toggle");
-
-    expect(toggle.getAttribute("data-state")).toBe("unchecked");
-    expect(screen.getByText("유휴 상태에서 장기 기억 통합")).toBeTruthy();
-    expect(screen.getByText(/현재 프로젝트 기억을 설정한 모델에 보내/)).toBeTruthy();
-    expect(screen.getByText(/Roles의 수동 통합은 계속 사용할 수 있습니다/)).toBeTruthy();
-
-    fireEvent.click(toggle);
-    expect(setIdleMemoryConsolidation).toHaveBeenCalledWith(true);
-  });
-});
-
-describe("ChatTab semantic memory recall", () => {
-  it("defaults off and saves the switch", () => {
-    const setMemoryRetrievalEmbeddings = vi.fn();
-    renderChatTab({ setMemoryRetrievalEmbeddings });
-    const toggle = screen.getByTestId("memory-retrieval-embeddings-toggle");
-
-    expect(toggle.getAttribute("data-state")).toBe("unchecked");
-    expect(toggle).toHaveAccessibleName("의미로 기억 불러오기");
-    expect(screen.getByText(/모델이 없으면 단어 일치만 사용합니다/)).toBeTruthy();
-
-    fireEvent.click(toggle);
-    expect(setMemoryRetrievalEmbeddings).toHaveBeenCalledWith(true);
-  });
-});
-
 describe("ChatTab memory capture", () => {
   it("offers no capture mode: saving is always on", () => {
     renderChatTab();
@@ -161,7 +125,7 @@ describe("ChatTab memory capture", () => {
 describe('chat settings accessible names', () => {
   it('names every experimental toggle and the round budget input', () => {
     renderChatTab();
-    for (const id of ['idle-preference-refresh-toggle', 'idle-memory-consolidation-toggle', 'subagent-autonomous-wake-toggle']) expect(screen.getByTestId(id)).toHaveAccessibleName();
+    for (const id of ['automatic-skill-memory-toggle', 'subagent-autonomous-wake-toggle']) expect(screen.getByTestId(id)).toHaveAccessibleName();
     expect(screen.getByRole('spinbutton', { name: '서브에이전트 라운드 예산' })).toHaveAccessibleName();
   });
 });

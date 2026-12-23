@@ -205,6 +205,7 @@ export const SETTINGS = {
   decisionModelRemove: "ave:settings:decision-model-remove",
   orchestrator: "ave:settings:orchestrator",
   orchestratorSet: "ave:settings:orchestrator-set",
+  chatRoute: "ave:settings:chat-route",
 } as const;
 
 export const MARKETPLACE = {

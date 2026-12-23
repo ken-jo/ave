@@ -27,7 +27,7 @@ const own = {
   reasoning: { vendor: "claude", model: EASY, enableThinking: true, thinkingBudgetTokens: 4_000, outputTokenLimit: 32_000, catalogModel: undefined },
 } satisfies ConversationModelView["own"];
 const viewOf = (over: Partial<ConversationModelView> = {}): ConversationModelView => ({
-  sessionId: "s1", own, pick: judged, automatic: true, picksHere: true, hard: HARD, easy: EASY, ...over,
+  sessionId: "s1", own, pick: judged, automatic: true, auto: "ready", picksHere: true, hard: HARD, easy: EASY, ...over,
 });
 
 function host(initial: ConversationModelView) {
@@ -47,6 +47,17 @@ function host(initial: ConversationModelView) {
 
 function Lines({ api, messageId = "m1" }: { api: AveApi; messageId?: string }) {
   return <ModelPickLines model={useConversationModel(api, "s1")} messageId={messageId} onOpenProviders={() => undefined} />;
+}
+
+function ReasoningButton({ onToggle }: { onToggle: () => void }) {
+  const { level, apply } = useReasoningLevel({ enabled: false, onToggle });
+  return <button type="button" onClick={() => { apply(level === 0 ? 3 : 0); }}>{level}</button>;
+}
+
+function ReasoningComposer({ api, settingsEnv, onToggle }: { api: AveApi; settingsEnv: ChatGroupEnvironment; onToggle: () => void }) {
+  const model = useConversationModel(api, "s1");
+  const { chatReasoningAvailable } = useConversationEnvironment(api, settingsEnv, model);
+  return <ConversationModelContext.Provider value={model}>{chatReasoningAvailable ? <ReasoningButton onToggle={onToggle} /> : null}</ConversationModelContext.Provider>;
 }
 
 describe("the line about the model", () => {
@@ -115,20 +126,9 @@ describe("the composer of a conversation with its own model", () => {
     const updateSettings = vi.fn(async (_patch: unknown) => ({ ok: true }));
     vi.stubGlobal("aveApi", { getSettings: async () => ({ llm: { provider: "openai", vendors: {} } }), onSettingsUpdated: () => () => undefined, updateSettings });
     const onToggle = vi.fn();
-    let available = false;
-    function Control() {
-      const { level, apply } = useReasoningLevel({ enabled: false, onToggle });
-      return <button type="button" onClick={() => { apply(level === 0 ? 3 : 0); }}>{level}</button>;
-    }
-    function Composer() {
-      const model = useConversationModel(api, "s1");
-      available = useConversationEnvironment(api, settingsEnv, model).chatReasoningAvailable;
-      return <ConversationModelContext.Provider value={model}><Control /></ConversationModelContext.Provider>;
-    }
-    render(<Composer />);
-    const button = screen.getByRole("button");
+    render(<ReasoningComposer api={api} settingsEnv={settingsEnv} onToggle={onToggle} />);
+    const button = await screen.findByRole("button");
     await waitFor(() => { expect(button.textContent).toBe("1"); });
-    expect(available).toBe(true);
     fireEvent.click(button);
     expect(button.textContent).toBe("0");
     fireEvent.click(button);

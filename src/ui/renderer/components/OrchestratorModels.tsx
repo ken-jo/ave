@@ -1,0 +1,262 @@
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button } from "../../../components/ui/button.js";
+import { Checkbox } from "../../../components/ui/checkbox.js";
+import { Label } from "../../../components/ui/label.js";
+import { useTranslation } from "../../../i18n/react.js";
+import type { ChatRouteRef } from "../../../shared/chat-route.js";
+import { hasLoopbackAddress, type DecisionModelRef } from "../../../shared/decision-model.js";
+import type { OrchestratorSettings } from "../../../shared/orchestrator.js";
+import { isSubscriptionRuntimeId, subscriptionRuntimeDescriptor } from "../../../shared/subscription-runtime.js";
+import { systemSubagentModelKey } from "../../../shared/system-subagent-model.js";
+import { choiceOfRow } from "../hooks/use-conversation-model.js";
+import { useChatModelCatalog, useModelCatalog } from "../hooks/use-model-catalog.js";
+import type { JudgeDraft, Orchestrator } from "../hooks/use-orchestrator.js";
+import type { AppSettings, AveApi } from "../types.js";
+import { apiModelOption, rowModelChoices, unifiedValue, type UnifiedModelOption } from "../utils/model-options.js";
+import { UnifiedModelSelect } from "./UnifiedModelSelect.js";
+
+/** A stored route as a row of the list, also when its provider lists it no longer. */
+function optionOfRoute(route: ChatRouteRef): UnifiedModelOption {
+  if (route.kind === "api") {
+    return apiModelOption({ vendor: route.vendor, presetId: route.route.marketplaceProviderPresetId, model: route.model });
+  }
+  const { label } = subscriptionRuntimeDescriptor(route.provider);
+  return {
+    value: unifiedValue(route.provider, route.model ?? ""), providerId: route.provider, providerLabel: label, vendorLabel: label,
+    modelId: route.model ?? label,
+  };
+}
+
+const optionOfJudge = ({ vendor, model, route }: DecisionModelRef) =>
+  apiModelOption({ vendor, presetId: route?.marketplaceProviderPresetId, model });
+
+/** Where the questions go, as the person knows it: the provider, and its address when it has one. */
+function destinationOf(option: UnifiedModelOption, { route }: JudgeDraft["route"]): string {
+  const host = URL.parse(route.baseUrl)?.host;
+  return host ? `${option.providerLabel} (${host})` : option.providerLabel;
+}
+
+function Row({ id, label, detail, children }: { id: string; label: string; detail?: string | undefined; children: ReactNode }) {
+  return (
+    <div className="min-w-0 space-y-1">
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+      {detail ? <p id={`${id}-detail`} className="text-micro text-muted-foreground">{detail}</p> : null}
+    </div>
+  );
+}
+
+interface OrchestratorModelsProps {
+  api: AveApi;
+  settings: AppSettings;
+  orchestrator: Orchestrator;
+  /** The setup in the composer: the hard model is only named, and a judge is added but not managed. */
+  compact?: boolean;
+  /** The person asked for the choice by task before everything was picked: it turns on with the last pick. */
+  turningOn?: boolean;
+  onOpenProviders: (() => void) | undefined;
+}
+
+/** The three models of the choice by task: for hard tasks, for easy tasks, and the one that judges. */
+export function OrchestratorModels({ api, settings, orchestrator, compact = false, turningOn = false, onOpenProviders }: OrchestratorModelsProps) {
+  const { t } = useTranslation();
+  const baseId = useId();
+  const { options, tabs, value: hardValue, pick: pickHard } = useChatModelCatalog(settings);
+  const judges = useModelCatalog(settings, { otherKinds: true });
+  const { settings: { easy: savedEasy }, proposedEasy, judge } = orchestrator;
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [draft, setDraft] = useState<(JudgeDraft & { option: UnifiedModelOption }) | null>(null);
+
+  const easy = savedEasy ?? proposedEasy ?? undefined;
+  const easyOption = useMemo(() => easy && optionOfRoute(easy), [easy]);
+  const judgeOption = useMemo(() => judge && optionOfJudge(judge.ref), [judge]);
+  const easyChoices = useMemo(() => rowModelChoices({ options, tabs }, easyOption ? [easyOption] : []), [easyOption, options, tabs]);
+  const judgeChoices = useMemo(() => {
+    const choices = rowModelChoices(judges, judgeOption ? [judgeOption] : []);
+    return { ...choices, options: choices.options.map((option) =>
+      isSubscriptionRuntimeId(option.providerId) ? { ...option, blocked: t("modelPicker.noSubscription") } : option) };
+  }, [judgeOption, judges, t]);
+  const hardOption = options.find((option) => option.value === hardValue);
+
+  const run = async (change: () => Promise<string | null>) => {
+    setBusy(true);
+    const refused = await change();
+    setBusy(false);
+    setRefusal(refused);
+    return refused === null;
+  };
+  /** What one pick completes: the mode turns on once nothing is missing any more. */
+  const completed = (change: Partial<OrchestratorSettings>, hasJudge: boolean): Partial<OrchestratorSettings> => {
+    const nextEasy = change.easy ?? easy;
+    return { ...change, ...(nextEasy ? { easy: nextEasy } : {}), ...(turningOn && hasJudge && nextEasy ? { mode: "by-task" as const } : {}) };
+  };
+  const routeOf = async (value: string): Promise<ChatRouteRef | null> => {
+    const choice = choiceOfRow(value);
+    const result = choice && await api.chatRoute(choice).catch(() => null);
+    return result?.ok ? result.route : null;
+  };
+  const pickEasy = (value: string) => run(async () => {
+    const route = await routeOf(value);
+    return route ? orchestrator.save(completed({ easy: route }, judge !== undefined)) : t("modelPicker.saveFailed");
+  });
+  const pickJudge = (value: string) => run(async () => {
+    const route = await routeOf(value);
+    const option = judgeChoices.options.find((candidate) => candidate.value === value);
+    if (route?.kind !== "api" || !option) return t("modelPicker.saveFailed");
+    const known = orchestrator.judges.find(({ ref }) => systemSubagentModelKey(ref) === systemSubagentModelKey(route));
+    if (known) return orchestrator.save(completed({ judge: known.ref }, true));
+    setDraft({ route, option, kinds: option.kinds });
+    return null;
+  });
+
+  const judgeDetail = !judge || !judgeOption ? t("agentSetup.judgeHint")
+    : judge.runsOnThisComputer ? t("agentSetup.judgeLocal")
+      : t("agentSetup.judgeSends", { destination: judge.ref.route
+        ? destinationOf(judgeOption, { kind: "api", ...judge.ref, route: judge.ref.route }) : judgeOption.providerLabel });
+  return (
+    <div className="space-y-4" aria-busy={busy}>
+      {compact ? (
+        <p className="text-body-sm"><span className="font-medium">{t("agentSetup.hard")}</span> · {hardOption?.modelId ?? t("agentSetup.choose")}</p>
+      ) : (
+        // The chat model of Settings, shown where it is the hard side. Its own page registers it as a setting.
+        <div data-settings-transient="chat-model">
+          <Row id={`${baseId}-hard`} label={t("agentSetup.hard")} detail={t("agentSetup.hardDetail")}>
+            <UnifiedModelSelect
+              job="chat"
+              triggerId={`${baseId}-hard`}
+              testId="agent-setup-hard"
+              descriptionId={`${baseId}-hard-detail`}
+              options={options}
+              tabs={tabs}
+              value={hardValue}
+              placeholder={t("agentSetup.choose")}
+              disabled={busy}
+              onValueChange={(value) => { void run(() => pickHard(value)); }}
+              {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
+            />
+          </Row>
+        </div>
+      )}
+      <div data-setting-id="orchestrator.easy">
+        <Row id={`${baseId}-easy`} label={t("agentSetup.easy")} detail={!savedEasy && proposedEasy ? t("agentSetup.easyProposed") : undefined}>
+          <UnifiedModelSelect
+            job="chat"
+            triggerId={`${baseId}-easy`}
+            testId="agent-setup-easy"
+            options={easyChoices.options}
+            tabs={easyChoices.tabs}
+            value={easyOption?.value ?? ""}
+            placeholder={t("agentSetup.choose")}
+            disabled={busy}
+            onValueChange={(value) => { void pickEasy(value); }}
+            {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
+          />
+        </Row>
+      </div>
+      <div data-setting-id="orchestrator.judge" className="space-y-2">
+        <Row id={`${baseId}-judge`} label={t("agentSetup.judge")} detail={draft ? undefined : judgeDetail}>
+          <UnifiedModelSelect
+            job="decision"
+            triggerId={`${baseId}-judge`}
+            testId="agent-setup-judge"
+            options={judgeChoices.options}
+            tabs={judgeChoices.tabs}
+            value={draft?.option.value ?? judgeOption?.value ?? ""}
+            placeholder={t("agentSetup.choose")}
+            disabled={busy || draft !== null}
+            openRequested={turningOn && !compact && !judge && !draft}
+            onValueChange={(value) => { void pickJudge(value); }}
+            {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
+          />
+        </Row>
+        {draft ? (
+          <JudgeConsent
+            destination={destinationOf(draft.option, draft.route)}
+            model={draft.option.modelId}
+            mayBeLocal={hasLoopbackAddress({ ...draft.route, wire: "chat" })}
+            busy={busy}
+            onCancel={() => { setDraft(null); setRefusal(null); }}
+            onConfirm={(given) => {
+              void run(() => orchestrator.addJudge(draft, given, completed({}, true))).then((added) => { if (added) setDraft(null); });
+            }}
+          />
+        ) : null}
+        {judge && !draft && !compact ? <JudgeActions key={systemSubagentModelKey(judge.ref)} orchestrator={orchestrator} judge={judge.ref} busy={busy} run={run} /> : null}
+      </div>
+      {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive" data-testid="agent-setup-refusal">{refusal}</p>}
+    </div>
+  );
+}
+
+/** Before a model may judge: where the text goes, and the person's word on it. */
+function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfirm }: {
+  destination: string;
+  model: string;
+  /** Its server is on this computer, which does not say where the model runs. Only the person can. */
+  mayBeLocal: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: (given: { runsOnThisComputer: boolean; consent: boolean }) => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [local, setLocal] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const firstRef = useRef<HTMLButtonElement>(null);
+  // The list that opened this has closed, so the caret goes to the first answer.
+  useEffect(() => { firstRef.current?.focus(); }, []);
+  return (
+    <fieldset
+      className="min-w-0 space-y-3 rounded-md border border-border p-3 text-body-sm"
+      aria-label={model}
+      data-settings-transient="judge-consent"
+      data-testid="agent-setup-consent"
+    >
+      <p className="wrap-anywhere">{t("agentSetup.judgeTest", { model })}</p>
+      {mayBeLocal ? (
+        <div className="flex items-start gap-2">
+          <Checkbox ref={firstRef} id={`${id}-local`} checked={local} onCheckedChange={(checked) => setLocal(checked === true)} disabled={busy} />
+          <Label htmlFor={`${id}-local`} className="min-w-0 font-normal leading-snug">{t("agentSetup.runsHere")}</Label>
+        </div>
+      ) : null}
+      {local ? null : (
+        <div className="flex items-start gap-2">
+          <Checkbox ref={mayBeLocal ? undefined : firstRef} id={`${id}-consent`} checked={consent} onCheckedChange={(checked) => setConsent(checked === true)} disabled={busy} />
+          <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t("agentSetup.consent", { destination })}</Label>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy || !(local || consent)} onClick={() => onConfirm({ runsOnThisComputer: local, consent: !local && consent })} data-testid="agent-setup-confirm">
+          {t("agentSetup.confirm")}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>{t("agentSetup.cancel")}</Button>
+        <span role="status" className="text-micro text-muted-foreground">{busy ? t("agentSetup.checking") : ""}</span>
+      </div>
+    </fieldset>
+  );
+}
+
+function JudgeActions({ orchestrator, judge, busy, run }: {
+  orchestrator: Orchestrator; judge: DecisionModelRef; busy: boolean; run: (change: () => Promise<string | null>) => Promise<boolean>;
+}) {
+  const { t } = useTranslation();
+  const [answered, setAnswered] = useState<string | null>(null);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" disabled={busy} data-testid="agent-setup-check" onClick={() => {
+        setAnswered(null);
+        void run(async () => {
+          const result = await orchestrator.checkJudge(judge);
+          if (!result.ok) return result.reason;
+          setAnswered(t("agentSetup.answered", { seconds: (result.latencyMs / 1000).toFixed(1) }));
+          return null;
+        });
+      }}>{t("agentSetup.check")}</Button>
+      <Button size="sm" variant="ghost" disabled={busy} data-testid="agent-setup-remove" onClick={() => { void run(() => orchestrator.removeJudge(judge)); }}>
+        {t("agentSetup.remove")}
+      </Button>
+      <span role="status" className="text-micro text-muted-foreground">{busy ? "" : answered}</span>
+    </div>
+  );
+}

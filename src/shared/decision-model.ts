@@ -1,4 +1,5 @@
 import { isLoopbackUrlHostname } from "./loopback-url.js";
+import type { ModelKind } from "./model-kind.js";
 import { isSystemSubagentModelRef, systemSubagentModelKey, type SystemSubagentModelRef } from "./system-subagent-model.js";
 
 /** How the questions travel: one of the two decision request shapes, or a chat model that answers them as a judge. */
@@ -22,7 +23,7 @@ export interface DecisionModelEntry {
   consentedAt?: string;
 }
 
-type DecisionFailureReason =
+export type DecisionFailureReason =
   | "timeout"
   | "cancelled"
   | "unreachable"
@@ -52,6 +53,15 @@ export type DecisionModelCheckResult = { ok: true; latencyMs: number } | Decisio
 export type DecisionModelDraft = Pick<DecisionModelEntry, "ref" | "inputLimitBytes" | "runsOnThisComputer"> & { consent?: boolean };
 export type DecisionModelRemoveResult = DecisionModelsReadResult | DecisionModelRefusal;
 export type DecisionModelAddResult = { ok: true; latencyMs: number; models: DecisionModelEntry[] } | DecisionModelRefusal;
+
+/** What the page states as input limit: what a local server accepts by default, and far more than one message to judge. */
+export const DECISION_INPUT_LIMIT_BYTES = 64 * 1024;
+
+/** The ways to ask a model the person picked, best first. A listing names the kind but not the request shape, so the test question finds it. */
+export function decisionWiresFor(kinds: readonly ModelKind[] | undefined): DecisionWire[] {
+  if (!kinds) return ["openai-decisions", "systemone", "chat"];
+  return [...(kinds.includes("decision") ? ["openai-decisions", "systemone"] as const : []), ...(kinds.includes("chat") ? ["chat"] as const : [])];
+}
 
 export const MAX_DECISION_MODELS = 16;
 const MAX_INPUT_LIMIT_BYTES = 4 * 1024 * 1024;

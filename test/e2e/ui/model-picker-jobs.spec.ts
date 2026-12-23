@@ -77,7 +77,7 @@ for (const { mode, language, width } of [
     const page = await openInlineSettings(app, mainWindow, "llm");
     await setWindowSize(app, width, 860);
     const narrow = width < 700;
-    const openTab = async (tab: "llm" | "chat" | "permissions") => {
+    const openTab = async (tab: "llm" | "agent-setup" | "permissions") => {
       const back = page.getByTestId("settings-mobile-back");
       if (narrow && await back.isVisible()) await back.click();
       await page.locator(`[role="tab"][id$="trigger-${tab}"]`).click();
@@ -119,6 +119,7 @@ for (const { mode, language, width } of [
     await page.keyboard.press("Escape");
 
     // Compaction, by pointer: a subscription cannot do it and says so; a local model can.
+    await openTab("agent-setup");
     const compaction = page.getByTestId("compaction-model");
     await open(compaction);
     await popup.getByTestId("model-picker-tab:api:ollama").click();
@@ -142,8 +143,12 @@ for (const { mode, language, width } of [
     await expect(memory).toBeFocused();
     await expect.poll(async () => (await settings()).llm.memoryManagerModelSelection?.model).toBe("llama3.3:latest");
 
+    await openTab("llm");
+    await page.getByTestId("fallback-chain-toggle").click();
+    const fallback = page.getByTestId("fallback-chain-model-0");
+    await expect(fallback).toContainText("llama3.3:latest");
     // Nothing here can chat. By keyboard alone: show the rest and hide it again, then connect a provider, whose menu opens on this page and stays.
-    await open(compaction);
+    await open(fallback);
     await popup.getByTestId("model-picker-tab:api:lmstudio").focus();
     await page.keyboard.press("Enter");
     await expect(popup.getByTestId("model-picker-nothing-fits")).toBeVisible();
@@ -166,9 +171,6 @@ for (const { mode, language, width } of [
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
 
-    await page.getByTestId("fallback-chain-toggle").click();
-    const fallback = page.getByTestId("fallback-chain-model-0");
-    await expect(fallback).toContainText("llama3.3:latest");
     await open(fallback);
     await popup.getByRole("searchbox").fill("sonnet");
     await shot("fallback-search");
@@ -187,7 +189,7 @@ for (const { mode, language, width } of [
     await expect(reviewer).toContainText("llama3.3:latest");
     await expect.poll(() => page.evaluate(async () => { const judge = await window.ave.permission.judgeGet(); return judge.ok && judge.settings.model?.model; })).toBe("llama3.3:latest");
 
-    await openTab("chat");
+    await openTab("agent-setup");
     const embedding = page.getByTestId("memory-embedding-model");
     await open(embedding);
     await popup.getByTestId("model-picker-tab:api:ollama").click();
@@ -215,8 +217,6 @@ for (const { mode, language, width } of [
     await popup.getByTestId("model-picker-tab:api:claude").click();
     await popup.getByTestId("model-picker-connect-provider").click();
     await expect(page.getByTestId("llm-tab:add-provider")).toBeVisible();
-    await open(page.getByTestId("compaction-model"));
-    await page.keyboard.press("Escape");
-    await expect(popup).toHaveCount(0);
+    await expect(page.locator('[data-settings-panel="llm"]')).toBeVisible();
   });
 }

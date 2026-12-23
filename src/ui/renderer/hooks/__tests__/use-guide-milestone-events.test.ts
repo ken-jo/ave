@@ -4,7 +4,7 @@ import { GuideShownMark } from "../../onboarding/GuideShownMark.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearActiveSurface, showActiveSurface } from "../../preview/active-surface.js";
 import { useGuideMilestoneEvents } from "../use-guide-milestone-events.js";
-import { announceReplyShown, announceToolTabShown } from "../../onboarding/guide-signals.js";
+import { announceModelByTaskOn, announceReplyShown, announceToolTabShown } from "../../onboarding/guide-signals.js";
 
 function setup(initial: { providerReady?: boolean | null } = {}) {
   const completeMilestone = vi.fn();
@@ -37,6 +37,13 @@ describe("useGuideMilestoneEvents", () => {
     const { completeMilestone } = setup();
     act(() => showActiveSurface({ kind: "browser", tabId: "tab-1", label: "Browser 1" }));
     expect(completeMilestone).not.toHaveBeenCalledWith("first-tool-tab");
+  });
+
+  it("completes model-by-task once the choice by task is on", () => {
+    const { completeMilestone } = setup();
+    expect(completeMilestone).not.toHaveBeenCalled();
+    act(() => { announceModelByTaskOn(); });
+    expect(completeMilestone).toHaveBeenCalledExactlyOnceWith("model-by-task");
   });
 
   it("completes first-tool-tab when a drawn side panel shows a tool tab", () => {

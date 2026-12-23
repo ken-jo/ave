@@ -596,9 +596,18 @@ export class ConversationLoop {
     return this.applyModelPick({ ...this.#modelPick, pinned: true }, { route });
   }
 
+  /** The person gives the choice back: an empty chat is judged with its first message, any other returns to what was decided for it.
+   * Nothing is judged again. */
+  resumeModelPick(): Promise<void> {
+    const { pinned: _pinned, ...decided } = this.#modelPick ?? {};
+    const onEasy = decided.first?.reason === "easy" && (!decided.raised || decided.raised.held !== undefined);
+    const route = onEasy ? this.deps.settingsService.get("orchestrator")?.easy : undefined;
+    return this.applyModelPick(decided.first ? decided : undefined, { route });
+  }
+
   /** Record a pick and, with `move`, change the route in the same write. A `provider` built for that route takes effect at once,
    * which only a turn that has not read its model yet may ask for; without one the next turn boundary applies it. */
-  async applyModelPick(pick: ModelPick, move?: { route: ChatRouteRef | undefined; provider?: LLMProvider }): Promise<void> {
+  async applyModelPick(pick: ModelPick | undefined, move?: { route: ChatRouteRef | undefined; provider?: LLMProvider }): Promise<void> {
     const { sessionId } = this;
     const previous = this.#modelPick;
     // Taken before the write, so an answer still under way sees that it was overtaken.

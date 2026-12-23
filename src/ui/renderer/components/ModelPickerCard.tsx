@@ -1,8 +1,12 @@
-import { useContext } from "react";
+import { useContext, useState } from "react";
+import { useTranslation } from "../../../i18n/react.js";
 import { choiceOfRow, ConversationModelContext } from "../hooks/use-conversation-model.js";
 import { useChatModelCatalog } from "../hooks/use-model-catalog.js";
 import type { AppSettings } from "../types.js";
 import { ModelPickerList } from "./ModelPickerList.js";
+import { OrchestratorSetup } from "./OrchestratorSetup.js";
+
+const AUTO_VALUE = "auto::";
 
 /** The composer's model list: a pick takes effect at once. Its opener keeps the pending pick and the refusal, which outlive the card. */
 export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRefusal, onPicked, onOpenProvider }: {
@@ -18,7 +22,11 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
 }) {
   const { options, tabs, value: settingsValue, pinned, pick, togglePin } = useChatModelCatalog(settings);
   const conversation = useContext(ConversationModelContext);
-  const value = conversation?.value ?? settingsValue;
+  const view = conversation?.view;
+  const value = view?.automatic ? AUTO_VALUE : conversation?.value ?? settingsValue;
+  const { t } = useTranslation();
+  const [settingUp, setSettingUp] = useState(false);
+  if (settingUp) return <OrchestratorSetup settings={settings} onOpenProvider={onOpenProvider} onBack={() => setSettingUp(false)} onDone={onPicked} />;
   return (
     <>
       <ModelPickerList
@@ -27,10 +35,17 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
         value={value}
         pinned={pinned}
         pendingValue={pendingValue}
+        {...(view ? { leadingOption: {
+          value: AUTO_VALUE,
+          label: t("modelPick.auto"),
+          detail: view.auto === "setup" ? t("modelPick.autoSetUp") : t("modelPick.autoDetail", { easy: view.easy ?? "", hard: view.hard }),
+          ...(view.auto === "new-conversations" ? { blocked: t("modelPick.autoNewConversations") } : {}),
+        } } : {})}
         onPick={(picked) => {
-          const choice = conversation?.view.picksHere ? choiceOfRow(picked) : null;
-          // While the orchestrator chooses, naming the model it chose keeps it.
-          if (picked === value && !conversation?.view.automatic) onPicked();
+          const choice = view?.picksHere ? choiceOfRow(picked) : null;
+          if (picked === value) onPicked();
+          else if (picked === AUTO_VALUE && view?.auto === "setup") setSettingUp(true);
+          else if (picked === AUTO_VALUE && conversation) onPick(picked, () => conversation.choose({ kind: "auto" }));
           else onPick(picked, () => conversation && choice ? conversation.choose(choice) : pick(picked));
         }}
         onTogglePin={(option) => {

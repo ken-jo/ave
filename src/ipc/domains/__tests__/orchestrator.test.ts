@@ -20,6 +20,9 @@ vi.mock("electron", () => ({
   dialog: {},
 }));
 
+const broadcast = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../settings.js", async (original) => ({ ...await original<typeof import("../settings.js")>(), broadcastSettingsFromMain: broadcast }));
+
 const intent = { inputOrigin: "user-keyboard", userActivation: true };
 const llm = structuredClone(DEFAULT_SETTINGS.llm);
 llm.provider = "openai";
@@ -43,6 +46,7 @@ const settingsService = {
 
 beforeEach(() => {
   handlers.clear();
+  broadcast.mockClear();
   sections = { orchestrator: DEFAULT_SETTINGS.orchestrator, decisionModels: [judge], marketplace: DEFAULT_SETTINGS.marketplace, chat: {} };
 });
 
@@ -56,6 +60,14 @@ describe("orchestrator settings", () => {
     });
     await expect(call(SETTINGS.orchestratorSet, { ...byTask, judge: judge.ref, intent })).resolves.toEqual({ ok: true, settings: { ...byTask, judge: judge.ref } });
     expect(sections.orchestrator).toEqual({ ...byTask, judge: judge.ref });
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it("answers the route a model of the list has, and none for another choice", async () => {
+    await expect(call(SETTINGS.chatRoute, { choice: { kind: "api", vendor: "claude", model: "claude-sonnet-4-5" } })).resolves.toEqual({ ok: true, route: easy });
+    for (const choice of [{ kind: "hard" }, { kind: "auto" }, { kind: "api", vendor: "nobody", model: "m" }, undefined]) {
+      await expect(call(SETTINGS.chatRoute, { choice })).resolves.toEqual({ ok: false, error: "invalid-args" });
+    }
   });
 
   it("refuses a change without the person's click, from another frame, or with a judge nobody added", async () => {
@@ -77,10 +89,20 @@ describe("orchestrator settings", () => {
 
 const loopOf = ({ route, pick, rows = 0 }: { route?: ChatRouteRef; pick?: ModelPick; rows?: number } = {}) => ({
   nextConversationRoute: route, conversationRoute: route, modelPick: pick, getSessionId: () => "session-1", getSessionKind: () => "main",
-  getHistory: () => ({ length: rows, getMessages: () => [] }), setConversationRoute: vi.fn(async () => undefined),
+  getHistory: () => ({ length: rows, getMessages: () => [] }), setConversationRoute: vi.fn(async () => undefined), resumeModelPick: vi.fn(async () => undefined),
 }) as unknown as ConversationLoop;
 
 describe("the model of one conversation", () => {
+  it("says what Auto does here", () => {
+    const pick: ModelPick = { first: { reason: "easy", messageId: "1", model: "claude-sonnet-4-5" }, pinned: true };
+    const auto = (over: Parameters<typeof loopOf>[0]) => conversationModelView(settingsService, loopOf(over)).auto;
+    expect(auto({})).toBe("setup");
+    sections.orchestrator = byTask;
+    expect(auto({})).toBe("ready");
+    expect(auto({ pick, rows: 4 })).toBe("ready");
+    expect(auto({ rows: 4 })).toBe("new-conversations");
+  });
+
   it("shows the conversation's own model, not the one in Settings", () => {
     const pick: ModelPick = { first: { reason: "easy", messageId: "1", model: "claude-sonnet-4-5" } };
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick, rows: 2 }))).toMatchObject({
@@ -127,5 +149,8 @@ describe("the model of one conversation", () => {
     expect(loop.setConversationRoute).not.toHaveBeenCalled();
     await expect(set({ sessionId: "session-1", choice: { kind: "easy" }, intent })).resolves.toEqual({ ok: true });
     expect(loop.setConversationRoute).toHaveBeenCalledExactlyOnceWith(easy);
+    // Nothing was judged in this conversation, so there is nothing to go back to.
+    await expect(set({ sessionId: "session-1", choice: { kind: "auto" }, intent })).resolves.toMatchObject({ ok: false });
+    expect(loop.resumeModelPick).not.toHaveBeenCalled();
   });
 });

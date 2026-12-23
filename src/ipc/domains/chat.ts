@@ -1985,6 +1985,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   ): Promise<ConversationModelSetResult> => {
     const conversationLoop = groupAt(loop).loop;
     if (sessionId !== conversationLoop.getSessionId()) return { ok: false, error: "session-mismatch" };
+    if ((choice as Partial<ConversationModelRequest["choice"]> | null)?.kind === "auto") {
+      if (conversationModelView(settingsService, conversationLoop).auto !== "ready") return { ok: false, error: "invalid-args" };
+      await conversationLoop.resumeModelPick();
+      return { ok: true };
+    }
     const chosen = routeOfChoice(settingsService, choice);
     if (!chosen) return { ok: false, error: "invalid-args" };
     await conversationLoop.setConversationRoute(chosen.route);

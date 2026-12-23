@@ -14,6 +14,7 @@ export const appearanceApiSurface = {
   decisionModelRemove: async (ref: Parameters<AvePreloadApi["decisionModelRemove"]>[0]) => ipcRenderer.invoke(SETTINGS.decisionModelRemove, { ref, intent: ipcUserKeyboardIntent() }),
   orchestrator: async () => ipcRenderer.invoke(SETTINGS.orchestrator),
   orchestratorSet: async (settings: Parameters<AvePreloadApi["orchestratorSet"]>[0]) => ipcRenderer.invoke(SETTINGS.orchestratorSet, { ...settings, intent: ipcUserKeyboardIntent() }),
+  chatRoute: async (choice: Parameters<AvePreloadApi["chatRoute"]>[0]) => ipcRenderer.invoke(SETTINGS.chatRoute, { choice }),
   getSettings: async () => ipcRenderer.invoke(CHANNELS.settings.get),
   updateSettings: async (partial: Parameters<AvePreloadApi["updateSettings"]>[0]) => ipcRenderer.invoke(CHANNELS.settings.update, partial),
   onSettingsUpdated: (handler: Parameters<AvePreloadApi["onSettingsUpdated"]>[0]) => {
@@ -23,4 +24,4 @@ export const appearanceApiSurface = {
   },
   notifyPluginTheme: (payload: Parameters<AvePreloadApi["notifyPluginTheme"]>[0]) =>
     ipcRenderer.invoke(CHANNELS.host.pluginThemeNotify, payload),
-} satisfies Pick<AvePreloadApi, "getSettingsDefaults" | "openSettingsFile" | "pickSettingsDirectory" | "orchestrator" | "orchestratorSet" | "decisionModels" | "decisionModelAdd" | "decisionModelCheck" | "decisionModelRemove" | "getSettings" | "updateSettings" | "onSettingsUpdated" | "notifyPluginTheme">;
+} satisfies Pick<AvePreloadApi, "getSettingsDefaults" | "openSettingsFile" | "pickSettingsDirectory" | "orchestrator" | "orchestratorSet" | "chatRoute" | "decisionModels" | "decisionModelAdd" | "decisionModelCheck" | "decisionModelRemove" | "getSettings" | "updateSettings" | "onSettingsUpdated" | "notifyPluginTheme">;

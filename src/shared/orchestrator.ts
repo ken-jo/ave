@@ -107,7 +107,12 @@ export type OrchestratorSetResult = { ok: true; settings: OrchestratorSettings }
 
 /** Where the window wants a conversation to run: one of the orchestrator's two sides, or a model from the picker. */
 export type ConversationModelChoice =
+  /** Back to what the orchestrator chose, or lets it choose with the first message. */
+  | { kind: "auto" }
   | { kind: "easy" }
   | { kind: "hard" }
   | { kind: "api"; vendor: string; model: string; marketplaceProviderPresetId?: string }
   | { kind: "subscription"; provider: string; model?: string };
+
+/** A model of the composer's list as the route it has now; what the page stores for easy tasks and builds a judge from. */
+export type ChatRouteResult = { ok: true; route: ChatRouteRef } | { ok: false; error: string };

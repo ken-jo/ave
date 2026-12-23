@@ -4,9 +4,11 @@ import { sameDecisionModel, isDecisionModelRef } from "../../shared/decision-mod
 import { SETTINGS } from "../../shared/ipc-channels.js";
 import { activeLlmRouteModel } from "../../shared/llm-vendor-defaults.js";
 import { resolveModelForComplexity } from "../../shared/model-complexity-map.js";
-import type { OrchestratorReadResult, OrchestratorSetResult, OrchestratorSettings } from "../../shared/orchestrator.js";
+import { routeOfChoice } from "../handlers/conversation-model.js";
+import type { ChatRouteResult, OrchestratorReadResult, OrchestratorSetResult, OrchestratorSettings } from "../../shared/orchestrator.js";
 import { createCoreChannels } from "../core-command.js";
 import type { IpcDeps } from "../types.js";
+import { broadcastSettingsFromMain } from "./settings.js";
 
 /** The middle model of the chat model's own provider, where Ave knows one and the chat model is not it already. */
 function proposedEasy({ settingsService }: IpcDeps): ChatRouteRef | null {
@@ -25,6 +27,11 @@ export function registerOrchestratorHandlers(deps: IpcDeps): void {
     ok: true, settings: settingsService.get("orchestrator"), proposedEasy: proposedEasy(deps),
   }));
 
+  handleRead(SETTINGS.chatRoute, ({ choice }): ChatRouteResult => {
+    const route = routeOfChoice(settingsService, choice)?.route;
+    return route ? { ok: true, route } : { ok: false, error: "invalid-args" };
+  });
+
   handleChange(SETTINGS.orchestratorSet, async ({ mode, easy, judge, raise }): Promise<OrchestratorSetResult> => {
     const known = isDecisionModelRef(judge) && settingsService.get("decisionModels").some(({ ref }) => sameDecisionModel(ref, judge));
     if ((mode !== "same" && mode !== "by-task") || typeof raise !== "boolean"
@@ -35,6 +42,8 @@ export function registerOrchestratorHandlers(deps: IpcDeps): void {
       mode, raise, ...(isChatRouteRef(easy) ? { easy } : {}), ...(isDecisionModelRef(judge) ? { judge } : {}),
     };
     await settingsService.set("orchestrator", settings);
+    // Every open composer shows whether a model is chosen for it.
+    await broadcastSettingsFromMain();
     return { ok: true, settings };
   });
 }
