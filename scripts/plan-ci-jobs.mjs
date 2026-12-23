@@ -3,7 +3,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { changedPathsFor } from "./plan-vitest-tiers.mjs";
+import { pullRequestChangedPaths } from "./plan-vitest-tiers.mjs";
 import { readPlanFile } from "./run-ci-suite.mjs";
 
 const GLOBAL_JOB_INFRASTRUCTURE = [
@@ -209,9 +209,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const plan = readPlanFile(readFileSync(planFile, "utf8"), process.cwd());
   const platformChecks = process.env.AVE_CI_PLATFORM_CHECKS === "true";
   const windowsTierTests = process.env.AVE_CI_WINDOWS_TIER_TESTS === "true";
-  const changedPaths = eventName === "pull_request"
-    ? changedPathsFor(eventName, process.env.AVE_CI_DIFF_BASE)
-    : [];
+  const changedPaths = eventName === "pull_request" ? pullRequestChangedPaths() : [];
   const selection = {
     ...planCiJobs({
       eventName,

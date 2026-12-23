@@ -37,12 +37,11 @@ vi.mock("node:child_process", async (importOriginal) => {
 const root = resolve(import.meta.dirname, "../..");
 const spawnSyncImplementation = vi.mocked(spawnSync).getMockImplementation()!;
 
-function withGitOutputs(outputs: (string | { stdout: string; status: number })[], check: () => void) {
+function withGitOutputs(outputs: string[], check: () => void) {
   const gitRun = vi.mocked(spawnSync);
   gitRun.mockClear();
-  for (const output of outputs) {
-    const { stdout, status } = typeof output === "string" ? { stdout: output, status: 0 } : output;
-    gitRun.mockReturnValueOnce({ pid: 1, output: [], stdout, stderr: "", status, signal: null });
+  for (const stdout of outputs) {
+    gitRun.mockReturnValueOnce({ pid: 1, output: [], stdout, stderr: "", status: 0, signal: null });
   }
   try {
     check();
@@ -243,10 +242,12 @@ describe("CI test selection fallbacks", () => {
     ]));
   });
 
-  it("runs full for tags, schedule and dispatch, and refuses a missing event", () => {
-    for (const [event, ref] of [["push", "refs/tags/v1.0.0"], ["schedule", "refs/heads/main"], ["workflow_dispatch", "refs/heads/main"]]) {
-      expect(planCiSuite(event, { ref })).toEqual({ mode: "full", reason: `${event} runs the full suite`, tests: [] });
-    }
+  it("runs full for pushes, schedule and dispatch without reading git, and refuses a missing event", () => {
+    withGitOutputs([], () => {
+      for (const event of ["push", "schedule", "workflow_dispatch"]) {
+        expect(planCiSuite(event)).toEqual({ mode: "full", reason: `${event} runs the full suite`, tests: [] });
+      }
+    });
     expect(() => planCiSuite(undefined)).toThrow("GITHUB_EVENT_NAME is unset");
   });
 
@@ -312,7 +313,7 @@ describe("CI test selection fallbacks", () => {
 
   it("selects every project and file in the full plan exactly once across the four shards", async () => {
     const event = "push";
-    const plan = readPlanFile(JSON.stringify(planCiSuite(event, { ref: "refs/tags/v1.0.0" })));
+    const plan = readPlanFile(JSON.stringify(planCiSuite(event)));
     const count = ciShardCount(plan, runsCoverage(event, plan), platformChecksRequired(event, plan));
     expect(count).toBe(4);
 
@@ -404,11 +405,8 @@ describe("CI test selection fallbacks", () => {
   });
 });
 
-describe("event rules over the pull request merge and the whole push", () => {
+describe("event rules over the pull request merge", () => {
   const changedTest = "src/core/__tests__/route-input.test.ts";
-  const before = "b".repeat(40);
-  const mainPush = { ref: "refs/heads/main", before };
-  const isAncestor = { stdout: "", status: 0 };
 
   it("selects a test-only category merge over the merge commit's first parent", () => {
     withGitOutputs(["head first second\n", `:100644 100644 aaaa bbbb M\0${changedTest}\0`, trackedTests.join("\0")], () => {
@@ -418,84 +416,6 @@ describe("event rules over the pull request merge and the whole push", () => {
       expect(plan.tests).toEqual([...new Set([changedTest, ...expandMustRunTests(mustRunDocument, trackedTests, [])])].sort());
       expect(plan).toHaveProperty("testOnlyFiles", [changedTest]);
       expect(vi.mocked(spawnSync).mock.calls[1][1]).toEqual(["diff", "--find-renames", "--find-copies-harder", "-l0", "--raw", "-z", "first", "HEAD", "--"]);
-    });
-  });
-
-  it("selects a test-only main push over before..HEAD", () => {
-    withGitOutputs([isAncestor, `:100644 100644 aaaa bbbb M\0${changedTest}\0`, trackedTests.join("\0")], () => {
-      const plan = planCiSuite("push", mainPush);
-      expect(plan.mode).toBe("affected");
-      expect(plan.reason).toContain("main push: trusted selection over before..HEAD");
-      expect(plan.reason).toContain("test-only diff");
-      expect(plan.tests).toEqual(expect.arrayContaining([changedTest, ...expandMustRunTests(mustRunDocument, trackedTests, [changedTest, "src/core/route-input.ts"])]));
-      const calls = vi.mocked(spawnSync).mock.calls;
-      expect(calls[0][1]).toEqual(["merge-base", "--is-ancestor", before, "HEAD"]);
-      expect(calls[1][1]).toEqual(["diff", "--no-renames", "--raw", "-z", before, "HEAD", "--"]);
-    });
-  });
-
-  it("classifies a multi-commit push as a whole: an earlier source commit makes a test-only tip non-test-only", () => {
-    // Commit 1 changes src/tools/agent-guide.ts, commit 2 only a test. HEAD's first parent alone would read as test-only; before..HEAD carries both.
-    const source = "src/tools/agent-guide.ts";
-    const guideTest = "src/tools/__tests__/workflow-tools.test.ts";
-    expect(trackedTests).toContain(guideTest);
-    const coverage = [{ source, tests: [guideTest] }];
-    const diff = `:100644 100644 aaaa bbbb M\0${source}\0:100644 100644 cccc dddd M\0${changedTest}\0`;
-    withGitOutputs([isAncestor, diff, trackedTests.join("\0"), JSON.stringify(coverage)], () => {
-      const plan = planCiSuite("push", mainPush);
-      expect(plan.mode).toBe("affected");
-      expect(plan.reason).not.toContain("test-only diff");
-      expect(plan.tests).toEqual(expect.arrayContaining([guideTest, changedTest]));
-    });
-  });
-
-  it("uses trusted selection for a code push to main", () => {
-    const source = "src/core/route-input.ts";
-    const coverage = [{ source, tests: [changedTest] }];
-    withGitOutputs([isAncestor, `:100644 100644 aaaa bbbb M\0${source}\0`, trackedTests.join("\0"), JSON.stringify(coverage)], () => {
-      const plan = planCiSuite("push", mainPush);
-      expect(plan.mode).toBe("affected");
-      expect(plan.reason).toContain("main push: trusted selection over before..HEAD");
-      expect(plan.reason).not.toContain("test-only diff");
-      expect(plan.tests).toEqual(expect.arrayContaining([changedTest, ...expandMustRunTests(mustRunDocument, trackedTests, [changedTest, "src/core/route-input.ts"])]));
-    });
-  });
-
-  it("falls back to full for an untrusted main push", () => {
-    withGitOutputs([isAncestor, ":100644 100644 aaaa bbbb M\0vitest.config.ts\0", trackedTests.join("\0")], () => {
-      expect(planCiSuite("push", mainPush)).toMatchObject({
-        mode: "full", reason: expect.stringContaining("vitest.config.ts is a global test or build input"),
-      });
-    });
-  });
-
-  it.each([
-    { name: "missing", value: undefined, reason: "no before commit" },
-    { name: "malformed", value: "HEAD~1", reason: "no before commit" },
-    { name: "zero", value: "0".repeat(40), reason: "zero before commit" },
-  ])("runs full for a main push whose before commit is $name, without reading git", ({ value, reason }) => {
-    withGitOutputs([], () => {
-      expect(planCiSuite("push", { ref: "refs/heads/main", before: value })).toMatchObject({
-        mode: "full", reason: expect.stringContaining(reason), tests: [],
-      });
-    });
-  });
-
-  it("plans over the same base ci.yml's documentation classifier diffs from", () => {
-    const workflow = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
-    const build = workflow.split("\n  build:\n")[1]!.split(/\n  [a-z][a-z0-9-]+:\n/)[0]!;
-    const classifierBase = /BASE_SHA: (\$\{\{ [^}]+ \}\})\n/u.exec(build.slice(build.indexOf("id: docs-impact")))?.[1];
-    const plan = build.slice(build.indexOf("name: Plan the suite"));
-    expect(classifierBase).toBe("${{ github.event.pull_request.base.sha || github.event.before }}");
-    expect(plan.split(/^      - /m)[0]).toContain(`AVE_CI_DIFF_BASE: ${classifierBase}`);
-    expect(readFileSync(join(root, "scripts/run-ci-suite.mjs"), "utf8")).toContain("before: process.env.AVE_CI_DIFF_BASE");
-  });
-
-  it("runs full for a force push whose before commit is not an ancestor of HEAD", () => {
-    withGitOutputs([{ stdout: "", status: 1 }], () => {
-      expect(planCiSuite("push", mainPush)).toEqual({
-        mode: "full", reason: `the push's before commit ${before} is not an ancestor of HEAD`, tests: [],
-      });
     });
   });
 });
@@ -955,18 +875,16 @@ describe("change-triggered mandatory domains and native runners", () => {
   });
 
   const affected = { mode: "affected" as const, reason: "related", tests: ["test/a.test.ts"] };
-  it("only omits native runners for a proven renderer-only affected diff", () => {
+  it("only omits native runners for a pull request with a proven renderer-only affected diff", () => {
     const ui = [modified("src/ui/renderer/tabs/DocumentSettingsContent.tsx")];
     expect(platformChecksRequired("pull_request", affected, ui)).toBe(false);
-    expect(platformChecksRequired("push", affected, ui)).toBe(false);
     for (const path of ["src/main/main.ts", "src/shared/path.ts", "src/tools/bash.ts", "src/ui/renderer/types.ts", "native/helper.c", "unknown"]) {
       expect(platformChecksRequired("pull_request", affected, [...ui, modified(path)]), path).toBe(true);
     }
     expect(platformChecksRequired("pull_request", affected)).toBe(true);
-    expect(platformChecksRequired("push", affected, [])).toBe(true);
-    expect(platformChecksRequired("schedule", affected, ui)).toBe(true);
-    expect(platformChecksRequired("workflow_dispatch", affected, ui)).toBe(true);
-    expect(platformChecksRequired("push", { ...affected, mode: "full" }, ui)).toBe(true);
+    expect(platformChecksRequired("pull_request", affected, [])).toBe(true);
+    expect(platformChecksRequired("pull_request", { ...affected, mode: "full" }, ui)).toBe(true);
+    for (const event of ["push", "schedule", "workflow_dispatch"]) expect(platformChecksRequired(event, affected, ui), event).toBe(true);
     expect(platformChecksRequired("pull_request", affected, [modified("src/main/main.ts")], "integration/core")).toBe(false);
   });
 

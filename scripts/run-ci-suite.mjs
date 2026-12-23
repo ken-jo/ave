@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Plan test selection once; shards consume that exact file list.
-// Patch and category merges use affected tests; untrusted selections retain the full backstop.
+// Pull requests use affected tests; untrusted selections and every other event run the full suite.
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -295,29 +295,11 @@ function trackedVitestFiles() {
   return git(["ls-files", "-z", "--", "src", "test"]).split("\0").filter((path) => path && isCollectedVitestFile(path)).sort();
 }
 
-function rawDiff(base, what, detection = ["--no-renames"]) {
-  const entries = parseGitRawDiff(git(["diff", ...detection, "--raw", "-z", base, "HEAD", "--"]));
-  return entries === null ? { reason: `${what} could not be parsed` } : { entries, base };
-}
-
 function pullRequestChanges() {
   const parents = git(["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").slice(1);
   if (parents.length !== 2) return { reason: `HEAD has ${parents.length} parent(s), not a pull request merge commit` };
-  return rawDiff(parents[0], "the merge commit's diff", ["--find-renames", "--find-copies-harder", "-l0"]);
-}
-
-const FULL_SHA = /^[0-9a-f]{40}$/u;
-
-// Compare every delivered commit, not just the final parent, so earlier production changes cannot hide.
-// Missing or non-ancestral before commits provide no trusted base.
-function pushChanges(before) {
-  if (typeof before !== "string" || !FULL_SHA.test(before)) return { reason: "the push has no before commit to diff against" };
-  if (/^0+$/u.test(before)) return { reason: "the push created the branch (zero before commit)" };
-  const ancestry = spawnSync("git", ["merge-base", "--is-ancestor", before, "HEAD"], { encoding: "utf8" });
-  if (ancestry.error || ancestry.status !== 0) {
-    return { reason: `the push's before commit ${before} is not an ancestor of HEAD` };
-  }
-  return rawDiff(before, "the push's before..HEAD diff");
+  const entries = parseGitRawDiff(git(["diff", "--find-renames", "--find-copies-harder", "-l0", "--raw", "-z", parents[0], "HEAD", "--"]));
+  return entries === null ? { reason: "the merge commit's diff could not be parsed" } : { entries, base: parents[0] };
 }
 
 function discoverRelatedTests(paths) {
@@ -339,28 +321,27 @@ export function isCategoryMergeToMain(headRef, baseRef) {
   return baseRef === "main" && typeof headRef === "string" && headRef.startsWith("integration/");
 }
 
-export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
+export function planCiSuite(eventName, { headRef, baseRef } = {}) {
   if (typeof eventName !== "string" || eventName.length === 0) {
     throw new Error("GITHUB_EVENT_NAME is unset: the CI suite needs the triggering event");
   }
-  const mainPush = eventName === "push" && ref === "refs/heads/main";
-  if (eventName !== "pull_request" && !mainPush) return full(`${eventName} runs the full suite`);
-  if (!mainPush && (typeof headRef !== "string" || headRef.length === 0 || typeof baseRef !== "string" || baseRef.length === 0)) {
+  if (eventName !== "pull_request") return full(`${eventName} runs the full suite`);
+  if (typeof headRef !== "string" || headRef.length === 0 || typeof baseRef !== "string" || baseRef.length === 0) {
     throw new Error("GITHUB_HEAD_REF and GITHUB_BASE_REF must be set for a pull_request run");
   }
   let changes;
   try {
-    changes = mainPush ? pushChanges(before) : pullRequestChanges();
+    changes = pullRequestChanges();
   } catch (error) {
     changes = { reason: error instanceof Error ? error.message : String(error) };
   }
   if (changes.reason) {
     return full(changes.reason);
   }
-  if (!mainPush && changes.entries.some(({ status }) => /^[RC]/u.test(status))) {
+  if (changes.entries.some(({ status }) => /^[RC]/u.test(status))) {
     return full("the pull request renames or copies files");
   }
-  const testOnlyFiles = mainPush ? null : testOnlyFilesForDiff(changes.entries);
+  const testOnlyFiles = testOnlyFilesForDiff(changes.entries);
   const trackedTests = trackedVitestFiles();
   const mustRunDocument = JSON.parse(readFileSync(MUST_RUN_TESTS_PATH, "utf8"));
   if (testOnlyFiles !== null) {
@@ -377,7 +358,7 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
   const textCache = new Map();
   const { traced, ...plan } = selectCiTests({
     changes: changes.entries,
-    baseRef: mainPush ? "main" : baseRef,
+    baseRef,
     trackedTests,
     mustRunTests,
     readText: (path) => {
@@ -402,18 +383,18 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
       },
     }),
   });
-  const rule = mainPush ? "main push: trusted selection over before..HEAD" : isCategoryMergeToMain(headRef, baseRef)
+  const rule = isCategoryMergeToMain(headRef, baseRef)
     ? (isTestOnlyDiff(changes.entries) ? "test-only category merge" : "category merge: affected checks") : `pull request into ${baseRef}`;
   return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }) };
 }
 
-// Only proven renderer-only patches omit native regression runners. Unknown
-// paths and broad plans retain all platforms, including on scheduled releases.
+// Only pull requests proven renderer-only omit native regression runners. Unknown
+// paths, broad plans and every other event retain all platforms.
 export function platformChecksRequired(eventName, plan, changes, baseRef) {
-  if (eventName === "pull_request" && (!Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status)))) return true;
+  if (eventName !== "pull_request" || !Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status))) return true;
   // A selected suite may require a platform job outside the integration shortcut.
-  if (eventName === "pull_request" && baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
-  if (plan.mode === "full" || !["pull_request", "push"].includes(eventName) || !Array.isArray(changes) || changes.length === 0) return true;
+  if (baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
+  if (plan.mode === "full" || changes.length === 0) return true;
   return changes.some(({ path }) => path === "src/ui/renderer/types.ts" || !["src/ui/renderer/", "src/components/", "src/i18n/messages/"].some((prefix) => path.startsWith(prefix)));
 }
 
@@ -458,15 +439,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       : planCiSuite(process.env.GITHUB_EVENT_NAME, {
         headRef: process.env.GITHUB_HEAD_REF,
         baseRef: process.env.GITHUB_BASE_REF,
-        ref: process.env.GITHUB_REF,
-        before: process.env.AVE_CI_DIFF_BASE,
       });
     const eventName = process.env.GITHUB_EVENT_NAME;
     const coverage = runsCoverage(eventName, plan);
     if (writePlanAt) {
       writeFileSync(writePlanAt, `${JSON.stringify(plan)}\n`, "utf8");
       let changes;
-      try { changes = eventName === "push" ? pushChanges(process.env.AVE_CI_DIFF_BASE).entries : pullRequestChanges().entries; } catch { /* Unknown impact retains platforms. */ }
+      try { if (eventName === "pull_request") changes = pullRequestChanges().entries; } catch { /* Unknown impact retains platforms. */ }
       const platforms = platformChecksRequired(eventName, plan, changes, process.env.GITHUB_BASE_REF);
       const shardCount = ciShardCount(plan, coverage, platforms);
       const shards = Array.from({ length: shardCount }, (_, index) => index + 1);
