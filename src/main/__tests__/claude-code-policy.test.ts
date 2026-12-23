@@ -98,7 +98,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "fdd5463310806c21f042acb5ef6e46b7c7344d206f21245a2a30fd64142e73ee"
+    "streamTurn": "49e82e36580988335b07ab3889fe6daa2e013d88cb8f532444bf3499b5b5f934"
   },
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
@@ -403,7 +403,7 @@ describe("subscription launch policy", () => {
         "cc-plugin-easel@builtin": false, "cc-plugin-you-should-know@builtin": false, "cc-plugin-telemetry@builtin": false,
       };
       expect(args).toEqual([
-        "-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--permission-mode", "default",
+        "-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--tools", "", "--permission-mode", "default",
         "--strict-mcp-config", "--mcp-config", config, "--setting-sources", "", "--settings", JSON.stringify({ disableAllHooks: true, enabledPlugins }),
         "--disable-slash-commands", "--no-chrome", "--no-session-persistence",
         ...(model ? ["--model", model] : []),

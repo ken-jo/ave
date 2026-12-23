@@ -517,6 +517,8 @@ export interface ToolSchema {
 
 export type StreamEvent =
   | { type: "text_delta"; text: string }
+  /** The whole answer text of this request so far; the provider took back a part it had already sent. */
+  | { type: "text_replaced"; text: string }
   | { type: "reasoning_delta"; text: string }
   | {
       type: "tool_call";

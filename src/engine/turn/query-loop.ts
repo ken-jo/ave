@@ -1151,6 +1151,11 @@ export async function queryLoop(
             roundJournal?.notePartial(renderPartial);
             callbacks?.onTextDelta?.(text);
           },
+          onTextReplaced: (text: string) => {
+            streamedText = text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onTextReplaced?.(carryTextAtStreamStart + text);
+          },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
             self.lastCompactionTurn = undefined;
@@ -2481,6 +2486,7 @@ export async function finalizeAfterRoundCap(
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;
+      else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "message_complete") {
         completed = true;
         usage = event.usage;

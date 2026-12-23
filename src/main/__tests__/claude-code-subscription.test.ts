@@ -225,6 +225,10 @@ describe("subscription model choice through the installed CLI", () => {
     expect(opened).toHaveLength(0);
   });
 
+  it("asks the CLI for the answer while it is written", () => {
+    expect(claudeCodePrintArgs("/tmp/mcp.json", [])).toEqual(expect.arrayContaining(["-p", "--output-format", "stream-json", "--include-partial-messages"]));
+  });
+
   it("puts --model <id> on the print command only when a model was chosen, and only a plain id", () => {
     const withModel = claudeCodePrintArgs("/tmp/mcp.json", [], "claude-sonnet-5-5");
     expect(withModel.slice(withModel.indexOf("--model"), withModel.indexOf("--model") + 2)).toEqual(["--model", "claude-sonnet-5-5"]);
