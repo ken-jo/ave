@@ -19,7 +19,6 @@ import { openFeatureNamespace } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
 
 const OWNER = "owner@example.test";
-const PROJECTS = ["/work/shop-api", "/work/reports"];
 const cleanups: Array<() => unknown> = [];
 
 afterEach(async () => {
@@ -68,7 +67,7 @@ function tailnet() {
       const records = await openOwnComputerRecords(namespace);
       const computers = async () => ownComputersFromStatus(statusFor(nodeId));
       const receiver = createOwnComputerReceiver({
-        records, computers, now, folderPaths: () => PROJECTS,
+        records, computers, now,
         ownerActorId: () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
       });
       const sender = createOwnComputerSender({ records, computers, secrets, send: route, now, wait: () => new Promise((done) => setTimeout(done, 5)) });
@@ -92,8 +91,6 @@ function tailnet() {
   };
 }
 
-const folderIds = (host: Host, ...names: string[]) => host.receiver.releasableFolders().filter(({ name }) => names.includes(name)).map(({ id }) => id);
-
 /** Until both screens show digits. */
 async function bothScreens(laptop: Host, office: Host) {
   const done = laptop.sender.start(office.nodeId);
@@ -111,27 +108,24 @@ async function paired() {
   const laptop = await net.host("laptop");
   const office = await net.host("office");
   const { done, waiting } = await bothScreens(laptop, office);
-  await expect(office.receiver.allow(waiting.id, folderIds(office, "reports"))).resolves.toBe(true);
+  await expect(office.receiver.allow(waiting.id)).resolves.toBe(true);
   await done;
   const ask = (key = laptop.key(), path = "/tailnet/v4/peers/self", headers = {}) => net.call("office", path, {}, { authorization: `Bearer ${key}`, ...headers });
   return { net, laptop, office, ask };
 }
 
 describe("pairing two of the person's computers", () => {
-  it("shows the same digits on both, releases only the folders chosen there, and keeps the key only on the asking side", async () => {
+  it("shows the same digits on both, pairs only once allowed there, and keeps the key only on the asking side", async () => {
     const net = tailnet();
     const laptop = await net.host("laptop");
     const office = await net.host("office");
     const { done, waiting, shown } = await bothScreens(laptop, office);
     expect(waiting).toMatchObject({ name: "laptop", digits: shown });
 
-    // Nothing is released by itself, and a folder that is no project of this computer is refused.
-    await expect(office.receiver.allow(waiting.id, [])).resolves.toBe(false);
-    await expect(office.receiver.allow(waiting.id, ["0".repeat(24)])).resolves.toBe(false);
-    await expect(office.receiver.allow(crypto.randomUUID(), folderIds(office, "reports"))).resolves.toBe(false);
+    await expect(office.receiver.allow(crypto.randomUUID())).resolves.toBe(false);
     expect(office.records.current().incoming).toEqual([]);
 
-    await expect(office.receiver.allow(waiting.id, folderIds(office, "reports"))).resolves.toBe(true);
+    await expect(office.receiver.allow(waiting.id)).resolves.toBe(true);
     await done;
     expect(laptop.sender.pairing()).toBeNull();
     const [outgoing] = laptop.records.current().outgoing;
@@ -141,11 +135,11 @@ describe("pairing two of the person's computers", () => {
 
     const key = laptop.key();
     const [incoming] = (await office.reopen()).current().incoming;
-    expect(incoming).toMatchObject({ id: outgoing.id, name: "laptop", folders: ["/work/reports"], keyDigest: sha256Hex(key) });
+    expect(incoming).toMatchObject({ id: outgoing.id, name: "laptop", keyDigest: sha256Hex(key) });
     const files = [office, laptop].flatMap(({ namespace }) => readdirSync(namespace.dir).map((name) => readFileSync(join(namespace.dir, name), "utf8")));
     expect(files.join("")).not.toContain(key);
     await expect(net.call("office", "/tailnet/v4/peers/self", {}, { authorization: `Bearer ${key}` })).resolves.toEqual({
-      status: 200, body: { ok: true, folders: [{ id: folderIds(office, "reports")[0], name: "reports" }] },
+      status: 200, body: { ok: true },
     });
     // The other direction is a pairing of its own.
     expect(laptop.records.current().incoming).toEqual([]);
@@ -219,7 +213,7 @@ describe("pairing two of the person's computers", () => {
     expect(office.receiver.decline(first.waiting.id)).toBe(true);
     await first.done;
     expect(laptop.sender.pairing()).toMatchObject({ name: "office", digits: null, failure: "declined" });
-    await expect(office.receiver.allow(first.waiting.id, folderIds(office, "reports"))).resolves.toBe(false);
+    await expect(office.receiver.allow(first.waiting.id)).resolves.toBe(false);
 
     const second = await bothScreens(laptop, office);
     laptop.sender.cancel();
@@ -230,7 +224,7 @@ describe("pairing two of the person's computers", () => {
     net.clock.offset += 5 * 60_000;
     await third.done;
     expect(laptop.sender.pairing()?.failure).toBe("expired");
-    await expect(office.receiver.allow(third.waiting.id, folderIds(office, "reports"))).resolves.toBe(false);
+    await expect(office.receiver.allow(third.waiting.id)).resolves.toBe(false);
     expect(office.records.current().incoming).toEqual([]);
   });
 
@@ -240,7 +234,7 @@ describe("pairing two of the person's computers", () => {
     const office = await net.host("office");
     const { done, waiting } = await bothScreens(laptop, office);
     vi.spyOn(office.namespace, "writeJson").mockRejectedValue(new Error("disk full"));
-    await expect(office.receiver.allow(waiting.id, folderIds(office, "reports"))).rejects.toThrow("disk full");
+    await expect(office.receiver.allow(waiting.id)).rejects.toThrow("disk full");
     await done;
     expect(laptop.sender.pairing()?.failure).toBe("declined");
     expect(office.records.current().incoming).toEqual([]);
@@ -369,7 +363,7 @@ describe("ending a pairing", () => {
     const again = { publicKey: newPairingKeyPair().publicKey, nodeId: laptop.nodeId };
     await expect(net.call("office", "/tailnet/v4/peers/request", again)).resolves.toMatchObject({ status: 200 });
     expect(office.receiver.waiting()).toBeNull();
-    await expect(office.receiver.allow(waiting.id, folderIds(office, "reports"))).resolves.toBe(false);
+    await expect(office.receiver.allow(waiting.id)).resolves.toBe(false);
   });
 
   it("can disconnect and pair again when the keys cannot be read", async () => {
@@ -382,7 +376,7 @@ describe("ending a pairing", () => {
     await expect(laptop.sender.cut(computer.id)).resolves.toBe(true);
     laptop.saved.set("own-computer-keys-v1", "not json");
     const { done, waiting } = await bothScreens(laptop, office);
-    await office.receiver.allow(waiting.id, folderIds(office, "reports"));
+    await office.receiver.allow(waiting.id);
     await done;
     expect(laptop.records.current().outgoing).toHaveLength(1);
   });
@@ -400,10 +394,10 @@ describe("ending a pairing", () => {
     const { laptop, office, ask } = await paired();
     const earlier = laptop.key();
     const { done, waiting } = await bothScreens(laptop, office);
-    await office.receiver.allow(waiting.id, folderIds(office, "shop-api"));
+    await office.receiver.allow(waiting.id);
     await done;
     await expect(ask(earlier)).resolves.toMatchObject({ status: 401 });
-    await expect(ask()).resolves.toMatchObject({ body: { folders: [{ name: "shop-api" }] } });
+    await expect(ask()).resolves.toMatchObject({ status: 200 });
     expect(laptop.records.current().outgoing).toHaveLength(1);
   });
 });

@@ -1,9 +1,7 @@
 /** The person's own computers: which ones this one may hand work to, which ones may hand work here, and pairing two of them. */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../../components/ui/button.js";
-import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
-import { Label } from "../../../components/ui/label.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { cn } from "../../../lib/utils.js";
 import type { OwnComputerPairingFailure, OwnComputersMutationResult, OwnComputersSnapshot } from "../../../shared/own-computers.js";
@@ -62,7 +60,7 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
         <PairingRequestCard
           key={request.id}
           request={request}
-          onAllow={(folderIds) => change(() => api.ownComputers.allow(request.id, folderIds))}
+          onAllow={() => change(() => api.ownComputers.allow(request.id))}
           onDecline={() => change(() => api.ownComputers.decline(request.id))}
         />
       ) : null}
@@ -94,12 +92,12 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
       {incoming.length > 0 ? (
         <SettingsSection title={t("ownComputers.incomingTitle")}>
           <Rows>
-            {incoming.map(({ id, name, folders, lastUsedAt }) => (
+            {incoming.map(({ id, name, lastUsedAt }) => (
               <Row
                 key={id}
                 name={name}
                 live={false}
-                detail={[folders.join(", ") || t("ownComputers.noFoldersLeft"), t("ownComputers.lastUsed", { when: relativeTime(new Date(lastUsedAt).toISOString(), locale) })].join(" · ")}
+                detail={t("ownComputers.lastUsed", { when: relativeTime(new Date(lastUsedAt).toISOString(), locale) })}
               >
                 <Button type="button" size="sm" variant="outline" aria-label={t("ownComputers.cutNamed", { name })} onClick={() => setCutting({ id, name, note: t("ownComputers.cutKeepsBrowser") })}>
                   {t("ownComputers.cut")}
@@ -191,12 +189,10 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
 
 function PairingRequestCard({ request, onAllow, onDecline }: {
   request: NonNullable<OwnComputersSnapshot["request"]>;
-  onAllow: (folderIds: readonly string[]) => Promise<boolean>;
+  onAllow: () => Promise<boolean>;
   onDecline: () => Promise<boolean>;
 }) {
   const { t } = useTranslation();
-  const [chosen, setChosen] = useState<readonly string[]>([]);
-  const [needsFolder, setNeedsFolder] = useState(false);
   const [busy, setBusy] = useState(false);
   const answer = async (send: () => Promise<boolean>) => {
     setBusy(true);
@@ -217,24 +213,8 @@ function PairingRequestCard({ request, onAllow, onDecline }: {
       <div className="grid gap-3 px-3.5 py-3 text-body-sm">
         <Digits value={request.digits} label={t("ownComputers.digitsLabel", { digits: request.digits })} />
         <p>{t("ownComputers.compare", { name: request.name })}</p>
-        <fieldset className="grid gap-2">
-          <legend className="pb-2 font-medium">{t("ownComputers.folders")}</legend>
-          {request.folders.length === 0 ? <p className="text-muted-foreground">{t("ownComputers.noProjects")}</p> : request.folders.map(({ id, name, path }) => (
-            <Label key={id} className="flex min-w-0 items-center gap-2 font-normal" title={path}>
-              <Checkbox
-                checked={chosen.includes(id)}
-                onCheckedChange={(checked) => {
-                  setChosen(checked === true ? [...chosen, id] : chosen.filter((entry) => entry !== id));
-                  setNeedsFolder(false);
-                }}
-              />
-              <span className="min-w-0 truncate">{name}</span>
-            </Label>
-          ))}
-        </fieldset>
-        {needsFolder ? <p role="alert" className="text-destructive">{t("ownComputers.chooseFolder")}</p> : null}
         <div className="flex gap-2">
-          <Button type="button" size="sm" disabled={busy || request.folders.length === 0} onClick={() => { if (chosen.length === 0) setNeedsFolder(true); else void answer(() => onAllow(chosen)); }}>
+          <Button type="button" size="sm" disabled={busy} onClick={() => { void answer(onAllow); }}>
             {t("ownComputers.allow")}
           </Button>
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { void answer(onDecline); }}>{t("ownComputers.decline")}</Button>

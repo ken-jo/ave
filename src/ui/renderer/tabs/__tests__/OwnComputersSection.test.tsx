@@ -6,10 +6,7 @@ import type { AveApi } from "../../types.js";
 import { OwnComputersSection } from "../OwnComputersSection.js";
 
 const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], asking: null, request: null };
-const REQUEST = {
-  id: "request-1", name: "laptop", digits: "482913",
-  folders: [{ id: "f1", name: "shop-api", path: "/work/shop-api" }, { id: "f2", name: "reports", path: "/work/reports" }],
-};
+const REQUEST = { id: "request-1", name: "laptop", digits: "482913" };
 
 async function open(first: OwnComputersSnapshot | null) {
   let current = first;
@@ -31,25 +28,16 @@ async function open(first: OwnComputersSnapshot | null) {
 }
 
 describe("OwnComputersSection", () => {
-  it("chooses no folder by itself and allows only with one chosen", async () => {
-    const { own } = await open({ ...EMPTY, request: REQUEST });
-    const card = within(screen.getByTestId("own-computer-request"));
-    expect(card.getByTestId("own-computer-digits")).toHaveTextContent("482 913");
-    for (const box of card.getAllByRole("checkbox")) expect(box).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(card.getByRole("button", { name: "허용" }));
-    expect(own.allow).not.toHaveBeenCalled();
-    expect(card.getByRole("alert")).toHaveTextContent("폴더를 하나 이상 고르세요");
-    fireEvent.click(card.getByLabelText("reports"));
-    fireEvent.click(card.getByRole("button", { name: "허용" }));
-    await waitFor(() => expect(own.allow).toHaveBeenCalledWith("request-1", ["f2"]));
-  });
-
-  it("starts a new request without the folders chosen for the one before", async () => {
-    const { show } = await open({ ...EMPTY, request: REQUEST });
-    fireEvent.click(screen.getByLabelText("reports"));
+  it("shows the digits of a request and answers for that one", async () => {
+    const { own, show } = await open({ ...EMPTY, request: REQUEST });
+    const card = () => within(screen.getByTestId("own-computer-request"));
+    expect(card().getByTestId("own-computer-digits")).toHaveTextContent("482 913");
+    fireEvent.click(card().getByRole("button", { name: "허용" }));
+    await waitFor(() => expect(own.allow).toHaveBeenCalledWith("request-1"));
     await show({ request: { ...REQUEST, id: "request-2", digits: "000111" } });
-    expect(screen.getByTestId("own-computer-digits")).toHaveTextContent("000 111");
-    for (const box of screen.getAllByRole("checkbox")) expect(box).toHaveAttribute("aria-checked", "false");
+    expect(card().getByTestId("own-computer-digits")).toHaveTextContent("000 111");
+    fireEvent.click(card().getByRole("button", { name: "거절" }));
+    await waitFor(() => expect(own.decline).toHaveBeenCalledWith("request-2"));
   });
 
   it("asks a computer from the list, shows the digits, and withdraws on cancel", async () => {
@@ -94,7 +82,7 @@ describe("OwnComputersSection", () => {
         { id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" },
         { id: "o2", name: "attic", state: "offline", origin: null },
       ],
-      incoming: [{ id: "i1", name: "studio", folders: ["reports"], lastUsedAt: Date.now() }],
+      incoming: [{ id: "i1", name: "studio", lastUsedAt: Date.now() }],
     });
     const [office, attic] = screen.getAllByRole("button", { name: "대화 열기" });
     assert(office && attic);

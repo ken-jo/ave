@@ -1,4 +1,4 @@
-/** Which of the person's computers may hand work to this one, and which this one may hand work to. Holds no key, only digests. */
+/** Which of the person's computers were paired with this one, and by whom. Says nothing about what they may do. Holds no key, only digests. */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SHA256_HEX } from "../lib/hex-digest-equal.js";
@@ -13,7 +13,7 @@ import { isTailnetShareActorId, type TailnetShareActorId } from "./tailnet-pairi
 const log = createLogger("own-computers");
 const FILE_NAME = "own-computers.json";
 
-/** A computer that may hand work to this one. */
+/** A computer that asked, and was allowed here. */
 export interface IncomingComputer {
   readonly id: string;
   readonly nodeId: string;
@@ -21,12 +21,11 @@ export interface IncomingComputer {
   /** The account it was allowed for. */
   readonly actorId: TailnetShareActorId;
   readonly keyDigest: string;
-  readonly folders: readonly string[];
   readonly pairedAt: number;
   readonly lastUsedAt: number;
 }
 
-/** A computer this one may hand work to. */
+/** A computer this one asked. */
 interface OutgoingComputer {
   readonly id: string;
   readonly nodeId: string;
@@ -47,10 +46,9 @@ function isOutgoing(value: unknown): value is OutgoingComputer {
 }
 
 function isIncoming(value: unknown): value is IncomingComputer {
-  return isRecord(value) && hasExactKeys(value, ["id", "nodeId", "name", "actorId", "keyDigest", "folders", "pairedAt", "lastUsedAt"])
+  return isRecord(value) && hasExactKeys(value, ["id", "nodeId", "name", "actorId", "keyDigest", "pairedAt", "lastUsedAt"])
     && isUuid(value.id) && isText(value.nodeId) && isText(value.name) && isTailnetShareActorId(value.actorId)
     && typeof value.keyDigest === "string" && SHA256_HEX.test(value.keyDigest)
-    && Array.isArray(value.folders) && value.folders.every(isText)
     && isNonNegativeSafeInteger(value.pairedAt) && isNonNegativeSafeInteger(value.lastUsedAt);
 }
 

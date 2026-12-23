@@ -89,13 +89,10 @@ test("two computers of one account pair, and either side ends it", async () => {
     await pages.office.getByRole("button", { name: "비교하기" }).click();
 
     await request.getByRole("button", { name: "허용" }).click();
-    await expect(request.getByRole("alert")).toBeVisible();
-    await request.getByLabel("reports").click();
-    await request.getByRole("button", { name: "허용" }).click();
     await expect(request).toHaveCount(0);
     await expect(dialog).toHaveCount(0);
     await expect(pages.laptop.getByTestId("own-computers")).toContainText("연결됨");
-    await expect(pages.office.getByTestId("own-computers")).toContainText("reports · 마지막 사용");
+    await expect(pages.office.getByTestId("own-computers")).toContainText("마지막 사용");
     await shoot("paired");
 
     const saved = await readFile(join(laptop.aveHome, "tailnet-sharing", "own-computers.json"), "utf8");
@@ -104,7 +101,7 @@ test("two computers of one account pair, and either side ends it", async () => {
     await pages.office.getByRole("button", { name: "laptop 끊기" }).click();
     await shoot("cut");
     await pages.office.getByTestId("own-computers-cut-dialog").getByRole("button", { name: "끊기" }).click();
-    await expect(pages.office.getByText("이 컴퓨터에 일을 맡기는 컴퓨터")).toHaveCount(0);
+    await expect(pages.office.getByText("연결을 허용한 컴퓨터")).toHaveCount(0);
 
     // The page asks the paired computers again when it opens, at most every 15 seconds.
     await expect.poll(async () => {

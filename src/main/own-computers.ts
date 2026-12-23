@@ -2,7 +2,6 @@
 import { createHostSecretStore } from "../lib/host-secret-store.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { OwnComputersSnapshot } from "../shared/own-computers.js";
-import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { sendToOwnComputer } from "./own-computer-client.js";
 import { readOwnComputers } from "./own-computer-list.js";
 import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-computer-receiver.js";
@@ -30,7 +29,6 @@ export async function createOwnComputers({ authorizer, encryption }: {
   const receiver = createOwnComputerReceiver({
     records,
     computers: readOwnComputers,
-    folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
     ownerActorId: () => {
       const login = authorizer.currentOwnerLogin();
       return login === null ? null : authorizer.actorIdFor(login);
@@ -51,7 +49,6 @@ export async function createOwnComputers({ authorizer, encryption }: {
         void sender.check().catch(() => undefined);
       }
       const { incoming, outgoing } = records.current();
-      const projects = receiver.releasableFolders();
       const asking = sender.pairing();
       const request = receiver.waiting();
       return {
@@ -60,11 +57,11 @@ export async function createOwnComputers({ authorizer, encryption }: {
           const now = list?.others.find((computer) => computer.nodeId === nodeId);
           return { id, name: now?.name ?? name, state: now?.online || sender.state(id) === "ended" ? sender.state(id) : "offline", origin: now?.online ? now.origin : null };
         }),
-        incoming: incoming.map(({ id, name, folders, lastUsedAt }) => ({
-          id, name, lastUsedAt, folders: projects.filter(({ path }) => folders.includes(path)).map((folder) => folder.name),
+        incoming: incoming.map(({ id, name, lastUsedAt }) => ({
+          id, name, lastUsedAt,
         })),
         asking: asking && { name: asking.name, digits: asking.digits, failure: asking.failure },
-        request: request && { ...request, folders: projects },
+        request,
       };
     },
     ask: (nodeId) => { void sender.start(nodeId); },

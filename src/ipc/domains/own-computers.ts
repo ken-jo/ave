@@ -1,4 +1,4 @@
-// Pairing the person's own computers: every change needs live local input, and main resolves computers and folders by id.
+// Pairing the person's own computers: every change needs live local input, and main resolves computers by id.
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { OwnComputers } from "../../main/own-computers.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
@@ -42,7 +42,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
     computers.cancel();
     return true;
   });
-  change(allow, ({ receiver }, { id, folderIds }) => isId(id) && Array.isArray(folderIds) && folderIds.every(isId) && receiver.allow(id, folderIds));
+  change(allow, ({ receiver }, { id }) => isId(id) && receiver.allow(id));
   change(decline, ({ receiver }, { id }) => isId(id) && receiver.decline(id));
   change(cut, (computers, { id }) => isId(id) && computers.cut(id));
 }

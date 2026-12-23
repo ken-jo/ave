@@ -1,6 +1,5 @@
-/** The side work is handed to: takes pairing requests, lets the person allow one, and checks every later request's key. */
+/** The side that is asked: takes pairing requests, lets the person allow one, and checks every later request's key. */
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { sha256Hex, timingSafeEqualHexDigest } from "../lib/hex-digest-equal.js";
 import { agreePairing, isRaw32Bytes, newPairingKeyPair, newPairingNonce, pairingCommitment, type PairingFacts, type PairingKeyPair } from "./own-computer-keys.js";
@@ -42,38 +41,25 @@ interface WaitingPairingRequest {
   readonly digits: string;
 }
 
-interface ReleasableFolder {
-  readonly id: string;
-  readonly name: string;
-  readonly path: string;
-}
-
-/** What a computer with a valid key may use now. Nothing keeps it: each request is checked again once it arrived whole. */
-interface OwnComputerAccess {
-  readonly id: string;
-  readonly folders: readonly Omit<ReleasableFolder, "path">[];
-}
-
 export interface OwnComputerReceiver {
   request(input: { readonly publicKey?: unknown; readonly nodeId?: unknown }, actorId: TailnetShareActorId): Promise<Answer<{ id: string; publicKey: string; commitment: string }>>;
   confirm(id: unknown, nonce: unknown, actorId: TailnetShareActorId): Answer<{ nonce: string }>;
   status(id: unknown, actorId: TailnetShareActorId): Answer<{ state: "waiting" | "declined" } | { state: "allowed"; pairingId: string }>;
   withdraw(id: unknown, actorId: TailnetShareActorId): void;
-  authenticate(key: string, actorId: TailnetShareActorId): OwnComputerAccess | null;
+  /** The pairing id. Nothing keeps it: each request is checked again once it arrived whole. */
+  authenticate(key: string, actorId: TailnetShareActorId): string | null;
   cut(id: string, reason: "here" | "there" | "expired" | "account-changed"): Promise<boolean>;
   waiting(): WaitingPairingRequest | null;
-  releasableFolders(): readonly ReleasableFolder[];
-  allow(id: string, folderIds: readonly string[]): Promise<boolean>;
+  /** Pairs, and permits nothing further. */
+  allow(id: string): Promise<boolean>;
   decline(id: string): boolean;
   /** End what is unused for too long, and what another account allowed on this computer. */
   prune(): void;
 }
 
-export function createOwnComputerReceiver({ records, computers, folderPaths, ownerActorId, now = Date.now }: {
+export function createOwnComputerReceiver({ records, computers, ownerActorId, now = Date.now }: {
   readonly records: OwnComputerRecords;
   readonly computers: () => Promise<OwnComputerList | null>;
-  /** The projects of this computer the person can release. */
-  readonly folderPaths: () => readonly string[];
   readonly ownerActorId: () => TailnetShareActorId | null;
   readonly now?: () => number;
 }): OwnComputerReceiver {
@@ -96,7 +82,6 @@ export function createOwnComputerReceiver({ records, computers, folderPaths, own
   };
   const expired = (computer: IncomingComputer) => now() - computer.lastUsedAt >= OWN_COMPUTER_UNUSED_LIMIT_MS;
   const incoming = (id: string) => records.current().incoming.find((computer) => computer.id === id);
-  const releasableFolders = () => folderPaths().map((path) => ({ id: sha256Hex(path).slice(0, 24), name: basename(path) || path, path }));
 
   const cut: OwnComputerReceiver["cut"] = async (id, reason) => {
     const computer = incoming(id);
@@ -184,12 +169,8 @@ export function createOwnComputerReceiver({ records, computers, folderPaths, own
         cutInBackground(computer.id, "expired");
         return null;
       }
-      const { id } = computer;
-      used(id);
-      return {
-        id,
-        folders: releasableFolders().filter(({ path }) => computer.folders.includes(path)).map((folder) => ({ id: folder.id, name: folder.name })),
-      };
+      used(computer.id);
+      return computer.id;
     },
 
     cut,
@@ -199,18 +180,14 @@ export function createOwnComputerReceiver({ records, computers, folderPaths, own
       return request?.state === "waiting" && request.digits !== undefined ? { id: request.id, name: request.name, digits: request.digits } : null;
     },
 
-    releasableFolders,
-
-    async allow(id, folderIds) {
+    async allow(id) {
       const request = find(id);
       if (request?.state !== "waiting" || request.keyDigest === undefined || request.actorId !== ownerActorId()) return false;
-      const folders = releasableFolders().filter((folder) => folderIds.includes(folder.id));
-      if (folders.length === 0 || folders.length !== new Set(folderIds).size) return false;
       const { askingNodeId: nodeId } = request.facts;
       const at = now();
       const computer: IncomingComputer = {
         id: randomUUID(), nodeId, name: request.name, actorId: request.actorId, keyDigest: request.keyDigest,
-        folders: folders.map(({ path }) => path), pairedAt: at, lastUsedAt: at,
+        pairedAt: at, lastUsedAt: at,
       };
       // Pairing again replaces the computer's earlier key.
       const before = records.current().incoming;
@@ -223,7 +200,7 @@ export function createOwnComputerReceiver({ records, computers, folderPaths, own
         throw error;
       }
       requests.set(id, { ...request, state: "allowed", pairingId: computer.id });
-      log.info({ computer: computer.name, folders: folders.map(({ name }) => name) }, "own computer paired");
+      log.info({ computer: computer.name }, "own computer paired");
       return true;
     },
 

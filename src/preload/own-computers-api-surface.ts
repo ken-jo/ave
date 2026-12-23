@@ -12,7 +12,7 @@ export function buildOwnComputersApiSurface(): OwnComputersApi {
     snapshot: () => ipcRenderer.invoke(channels.snapshot),
     ask: (nodeId) => change(channels.ask, { nodeId }),
     cancel: () => change(channels.cancel),
-    allow: (id, folderIds) => change(channels.allow, { id, folderIds }),
+    allow: (id) => change(channels.allow, { id }),
     decline: (id) => change(channels.decline, { id }),
     cut: (id) => change(channels.cut, { id }),
     onChanged(handler) {

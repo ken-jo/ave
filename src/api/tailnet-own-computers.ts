@@ -41,11 +41,11 @@ export async function routeOwnComputer(
   }
   const refuse = () => sendJson(res, 401, { ok: false, error: "computer-not-paired" });
   const key = BEARER.exec(req.headers.authorization ?? "")?.[1];
-  const access = key === undefined ? null : receiver.authenticate(key, actorId);
-  if (!access) return refuse();
+  const pairingId = key === undefined ? null : receiver.authenticate(key, actorId);
+  if (pairingId === null) return refuse();
   switch (action) {
-    case "self": return accept({ folders: access.folders });
-    case "leave": await receiver.cut(access.id, "there"); return accept({});
+    case "self": return accept({});
+    case "leave": await receiver.cut(pairingId, "there"); return accept({});
     default: return sendJson(res, 404, { ok: false, error: "not-found" });
   }
 }
