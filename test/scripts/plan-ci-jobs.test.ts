@@ -142,6 +142,15 @@ describe("CI job path selection", () => {
       background_ui: false,
       linux_confinement_x64: true,
     });
+    expect(pr(["scripts/perf/bench-mxc-start.ts"])).toMatchObject({
+      windows_arm64_path_kind: false,
+      windows_payload_packaging: false,
+      windows_nsis_smoke: false,
+      windows_script_tests: true,
+      windows_dev_boot: false,
+      background_ui: false,
+      linux_confinement_x64: false,
+    });
     expect(pr(["test/scripts/plan-windows-tests.test.ts"])).toMatchObject({
       windows_arm64_path_kind: false,
       windows_payload_packaging: false,
