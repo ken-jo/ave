@@ -1,4 +1,4 @@
-import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock } from "../llm/types.js";
+import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock, LLMVendor } from "../llm/types.js";
 import { isContextLengthError } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { classifyProviderError, type ClassifiedError } from "../llm/error-classifier.js";
@@ -73,6 +73,7 @@ export type StreamCollectResult =
       text: string;
       thought: string;
       thinkingBlocks: ThinkingBlock[];
+      thoughtVendor?: LLMVendor;
       toolCalls: ToolCallBlock[];
       stopReason: "end_turn" | "tool_use" | "max_tokens";
       usage?: TokenUsage;
@@ -137,6 +138,7 @@ export async function collectRoundStream(
   let text = "";
   let thought = "";
   let thinkingBlocks: ThinkingBlock[] = [];
+  let thoughtVendor: LLMVendor | undefined;
   const toolCalls: ToolCallBlock[] = [];
   const toolCallIds = new Set<string>();
   let stopReason: "end_turn" | "tool_use" | "max_tokens" = "end_turn";
@@ -235,6 +237,7 @@ export async function collectRoundStream(
           if (event.thinkingBlocks && event.thinkingBlocks.length > 0) {
             thinkingBlocks = event.thinkingBlocks;
           }
+          thoughtVendor = event.thoughtVendor;
           if (event.usage) usage = event.usage;
           if (event.subscriptionUsage) {
             subscriptionUsage = normalizeSubscriptionUsageTelemetry(event.subscriptionUsage);
@@ -350,6 +353,7 @@ export async function collectRoundStream(
     text,
     thought,
     thinkingBlocks,
+    ...(thoughtVendor ? { thoughtVendor } : {}),
     toolCalls,
     stopReason,
     usage,

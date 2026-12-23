@@ -278,7 +278,8 @@ function isValidImportedMessage(raw: unknown): raw is GenericMessage {
       return hasValidUserContentPartComposition(content);
     }
     case "assistant": {
-      if (!hasOnlyKeys(m, ["role", "content", "thought", "toolCalls", "meta"])) return false;
+      // Like meta, what an export holds for the provider that wrote the row is accepted and discarded: a file cannot vouch for it.
+      if (!hasOnlyKeys(m, ["role", "content", "thought", "thoughtVendor", "thinkingBlocks", "toolCalls", "meta"])) return false;
       if (typeof m.content !== "string") return false;
       if (m.thought !== undefined && typeof m.thought !== "string") return false;
       if (m.toolCalls !== undefined) {
