@@ -216,6 +216,55 @@ describe("M1b — sed script write/exec commands classify shell", () => {
   });
 });
 
+describe("sed programs whose write or command is not the first thing in the script", () => {
+  it.each([
+    "sed '# note\nw out' f",
+    "sed -n '/x/{p;w out\n}' f",
+    "sed '1!w out' f",
+    "sed '/x/,+3w out' f",
+    "sed '/a/,/b/w out' f",
+    "sed '\\,x,w out' f",
+    "sed '$w out' f",
+    "sed '/a\\/w/w out' f",
+    "sed 's/a\\/b/c/w out' f",
+    "sed -ep '-ew out' f",
+    "sed -e p -e 'w out' f",
+    "sed -- 'w out' f",
+    "sed -fscript f",
+    "sed -e",
+  ])("does not read %s as read-only", (command) => {
+    expect(isReadOnlyCommand(command)).toBe(false);
+  });
+
+  it.each([
+    "sed '# w out' f",
+    "sed -n '/x/{p;q}' f",
+    "sed '1!d' f",
+    "sed -n '/a/,+3p' f",
+    "sed -n '\\,x,p' f",
+    "sed 's/a\\/w/b/' f",
+    "sed -e p -e 1d f",
+    "sed 'y/abc/wer/' f",
+  ])("still reads %s as read-only", (command) => {
+    expect(isReadOnlyCommand(command)).toBe(true);
+  });
+});
+
+describe("assignments that choose the program a read command starts", () => {
+  it.each([
+    "BASH_FUNC_ls%%='() { touch out; }' ls",
+    "UNLISTED='| touch out' cat f",
+    "UNLISTED=/bin/sh cat f",
+    "UNLISTED='python3 x.py' cat f",
+  ])("does not read %s as read-only", (command) => {
+    expect(isReadOnlyCommand(command)).toBe(false);
+  });
+
+  it("still reads a plain assignment as read-only", () => {
+    expect(isReadOnlyCommand("LANG=C ls")).toBe(true);
+  });
+});
+
 // M2 — git write-subcommand forms
 
 describe("M2 — git write-subcommand forms now classify shell", () => {
@@ -224,6 +273,14 @@ describe("M2 — git write-subcommand forms now classify shell", () => {
     expect(signals({ finalInput: { command: "git log --oneline" } })).toBe("read");
     expect(signals({ finalInput: { command: "git diff HEAD" } })).toBe("read");
     expect(signals({ finalInput: { command: "git show abc123" } })).toBe("read");
+  });
+
+  it("grades git without a subcommand as shell, and a count shortcut or glued value as read", () => {
+    expect(isReadOnlyCommand("git")).toBe(false);
+    expect(isReadOnlyCommand("git log -5")).toBe(true);
+    expect(isReadOnlyCommand("git log -Sneedle")).toBe(true);
+    expect(isReadOnlyCommand("git log -5x")).toBe(false);
+    expect(isReadOnlyCommand("git reflog expire")).toBe(false);
   });
 
   it("git config --list / --get → read", () => {
