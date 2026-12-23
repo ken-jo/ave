@@ -354,6 +354,29 @@ describe("document observation desktop ownership", () => {
     } finally { read.mockRestore(); }
   });
 
+  it.each(["the agent's turn ends", "the agent writes another file"])("frees a view that lost its permission when %s", async (moment) => {
+    const allowedRoot = state.root;
+    runtime.dispose();
+    const releaseSession = vi.fn();
+    runtime = new DocumentObservationRuntime(deps, { ...engine, releaseSession });
+    baseline();
+    const expectFreed = (): void => {
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("session-one");
+      expect(sender.listenerCount("destroyed")).toBe(0);
+    };
+    state.root = join(allowedRoot, "elsewhere");
+    try {
+      await runWithAgentObservationTurn(identity, async () => {
+        expect(releaseSession).not.toHaveBeenCalled();
+        if (moment !== "the agent writes another file") return;
+        // Checked while the turn still runs: its end would free the view as well.
+        await runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
+          observeAgentDocumentMutation([{ path: join(allowedRoot, "other.csv"), content: "new" }], async () => { expectFreed(); }));
+      });
+      expectFreed();
+    } finally { state.root = allowedRoot; }
+  });
+
   it("re-evaluates the read policy once the reused verdict's microtask has run", async () => {
     const binding = baseline();
     const allowedRoot = state.root;
