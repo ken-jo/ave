@@ -11,7 +11,7 @@ import { isLoopbackAddress } from "../permissions/egress-relay/address-set.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
 import { forwardedHeaders } from "../permissions/egress-relay/forwarded-headers.js";
 import { parseAuthority, type EgressRelayRoute } from "../permissions/egress-relay/relay.js";
-import { basicAuthorization, markProxyCredentialsRejected, proxyOrigin } from "../permissions/upstream-proxy.js";
+import { basicAuthorization, markProxyCredentialsRejected, proxyCredentialsRejected, proxyOrigin } from "../permissions/upstream-proxy.js";
 import { errorMessage } from "../shared/error-message.js";
 import { proxyPasswordError } from "./provider-transport.js";
 import { requestTunnel, TUNNEL_TIMEOUT_MS } from "./proxy-check.js";
@@ -70,6 +70,7 @@ export function dropProxyDoorConnections(): void {
 export async function closeProxyDoor(): Promise<void> {
   const open = door;
   door = undefined;
+  accepted = undefined;
   await open?.then((current) => current.close(), () => undefined);
 }
 
@@ -158,6 +159,43 @@ export function refusedBy(route: ProxyRoute, status: number): Error {
   return new DoorRefusal(502, proxyPasswordError(proxyOrigin({ scheme: route.kind, host: route.host, port: route.port }), route.auth !== undefined).message);
 }
 
+/** The password the proxy has accepted, and the attempt that is finding out. */
+let accepted: string | undefined;
+let firstAttempt: Promise<void> | undefined;
+
+/** Sends one request with the password. Until the proxy has accepted it once the others wait for that answer: many refusals at once can lock an account. */
+async function signIn<T extends { status: number }>(route: ProxyRoute, send: () => Promise<T>): Promise<T> {
+  const { auth } = route;
+  if (!auth) return send();
+  const password = `${proxyOrigin({ scheme: route.kind, host: route.host, port: route.port })} ${basicAuthorization(auth)}`;
+  while (accepted !== password && firstAttempt) await firstAttempt;
+  if (proxyCredentialsRejected(route.host, route.port, auth)) throw refusedBy(route, 407);
+  if (accepted === password) {
+    const answer = await send();
+    // It was changed at the proxy.
+    if (answer.status === 407) accepted = undefined;
+    return answer;
+  }
+  let answered = () => {};
+  const attempt = new Promise<void>((resolve) => { answered = resolve; });
+  firstAttempt = attempt;
+  const end = () => {
+    if (firstAttempt === attempt) firstAttempt = undefined;
+    answered();
+  };
+  // Without an answer the next one tries.
+  const timer = setTimeout(end, TUNNEL_TIMEOUT_MS);
+  try {
+    const answer = await send();
+    if (answer.status === 407) markProxyCredentialsRejected(route.host, route.port, basicAuthorization(auth));
+    else accepted = password;
+    return answer;
+  } finally {
+    clearTimeout(timer);
+    end();
+  }
+}
+
 async function openTunnel(routes: ProxyDoorOptions["routes"], target: string): Promise<{ socket: Duplex; head: Buffer }> {
   const destination = parseAuthority(target);
   if (!destination) throw new DoorRefusal(400, "the requested address is not a host and a port");
@@ -166,7 +204,7 @@ async function openTunnel(routes: ProxyDoorOptions["routes"], target: string): P
   for (const route of await routes(`https://${target}/`)) {
     try {
       if (route.kind === "direct") return { socket: await dial(destination.host, destination.port), head: Buffer.alloc(0) };
-      const { status, socket, head } = await requestTunnel({ scheme: route.kind, host: route.host, port: route.port }, route.auth, target);
+      const { status, socket, head } = await signIn(route, () => requestTunnel({ scheme: route.kind, host: route.host, port: route.port }, route.auth, target));
       if (status >= 200 && status < 300) return { socket, head };
       socket.destroy();
       throw refusedBy(route, status);
@@ -201,26 +239,27 @@ async function forward(routes: ProxyDoorOptions["routes"], request: http.Incomin
     ? { host: url.hostname.replace(/^\[|\]$/gu, ""), port: url.port || 80, path: `${url.pathname}${url.search}` }
     : { host: route.host, port: route.port, path: url.href };
   if (route.kind !== "direct" && route.auth) headers.push("Proxy-Authorization", basicAuthorization(route.auth));
-  await new Promise<void>((resolve, reject) => {
+  const send = () => new Promise<{ status: number; answer: http.IncomingMessage }>((resolve, reject) => {
     const sent = (route.kind === "https" ? https : http).request({
       ...target, method: request.method, headers, setHost: false, agent: false,
       ...(route.kind === "https" && https.globalAgent.options.ca ? { ca: https.globalAgent.options.ca } : {}),
     });
     sent.once("socket", own);
-    response.once("close", () => { sent.destroy(); resolve(); });
+    const gone = () => { sent.destroy(); reject(new Error("the program ended its request")); };
+    if (response.destroyed) return void gone();
+    response.once("close", gone);
     sent.once("error", reject);
-    sent.once("response", (answer) => {
-      if (route.kind !== "direct" && answer.statusCode === 407) {
-        sent.destroy();
-        reject(refusedBy(route, 407));
-        return;
-      }
-      response.writeHead(answer.statusCode ?? 502, answer.statusMessage, forwardedHeaders(answer.rawHeaders, answer.headers.connection));
-      // An answer cut short must not look complete.
-      answer.once("error", () => response.destroy());
-      answer.once("close", () => { if (!answer.complete) response.destroy(); });
-      answer.pipe(response);
-    });
+    sent.once("response", (answer) => resolve({ status: answer.statusCode ?? 502, answer }));
     request.pipe(sent);
   });
+  const { status, answer } = await (route.kind === "direct" ? send() : signIn(route, send));
+  if (route.kind !== "direct" && status === 407) {
+    answer.destroy();
+    throw refusedBy(route, status);
+  }
+  response.writeHead(status, answer.statusMessage, forwardedHeaders(answer.rawHeaders, answer.headers.connection));
+  // An answer cut short must not look complete.
+  answer.once("error", () => response.destroy());
+  answer.once("close", () => { if (!answer.complete) response.destroy(); });
+  answer.pipe(response);
 }

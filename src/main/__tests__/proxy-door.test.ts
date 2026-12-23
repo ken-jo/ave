@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import http from "node:http";
-import net from "node:net";
+import net, { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget } from "../../__tests__/support/password-proxy.js";
@@ -19,9 +19,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function fixture(password?: string) {
+async function fixture(password?: string, refusesAfterMs = 0) {
   const target = await recordingTarget();
-  const proxy = await passwordProxy(target.port);
+  const proxy = await passwordProxy(target.port, PROXY_USER, refusesAfterMs);
   const setting = proxySettingFake(proxy.port, password);
   const transport = createProviderTransport({ env: () => ({}), proxySetting: () => setting, resolveProxy: async () => "DIRECT" });
   setting.onChanged("upstreamProxy", transport.invalidateRoutes);
@@ -102,6 +102,38 @@ describe("the proxy door for programs Ave starts", () => {
     const { proxy, url } = await fixture("wrong-one");
     for (const _attempt of [1, 2, 3]) expect((await connect(url, "service.test:443")).status).toBe(502);
     expect(proxy.asked).toEqual([{ url: "service.test:443", carried: "wrong" }]);
+  });
+
+  /** Twenty programs at once at a proxy that answers after a moment. */
+  async function burst(password?: string) {
+    const { proxy, url } = await fixture(password, 100);
+    const answers = await Promise.all(Array.from({ length: 20 }, async () => (await connect(url, "service.test:443")).status));
+    return { answers: new Set(answers), sent: proxy.asked.map(({ carried }) => carried) };
+  }
+
+  it("sends a wrong password once when many programs connect at the same moment", async () => {
+    expect(await burst("wrong-one")).toEqual({ answers: new Set([502]), sent: ["wrong"] });
+  });
+
+  it("lets everybody through after the first acceptance", async () => {
+    const { answers, sent } = await burst();
+    expect(answers).toEqual(new Set([200]));
+    expect(sent).toHaveLength(20);
+  });
+
+  it("lets the next one try when the first gets no answer", async () => {
+    const { proxy, setting, url } = await fixture();
+    const reset = createServer((socket) => socket.destroy());
+    cleanups.push(() => new Promise((resolve) => { reset.close(resolve); }));
+    await new Promise<void>((resolve) => { reset.listen(0, "127.0.0.1", resolve); });
+    const working = setting.state.setting.manualUrl;
+    setting.state.setting.manualUrl = `http://127.0.0.1:${(reset.address() as net.AddressInfo).port}`;
+    setting.changed();
+    expect((await Promise.all([1, 2, 3].map(() => connect(url, "service.test:443")))).map(({ status }) => status)).toEqual([502, 502, 502]);
+    setting.state.setting.manualUrl = working;
+    setting.changed();
+    expect((await connect(url, "service.test:443")).status).toBe(200);
+    expect(proxy.asked).toHaveLength(1);
   });
 
   it("does not go round a proxy that is gone", async () => {
