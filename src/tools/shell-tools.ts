@@ -4687,8 +4687,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     }
     const commandReadPaths: string[] = [];
     const policyCwd = mxcCwdIdentity?.realpath ?? resolvedCwd;
-    const enclosingRepository = protectedReadPayload?.enclosingRepository ?? (hostShellPlan.substrate === "mxc"
-      ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined);
+    const enclosingRepository = protectedReadPayload !== undefined ? protectedReadPayload.enclosingRepository
+      : hostShellPlan.substrate === "mxc" ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
     const commandPathViolation = findPowerShellAstPathViolation(
       protectedReadPayload?.resolvedAst ?? commandAst,
       policyCwd,
@@ -5607,8 +5607,6 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
     if (violation) return { violation };
     const configured = userReadDenyCovering(getUserReadDenies());
     const sensitive = createSensitivePathMatcher("read", undefined, canonicalizePathForMatch, { inspectKeyMaterial: false, keyMaterialByName: true });
-    const repositorySensitive = enclosingReadRoot === undefined ? sensitive : createSensitivePathMatcher("read", undefined, canonicalizePathForMatch,
-      { inspectKeyMaterial: false, includeEnvironmentFiles: false, includeKeyMaterial: false });
     for (const { value, label } of targets) {
       const absolute = resolveShellFilesystemPath(value, cwd);
       const canonical = canonicalizePathForMatch(absolute);
@@ -5619,7 +5617,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
       }
       const protectedName = [absolute, canonical].some(path => {
         const spelling = `/${path.replaceAll("\\", "/").toLowerCase()}/`;
-        return (enclosingRead ? repositorySensitive(path) : sensitive(path)) || configured(path) || protectedControlEntryFor(path)
+        return sensitive(path) || configured(path) || protectedControlEntryFor(path)
           || [".git", ...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES].some(entry => spelling.includes(`/${entry}/`));
       });
       if (protectedName) return { violation: { kind: "sensitive-path", reason: `Sensitive path: PowerShell operand ${label}`, candidate: label } satisfies ShellPathPolicyViolation };
@@ -5659,8 +5657,11 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     if (cwdIdentity === undefined) return;
     const cwd = cwdIdentity.realpath;
     const physicalProject = admitMxcGitDiscoveryProject(project, cwd);
-    const enclosingRepository = await discoverEnclosingRepository(physicalProject, cwd, signal);
-    const proof = proveContainedVariableReads(parse, project, enclosingRepository?.root);
+    let proof = proveContainedVariableReads(parse, project);
+    // Only a read outside the project pays for the enclosing repository and its scan.
+    const enclosingRepository = proof?.violation?.kind === "sandbox-boundary"
+      ? await discoverEnclosingRepository(physicalProject, cwd, signal) : undefined;
+    if (enclosingRepository !== undefined) proof = proveContainedVariableReads(parse, project, enclosingRepository.root);
     if (!proof || proof.violation) return proof?.violation ? { violation: proof.violation } : undefined;
     const assertWorkingDirectory = () => {
       if (!matchesShellWorkingDirectoryIdentity(parse.cwd, cwdIdentity)) throw new HostShellDirectoryHoldError();
@@ -5677,6 +5678,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const { filesystem, vacantWriteDenies } = powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite);
     const policy = boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
+      ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
       protectedReadScan: scan, assertWorkingDirectory }));
     const prepared: PreparedPowerShellVariableRead = {
       ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, refusal,

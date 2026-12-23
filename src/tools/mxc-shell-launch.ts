@@ -238,10 +238,12 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
     const scan = input.protectedReadScan;
     const enclosing = input.enclosingRepository;
     enclosing?.verify();
+    // A scanned launch only reads files, and its scan denies the Git metadata.
+    const metadata = scan === undefined ? enclosing : undefined;
     const extraRead = enclosing === undefined ? [] : [enclosing.root,
-      ...(enclosing.markerFile ? [enclosing.marker] : []),
-      ...(enclosing.rows.readonlyCarrier === undefined ? [] : [enclosing.rows.readonlyCarrier])];
-    const extraWrite = enclosing?.rows.writableRoots ?? [];
+      ...(metadata?.markerFile ? [metadata.marker] : []),
+      ...(metadata?.rows.readonlyCarrier === undefined ? [] : [metadata.rows.readonlyCarrier])];
+    const extraWrite = metadata?.rows.writableRoots ?? [];
     if ([...extraRead, ...extraWrite].some(path => insideBoundary(path) || insideClosedRoot(path))) {
       throw new Error("Enclosing repository overlaps protected state");
     }
@@ -268,7 +270,7 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       },
       scan === undefined ? undefined : {
         ...scan,
-        ...(enclosing === undefined ? {} : { ordinaryReadRoot: enclosing.root, gitLayouts: [...(scan.gitLayouts ?? []), enclosing] }),
+        ...(enclosing === undefined ? {} : { gitLayouts: [...(scan.gitLayouts ?? []), enclosing] }),
         requiredPaths: [...(scan.requiredPaths ?? []), resolvePathForPolicy(input.cwd), ...(issuedHome === undefined ? [] : [issuedHome.home])],
       });
     if (enclosing !== undefined) {
@@ -371,7 +373,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     preparedReadPolicy.seal.verify();
   }
   const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
-  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined
+  // The scan of a protected read covers exactly its prepared policy, so nothing may widen that policy here.
+  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined
     || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
   assertAdmission();

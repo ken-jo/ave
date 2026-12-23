@@ -15,6 +15,7 @@ import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } fr
 import { configureHostResources } from "../../main/host-resources.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
+import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as mxc from "../../permissions/mxc-windows.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
@@ -73,7 +74,7 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
 
-  it.for(["runner cache", "isolated local app data", "an ordinary repository"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
+  it.for(["runner cache", "isolated local app data", "an ordinary repository", "a project inside a repository"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const capability = await requireMxcCapability(skip);
     const explicitScratch = inject("explicitTestTmpRoot");
@@ -124,6 +125,12 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       writeFileSync(join(project, "notes.txt"), marker);
       writeFileSync(protectedPath, randomUUID());
       const absentNames = layout === "an ordinary repository" ? initRepository(project) : [];
+      if (layout === "a project inside a repository") {
+        initRepository(parent);
+        mkdirSync(join(parent, "docs"));
+        writeFileSync(join(parent, "docs", "a.md"), marker);
+        configureEnclosingRepository(() => true);
+      }
       const runtimeRoot = establishMxcRuntimeRoot();
       if (isolated) {
         expect(mxc.isWindowsPathAtOrUnder(runtimeRoot, localAppData)).toBe(true);
@@ -181,6 +188,19 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
           message: "Incomplete protected read coverage: Protected read deny covers a required launch path",
         }) });
         expect(variable).toMatchObject({ cards: 0, executed: 0, payloads: [],
+          result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+        return;
+      }
+      if (layout === "a project inside a repository") {
+        for (const command of ["Get-Content ..\\docs\\a.md", "$p = '..\\docs\\a.md'; Get-Content $p"]) {
+          expect.soft(await run(command), command).toMatchObject({ executed: 1, sandboxed: true, returncode: 0, result: { content: expect.stringContaining(marker) } });
+        }
+        for (const command of ["$p = '..\\docs\\a.md'; Set-Content $p changed", "$p = '..\\.git\\HEAD'; Get-Content $p"]) {
+          expect.soft(await run(command), command).toMatchObject({ executed: 0, payloads: [], result: { is_error: true } });
+        }
+        expect.soft(readFileSync(join(parent, "docs", "a.md"), "utf8")).toBe(marker);
+        linkSync(protectedPath, join(parent, "docs", "linked.txt"));
+        expect.soft(await run("$p = '..\\docs\\a.md'; Get-Content $p")).toMatchObject({ cards: 0, executed: 0, payloads: [],
           result: { is_error: true, content: expect.stringContaining("Use a literal") } });
         return;
       }
@@ -486,6 +506,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       }
     } finally {
       gate.disposeAll();
+      configureEnclosingRepository(() => false);
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();

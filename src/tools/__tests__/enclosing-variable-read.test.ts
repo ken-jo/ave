@@ -1,0 +1,224 @@
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cardGate } from "../../__tests__/support/forced-shell-card.js";
+import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import * as discovery from "../../permissions/enclosing-repository-discovery.js";
+import * as hostListener from "../../permissions/egress-host-listener.js";
+import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
+import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
+import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import * as mxc from "../../permissions/mxc-windows.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
+  setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import * as policyHome from "../../shared/policy-home.js";
+import { ToolExecutor } from "../executor.js";
+import type { PowerShellAstSummary } from "../powershell-ast.js";
+import { ToolRegistry } from "../registry.js";
+import { PowerShellTool } from "../shell-tools.js";
+
+const LAUNCHER = "fixture-wxc-exec.exe";
+const child = vi.hoisted(() => ({ outputs: [] as string[] }));
+// The launcher child is replaced; every other process, including the path helper and Git, stays real.
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: ((...args: Parameters<typeof actual.spawn>) => {
+    if (!String(args[0]).endsWith(LAUNCHER)) return Reflect.apply(actual.spawn, actual, args);
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const started = Object.assign(new EventEmitter(), { stdout, stderr, stdin: new PassThrough(), pid: 4242, killed: false,
+      exitCode: null as number | null, signalCode: null, kill: () => true });
+    queueMicrotask(() => {
+      stdout.end(child.outputs.shift() ?? "");
+      stderr.end();
+      started.exitCode = 0;
+      started.emit("exit", 0, null);
+      started.emit("close", 0, null);
+    });
+    return started;
+  }) as unknown as typeof actual.spawn };
+});
+
+function parsed(command: string): PowerShellAstSummary {
+  const literalAssignments = [...command.matchAll(/\$(\w+)='([^']*)'/gu)].map(match => ({
+    start: match.index, end: match.index + match[0].length, name: match[1] ?? "", value: match[2] ?? "",
+  }));
+  const [name = "", operand = "", ...rest] = command.split("; ").at(-1)?.split(" ") ?? [];
+  const literal = (text: string) => ({ kind: "literal" as const, text, value: text.replaceAll("'", "") });
+  return { errors: [], unsupported: [], members: [], redirections: [], literalAssignments, commands: [{ name, text: [name, operand, ...rest].join(" "),
+    arguments: [literal(name), operand.startsWith("$") ? { kind: "dynamic", text: operand } : literal(operand), ...rest.map(literal)] }] };
+}
+
+describe.runIf(process.platform === "win32")("variable reads in the enclosing repository", () => {
+  registerMxcShellLaunchAdmissionFixture();
+  let base: string;
+  let root: string;
+  let project: string;
+  let approval: ReturnType<typeof cardGate>;
+  let enabled: boolean;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: base, stdio: "ignore", windowsHide: true,
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" } });
+
+  beforeEach(() => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    base = realpathSync.native(mkdtempSync(join(tmpdir(), "enclosing-variable-")));
+    root = join(base, "repo");
+    project = join(root, "app");
+    const home = join(base, "home");
+    const localAppData = join(base, "mxc-cache");
+    for (const directory of [home, join(localAppData, "Temp"), project, join(root, "docs"), join(base, "beside")]) mkdirSync(directory, { recursive: true });
+    vi.stubEnv("AVE_TEST_SANDBOX_BASE", base);
+    vi.stubEnv("LOCALAPPDATA", localAppData);
+    vi.stubEnv("AVE_HOME", home);
+    vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
+    git("init", "-q", "--", root);
+    for (const path of [join(root, "docs", "a.md"), join(root, ".env"), join(root, "id_ed25519"), join(project, "notes.txt"), join(base, "beside", "b.md")]) {
+      writeFileSync(path, "fixture");
+    }
+    establishMxcRuntimeRoot();
+    establishMxcSandboxHomesParent();
+    const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: "10.0.26300.9711" });
+    setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+    setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+    setShellSandboxRequestedAtBoot(true);
+    vi.spyOn(mxc, "getHostWxcExecIdentity").mockReturnValue("fixture-launcher");
+    vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockResolvedValue({ assertHeld: () => {},
+      command: (executable, args) => ({ executable, args: [...args] }), launcherArgs: ["--hold"], stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], bind: () => undefined, dispose: () => {} });
+    vi.spyOn(hostListener, "openHostEgressListener").mockImplementation(async (_token, admission) => {
+      const close = async () => {};
+      admission?.adopt(close);
+      return { port: 9, proxyAuthorization: "Basic eA==", registerPort: () => {}, recordRefusal: () => {}, close } as never;
+    });
+    vi.spyOn(invocationProxy, "openInvocationProxyListener").mockImplementation(async ({ admission }) => {
+      const close = async () => {};
+      admission?.adopt(close);
+      return { port: 12001, url: "http://127.0.0.1:12001", close };
+    });
+    writeFileSync(join(base, LAUNCHER), "");
+    vi.spyOn(mxc, "resolveHostWxcExecPath").mockResolvedValue(join(base, LAUNCHER));
+    enabled = true;
+    discovery.configureEnclosingRepository(() => enabled);
+    approval = cardGate("allow-once");
+  });
+
+  afterEach(async () => {
+    approval.gate.disposeAll();
+    discovery.configureEnclosingRepository(() => false);
+    __resetActiveSandboxCapabilityForTest();
+    __resetSandboxRequestedAtBootForTest();
+    __resetWindowsSandboxSubstrateForTest();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    child.outputs.length = 0;
+    await cleanupTmpDir(base);
+  });
+
+  async function run(command: string) {
+    const cards = approval.cards().length;
+    const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
+    const transport = vi.spyOn(mxc, "openMxcRequestTransport").mockImplementation(async (request) => {
+      const script = Buffer.from(request.process.commandLine.split(" ").at(-1) ?? "", "base64").toString("utf16le");
+      const parser = script.includes("::ParseInput(");
+      child.outputs.push(parser ? JSON.stringify(parsed(command)) : "payload output");
+      if (!parser) requests.push(request);
+      return { args: ["--config-base64", ""], bindChild: () => {}, release: async () => {} } as never;
+    });
+    const permissions = new PermissionManager(join(base, "permissions.json"));
+    permissions.setMode("strict");
+    const registry = new ToolRegistry();
+    registry.register(new PowerShellTool());
+    try {
+      const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
+        [{ id: "read", name: "powershell", input: { command } }],
+        { sessionId: "enclosing-variable-read", executionCwd: project,
+          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [] } } as never);
+      return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length,
+        cards: approval.cards().length - cards };
+    } finally { transport.mockRestore(); }
+  }
+  const refused = { isError: true, launches: 0 };
+
+  it("answers a literal and a variable read alike and denies the protected names", async () => {
+    const literal = await run("Get-Content ..\\docs\\a.md");
+    const variable = await run("$p='..\\docs\\a.md'; Get-Content $p");
+    for (const read of [literal, variable]) {
+      expect(read).toMatchObject({ isError: false, launches: 1, cards: literal.cards, content: expect.stringContaining("payload output") });
+      expect(read.filesystem?.readonlyPaths).toContain(root);
+    }
+    expect(variable.filesystem?.readwritePaths.filter(path => mxc.isWindowsPathAtOrUnder(path, root))).toEqual([project]);
+    expect(variable.filesystem?.deniedPaths).toEqual(expect.arrayContaining([".git", ".env", "id_ed25519"].map(name => join(root, name))));
+    const readable = [...variable.filesystem?.readonlyPaths ?? [], ...variable.filesystem?.readwritePaths ?? []];
+    expect(readable.filter(path => mxc.isWindowsPathAtOrUnder(join(base, "beside"), path))).toEqual([]);
+  });
+
+  it("reads a linked worktree without its store", async () => {
+    git("-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+      "commit", "-q", "--allow-empty", "-m", "seed");
+    const worktree = join(base, "linked");
+    git("-C", root, "worktree", "add", "-q", "-b", "linked", worktree);
+    project = join(worktree, "app");
+    mkdirSync(project);
+    writeFileSync(join(worktree, "a.md"), "fixture");
+    const read = await run("$p='..\\a.md'; Get-Content $p");
+    expect(read).toMatchObject({ isError: false, launches: 1 });
+    expect(read.filesystem?.readonlyPaths).toContain(worktree);
+    expect(read.filesystem?.deniedPaths).toContain(join(worktree, ".git"));
+    const readable = [...read.filesystem?.readonlyPaths ?? [], ...read.filesystem?.readwritePaths ?? []];
+    expect(readable.filter(path => mxc.isWindowsPathAtOrUnder(path, root) || mxc.isWindowsPathAtOrUnder(root, path))).toEqual([]);
+  });
+
+  it("keeps a project read to the project", async () => {
+    const discover = vi.spyOn(discovery, "discoverEnclosingRepository");
+    linkSync(join(root, ".env"), join(root, "docs", "linked.txt"));
+    const read = await run("$p='notes.txt'; Get-Content $p");
+    expect(read).toMatchObject({ isError: false, launches: 1 });
+    expect(read.filesystem?.readonlyPaths).not.toContain(root);
+    expect(discover).not.toHaveBeenCalled();
+  });
+
+  it("refuses a write", async () => {
+    expect(await run("$p='..\\docs\\a.md'; Set-Content $p x")).toMatchObject(refused);
+  });
+
+  it("refuses a folder beside the repository", async () => {
+    expect(await run("$p='..\\..\\beside\\b.md'; Get-Content $p")).toMatchObject(refused);
+  });
+
+  it.each(["setting off", "foreign metadata"] as const)("refuses an enclosing folder that is not a verified repository: %s", async (reason) => {
+    if (reason === "setting off") enabled = false;
+    else writeFileSync(join(root, ".git", "objects", "info", "alternates"), `${join(base, "beside")}\n`);
+    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject(refused);
+  });
+
+  it("refuses protected names in the enclosing repository", async () => {
+    for (const name of [".env", "id_ed25519", ".git\\HEAD"]) {
+      expect(await run(`$p='..\\${name}'; Get-Content $p`), name).toMatchObject({ ...refused, cards: 0, content: expect.stringMatching(/sensitive path/iu) });
+    }
+  });
+
+  it.each([
+    ["junction", () => symlinkSync(join(base, "beside"), join(root, "docs", "linked"), "junction")],
+    ["hard link", () => linkSync(join(base, "beside", "b.md"), join(root, "docs", "linked.md"))],
+  ] as const)("refuses when the enclosing repository holds a link: %s", async (_kind, link) => {
+    link();
+    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ ...refused, cards: 0, content: expect.stringContaining("Use a literal") });
+    expect(await run("$p='notes.txt'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
+  });
+
+  it("refuses an incomplete scan", async () => {
+    for (let index = 0; index < 101; index++) {
+      mkdirSync(join(root, "docs", `d${index}`));
+      for (let file = 0; file < 100; file++) writeFileSync(join(root, "docs", `d${index}`, `${file}.md`), "");
+    }
+    expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ ...refused, cards: 0, content: expect.stringContaining("Use a literal") });
+    expect(await run("$p='notes.txt'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
+  }, 60_000);
+});
