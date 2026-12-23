@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
+import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 
 describe("ChatView ⌘K guide", () => {
   afterEach(() => {
@@ -10,8 +11,9 @@ describe("ChatView ⌘K guide", () => {
   });
 
   it("calls the guide IPC with the composer text and clears it on success", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true });
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    await act(async () => { emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
 
     const textarea = container.querySelector(testIdSelector(TEST_IDS.composerTextarea)) as HTMLTextAreaElement;
     expect(textarea).toBeTruthy();
@@ -31,8 +33,9 @@ describe("ChatView ⌘K guide", () => {
   });
 
   it("is a no-op when the composer is empty (guide IPC not called)", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true });
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    await act(async () => { emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
 
     const textarea = container.querySelector(testIdSelector(TEST_IDS.composerTextarea)) as HTMLTextAreaElement;
     expect(textarea).toBeTruthy();
@@ -49,8 +52,9 @@ describe("ChatView ⌘K guide", () => {
   });
 
   it("does not route global guide shortcuts through an approval dock covering this composer", async () => {
-    const { container, api } = await renderApp({ hasApiKey: true });
+    const { container, api, emitChatQueueRunning } = await renderApp({ hasApiKey: true });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    await act(async () => { emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
 
     const textarea = container.querySelector(testIdSelector(TEST_IDS.composerTextarea)) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "keep this draft" } });

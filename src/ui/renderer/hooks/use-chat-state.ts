@@ -26,16 +26,16 @@ import {
 } from "../../../lib/chat-stream-state.js";
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
-import { formatIpcError } from "../format-ipc-error.js";
+import { formatIpcError, resolveIpcErrorKey } from "../format-ipc-error.js";
 import type { LiveChatHistory } from "../../../shared/chat-history-types.js";
 import type { AveApi } from "../types.js";
-import { INPUT_ATTESTATION_REFUSED, RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
+import { RETRY_STEERING_NOT_RESENT, type ContinueAuthority } from "../../../shared/chat-origin.js";
 import { suggestedRepliesStore } from "./use-suggested-replies.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 
 function formatReplayError(error?: string): string {
-  return error === INPUT_ATTESTATION_REFUSED.error ? formatIpcError(error, undefined) : error ?? t("useChatState.unknownError");
+  return resolveIpcErrorKey(error) ? formatIpcError(error, undefined) : error ?? t("useChatState.unknownError");
 }
 
 function isCancelledReplay(error: unknown): boolean {
@@ -422,30 +422,6 @@ export function useChatState(
     [flushStreamingText],
   );
 
-  /** Insert staged overlays as imported_trigger with provenance; insertion alone never starts a turn. */
-  const insertImportedTriggerEntry = useCallback(
-    (input: {
-      sessionId: string;
-      /** Provenance tag — `plugin:<pluginId>` or `app:<serverId>`. */
-      source: string;
-      prompt: string;
-      summary: string;
-    }) => {
-      flushStreamingText();
-      setEntries((p) =>
-        appendImportedTriggerEntry(p, {
-          sessionId: input.sessionId,
-          source: input.source,
-          prompt: input.prompt,
-          summary: input.summary,
-          toolCallCount: 0,
-          importedAt: new Date().toISOString(),
-        }),
-      );
-    },
-    [flushStreamingText],
-  );
-
   // Provider fallback — announced when the LLM provider auto-switches.
   useEffect(() => api.onChatFallback(({ from, to }) => {
     if (!aliveRef.current) return;
@@ -815,6 +791,5 @@ export function useChatState(
     truncateToEntry,
     // Trigger import methods.
     addImportedTriggerEntry,
-    insertImportedTriggerEntry,
   };
 }
