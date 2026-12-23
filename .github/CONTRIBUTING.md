@@ -66,7 +66,9 @@ must-run set, never the full suite. Deleted tests drop. Test helper and setup
 modules, the Vitest config, `config/`, `scripts/` (the selection itself) and
 `.github/` are never test-only: they run the full suite on every base except
 `integration/*`, whose full run is the category merge. Failed test-only
-discovery fails CI.
+discovery fails CI. A benchmark added or changed under `scripts/perf/` runs only
+the suites that name that directory, beside whatever the other changed files
+select, so a suite that reads a benchmark must name the directory.
 A non-test-only category PR (`integration/*` into `main`) runs the full suite.
 Other non-integration PRs fall back to full on uncertainty. Integration-base
 PRs retain the best traced selection, including uncertainty and wide fan-out;
