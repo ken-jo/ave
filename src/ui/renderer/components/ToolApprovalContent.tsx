@@ -1123,6 +1123,11 @@ export function ToolApprovalContent({
             {action.primary ? <pre ref={help.commandRef} className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}
             {/* Identity is supplied by the host request for every card. */}
                 <div className="min-w-0 space-y-1">
+                  {request.requestingComputer ? (
+                    <p className="break-words text-body-sm font-medium" data-testid="approval-from-computer">
+                      {tHook("toolApprovalDialog.requestingComputer", { name: revealHiddenCharacters(request.requestingComputer, { lineBreaks: true }) })}
+                    </p>
+                  ) : null}
                   <div className="flex min-w-0 items-center gap-2">
                     <Badge variant="outline" className={`${badgeClassName} shrink-0`}>
                       {isSurfaceReviewFallback ? <span data-testid="approval-logical-review-fallback">{tHook("toolApprovalDialog.surfaceReviewNeedsConfirmation")}</span>

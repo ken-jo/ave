@@ -80,6 +80,8 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   ],
   "remote-surfaces": [
     "remote-own-computers",
+    "remote-environment",
+    "remote-work",
     "remote-tailnet",
     "remote-tailnet-observer",
     "remote-messaging-connections",

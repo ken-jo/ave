@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
-import { openInlineSettings } from "./inline-settings.js";
+import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { startScriptedModel } from "./scripted-model.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
 
@@ -81,55 +80,63 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
   }
 }
 
+const list = (page: Page) => page.getByTestId("connection-list");
+const answer = (page: Page, name: string) => page.getByTestId("connection-question").getByRole("button", { name }).click();
+
+async function pair({ laptop, office }: { readonly laptop: Page; readonly office: Page }): Promise<void> {
+  await laptop.getByRole("tab", { name: "원격 연결" }).click();
+  await laptop.getByTestId("own-computers-add").click();
+  await laptop.getByTestId("own-computers-dialog").getByRole("button", { name: /^office/ }).click();
+  await office.getByTestId("own-computer-request").getByRole("button", { name: "허용" }).click();
+  await expect(laptop.getByTestId("own-computers-dialog")).toHaveCount(0);
+  await expect(list(laptop)).toContainText("office원격 연결 · 여기서 엶연결됨");
+}
+
+/** Until the laptop has asked the paired computers again: a look at the page does it, at most every 15 seconds. */
+const eventually = (page: Page, read: () => Promise<string | null>) => expect.poll(async () => {
+  await page.evaluate(() => window.aveApi.ownComputers.snapshot());
+  return read();
+}, { timeout: 40_000, intervals: [1_000] });
+
 test("two computers of one account pair, and either side ends it", async () => {
   test.setTimeout(180_000);
   await withTwoComputers(buildE2eBaseSettings(true, "ko"), async ({ laptop, pages, shoot }) => {
-    await expect(pages.laptop.getByTestId("own-computers")).toContainText("아직 없습니다");
+    await expect(list(pages.laptop)).toContainText("연결된 것이 없습니다");
+    await shoot("empty");
+    await pages.laptop.getByRole("button", { name: "원격 연결 추가" }).click();
     await pages.laptop.getByTestId("own-computers-add").click();
     const dialog = pages.laptop.getByTestId("own-computers-dialog");
     await expect(dialog.getByRole("button", { name: /living-room/ })).toBeDisabled();
-    await shoot("list");
     await dialog.getByRole("button", { name: /^office/ }).click();
 
     const request = pages.office.getByTestId("own-computer-request");
     const digits = dialog.getByTestId("own-computer-digits");
     await expect(digits).toHaveText(/^\d{3} \d{3}$/);
     await expect(request.getByTestId("own-computer-digits")).toHaveText(await digits.textContent() ?? "");
-    for (const box of await request.getByRole("checkbox").all()) await expect(box).not.toBeChecked();
     await shoot("digits");
     await pages.office.getByRole("button", { name: /^알림/ }).first().click();
-    await expect(pages.office.getByRole("button", { name: "비교하기" })).toBeVisible();
-    await shoot("notice");
     await pages.office.getByRole("button", { name: "비교하기" }).click();
 
     await request.getByRole("button", { name: "허용" }).click();
     await expect(request).toHaveCount(0);
     await expect(dialog).toHaveCount(0);
-    await expect(pages.laptop.getByTestId("own-computers")).toContainText("연결됨");
-    await expect(pages.office.getByTestId("own-computers")).toContainText("마지막 사용");
-    await shoot("paired");
-
+    // What was added is in sight on both sides.
+    await expect(list(pages.laptop)).toContainText("office원격 연결 · 여기서 엶연결됨");
+    await expect(list(pages.office)).toContainText("laptop원격 연결 · 이 컴퓨터를 엶허용됨 · 마지막 사용");
     const saved = await readFile(join(laptop.aveHome, "tailnet-sharing", "own-computers.json"), "utf8");
     expect(JSON.parse(saved)).toMatchObject({ outgoing: [{ name: "office" }], incoming: [] });
 
-    await pages.office.getByRole("button", { name: "laptop 끊기" }).click();
-    await shoot("cut");
-    await pages.office.getByTestId("own-computers-cut-dialog").getByRole("button", { name: "끊기" }).click();
-    await expect(pages.office.getByText("연결을 허용한 컴퓨터")).toHaveCount(0);
-
-    // The page asks the paired computers again when it opens, at most every 15 seconds.
-    await expect.poll(async () => {
-      await pages.laptop.evaluate(() => window.aveApi.ownComputers.snapshot());
-      return pages.laptop.getByTestId("own-computers").textContent();
-    }, { timeout: 30_000, intervals: [1_000] }).toContain("상대 컴퓨터에서 연결이 끝났습니다");
-    await pages.laptop.getByRole("button", { name: "office 끊기" }).click();
-    await pages.laptop.getByTestId("own-computers-cut-dialog").getByRole("button", { name: "끊기" }).click();
-    await expect(pages.laptop.getByTestId("own-computers")).toContainText("아직 없습니다");
+    await pages.office.getByRole("button", { name: "laptop 원격 연결 끊기" }).click();
+    await answer(pages.office, "끊기");
+    await expect(list(pages.office)).toContainText("연결된 것이 없습니다");
+    await eventually(pages.laptop, () => list(pages.laptop).textContent()).toContain("상대 컴퓨터에서 연결이 끝났습니다");
+    await pages.laptop.getByRole("button", { name: "office 지우기" }).click();
+    await expect(list(pages.laptop)).toContainText("연결된 것이 없습니다");
   });
 });
 
-test("a job runs in the released folder in the default mode, asks only there, and ends with the pairing", async () => {
-  test.setTimeout(240_000);
+test("a message goes to the other computer, works in the permitted folder, and comes back as a result", async () => {
+  test.setTimeout(300_000);
   const model = await startScriptedModel([
     { tool: "write_file", args: { path: "june.md", content: "June: 12\n" } },
     { tool: "write_file", args: { path: ".git/config", content: "[core]\n\thooksPath = /tmp/hooks\n" } },
@@ -139,7 +146,7 @@ test("a job runs in the released folder in the default mode, asks only there, an
   settings.appearance = buildE2eBaseSettings(true, "ko").appearance;
   (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
   try {
-    await withTwoComputers(settings, async ({ office, pages, projects, shoot }) => {
+    await withTwoComputers(settings, async ({ laptop, office, pages, projects, shoot }) => {
       const reports = projects.find((path) => path.endsWith("reports")) ?? "";
       const gitConfig = join(reports, ".git", "config");
       await mkdir(join(reports, ".git"));
@@ -148,60 +155,71 @@ test("a job runs in the released folder in the default mode, asks only there, an
         await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback");
         await window.ave.permission.setMode("allow");
       });
-      await pages.laptop.getByTestId("own-computers-add").click();
-      await pages.laptop.getByTestId("own-computers-dialog").getByRole("button", { name: /^office/ }).click();
-      const request = pages.office.getByTestId("own-computer-request");
-      await request.getByRole("button", { name: "허용" }).click();
-      await expect(pages.laptop.getByTestId("own-computers")).toContainText("연결됨");
+      await pair(pages);
 
-      const folder = createHash("sha256").update(await realpath(reports)).digest("hex").slice(0, 24);
-      // Pairing permits nothing; the person permits work as a step of its own. There is no screen for it yet.
-      await pages.office.getByText("다른 연결").click();
-      expect(await pages.office.evaluate(async (folderId) => {
-        const read = await window.aveApi.ownComputers.snapshot();
-        return window.aveApi.ownComputers.allowWork(read.ok ? read.snapshot.incoming[0]?.id ?? "" : "", [folderId]);
-      }, folder)).toEqual({ ok: true });
-      const send = async (messageId: string) => {
-        // The person's click; without a fresh one nothing is sent.
-        await pages.laptop.getByText("다른 연결").click();
-        return pages.laptop.evaluate(async ({ id, folderId }) => {
-          const read = await window.aveApi.ownComputers.snapshot();
-          const computer = read.ok ? read.snapshot.outgoing[0]?.id ?? "" : "";
-          return { computer, sent: await window.aveApi.ownComputers.sendJob(computer, folderId, id, "Sum up June into june.md") };
-        }, { id: messageId, folderId: folder });
-      };
-      const first = await send("message-1");
-      expect(first.sent).toMatchObject({ ok: true });
-      const again = await send("message-1");
-      expect(again.sent).toMatchObject({ job: { id: first.sent.ok ? first.sent.job.id : "" } });
-      const read = (id: string) => pages.laptop.evaluate(({ computer, folderId, job }) =>
-        window.aveApi.ownComputers.readSentJob(computer, folderId, job), { computer: first.computer, folderId: folder, job: id });
-      const idOf = (answer: typeof first) => answer.sent.ok ? answer.sent.job.id : "";
+      // Pairing permits nothing. The person permits work on the computer that will do it.
+      await pages.office.getByRole("tab", { name: "A2A 연결" }).click();
+      await pages.office.getByTestId("grant-work").click();
+      const grant = pages.office.getByTestId("grant-work-dialog");
+      await grant.getByRole("checkbox", { name: "reports" }).click();
+      await shoot("grant");
+      await grant.getByRole("button", { name: "허용" }).click();
+      await expect(list(pages.office)).toContainText("laptopA2A 연결 · 일을 받음허용됨 · reports");
+      await eventually(pages.laptop, () => list(pages.laptop).textContent()).toContain("officeA2A 연결 · 일을 맡김연결됨 · reports");
+      await shoot("connected");
 
-      // This computer is set to allow everything, and still each write asks here: a job runs in the default mode.
+      await closeInlineSettings(laptop.app, pages.laptop);
+      const dock = pages.laptop.locator('[data-composer-surface="main"]').first();
+      const composer = dock.getByTestId("composer-textarea");
+      const who = dock.getByRole("combobox", { name: "누가 합니까" });
+      await who.selectOption({ label: "office" });
+      await expect(dock.getByTestId("worker-choice")).toContainText("글만 보냅니다");
+      await composer.fill("Sum up June into june.md");
+      await shoot("composer");
+      await dock.getByRole("button", { name: "맡기기" }).click();
+      await expect(composer).toHaveValue("");
+      const job = pages.laptop.getByTestId("given-job");
+
+      // This computer is set to allow everything, and still the job runs in the default mode: what can be undone in its folder
+      // needs nobody, a protected file asks here.
       const card = pages.office.getByTestId("tool-approval-panel");
-      await expect(card).toContainText("june.md", { timeout: 30_000 });
-      await expect(pages.laptop.getByTestId("tool-approval-panel")).toHaveCount(0);
-      expect(await read(idOf(first))).toMatchObject({ job: { phase: "running", note: "그 컴퓨터에서 답을 기다립니다." } });
-      await shoot("job");
-      await card.getByRole("button", { name: "한 번만 허용" }).click();
       await expect(card).toContainText(".git/config", { timeout: 30_000 });
       expect(await readFile(join(reports, "june.md"), "utf8")).toBe("June: 12\n");
+      await expect(pages.laptop.getByTestId("tool-approval-panel")).toHaveCount(0);
+      await expect(job).toContainText("office이(가) 하는 중reports그 컴퓨터에서 답을 기다립니다.", { timeout: 15_000 });
+      await shoot("job-running");
       await card.getByRole("button", { name: "거부", exact: true }).click();
-      await expect.poll(() => read(idOf(first)), { timeout: 30_000 }).toMatchObject({
-        job: { phase: "done", refused: ["write_file"], result: "June is summed up." },
-      });
+      await expect(job).toContainText("office이(가) 끝냄", { timeout: 30_000 });
+      await expect(job.getByTestId("given-job-result")).toHaveText("June is summed up.");
+      await expect(job).toContainText("거부된 작업 1개write_file");
       expect(await readFile(gitConfig, "utf8")).toBe("[core]\n");
+      await job.getByRole("button", { name: "대화에 넣기" }).click();
+      await expect(composer).toHaveValue(/Pasted text #1/);
+      await expect(who).toHaveValue("");
+      await shoot("job-done");
 
-      const second = await send("message-2");
+      // On the computer that did it, the person takes the changes back.
+      await pages.office.getByRole("button", { name: /되돌리기$/ }).click();
+      await answer(pages.office, "되돌리기");
+      await expect.poll(() => readFile(join(reports, "june.md"), "utf8").catch(() => null)).toBeNull();
+
+      // An attachment stays here, so the message is held back until it is gone.
+      await who.selectOption({ label: "office" });
+      await expect(dock.getByRole("button", { name: "맡기기" })).toBeDisabled();
+      await composer.fill("Once more");
+      await dock.getByRole("button", { name: "맡기기" }).click();
       await expect(card).toBeVisible({ timeout: 30_000 });
-      await pages.laptop.getByRole("button", { name: "office 끊기" }).click();
-      await pages.laptop.getByTestId("own-computers-cut-dialog").getByRole("button", { name: "끊기" }).click();
+
+      await openInlineSettings(laptop.app, pages.laptop, "remote-surfaces");
+      await pages.laptop.getByRole("button", { name: "office 원격 연결 끊기" }).click();
+      await expect(pages.laptop.getByTestId("connection-question")).toContainText("A2A 연결과 맡긴 일도 함께 끝납니다");
+      await answer(pages.laptop, "끊기");
       await expect(card).toHaveCount(0);
-      const stored = async () => JSON.parse(await readFile(join(office.aveHome, "tailnet-sharing", "own-computer-jobs.json"), "utf8")) as { jobs: { id: string; state: string }[] };
-      await expect.poll(async () => (await stored()).jobs.find(({ id }) => id === idOf(second))?.state).toBe("TASK_STATE_CANCELED");
-      expect(await read(idOf(second))).toMatchObject({ ok: false });
+      const stored = async () => JSON.parse(await readFile(join(office.aveHome, "tailnet-sharing", "own-computer-jobs.json"), "utf8")) as { jobs: { state: string }[] };
+      await expect.poll(async () => (await stored()).jobs.map(({ state }) => state)).toEqual(["TASK_STATE_CANCELED", "TASK_STATE_COMPLETED"]);
       expect(await readFile(gitConfig, "utf8")).toBe("[core]\n");
+      await closeInlineSettings(laptop.app, pages.laptop);
+      await expect(job.last()).toContainText("연결이 끊겨 결과를 받을 수 없습니다");
     });
   } finally {
     await model.close();

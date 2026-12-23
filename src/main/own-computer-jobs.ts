@@ -10,7 +10,7 @@ import { A2ATaskState, isA2ATaskState, isA2ATerminalTaskState } from "../shared/
 import { getTurnChangeReview, restoreCodeCheckpoint, type CodeRestoreResult } from "../memory/code-checkpoints.js";
 import { maskSensitiveData } from "../shared/dlp.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
-import type { PairedPeer } from "./own-computer-way.js";
+import type { PairedPeer, WorkSource } from "./own-computer-way.js";
 import { openFeatureNamespace, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
 
 const log = createLogger("own-computers");
@@ -28,6 +28,9 @@ export interface OwnComputerJob {
   readonly messageId: string;
   readonly computerId: string;
   readonly folderId: string;
+  /** Their names when it came, for the list after the permission ended. */
+  readonly computer: string;
+  readonly folder: string;
   readonly title: string;
   /** Kept until the job starts; afterwards it is in the job's conversation. */
   readonly text: string;
@@ -50,18 +53,22 @@ export interface OwnComputerJobs {
   start(peer: PairedPeer, folderId: string, messageId: string, text: string): Promise<OwnComputerJob | "busy">;
   /** The jobs of one computer in one folder, newest first. */
   list(computerId: string, folderId?: string): readonly OwnComputerJob[];
+  /** Every job on record, newest first. */
+  all(): readonly OwnComputerJob[];
   /** Put the files back that a finished job changed. */
   undo(id: string): Promise<CodeRestoreResult>;
   /** "ended": it was over already. */
   stop(id: string, reason: "here" | "there" | "cut"): Promise<"stopped" | "ended" | "unknown">;
   /** Stops what a computer handed over whose pairing is over, and starts what waits. */
   refresh(): void;
+  /** Ave is quitting: what waits stays waiting for the next start. */
+  close(): void;
 }
 
 const isOver = ({ state }: OwnComputerJob) => isA2ATerminalTaskState(state);
 
 function isJob(value: unknown): value is OwnComputerJob {
-  return isRecord(value) && [value.id, value.messageId, value.computerId, value.folderId, value.title, value.text].every((entry) => typeof entry === "string")
+  return isRecord(value) && [value.id, value.messageId, value.computerId, value.folderId, value.computer, value.folder, value.title, value.text].every((entry) => typeof entry === "string")
     && isA2ATaskState(value.state) && typeof value.updatedAt === "number" && (value.undoable === undefined || typeof value.undoable === "number") && isStringArray(value.refused)
     && [value.note, value.result, value.childSessionId, value.root].every((entry) => entry === undefined || typeof entry === "string");
 }
@@ -81,10 +88,10 @@ export function fitResult(text: string, limit = RESULT_JSON_BYTES): string {
   return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, "") + end;
 }
 
-export async function openOwnComputerJobs({ runner, peer, changed, namespace = openFeatureNamespace("tailnet-sharing", undefined, { role: "authority" }) }: {
+export async function openOwnComputerJobs({ runner, ways, changed, namespace = openFeatureNamespace("tailnet-sharing", undefined, { role: "authority" }) }: {
   readonly runner: () => JobRunner | undefined;
-  /** The pairing as it is now, or null. */
-  readonly peer: (computerId: string) => PairedPeer | null;
+  /** Every way a computer may hand over work; the first that knows it counts. Its notice stops at once what it no longer permits. */
+  readonly ways: readonly WorkSource[];
   readonly changed: () => void;
   readonly namespace?: FeatureNamespaceHandle;
 }): Promise<OwnComputerJobs> {
@@ -112,8 +119,18 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
   };
   const inBackground = (saving: Promise<void>) => { saving.catch((err: unknown) => log.error({ err }, "own computer jobs were not saved")); };
 
+  const peer = (computerId: string): PairedPeer | null => {
+    for (const way of ways) {
+      const found = way.peer(computerId);
+      if (found) return found;
+    }
+    return null;
+  };
+  /** What each job came in under. A later permission for the same computer does not carry it on. */
+  const cameUnder = new Map<string, PairedPeer>();
   /** Still permitted, and in this folder. */
-  const folderOf = ({ computerId, folderId }: OwnComputerJob) => peer(computerId)?.folders.find(({ id }) => id === folderId);
+  const folderOf = ({ id, computerId, folderId }: OwnComputerJob) => cameUnder.get(id)?.isCurrent() === false ? undefined
+    : peer(computerId)?.folders.find((folder) => folder.id === folderId);
 
   const countUndoable = async (id: string, cwd: string) => {
     const childSessionId = find(id)?.childSessionId;
@@ -130,7 +147,7 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
     const { id: computerId } = from;
     const outcome = await runOwnComputerJob({
       id: job.id, title: `${from.name}: ${job.title}`, text: job.text, projectRoot,
-      authority: { kind: "own-computer", actorId: `own-computer:${computerId}`, isCurrent: () => folderOf(job) !== undefined && find(job.id)?.state === A2ATaskState.WORKING },
+      authority: { kind: "own-computer", actorId: `own-computer:${computerId}`, computer: from.name, isCurrent: () => folderOf(job) !== undefined && find(job.id)?.state === A2ATaskState.WORKING },
     }, {
       onLinked: ({ childSessionId }) => { inBackground(update(job.id, { childSessionId })); },
       onActivity: ({ entries }) => {
@@ -150,19 +167,22 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
       return;
     }
     const complete = outcome.ok && outcome.suspension === undefined;
+    // The detail may name files of this computer, so it stays here.
+    if (!outcome.ok) log.warn({ job: job.id, error: outcome.error }, "own computer job failed");
     const text = maskSensitiveData(outcome.summary).masked;
     await update(job.id, {
       state: complete ? A2ATaskState.COMPLETED : A2ATaskState.FAILED,
-      note: complete ? undefined : outcome.ok ? t("ownComputerJob.unfinished") : fitResult(maskSensitiveData(outcome.error ?? "").masked, 1_024),
+      note: complete ? undefined : outcome.ok ? t("ownComputerJob.unfinished") : t("ownComputerJob.failed"),
       ...(outcome.ok && text ? { result: fitResult(text) } : {}),
       ...(undoable ? { root: projectRoot, undoable } : {}),
     });
     log.info({ job: job.id, computer: from.name, complete, refused: find(job.id)?.refused.length }, "own computer job ended");
   };
 
+  let closed = false;
   const startWaiting = () => {
     const active = runner();
-    if (!active) return;
+    if (!active || closed) return;
     for (const job of jobs.toReversed()) {
       if (jobs.filter(({ state }) => state === A2ATaskState.WORKING).length >= RUNNING_LIMIT) return;
       if (job.state !== A2ATaskState.SUBMITTED || starting.has(job.id)) continue;
@@ -172,10 +192,15 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
         inBackground(update(job.id, { state: A2ATaskState.FAILED, note: t("ownComputerJob.folderGone"), text: "" }));
         continue;
       }
+      // Waited since before Ave started.
+      if (!cameUnder.has(job.id)) cameUnder.set(job.id, from);
       void run(job, from, folder.path, (...args) => active.runOwnComputerJob(...args)).catch((err: unknown) => {
         log.error({ err, job: job.id }, "own computer job failed");
         if (find(job.id)?.state === A2ATaskState.WORKING) inBackground(update(job.id, { state: A2ATaskState.FAILED, note: t("ownComputerJob.failed") }));
-      }).finally(startWaiting);
+      }).finally(() => {
+        cameUnder.delete(job.id);
+        startWaiting();
+      });
     }
   };
 
@@ -191,8 +216,18 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
     return "stopped";
   };
 
+  const refresh = () => {
+    for (const job of jobs) {
+      if (!isOver(job) && !folderOf(job)) void stop(job.id, "cut").catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
+    }
+    startWaiting();
+  };
+  for (const way of ways) way.subscribe(refresh);
+
   return {
-    async start({ id: computerId }, folderId, messageId, text) {
+    close() { closed = true; },
+    async start(from, folderId, messageId, text) {
+      const { id: computerId, name: computer, folders } = from;
       const known = jobs.find((job) => job.computerId === computerId && job.messageId === messageId);
       if (known) {
         await starting.get(known.id);
@@ -200,9 +235,10 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
       }
       if (jobs.filter((job) => !isOver(job)).length >= WAITING_LIMIT) return "busy";
       const job: OwnComputerJob = {
-        id: randomUUID(), messageId, computerId, folderId, title: (text.trim().split("\n", 1)[0] ?? "").slice(0, 80), text,
+        id: randomUUID(), messageId, computerId, folderId, computer, folder: folders.find(({ id }) => id === folderId)?.name ?? "", title: (text.trim().split("\n", 1)[0] ?? "").slice(0, 80), text,
         state: A2ATaskState.SUBMITTED, updatedAt: Date.now(), refused: [],
       };
+      cameUnder.set(job.id, from);
       const over = jobs.filter(isOver);
       jobs = [job, ...jobs.filter((entry) => !isOver(entry) || over.indexOf(entry) < KEPT_LIMIT)];
       changed();
@@ -212,6 +248,7 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
         await saving;
       } catch (error) {
         jobs = jobs.filter(({ id }) => id !== job.id);
+        cameUnder.delete(job.id);
         throw error;
       } finally {
         starting.delete(job.id);
@@ -221,6 +258,7 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
     },
     list: (computerId, folderId) => jobs.filter((job) => job.computerId === computerId && (folderId === undefined || job.folderId === folderId)).map((job) =>
       job.state === A2ATaskState.WORKING && runner()?.listRunStatuses(job.id)[0]?.status === "waiting" ? { ...job, note: t("ownComputerJob.asking") } : job),
+    all: () => jobs,
     stop,
     async undo(id) {
       const job = find(id);
@@ -229,11 +267,6 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
       if (restored.ok) await update(id, { undoable: undefined });
       return restored;
     },
-    refresh() {
-      for (const job of jobs) {
-        if (!isOver(job) && !folderOf(job)) void stop(job.id, "cut").catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
-      }
-      startWaiting();
-    },
+    refresh,
   };
 }

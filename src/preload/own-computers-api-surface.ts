@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 import { CHANNELS } from "../contract/app-contract.js";
-import type { OwnComputerOpened, OwnComputersApi, OwnComputersMutationResult, SentJobAnswer } from "../shared/own-computers.js";
+import type { OwnComputerOpened, OwnComputersApi, OwnComputersMutationResult, GiveWorkResult } from "../shared/own-computers.js";
 import { ipcUserKeyboardIntent } from "./gesture-intent.js";
 
 const change = <T = OwnComputersMutationResult>(channel: string, payload: object = {}): Promise<T> =>
@@ -20,9 +20,13 @@ export function buildOwnComputersApiSurface(): OwnComputersApi {
     declineEnvironment: (id) => change(channels.declineEnvironment, { id }),
     allowWork: (computerId, folderIds) => change(channels.allowWork, { computerId, folderIds }),
     endWork: (computerId) => change(channels.endWork, { computerId }),
-    sendJob: (computerId, folderId, messageId, text) => change<SentJobAnswer>(channels.sendJob, { computerId, folderId, messageId, text }),
-    readSentJob: (computerId, folderId, jobId) => ipcRenderer.invoke(channels.readSentJob, { computerId, folderId, jobId }),
-    stopSentJob: (computerId, folderId, jobId) => change<SentJobAnswer>(channels.stopSentJob, { computerId, folderId, jobId }),
+    stopJob: (id) => change(channels.stopJob, { id }),
+    undoJob: (id) => change<Awaited<ReturnType<OwnComputersApi["undoJob"]>>>(channels.undoJob, { id }),
+    giveWork: (conversationId, computerId, folderId, text) => change<GiveWorkResult>(channels.giveWork, { conversationId, computerId, folderId, text }),
+    givenJobs: (conversationId) => ipcRenderer.invoke(channels.givenJobs, { conversationId }),
+    stopGivenJob: (id) => change(channels.stopGivenJob, { id }),
+    closeGivenJob: (id) => change(channels.closeGivenJob, { id }),
+    leaveWork: (computerId) => change(channels.leaveWork, { computerId }),
     onChanged(handler) {
       const listener = () => handler();
       ipcRenderer.on(channels.changed, listener);

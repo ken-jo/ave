@@ -1,7 +1,8 @@
 // Pairing the person's own computers: every change needs live local input, and main resolves computers and folders by id.
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { OwnComputers } from "../../main/own-computers.js";
-import type { OwnComputerOpened, SentJobAnswer } from "../../shared/own-computers.js";
+import { isValidSessionId } from "../../shared/session-id.js";
+import type { GiveWorkResult, OwnComputerOpened } from "../../shared/own-computers.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import { createCoreChannels, createCoreCommands, type CommandBody } from "../core-command.js";
 import { announceStateChange } from "../state-changes.js";
@@ -13,7 +14,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   const { ownComputers } = deps;
   const { handleRead, handleChange } = createCoreChannels(createCoreCommands());
   ownComputers?.subscribe(() => announceStateChange(deps, { change: "ownComputers" }));
-  const { snapshot, ask, cancel, allow, decline, cut, open, allowEnvironment, declineEnvironment, allowWork, endWork, sendJob, readSentJob, stopSentJob } = CHANNELS.ownComputers;
+  const { snapshot, ask, cancel, allow, decline, cut, open, allowEnvironment, declineEnvironment, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork } = CHANNELS.ownComputers;
 
   handleRead(snapshot, async () => {
     try {
@@ -58,12 +59,22 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(allowWork, ({ work }, { computerId, folderIds }) => isId(computerId) && Array.isArray(folderIds) && folderIds.every(isId) && work.allow(computerId, folderIds));
   change(endWork, ({ work }, { computerId }) => isId(computerId) && work.end(computerId));
 
-  const toOther = (run: (sent: OwnComputers["sent"], ids: [string, string, string], body: CommandBody) => Promise<SentJobAnswer>, last: "messageId" | "jobId") => async (body: CommandBody): Promise<SentJobAnswer> => {
-    const { computerId, folderId, [last]: third } = body;
-    if (!ownComputers || !isId(computerId) || !isId(folderId) || !isId(third)) return { ok: false, error: "refused" };
-    return run(ownComputers.sent, [computerId, folderId, third], body).catch(() => ({ ok: false as const, error: "no-answer" as const }));
-  };
-  handleChange(sendJob, toOther(async (sent, ids, { text }) => typeof text === "string" && text.trim() ? sent.send(...ids, text) : { ok: false, error: "refused" }, "messageId"), undefined, needsGesture);
-  handleRead(readSentJob, toOther((sent, ids) => sent.read(...ids), "jobId"));
-  handleChange(stopSentJob, toOther((sent, ids) => sent.stop(...ids), "jobId"), undefined, needsGesture);
+  change(stopJob, (computers, { id }) => isId(id) && computers.stopJob(id));
+  handleChange(undoJob, async ({ id }: CommandBody) => {
+    const undone = await (isId(id) ? ownComputers?.undoJob(id) : undefined);
+    return undone?.ok ? { ok: true as const } : { ok: false as const, error: undone?.error === "code-restore-conflict" ? "changed" as const : "own-computers-rejected" as const };
+  }, undefined, needsGesture);
+  change(stopGivenJob, ({ given }, { id }) => isId(id) && given.stop(id));
+  change(closeGivenJob, ({ given }, { id }) => isId(id) && given.close(id));
+  change(leaveWork, ({ given }, { computerId }) => isId(computerId) && given.leave(computerId));
+
+  handleChange(giveWork, async ({ conversationId, computerId, folderId, text }: CommandBody): Promise<GiveWorkResult> => {
+    if (!ownComputers || !isValidSessionId(conversationId) || !isId(computerId) || !isId(folderId) || typeof text !== "string" || !text.trim()) return { ok: false, error: "own-computers-rejected" };
+    try {
+      return await ownComputers.given.give({ conversationId, computerId, folderId, text });
+    } catch {
+      return { ok: false, error: "own-computers-rejected" };
+    }
+  }, undefined, needsGesture);
+  handleRead(givenJobs, async ({ conversationId }: CommandBody) => isId(conversationId) ? ownComputers?.given.jobs(conversationId) ?? [] : []);
 }

@@ -87,6 +87,8 @@ export interface PlatformBridgeAuthority {
 export interface OwnComputerAuthority {
   readonly kind: "own-computer";
   readonly actorId: `own-computer:${string}`;
+  /** Its name, for the person who is asked here. */
+  readonly computer: string;
   /** The pairing is neither cut off nor expired. */
   readonly isCurrent: () => boolean;
 }
@@ -94,6 +96,11 @@ export interface OwnComputerAuthority {
 export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority | OwnComputerAuthority;
 
 /** Input origins of a remote user; none of them counts without its bound authority. */
+/** A job from another of the owner's computers: it reaches the permitted folder and nothing else on this computer. */
+export function isOwnComputerJob(authority: RemoteControllerAuthority | undefined): boolean {
+  return authority?.kind === "own-computer";
+}
+
 export function isRemoteUserOrigin(origin: string | undefined): boolean {
   return origin === "tailnet-surface" || origin === "platform-bridge" || origin === "own-computer";
 }

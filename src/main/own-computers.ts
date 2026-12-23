@@ -1,11 +1,14 @@
 /** Both sides of the person's own computers, as the settings page and the listener use them. */
 import { createHostSecretStore } from "../lib/host-secret-store.js";
+import { createLogger } from "../lib/logger.js";
+import { A2ATaskState, isA2ATerminalTaskState } from "../shared/a2a.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
 import type { OwnComputersSnapshot } from "../shared/own-computers.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
-import { createOwnComputerJobClient, type OwnComputerJobClient } from "./own-computer-job-client.js";
+import { openGivenWork, type GivenWork } from "./own-computer-given-work.js";
+import { createOwnComputerJobClient } from "./own-computer-job-client.js";
 import { openOwnComputerJobs, type JobRunner, type OwnComputerJobs } from "./own-computer-jobs.js";
 import { createTailscaleWay, type AnswerPaired } from "./own-computer-tailscale-way.js";
 import { sendToOwnComputer } from "./own-computer-client.js";
@@ -19,6 +22,7 @@ import type { RemoteEnvironmentViews } from "./remote-environment-view.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 
+const log = createLogger("own-computers");
 const CHECK_AGAIN_MS = 15_000;
 
 export interface OwnComputers {
@@ -34,17 +38,24 @@ export interface OwnComputers {
   readonly views?: RemoteEnvironmentViews;
   /** Lets paired computers open this one as a work environment; absent while nothing answers them. */
   readonly remoteEnvironment?: RemoteEnvironmentIngress;
-  /** Jobs this computer handed over. */
-  readonly sent: OwnComputerJobClient;
+  /** Jobs this computer handed over, and to whom it can. */
+  readonly given: GivenWork;
+  /** Stop a job another computer handed over. */
+  stopJob(id: string): Promise<boolean>;
+  /** Put back the files such a job changed. */
+  undoJob: OwnComputerJobs["undo"];
   /** Either direction: ids are unique across both lists. */
   cut(id: string): Promise<boolean>;
+  /** Ave is quitting: no further job starts, and none is asked about. */
+  close(): void;
   subscribe(listener: () => void): () => void;
 }
 
-export async function createOwnComputers({ authorizer, encryption, jobRunner, answerEnvironment, createViews }: {
+export async function createOwnComputers({ authorizer, encryption, jobRunner, keepConversation, answerEnvironment, createViews }: {
   readonly authorizer: TailnetPairedSharingRuntime["authorizer"];
   readonly encryption: SecretEncryption;
   readonly jobRunner: () => JobRunner | undefined;
+  readonly keepConversation: (id: string, title: string) => Promise<void>;
   /** Both absent: no computer opens another one. */
   readonly answerEnvironment?: RemoteEnvironmentIngress["answer"];
   readonly createViews?: (sender: Pick<OwnComputerSender, "open">) => RemoteEnvironmentViews;
@@ -67,21 +78,20 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
   records.subscribe(changed);
-  let jobs: OwnComputerJobs | undefined;
   const work = await openWorkPermissions({
     connectedName: ({ computerId }) => receiver.pairedName(computerId),
     folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
-    changed() {
-      jobs?.refresh();
-      changed();
-    },
   });
-  jobs = await openOwnComputerJobs({ runner: jobRunner, peer: work.peer, changed });
+  const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: [work], changed });
+  work.subscribe(changed);
   records.subscribe(work.refresh);
   const ownAddress = createOwnComputerAddress(readOwnComputers);
   void ownAddress.read();
   const way = createTailscaleWay({ access: sender.access, address: ownAddress.known, permitted: work.peer });
-  way.receive(createOwnComputerJobAgent(jobs, way.address));
+  way.receive(createOwnComputerJobAgent(jobs, way.address, work.end));
+  const given = await openGivenWork({ client: createOwnComputerJobClient(way), computers: () => records.current().outgoing, keepConversation, changed });
+  records.subscribe(given.refresh);
+  given.refresh();
   work.refresh();
   jobs.refresh();
   const admission = createRemoteEnvironmentAdmission({
@@ -99,6 +109,9 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
     receiver,
     work,
     answerJobs: way.answer,
+    given,
+    stopJob: async (id) => await jobs.stop(id, "here") !== "unknown",
+    undoJob: jobs.undo,
     ...(views ? { views } : {}),
     ...(answerEnvironment ? { remoteEnvironment: {
         admission, origin: ownAddress.known, answer: answerEnvironment,
@@ -107,28 +120,34 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
           return await ownAddress.read() === null ? { ok: false, error: "unavailable" } : { ok: true, ticket: admission.ticket(id) };
         },
       } } : {}),
-    sent: createOwnComputerJobClient(way),
     async snapshot() {
       await authorizer.probeOwnerIdentity();
       receiver.prune();
       const list = await readOwnComputers();
       if (Date.now() - checkedAt >= CHECK_AGAIN_MS) {
         checkedAt = Date.now();
-        void sender.check().catch(() => undefined);
+        void sender.check().then(given.check).catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
       }
       const { incoming, outgoing } = records.current();
+      const online = (nodeId?: string) => list?.others.find((computer) => computer.nodeId === nodeId);
+      const stateOf = (id: string) => online(outgoing.find((computer) => computer.id === id)?.nodeId)?.online || sender.state(id) === "ended" ? sender.state(id) : "offline";
       const asking = sender.pairing();
       const request = receiver.waiting();
       return {
         available: list?.others.map(({ nodeId, name, online }) => ({ nodeId, name, online, paired: outgoing.some((computer) => computer.nodeId === nodeId) })) ?? null,
         outgoing: outgoing.map(({ id, nodeId, name }) => {
-          const now = list?.others.find((computer) => computer.nodeId === nodeId);
-          return { id, name: now?.name ?? name, state: now?.online || sender.state(id) === "ended" ? sender.state(id) : "offline", origin: now?.online ? now.origin : null };
+          const now = online(nodeId);
+          return { id, name: now?.name ?? name, state: stateOf(id), origin: now?.online ? now.origin : null };
         }),
         incoming: incoming.map(({ id, name, lastUsedAt }) => ({
           id, name, lastUsedAt,
         })),
         work: work.current().map(({ computerId }) => ({ computerId, folders: work.peer(computerId)?.folders.map(({ name }) => name) ?? [] })),
+        jobs: jobs.all().filter(({ state, undoable }) => !isA2ATerminalTaskState(state) || undoable).map(({ id, computerId, computer, folder, title, state, undoable }) => ({
+          id, computerId, computer, folder, title, undoable: undoable ?? 0,
+          state: isA2ATerminalTaskState(state) ? "over" : state === A2ATaskState.WORKING ? "running" : "waiting",
+        })),
+        workers: given.workers().map(({ computerId, name, folders }) => ({ computerId, name, folders, state: stateOf(computerId) })),
         projects: work.projects(),
         canOpen: views !== undefined,
         environmentRequest: receiver.environmentRequest(),
@@ -139,6 +158,10 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
     ask: (nodeId) => { void sender.start(nodeId); },
     cancel: sender.cancel,
     cut: async (id) => await receiver.cut(id, "here") || await sender.cut(id),
+    close() {
+      jobs.close();
+      given.dispose();
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

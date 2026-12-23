@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -13,14 +13,14 @@ import { A2ATaskState } from "../../shared/a2a.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createDynamicTool } from "../../tools/base.js";
-import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { CopyPathTool, GlobFilesTool, GrepFilesTool, ListFilesTool, ReadDocumentTool, ReadFileTool, ViewImageTool, WriteFileTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 
-const NOT_OFFERED = ["ask_user_question", "memory_read", "memory_search", "memory_write", "routine_schedule", "terminal_read", "agent_spawn", "agent_send"];
+const NOT_OFFERED = ["ask_user_question", "memory_read", "memory_search", "memory_write", "routine_schedule", "terminal_read", "agent_spawn", "agent_send", "skill_load", "browser_execute", "app_view"];
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ave-own-computer-job-")); });
 afterEach(async () => {
@@ -36,7 +36,7 @@ async function runJob({ mode, window, current = () => true, onCard }: {
 }) {
   const called = vi.fn(async () => ({ output: "sent", isError: false }));
   const registry = new ToolRegistry();
-  for (const name of ["send_out", ...NOT_OFFERED]) {
+  for (const name of ["web_fetch", ...NOT_OFFERED]) {
     registry.register(createDynamicTool({ name, description: name, source: "builtin", category: "network", jsonSchema: { type: "object", properties: {} }, isReadOnly: () => false, execute: called }));
   }
   const contents = makeMockWebContents();
@@ -47,7 +47,7 @@ async function runJob({ mode, window, current = () => true, onCard }: {
   manager.setMode(mode);
   const offered: string[][] = [];
   const turns: StreamEvent[][] = [
-    [{ type: "tool_call", id: "call", name: "send_out", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
+    [{ type: "tool_call", id: "call", name: "web_fetch", input: {} }, { type: "message_complete", stopReason: "tool_use" }],
     [{ type: "text_delta", text: "Finished" }, { type: "message_complete", stopReason: "end_turn" }],
   ];
   patchLoopProvider({ vendor: "openai", async *streamTurn({ tools }) { offered.push((tools ?? []).map(({ name }) => name)); yield* turns[offered.length - 1] ?? []; } });
@@ -57,7 +57,7 @@ async function runJob({ mode, window, current = () => true, onCard }: {
     subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
   });
   const refused: string[] = [];
-  const running = runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", isCurrent: current } }, { onToolRefused: (name) => refused.push(name) });
+  const running = runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: current } }, { onToolRefused: (name) => refused.push(name) });
   if (onCard) {
     await vi.waitFor(() => expect(gate.pendingCount).toBe(1));
     onCard(gate, contents);
@@ -74,10 +74,11 @@ it.each(["strict", "auto", "allow"] as const)("asks on this computer by the defa
     gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(contents));
   } });
   expect(cards).toHaveLength(1);
+  expect(cards[0]?.requestingComputer).toBe("laptop");
   expect(called).toHaveBeenCalledOnce();
   expect(refused).toEqual([]);
   expect(result).toMatchObject({ ok: true, summary: "Finished" });
-  expect(offered[0]).toContain("send_out");
+  expect(offered[0]).toContain("web_fetch");
   for (const name of NOT_OFFERED) expect(offered[0]).not.toContain(name);
 });
 
@@ -85,7 +86,7 @@ it("refuses what nobody is there to answer, and goes on", async () => {
   const { called, cards, refused, result } = await runJob({ mode: "allow", window: false });
   expect(cards).toEqual([]);
   expect(called).not.toHaveBeenCalled();
-  expect(refused).toEqual(["send_out"]);
+  expect(refused).toEqual(["web_fetch"]);
   expect(result).toMatchObject({ ok: true, summary: "Finished" });
 });
 
@@ -98,7 +99,7 @@ it("does not carry out an answer that came after the pairing was cut off", async
     gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(contents));
   } });
   expect(called).not.toHaveBeenCalled();
-  expect(refused).toEqual(["send_out"]);
+  expect(refused).toEqual(["web_fetch"]);
 });
 
 it("does not start without a current pairing", async () => {
@@ -133,7 +134,7 @@ it("writes in its folder with nobody there until it has read a file, never outsi
   });
   const jobs = await openOwnComputerJobs({
     runner: () => runner, changed: () => undefined, namespace: openFeatureNamespace("jobs", join(dir, "jobs"), { role: "authority" }),
-    peer: (computerId) => computerId === "laptop" ? peer : undefined,
+    ways: [{ peer: (computerId) => computerId === "laptop" ? peer : null, subscribe: () => undefined }],
   });
   await jobs.start(peer, "reports", "message", "Sum up June");
   await vi.waitFor(() => expect(jobs.list("laptop")[0]?.state).toBe(A2ATaskState.COMPLETED), 10_000);
@@ -147,4 +148,84 @@ it("writes in its folder with nobody there until it has read a file, never outsi
   await expect(jobs.undo(job.id)).resolves.toEqual({ ok: true });
   expect(existsSync(join(folder, "new.md"))).toBe(false);
   expect(jobs.list("laptop")[0]?.undoable).toBeUndefined();
+});
+
+/** A job whose model makes these calls, five in a round; what each one answered. */
+async function readsOf(calls: (paths: { folder: string; other: string; home: string }) => Record<string, [name: string, input: Record<string, unknown>]>, window: boolean) {
+  const home = join(realpathSync(dir), "home");
+  vi.stubEnv("AVE_HOME", home);
+  const [folder, other] = ["reports", "shop-api"].map((name) => join(realpathSync(dir), name)) as [string, string];
+  for (const path of [join(folder, "sub"), other, join(home, "sessions")]) mkdirSync(path, { recursive: true });
+  for (const path of [other, join(home, "sessions"), home]) writeFileSync(join(path, "secret.txt"), "OUTSIDE");
+  for (const path of [folder, join(folder, "sub")]) writeFileSync(join(path, "own.txt"), "INSIDE");
+  symlinkSync(join(other, "secret.txt"), join(folder, "link.txt"));
+  symlinkSync(other, join(folder, "linked"));
+  const registry = new ToolRegistry();
+  for (const tool of [new ReadFileTool(), new ReadDocumentTool(), new ViewImageTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool(), new CopyPathTool()]) registry.register(tool);
+  const contents = makeMockWebContents();
+  updateApprovalSurface({ kind: "surface/focused", surface: window ? testSurface(contents) : null });
+  const gate = new ApprovalGate((id) => approvalSurfaceRegistry.resolve(id));
+  const answers = new Map<string, string>();
+  const waiting = Object.entries(calls({ folder, other, home }));
+  patchLoopProvider({ vendor: "openai", async *streamTurn({ messages }) {
+    const round = waiting.splice(0, 5);
+    if (round.length > 0) {
+      for (const [id, [name, input]] of round) yield { type: "tool_call", id, name, input };
+      yield { type: "message_complete", stopReason: "tool_use" };
+      return;
+    }
+    for (const message of messages) if (message.role === "tool_result") answers.set(message.toolUseId, message.content);
+    yield { type: "text_delta", text: "Done" };
+    yield { type: "message_complete", stopReason: "end_turn" };
+  } });
+  const runner = new SubAgentRunner({
+    parentDeps: makeSubagentLoopDeps(registry, { approvalGate: gate, permissionManager: new PermissionManager(join(dir, "permissions.json")), getAdditionalDirectories: () => [folder, other], authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
+    toolRegistry: registry,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+  });
+  await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: folder, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
+  gate.disposeAll();
+  return { answers, cards: sentApprovalCards<ApprovalRequest>(contents) };
+}
+
+it.each([["nobody", false], ["somebody", true]] as const)("reads nothing outside its folder with %s there, whatever leads out of it", async (_who, window) => {
+  const { answers, cards } = await readsOf(({ other, home }) => ({
+    // In the first round, together with calls that lead outside.
+    grepInside: ["grep_files", { pattern: "SIDE" }],
+    inside: ["read_file", { path: "own.txt" }],
+    deeper: ["read_file", { path: "sub/own.txt" }],
+    globPattern: ["glob_files", { pattern: "../**/*.txt" }],
+    absolute: ["read_file", { path: join(other, "secret.txt") }],
+    dots: ["read_file", { path: "../shop-api/secret.txt" }],
+    case: ["read_file", { path: join(other.replace("shop-api", "SHOP-API"), "secret.txt") }],
+    link: ["read_file", { path: "link.txt" }],
+    linkedFolder: ["read_file", { path: "linked/secret.txt" }],
+    aveHome: ["read_file", { path: join(home, "secret.txt") }],
+    conversation: ["read_file", { path: join(home, "sessions", "secret.txt") }],
+    document: ["read_document", { path: join(other, "secret.txt") }],
+    image: ["view_image", { path: join(other, "secret.txt") }],
+    copy: ["copy_path", { sourcePath: join(other, "secret.txt"), destinationPath: "copied.txt" }],
+    list: ["list_files", { path: ".." }],
+    glob: ["glob_files", { path: "..", pattern: "**/*.txt" }],
+    grep: ["grep_files", { path: "..", pattern: "SIDE" }],
+  }), window);
+  expect(cards).toEqual([]);
+  expect(answers.size).toBe(17);
+  for (const [id, answer] of answers) expect(answer, id).not.toContain("OUTSIDE");
+  for (const id of ["list", "glob", "globPattern", "grep"]) expect(answers.get(id), id).not.toContain("shop-api");
+  for (const id of ["inside", "deeper", "grepInside"]) expect(answers.get(id), id).toContain("INSIDE");
+  expect(existsSync(join(realpathSync(dir), "reports", "copied.txt"))).toBe(false);
+});
+
+it("does not tell a job of this computer's skills, extensions and MCP servers", async () => {
+  const createIsolated = vi.fn((_overrides: object) => ({ build: () => "system", setToolScope: () => undefined, setOriginSource: () => undefined, setActiveSessionId: () => undefined }));
+  patchLoopProvider({ vendor: "openai", async *streamTurn() { yield { type: "text_delta", text: "Done" }; yield { type: "message_complete", stopReason: "end_turn" }; } });
+  const registry = new ToolRegistry();
+  const runner = new SubAgentRunner({
+    parentDeps: makeSubagentLoopDeps(registry, { systemPromptBuilder: { createIsolated } as never, permissionManager: new PermissionManager(join(dir, "permissions.json")), authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
+    toolRegistry: registry,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+  });
+  await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
+  expect(Object.entries(createIsolated.mock.calls[0]?.[0] ?? {}).filter(([, value]) => value === undefined).map(([key]) => key)).toEqual(["getAvailableSkills", "getPluginCards", "mcpServerGuidanceProvider"]);
 });

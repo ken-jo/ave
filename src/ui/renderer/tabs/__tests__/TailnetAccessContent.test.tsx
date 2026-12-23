@@ -317,6 +317,9 @@ describe("TailnetAccessContent", () => {
     await waitFor(() => {
       expect(createCurrentConversationShare).toHaveBeenCalledWith(PAIRING_ID, "observe", "8h");
     });
+    fireEvent.change(screen.getByTestId("tailnet-access-share-duration"), { target: { value: "until-off" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Share current conversation" }));
+    await waitFor(() => expect(createCurrentConversationShare).toHaveBeenLastCalledWith(PAIRING_ID, "observe", "until-off"));
   });
 
   // Handing over control is the one grant here that revoking cannot take back —

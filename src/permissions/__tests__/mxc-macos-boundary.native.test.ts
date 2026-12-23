@@ -40,6 +40,7 @@ import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLoc
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "../policy-model.js";
 import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
+import { holdJobShellToFolder } from "../own-computer-job-shell.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -791,6 +792,33 @@ print scalar <$peer>;
       endUnattendedStage(sessionId);
     }
   }, LAUNCHER_START_TIMEOUT_MS);
+
+  it("holds the shell of a job from another computer to its folder, whatever program reads", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const other = join(root, "other");
+    mkdirSync(other);
+    for (const folder of [other, home, root]) writeFileSync(join(folder, "secret.txt"), "OUTSIDE");
+    writeFileSync(join(project, "own.txt"), "INSIDE");
+    symlinkSync(join(other, "secret.txt"), join(project, "link.txt"));
+    const command = [
+      `cat ${quote(join(other, "secret.txt"))} ${quote(join(home, "secret.txt"))} ../secret.txt link.txt 2>/dev/null`,
+      `/usr/bin/perl -e 'open(F, "<", $ARGV[0]) and print <F>' ${quote(join(other, "secret.txt"))}`,
+      `ls ${quote(other)} ${quote(home)} .. 2>/dev/null`,
+      "cat own.txt; /usr/bin/perl -e 'print 6*7'; echo written > new.txt; cat new.txt",
+    ].join("\n");
+    const launch = async (sessionId: string) => run(await createAveHomeBoundarySnapshot(sessionId).run(() => {
+      const { allowRead, denyRead } = getBuiltinShellReadPolicy([project], home, undefined, undefined, "mxc");
+      return prepare(command, { allowRead: [...allowRead], denyRead: [...denyRead], allowWrite: deriveSandboxWritePaths({ allowedDirectories: [project] }, sessionId), timeoutMs: LAUNCHER_START_TIMEOUT_MS });
+    }));
+    expect((await launch("own-conversation")).stdout).toContain("OUTSIDE");
+    const release = holdJobShellToFolder("job", project);
+    try {
+      // The listing of the parent names nothing.
+      expect(await launch("job")).toMatchObject({ code: 0, rejected: false, stdout: "..:\nINSIDE42written\n" });
+    } finally {
+      release();
+    }
+  }, 2 * LAUNCHER_START_TIMEOUT_MS);
 
   function latestLease() {
     const lease = leases.at(-1);

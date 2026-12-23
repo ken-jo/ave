@@ -351,6 +351,12 @@ async function main() {
       });
       // Its own failure must not take the phone connection down.
       ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(),
+        async keepConversation(id, title) {
+          const { sessions } = services.memoryManager;
+          if (sessions.hasSessionTranscript(id)) return;
+          await sessions.saveSession(id, []);
+          await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+        },
         ...(readDevelopmentEnvVar("AVE_REMOTE_ENVIRONMENT") === "1" && {
           answerEnvironment: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
           createViews: createRemoteEnvironmentViews,
@@ -441,6 +447,8 @@ async function main() {
     log.error({ err }, "telegram connection service failed to initialize (continuing boot)");
   }
   if (isAppQuitRequested()) return;
+
+  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
 
   const { registerIpcHandlers } = await desktop.ipc().catch((cause: unknown) => {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });

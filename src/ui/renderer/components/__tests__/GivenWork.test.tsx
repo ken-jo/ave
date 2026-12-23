@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+import "../../../../../test/renderer/setup.js";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { GivenJob, GiveWorkResult, OwnComputersApi, OwnComputersSnapshot, SentJob } from "../../../../shared/own-computers.js";
+import { useGivenWork } from "../../hooks/use-given-work.js";
+import type { AveApi } from "../../types.js";
+import { GivenJobCard, WorkerChoice } from "../GivenWork.js";
+
+const JOB: SentJob = { id: "there", phase: "running", note: "read_file", refused: [], result: null };
+const GIVEN: GivenJob = { id: "here", conversationId: "c1", computerId: "o1", computerName: "office", folder: { id: "f1", name: "shop-api" }, text: "Run the tests", createdAt: 0, job: JOB, reached: true };
+const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }, { id: "f2", name: "reports" }] };
+
+describe("a job card", () => {
+  function show(given: GivenJob, onUseResult = vi.fn(() => true)) {
+    const api = { stopGivenJob: vi.fn(async () => ({ ok: true as const })), closeGivenJob: vi.fn(async () => ({ ok: false as const, error: "own-computers-rejected" })) };
+    render(<GivenJobCard given={given} api={api as unknown as OwnComputersApi} onUseResult={onUseResult} />);
+    return { api, onUseResult };
+  }
+
+  it("shows the step and stops the job", async () => {
+    const { api } = show(GIVEN);
+    expect(screen.getByRole("heading")).toHaveTextContent("office이(가) 하는 중shop-api");
+    expect(screen.getByRole("status")).toHaveTextContent("read_file");
+    expect(screen.queryByRole("button", { name: "닫기" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "중단" }));
+    await waitFor(() => expect(api.stopGivenJob).toHaveBeenCalledWith("here"));
+  });
+
+  it("says that no progress arrives while the computer cannot be reached, and can be put away", async () => {
+    const { api } = show({ ...GIVEN, reached: false });
+    expect(screen.getByRole("status")).toHaveTextContent("office에 닿지 않아 진행을 받지 못합니다");
+    expect(screen.getByRole("button", { name: "중단" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "닫기" }));
+    await waitFor(() => expect(api.closeGivenJob).toHaveBeenCalledWith("here"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("shows the result as text with what was refused, and hands it to the message box once", () => {
+    const { onUseResult } = show({ ...GIVEN, job: { ...JOB, phase: "done", note: null, result: "<b>Fixed</b> 3", refused: ["bash", "bash"] } });
+    expect(screen.getByTestId("given-job-result")).toHaveTextContent("<b>Fixed</b> 3");
+    expect(screen.getByText("거부된 작업 2개")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "대화에 넣기" }));
+    expect(onUseResult).toHaveBeenCalledWith("<b>Fixed</b> 3");
+    expect(screen.getByRole("button", { name: "입력창에 넣음" })).toBeDisabled();
+  });
+
+  it("keeps the offer when the message box had no room", () => {
+    show({ ...GIVEN, job: { ...JOB, phase: "done", note: null, result: "Fixed" } }, vi.fn(() => false));
+    fireEvent.click(screen.getByRole("button", { name: "대화에 넣기" }));
+    expect(screen.getByRole("button", { name: "대화에 넣기" })).toBeEnabled();
+  });
+});
+
+describe("choosing who does the work", () => {
+  async function hook(answer: GiveWorkResult, workers = [OFFICE]) {
+    const giveWork = vi.fn(async () => answer);
+    let current: readonly OwnComputersSnapshot["workers"][number][] = workers;
+    let changed: () => void = () => undefined;
+    const api = { ownComputers: {
+      snapshot: async () => ({ ok: true, snapshot: { workers: current } }), givenJobs: async () => [], giveWork,
+      onChanged: (handler: () => void) => { changed = handler; return () => undefined; },
+    } } as unknown as AveApi;
+    const view = renderHook(({ id }) => useGivenWork(api, id), { initialProps: { id: "c1" } });
+    await waitFor(() => expect(view.result.current.choice.workers).toHaveLength(workers.length));
+    return { ...view, giveWork, replace: async (next: typeof current) => { current = next; await act(async () => changed()); } };
+  }
+
+  it("starts with this computer, sends to the chosen one and folder, and returns what was refused", async () => {
+    const { result, giveWork } = await hook({ ok: false, error: "folder-gone" });
+    expect(result.current.choice.worker).toBeNull();
+    await act(async () => { await result.current.give("Hello"); });
+    expect(giveWork).not.toHaveBeenCalled();
+    act(() => result.current.choice.choose("o1"));
+    expect(result.current.choice.folderId).toBe("f1");
+    act(() => result.current.choice.choose("o1", "f2"));
+    await act(async () => { expect(await result.current.give("Hello")).toMatchObject({ text: "Hello", error: "folder-gone" }); });
+    expect(giveWork).toHaveBeenCalledWith("c1", "o1", "f2", "Hello");
+    render(<WorkerChoice choice={result.current.choice} onlyText refusal={result.current.refusal} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("이 폴더를 더는 허용하지 않습니다");
+  });
+
+  it("falls back to this computer when the permission ends or another conversation is shown", async () => {
+    const { result, replace, rerender } = await hook({ ok: true });
+    act(() => result.current.choice.choose("o1"));
+    rerender({ id: "c2" });
+    await waitFor(() => expect(result.current.choice.worker).toBeNull());
+    act(() => result.current.choice.choose("o1"));
+    expect(result.current.choice.worker).not.toBeNull();
+    await replace([]);
+    await waitFor(() => expect(result.current.choice.worker).toBeNull());
+  });
+
+  it("says what goes along, and why nothing can be handed over", () => {
+    const choice = { workers: [OFFICE], worker: OFFICE, folderId: "f1", choose: vi.fn() };
+    const view = render(<WorkerChoice choice={choice} onlyText refusal={null} />);
+    expect(screen.getByRole("status")).toHaveTextContent("글만 보냅니다");
+    view.rerender(<WorkerChoice choice={choice} onlyText={false} refusal={null} />);
+    expect(screen.getByRole("status")).toHaveTextContent("첨부를 빼거나");
+    const off = { ...OFFICE, state: "offline" as const };
+    view.rerender(<WorkerChoice choice={{ ...choice, workers: [off], worker: off }} onlyText refusal={null} />);
+    expect(screen.getByRole("status")).toHaveTextContent("닿지 않아 맡길 수 없습니다");
+    fireEvent.change(screen.getByRole("combobox", { name: "누가 합니까" }), { target: { value: "" } });
+    expect(choice.choose).toHaveBeenCalledWith(null);
+    view.rerender(<WorkerChoice choice={{ ...choice, workers: [], worker: null }} onlyText refusal={null} />);
+    expect(screen.queryByTestId("worker-choice")).toBeNull();
+  });
+});

@@ -30,7 +30,7 @@ import { createReadToolResultChunkTool } from "../tools/tool-result-chunk.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "../permissions/stage-workspace-binding.js";
 import { isUnattendedReadTool } from "../tools/base.js";
 import type { Tool } from "../tools/base.js";
-import type { ToolRegistry } from "../tools/registry.js";
+import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
 import { type MemoryManager } from "../memory/memory-manager.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -135,6 +135,7 @@ import type {
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
 import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
+import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
 import { createToolEffectResolver, unattendedEnvelopeTool } from "../permissions/tool-effect-evidence.js";
 import type { StageEnvelope } from "../shared/workflow-template-types.js";
 const log = createLogger("ave");
@@ -695,10 +696,12 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
   // Changing the parent's memory is not a child's job (a sub-agent turn is never keyboard-attributed); reads stay available.
   "memory_delete",
 ]);
-/** Not from another computer (docs/architecture/multisurface-conversation-runtime.md): settings, schedules, and what Ave remembers or
- * shows elsewhere. A question to the person cannot travel back yet, so none is offered. */
-const OWN_COMPUTER_JOB_BLOCKLIST = new Set<string>([
-  "ask_user_question", "memory_read", "memory_search", "plugin_studio_draft", "request_plugin", "routine_schedule", "session_goal", "terminal_read",
+/** What a job from another computer may use: tools whose reads the host can hold to its folder, and the web. Everything else, extensions
+ * and MCP servers included, reads by its own rules, or belongs to this computer's settings, memory, conversations and screen. */
+const OWN_COMPUTER_JOB_TOOLS = new Set<string>([
+  "read_file", "read_document", "view_image", "list_files", "glob_files", "grep_files",
+  "write_file", "edit_file", "multi_edit", "apply_patch", "copy_path", "move_file", "delete_file", "extract_archive",
+  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME,
 ]);
 
 /** Refuse before running a turn when resume count or cumulative rounds reach their ceiling; repeated resumes must not bypass the per-turn budget. */
@@ -2580,7 +2583,7 @@ export class SubAgentRunner {
             !SUB_AGENT_TOOL_BLOCKLIST.has(name) && name !== "agent_send");
     const scopedRegistry = registry.createScopedView(baseToolNames.filter(name => {
       const tool = registry.findByName(name);
-      if (!tool || !allowedByLane(tool) || (args.ownComputer && OWN_COMPUTER_JOB_BLOCKLIST.has(name))) return false;
+      if (!tool || !allowedByLane(tool) || (args.ownComputer && !(tool.source === "builtin" && OWN_COMPUTER_JOB_TOOLS.has(name)))) return false;
       return args.parentStage === undefined || tool.source !== "plugin"
         || (tool.pluginId !== undefined && args.parentStage.activePluginIds.has(tool.pluginId));
     }));
@@ -2647,6 +2650,8 @@ export class SubAgentRunner {
     const childSystemPromptBuilder = this.deps.parentDeps.systemPromptBuilder.createIsolated({
       memoryManager: this.deps.subAgentMemoryManager,
       toolRegistry: scopedRegistry,
+      // Skills, extensions and MCP servers are not offered to such a job, so it does not hear of them either.
+      ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined } : {}),
     });
 
     const childDeps: ConversationLoopDeps = {
@@ -2761,10 +2766,21 @@ export class SubAgentRunner {
     job: { readonly id: string; readonly title: string; readonly text: string; readonly projectRoot: string; readonly authority: OwnComputerAuthority },
     callbacks: SubAgentSpawnCallbacks,
   ): Promise<SubAgentSpawnResult> {
-    return await this.runSpawn({
-      title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
-      projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
-    }, callbacks);
+    let release: (() => void) | undefined;
+    try {
+      return await this.runSpawn({
+        title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
+        projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
+      }, {
+        ...callbacks,
+        onLinked: (link) => {
+          release = holdJobShellToFolder(link.childSessionId, job.projectRoot);
+          callbacks.onLinked?.(link);
+        },
+      });
+    } finally {
+      release?.();
+    }
   }
 
   stopOwnComputerJob(jobId: string, childSessionId: string): void {
