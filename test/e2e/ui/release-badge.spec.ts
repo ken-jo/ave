@@ -10,7 +10,7 @@ const notesSelector = '[data-settings-section="getting-started-release-notes"]';
 
 test.beforeEach(async ({ app, mainWindow }) => {
   const { version } = await mainWindow.evaluate(() => window.aveApi.getAppInfo());
-  test.skip(version !== "0.16.0", "The badge is eligible only in the matching release");
+  test.skip(version !== "0.17.0", "The badge is eligible only in the matching release");
   await setWindowSize(app, 1280, 800);
   await expect(mainWindow.getByTestId(openBadgeId)).toBeVisible();
 });
@@ -30,8 +30,8 @@ test("preserves every title-bar hit target at minimum width with the sidebar col
   const badge = band.getByTestId(openBadgeId);
   if (process.platform === "darwin") {
     await expect(badge).toBeVisible();
-    await expect(badge).toHaveAccessibleName(t("releaseNotes.title", { version: "0.16" }));
-    await expect(badge.getByText(t("releaseNotes.title", { version: "0.16" }))).toBeHidden();
+    await expect(badge).toHaveAccessibleName(t("releaseNotes.title", { version: "0.17" }));
+    await expect(badge.getByText(t("releaseNotes.title", { version: "0.17" }))).toBeHidden();
   } else {
     await expect(badge).toBeHidden();
   }
@@ -102,7 +102,7 @@ for (const input of ["pointer", "keyboard"] as const) {
         expect(tour).toMatchObject({
           ok: true,
           decision: { returning: true },
-          state: { scenarios: { "release-0.16.0": { seenAt: expect.any(String) } } },
+          state: { scenarios: { "release-0.17.0": { seenAt: expect.any(String) } } },
         });
         await expect(window.getByTestId(openBadgeId)).toHaveCount(0);
       } finally {
