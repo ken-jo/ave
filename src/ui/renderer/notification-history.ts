@@ -143,7 +143,7 @@ export function createNotificationHistory() {
 }
 export type NotificationHistory = ReturnType<typeof createNotificationHistory>;
 
-export function notificationCounts(records: readonly NoticeRecord[], approvals: number) {
+export function notificationCounts(records: readonly NoticeRecord[]) {
   const unread = records.filter((item) => !item.read);
-  return { unread: unread.length, total: approvals + unread.length, error: unread.some((item) => item.severity === "error") };
+  return { unread: unread.length, error: unread.some((item) => item.severity === "error") };
 }

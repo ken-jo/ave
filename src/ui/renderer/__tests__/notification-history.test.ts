@@ -11,9 +11,9 @@ describe("notification history", () => {
     const first = history.push({ severity: "info", message: "Installed" });
     history.push({ severity: "error", message: "Failed" });
     expect(history.getSnapshot().map((item) => item.message)).toEqual(["Failed", "Installed"]);
-    expect(notificationCounts(history.getSnapshot(), 3)).toEqual({ unread: 2, total: 5, error: true });
+    expect(notificationCounts(history.getSnapshot())).toEqual({ unread: 2, error: true });
     history.markRead();
-    expect(notificationCounts(history.getSnapshot(), 3)).toEqual({ unread: 0, total: 3, error: false });
+    expect(notificationCounts(history.getSnapshot())).toEqual({ unread: 0, error: false });
     history.clear(first);
     expect(history.getSnapshot()).toHaveLength(1);
     history.clearAll();
@@ -30,7 +30,7 @@ describe("notification history", () => {
     expect(history.getSnapshot()).toHaveLength(50);
     expect(history.getSnapshot()[0]?.message).toBe("74");
     expect(history.getSnapshot()[49]?.message).toBe("25");
-    expect(notificationCounts(history.getSnapshot(), 0).unread).toBe(50);
+    expect(notificationCounts(history.getSnapshot()).unread).toBe(50);
   });
 
   it("retains the newest original arrival times regardless of replay delivery order", () => {
@@ -62,7 +62,7 @@ describe("notification history", () => {
     expect(history.getSnapshot().at(-1)?.id).toBe("banner:older");
     history.hideBanner("banner:older");
     expect(history.getSnapshot()).toHaveLength(51);
-    expect(notificationCounts(history.getSnapshot(), 0).error).toBe(false);
+    expect(notificationCounts(history.getSnapshot()).error).toBe(false);
     history.hideBanner("banner:current");
     expect(history.getSnapshot()).toHaveLength(50);
     expect(history.getSnapshot()[0]?.id).toBe("banner:current");
@@ -85,19 +85,19 @@ describe("notification history", () => {
     expect(history.getSnapshot().at(-1)).toBe(banner);
     expect(history.getLatest()).toBe(latest);
     expect(history.getLatestError()).toBe(announcement);
-    expect(notificationCounts(history.getSnapshot(), 0)).toEqual({ unread: 50, total: 50, error: false });
+    expect(notificationCounts(history.getSnapshot())).toEqual({ unread: 50, error: false });
   });
 
   it("reads arrivals while open and counts new errors after closing", () => {
     const history = createNotificationHistory();
     history.setOpen(true);
     history.push({ severity: "error", message: "Read immediately" });
-    expect(notificationCounts(history.getSnapshot(), 0)).toEqual({ unread: 0, total: 0, error: false });
+    expect(notificationCounts(history.getSnapshot())).toEqual({ unread: 0, error: false });
     history.setOpen(false);
     const id = history.push({ severity: "error", message: "Unread" });
-    expect(notificationCounts(history.getSnapshot(), 0).error).toBe(true);
+    expect(notificationCounts(history.getSnapshot()).error).toBe(true);
     history.clear(id);
-    expect(notificationCounts(history.getSnapshot(), 0).error).toBe(false);
+    expect(notificationCounts(history.getSnapshot()).error).toBe(false);
   });
 
   it("upserts a subject as a new arrival with its latest action", () => {

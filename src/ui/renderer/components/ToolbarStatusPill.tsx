@@ -1,13 +1,14 @@
 import { useContext } from "react";
-import { DropdownMenuItem, DropdownMenuSeparator } from "../../../components/ui/dropdown-menu.js";
+import { DropdownMenuItem } from "../../../components/ui/dropdown-menu.js";
 import { ToolbarStatusMenuContext } from "./toolbar-status-menu.js";
 import type { LucideIcon } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Loader } from "../../../components/ui/loader.js";
+import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 
 /** Lifecycle subjects share one pill shape and height; tones come from semantic theme tokens. */
-type ToolbarStatusPillTone = "info" | "muted" | "success" | "warning" | "destructive";
+export type ToolbarStatusPillTone = "info" | "muted" | "success" | "warning" | "destructive";
 
 /** Full class strings per tone rather than an interpolated token name: the stylesheet build scans source text for
  * utilities, and a name assembled at runtime is not there to be found. */
@@ -60,6 +61,17 @@ export interface ToolbarStatusPillProps {
   disabled?: boolean;
   testId: string;
   secondaryAction?: ToolbarStatusPillAction;
+  /** Drop the visible label where the band is narrow; `ariaLabel` and `title` still carry it. */
+  iconOnly?: boolean;
+  /** A click opens this explanation instead of acting. */
+  popover?: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    label: string;
+    content: React.ReactNode;
+    onCloseAutoFocus?: () => void;
+  };
+  onFocusChange?: (focused: boolean) => void;
 }
 
 export function ToolbarStatusPill({
@@ -74,42 +86,52 @@ export function ToolbarStatusPill({
   disabled = false,
   testId,
   secondaryAction,
+  iconOnly = false,
+  popover,
+  onFocusChange,
 }: ToolbarStatusPillProps) {
   const inMenu = useContext(ToolbarStatusMenuContext);
   if (inMenu) {
-    const ActionIcon = secondaryAction?.icon;
-    return <>
+    return (
       <DropdownMenuItem onSelect={onClick} disabled={disabled} aria-label={ariaLabel} title={title} data-testid={testId}>
         <Icon className="mr-2 h-3.5 w-3.5 shrink-0" />
         {ariaLabel}
       </DropdownMenuItem>
-      {secondaryAction && ActionIcon ? <DropdownMenuItem onSelect={secondaryAction.onClick} disabled={secondaryAction.disabled} aria-label={secondaryAction.ariaLabel} data-testid={secondaryAction.testId}>
-        <ActionIcon className="mr-2 h-3.5 w-3.5 shrink-0" />{secondaryAction.ariaLabel}
-      </DropdownMenuItem> : null}
-      <DropdownMenuSeparator />
-    </>;
+    );
   }
-  const pill = (
+  const button = (
+    <Button
+      variant="ghost"
+      size="sm"
+      className={`h-(--chrome-control-height) gap-1 border text-dense font-medium aria-disabled:opacity-60 ${iconOnly ? "w-(--chrome-control-height) px-0" : "px-2"} ${TONE_CLASS[tone]} ${TONE_INERT_CLASS[tone]}${busy ? " cursor-progress" : ""}`}
+      onClick={disabled ? undefined : onClick}
+      onFocus={onFocusChange && (() => onFocusChange(true))}
+      onBlur={onFocusChange && (() => onFocusChange(false))}
+      aria-disabled={disabled}
+      title={title}
+      aria-label={ariaLabel}
+      data-testid={testId}
+    >
+      {busy ? <Loader size={12} icon={Icon} /> : <Icon className="h-3 w-3" />}
+      {!iconOnly && <span>{label}</span>}
+      {trailing}
+    </Button>
+  );
+  const tooltip = (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={`h-(--chrome-control-height) gap-1 border px-2 text-dense font-medium aria-disabled:opacity-60 ${TONE_CLASS[tone]} ${TONE_INERT_CLASS[tone]}${busy ? " cursor-progress" : ""}`}
-          onClick={disabled ? undefined : onClick}
-          aria-disabled={disabled}
-          title={title}
-          aria-label={ariaLabel}
-          data-testid={testId}
-        >
-          {busy ? <Loader size={12} icon={Icon} /> : <Icon className="h-3 w-3" />}
-          <span>{label}</span>
-          {trailing}
-        </Button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{popover ? <PopoverTrigger asChild>{button}</PopoverTrigger> : button}</TooltipTrigger>
       <TooltipContent>{title}</TooltipContent>
     </Tooltip>
   );
+  const pill = popover ? (
+    <Popover open={popover.open} onOpenChange={popover.onOpenChange}>
+      {tooltip}
+      <PopoverContent align="end" aria-label={popover.label} data-testid={`${testId}-popover`} onCloseAutoFocus={popover.onCloseAutoFocus}
+        className="w-80 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height) overflow-y-auto p-0">
+        {popover.content}
+      </PopoverContent>
+    </Popover>
+  ) : tooltip;
 
   if (!secondaryAction) return pill;
 

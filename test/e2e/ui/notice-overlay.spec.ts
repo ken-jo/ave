@@ -76,7 +76,7 @@ async function showInstallNotice(app: ElectronApplication, page: Page, slug: str
 }
 
 for (const width of [360, 1243]) {
-  test(`window notices stay in the bell history at ${width}px`, async ({ app, mainWindow: page }, testInfo) => {
+  test(`window notices stay in the notices history at ${width}px`, async ({ app, mainWindow: page }, testInfo) => {
     await setWindowSize(app, width, 640);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.getByTestId("composer-textarea").first().waitFor();
@@ -84,7 +84,7 @@ for (const width of [360, 1243]) {
     const canvas = page.getByTestId(TEST_IDS.routeCanvas);
     const before = await canvas.boundingBox();
     await showInstallNotice(app, page, "bell-install-result", true);
-    await expect(page.getByTestId("notification-bell-count")).toHaveText("1");
+    await expect(page.getByTestId("notification-bell-unread")).toBeVisible();
     await expect(page.getByTestId("window-notice-slot")).toHaveCount(0);
     await expect(page.getByTestId("status-toast")).toHaveCount(0);
     expect(await canvas.boundingBox()).toEqual(before);
@@ -104,7 +104,7 @@ for (const width of [360, 1243]) {
     const row = center.getByTestId("notification-history-row").filter({ hasText: "bell-install-result" });
     await expect(row).toBeVisible();
     await expect(row.locator("time")).toBeVisible();
-    await expect(page.getByTestId("notification-bell-count")).toHaveCount(0);
+    await expect(page.getByTestId("notification-bell-unread")).toHaveCount(0);
     await captureWindow(app, page, testInfo.outputPath(`notification-bell-open-${width}.png`), width);
     await expectControlReceivesClick(row.getByTestId("notification-history-clear"));
     await expect(row).toHaveCount(0);
@@ -113,7 +113,6 @@ for (const width of [360, 1243]) {
     await expect(bell).toBeFocused();
 
     await showInstallNotice(app, page, "bell-error-result", false);
-    await expect(page.getByTestId("notification-bell-count")).toHaveText("1");
     const errorDot = page.getByTestId("notification-bell-error");
     await expect(errorDot).toHaveClass(/bg-destructive/);
     await expect(page.getByTestId("window-notice-strip").getByTestId("notice-live-assertive")).toContainText("bell-error-result");
@@ -131,7 +130,7 @@ for (const width of [360, 1243]) {
     const localNotice = page.getByTestId("composer-toast-dock").getByTestId("status-toast");
     await expect(localNotice).toBeVisible();
     await expect(localNotice).toContainText("secondary/model");
-    await expect(page.getByTestId("notification-bell-count")).toHaveCount(0);
+    await expect(page.getByTestId("notification-bell-unread")).toHaveCount(0);
     expect(await composer.boundingBox()).toEqual(composerBounds);
     await localNotice.getByTestId("status-toast-dismiss").click();
     await expect(localNotice).toHaveCount(0);
@@ -207,7 +206,7 @@ for (const width of [360, 1243]) {
       expect(await app.evaluate(() => (globalThis as typeof globalThis & {
         __aveE2eNotificationShow?: { calls: number };
       }).__aveE2eNotificationShow?.calls)).toBe(1);
-      await expect(page.getByTestId("notification-bell-count")).toHaveText("1");
+      await expect(page.getByTestId("notification-bell-unread")).toBeVisible();
       await expect(page.getByTestId("status-toast")).toHaveCount(0);
       await page.getByTestId("notification-bell").click();
       const row = page.getByTestId("notification-history-row").filter({ hasText: "Keep across reload" });
@@ -230,7 +229,7 @@ for (const width of [360, 1243]) {
         await expect(row).toHaveCount(1);
         await expect(row).toHaveAttribute("data-notice-id", id ?? "");
         await expect(row.locator("time")).toHaveAttribute("datetime", createdAt ?? "");
-        await expect(page.getByTestId("notification-bell-count")).toHaveCount(0);
+        await expect(page.getByTestId("notification-bell-unread")).toHaveCount(0);
       }
       await captureWindow(app, page, testInfo.outputPath(`notification-bell-reloaded-${width}.png`), width);
     } finally {
@@ -268,7 +267,7 @@ for (const [width, zoomLevel] of [[360, 0], [360, 2], [1243, 0]] as const) {
     await expect(page.getByTestId("notification-bell-error")).toBeVisible();
     const bell = page.getByTestId("notification-bell");
     await expectUnclippedHit(bell);
-    expect(await bell.evaluate((element) => element.closest('[data-testid="toolbar-status-menu"]') === null)).toBe(true);
+    expect(await bell.evaluate((element) => element.closest('[data-testid="toolbar-more-menu"]') === null)).toBe(true);
     await expectUnclippedHit(page.getByTestId(TEST_IDS.viewPathBack));
     await expectControlReceivesClick(page.getByTestId(TEST_IDS.viewPathBack));
     await expect(page.getByTestId("composer-textarea").first()).toBeVisible();
@@ -278,21 +277,21 @@ for (const [width, zoomLevel] of [[360, 0], [360, 2], [1243, 0]] as const) {
     if (width < 768) {
       await expect(page.getByTestId("app-update-badge-available")).toHaveCount(0);
       await expect(page.getByTestId("marketplace-update-action")).toHaveCount(0);
-      await expectControlReceivesClick(page.getByTestId("toolbar-status-overflow"));
-      const menu = page.getByTestId("toolbar-status-menu");
-      await expect(menu).toBeVisible();
-      await expect(menu.getByTestId("notification-bell")).toHaveCount(0);
-      await expectUnclippedHit(page.getByTestId("app-update-badge-available"));
-      await expect(page.getByTestId("marketplace-update-action")).toHaveAttribute("role", "menuitem");
+      // Every state shares one icon; none of them is behind the command menu.
+      await expectUnclippedHit(page.getByTestId("toolbar-status-indicator"));
+      await expectControlReceivesClick(page.getByTestId("toolbar-status-indicator"));
+      const popover = page.getByTestId("toolbar-status-indicator-popover");
+      await expect(popover.getByTestId("toolbar-status-row")).toHaveCount(3);
+      await expectUnclippedHit(popover.getByTestId("app-update-badge-available"));
     } else {
-      await expect(page.getByTestId("toolbar-status-overflow")).toHaveCount(0);
+      await expect(page.getByTestId("toolbar-more-menu-trigger")).toHaveCount(0);
       await expectUnclippedHit(page.getByTestId("app-update-badge-available"));
     }
     await expectControlReceivesClick(page.getByTestId("marketplace-update-action"));
     const review = liveByTestId(page, "git-marketplace:sheet");
     await expect(review).toBeVisible();
     await expect(review).toContainText("notice-update");
-    await expect(page.getByTestId("toolbar-status-menu")).toHaveCount(0);
+    await expect(page.getByTestId("toolbar-status-indicator-popover")).toHaveCount(0);
     await expectControlReceivesClick(page.getByTestId("git-marketplace:sheet:close"));
     await expectControlReceivesClick(bell);
     const row = page.getByTestId("notification-history-row").filter({ hasText: "bell-controls-error" });

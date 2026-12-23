@@ -3139,7 +3139,8 @@ section, "Marketplace changes" otherwise. The toolbar pill
 (`PluginUpdatesPill.tsx`) counts the updates that need the user and a wait
 past 30 minutes (`updateViewNeedsUser`, §13.1), whatever else it is sent; it
 opens the Updates card for an update already applied or waiting, and the
-update review otherwise.
+update review otherwise. In a narrow window the same updates are a row of the
+toolbar's status indicator, with the same review and skip actions.
 
 ### 15.8 Announcements
 

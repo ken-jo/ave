@@ -667,20 +667,31 @@ What is deliberately NOT in this frame, and where it goes instead:
   it and the conversation's sidebar row carries the pending-answer dot. Its actions are
   answer-shaped (accept, later, never) and the host stores the answer; it never inerts a
   composer.
-- **Status the app is reporting about itself** — a plugin update, bootstrap outcome, an app
-  update, dev mode — is a pill in the window band's toolbar (`ToolbarStatusPill`), never a
-  card. A pill's detail is its tooltip, so a busy pill stays hoverable and focusable.
+- **Status the app is reporting about itself** — an extension install running, failed, held for
+  review, refused for want of isolation or skipped, an app update, extension updates — lives in
+  the window band's toolbar, never in a card and never behind the "…" menu:
+  - `ToolbarStatusIndicator` is the one place for it. A click first opens an explanation: one
+    plain sentence, the state's own action ("Try again", "Open review"), and "Details" for the
+    long form. Raw program output (an error text, a command to run) appears only under Details.
+    It never acts on the click that opens it.
+  - Several states share the one indicator: the most serious is in front, all of them are in its
+    list, and its accessible name says how many more there are.
+  - With 768px or more of toolbar width it shows its label, and each update keeps its own pill
+    (`ToolbarStatusPill`) beside it. Below that it is an icon, and the updates join its list.
+  - Closing the last state hands keyboard focus to the notices button.
+- **The "…" menu** exists only in the narrow band and holds only commands (zoom, direct send, dev
+  tools). It carries no number and is absent when there is no command to offer.
 - **An announcement from the marketplace** is external content: a dismissible banner in the
   top banner stack whose only action is navigation to a settings section. It moves the user;
-  it changes nothing on their behalf. While shown, it also enters the window bell's history
+  it changes nothing on their behalf. While shown, it also enters the notices history
   with the same action.
-- **A window notice** enters the bell's history. The bell also contains the existing work
+- **A window notice** enters the notices history. The notices button also contains the existing work
   approval list, grouped by project, whose rows only navigate to their cards. Neither a
   notice nor a pending work item needs a separate title-bar surface.
 
 The rule that sorts a new surface: if the turn cannot continue without the answer, it is the
 card over the composer; if the user can act on it later, it is the lane or a pill; a persistent
-condition is a banner, and a transient window report goes to the bell. A surface placed in the
+condition is a banner, and a transient window report goes to the notices button. A surface placed in the
 wrong tier is a frame violation the same way a control in the wrong part is a token violation.
 
 ### Agent status slot
@@ -728,7 +739,7 @@ Not drawn as the slot: action buttons that lead to a hidden card (maximize, work
 toggle) carry the bare pending-answer dot; a terminal that asked for the user carries the
 signal dot on its tab (`TerminalAttentionDot`), the signal notice on its sidebar row and the
 gutter glow (`--signal-halo-gap`) with a worded pill on its pane; the app's own status is a
-toolbar pill; an agent controlling a browser tab (the tab's `Bot` mark and the control
+toolbar status indicator; an agent controlling a browser tab (the tab's `Bot` mark and the control
 badge) is activity, drawn in the neutral working tone, never warning; spinners inside the transcript (tool groups, reasoning) are content, not
 session status. No conversation-level producer exists yet for blocked or a
 failed/exited conversation (a turn's error lives in the tile's transcript); those states
@@ -941,9 +952,9 @@ determine whether a tile can split or a panel can dock.
       is marked `suppressible` and offers "Don't show again", persisted per kind; errors cannot be,
       and Settings → Permissions → "Show hidden notices again" undoes every choice;
     - width is capped at `min(100%, 24rem)` and the notice fades in on `--motion-fast`.
-  - **Window bell** is the single window notification centre. Transient window notices enter
+  - **Notices button** (inbox icon, `NotificationBell`) is the single window notification centre. Transient window notices enter
     it without floating elsewhere or reserving title-bar space. Pane-local notices stay in their
-    owning pane and are not copied into the bell. Its popover has two sections:
+    owning pane and are not copied into it. Its popover has two sections:
     - **확인 필요** reuses the work approval list, grouped by project, with "모두 보기" and rows
       that only navigate to the existing cards; decisions stay on those cards;
     - **알림** keeps up to 50 historical notices in memory for this app session, plus banners
@@ -951,12 +962,10 @@ determine whether a tile can split or a panel can dock.
       ID ordering for ties; replay delivery order does not decide retention. Each row
       shows severity, message, source and relative time, offers its original action when present,
       and can be cleared with ×; "모두 지우기" clears the history. Restarting the app clears it too.
-    - the badge counts work approval items plus unread notices. Opening the bell marks notices
-      read; notices arriving while it is open are read. Any unread error gives the bell a
-      destructive-colour dot;
-    - app and plugin update badges keep their actions and move into the status overflow menu
-      below 768px of available toolbar width. The bell stays outside that menu, like the
-      navigation arrows;
+    - the number counts waiting work approvals only. Unread notices show as a dot, in the
+      destructive colour while any of them is an error. Opening the popover marks notices read;
+      notices arriving while it is open are read;
+    - it stays in the band at every width, outside the "…" menu, like the navigation arrows;
     - main-process system, routine, plugin, alert and turn-end records enter the same history,
       including when the OS also shows a notification. A capped main-process ring retains these
       records across renderer reloads with stable identity and arrival time. Replay preserves
@@ -966,19 +975,19 @@ determine whether a tile can split or a panel can dock.
       enter the in-app notification history: their cards own attention.
   - **Banner** for persistent conditions that need action. Retired-provider, deprecated-model,
     marketplace-announcement and document-engine-install banners stay in their current places
-    and also enter the bell with the same actions while showing. Showing banners stay outside
+    and also enter the notices history with the same actions while showing. Showing banners stay outside
     the history cap even when older than the retained history. Once hidden, their rows become
     ordinary capped history. A dismissed banner's row may
     remain as history; clearing its history row does not dismiss the banner. Rerendering a visible
     banner refreshes its actions without creating another unread notice; actions disappear when
     the banner stops showing, and a queued action cannot switch to a later banner or operation.
   - **OS notification** keeps its existing focus and settings gates; delivery also records the
-    same event in the bell, except approval and ask-user requests, which keep their card surfaces.
+    same event in the notices history, except approval and ask-user requests, which keep their card surfaces.
   - Shared notice rules:
     - `NoticeLiveRegion` announces new notices: errors assertively through `role="alert"`,
-      others politely through `role="status"`. Visible notices and the bell popup are not live;
-    - the bell's accessible label includes the approval and unread counts. Its popover supports
-      keyboard opening and closing and returns focus to the bell on dismissal; choosing a row
+      others politely through `role="status"`. Visible notices and the notices popup are not live;
+    - the button's accessible label includes the approval and unread counts. Its popover supports
+      keyboard opening and closing and returns focus to the button on dismissal; choosing a row
       hands focus to its destination;
     - progress stays in context (the installing row, the running panel), never as a global toast.
 

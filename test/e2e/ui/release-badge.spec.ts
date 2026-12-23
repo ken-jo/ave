@@ -23,7 +23,7 @@ test("preserves every title-bar hit target at minimum width with the sidebar col
   await setWindowSize(app, MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT);
 
   const band = mainWindow.getByTestId(process.platform === "darwin" ? "custom-titlebar-darwin" : "custom-titlebar");
-  const toolbarIds = ["sidebar-collapse-toggle", "view-path-back", "view-path-forward", "toolbar-status-overflow", "notification-bell"];
+  const toolbarIds = ["sidebar-collapse-toggle", "view-path-back", "view-path-forward", "toolbar-status-indicator", "toolbar-more-menu-trigger", "notification-bell"];
   if (process.platform === "win32") toolbarIds.push("titlebar-minimize", "titlebar-maximize", "titlebar-close");
   for (const id of toolbarIds) await expect(band.getByTestId(id)).toBeVisible();
 
