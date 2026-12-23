@@ -156,7 +156,7 @@ describe("Chat edit & resend (Phase 3.2 regression net)", () => {
 
   it("save failure keeps editor open and surfaces error", async () => {
     const { container, api } = await renderApp();
-    api.chatEditResend.mockResolvedValueOnce({ ok: false, error: "invalid-index" });
+    api.chatEditResend.mockResolvedValueOnce({ ok: false, error: "streaming-active" });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
 
     const textarea = container.querySelector("textarea") as HTMLTextAreaElement;
@@ -199,7 +199,8 @@ describe("Chat edit & resend (Phase 3.2 regression net)", () => {
       const tas = Array.from(container.querySelectorAll("textarea")) as HTMLTextAreaElement[];
       const stillOpen = tas.some((t) => t.value === "retry edit");
       expect(stillOpen).toBe(true);
-      expect(container.textContent).toMatch(/편집 실패|invalid-index/);
+      expect(container.textContent).toContain("편집 실패: 아직 응답을 생성하는 중입니다");
+      expect(container.textContent).not.toContain("streaming-active");
     });
   });
 

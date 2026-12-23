@@ -581,7 +581,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot, dependency);
+      }, spec.filesystemOwnership, spec.stagingRoot, dependency,
+        spec.egressOwner.role === "hook" || spec.egressOwner.role === "mcp-server");
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
         ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);

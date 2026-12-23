@@ -42,7 +42,8 @@ export function createConversationInputSteerer(
         const text = sanitize(source === undefined ? input : formatAppMessageEnvelope(input, source), "model");
         if (text === undefined) return false;
         const display = formatQueueDisplay(claim.rows);
-        const displayText = display === undefined ? undefined : sanitize(display, "display");
+        const displayText = display === undefined ? undefined
+          : sanitize(source === undefined ? display : formatAppMessageEnvelope(display, source), "display");
         const handoffId = claim.requestId;
         const result = loop.queueGuidanceWithDisposition(text, {
           ...(source === undefined ? { steering: true as const } : {}),

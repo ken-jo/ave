@@ -226,7 +226,7 @@ describe("useChatState", () => {
     }
   });
 
-  it.each(["addImportedTriggerEntry", "insertImportedTriggerEntry"] as const)("flushes text before %s", (insert) => {
+  it("flushes text before addImportedTriggerEntry", () => {
     vi.useFakeTimers();
     try {
       const { api, emitChatStream } = makeMockAveApi();
@@ -234,7 +234,7 @@ describe("useChatState", () => {
       act(() => {
         result.current.appendUserEntry("question");
         emitChatStream({ type: "text_delta", streamId: 1, text: "answer" });
-        result.current[insert]({
+        result.current.addImportedTriggerEntry({
           sessionId: "session", source: "app:guide", prompt: "guide", summary: "guide",
           toolCallCount: 0, importedAt: "2026-01-01T00:00:00Z",
         });
@@ -647,11 +647,13 @@ describe("useChatState", () => {
     const { result } = renderHook(() => useChatState(api as unknown as AveApi, () => {}));
 
     act(() => {
-      result.current.insertImportedTriggerEntry({
+      result.current.addImportedTriggerEntry({
         sessionId: "trigger-1",
         source: "plugin:meeting",
         prompt: "<imported-from-overlay source=\"overlay:meeting-summary\">요약</imported-from-overlay>",
         summary: "회의 요약",
+        toolCallCount: 0,
+        importedAt: "2026-01-01T00:00:00Z",
       });
       emitChatStream({ type: "text_delta", text: "assistant reply" });
     });
