@@ -2,7 +2,7 @@
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { OwnComputers } from "../../main/own-computers.js";
 import { isValidSessionId } from "../../shared/session-id.js";
-import type { GiveWorkResult } from "../../shared/own-computers.js";
+import type { GiveWorkResult, OwnComputerOpened } from "../../shared/own-computers.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import { createCoreChannels, createCoreCommands, type CommandBody } from "../core-command.js";
 import { announceStateChange } from "../state-changes.js";
@@ -14,7 +14,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   const { ownComputers } = deps;
   const { handleRead, handleChange } = createCoreChannels(createCoreCommands());
   ownComputers?.subscribe(() => announceStateChange(deps, { change: "ownComputers" }));
-  const { snapshot, ask, cancel, allow, decline, cut, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork } = CHANNELS.ownComputers;
+  const { snapshot, ask, cancel, allow, decline, cut, open, allowEnvironment, declineEnvironment, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork } = CHANNELS.ownComputers;
 
   handleRead(snapshot, async () => {
     try {
@@ -48,6 +48,13 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(allow, ({ receiver }, { id }) => isId(id) && receiver.allow(id));
   change(decline, ({ receiver }, { id }) => isId(id) && receiver.decline(id));
   change(cut, (computers, { id }) => isId(id) && computers.cut(id));
+
+  handleChange(open, async ({ id }: CommandBody): Promise<OwnComputerOpened> => {
+    if (!ownComputers?.views || !isId(id)) return { ok: false, error: "not-available" };
+    return ownComputers.views.open(id).catch(() => ({ ok: false as const, error: "no-answer" as const }));
+  }, undefined, needsGesture);
+  change(allowEnvironment, ({ receiver }, { id }) => isId(id) && receiver.allowEnvironment(id));
+  change(declineEnvironment, ({ receiver }, { id }) => isId(id) && receiver.declineEnvironment(id));
 
   change(allowWork, ({ work }, { computerId, folderIds }) => isId(computerId) && Array.isArray(folderIds) && folderIds.every(isId) && work.allow(computerId, folderIds));
   change(endWork, ({ work }, { computerId }) => isId(computerId) && work.end(computerId));

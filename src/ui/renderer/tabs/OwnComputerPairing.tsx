@@ -1,5 +1,5 @@
 /** Pairing two of the person's computers: asking from here, and being asked. */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -94,6 +94,36 @@ export function PairingRequestCard({ request, onAllow, onDecline }: {
   onDecline: () => Promise<unknown>;
 }) {
   const { t } = useTranslation();
+  return (
+    <AnswerCard testId="own-computer-request" title={t("ownComputers.requestTitle", { name: request.name })} onAllow={onAllow} onDecline={onDecline}>
+      <Digits value={request.digits} label={t("ownComputers.digitsLabel", { digits: request.digits })} />
+      <p>
+        {t("ownComputers.compare", { name: request.name })}{" "}
+        {t(request.environment ? "ownComputers.allowsEnvironment" : "ownComputers.allowsShared", { name: request.name })}{" "}
+        {t("ownComputers.workIsApart")}
+      </p>
+    </AnswerCard>
+  );
+}
+
+/** A computer that is already paired asks to open this one as a whole. */
+export function EnvironmentRequestCard({ name, onAllow, onDecline }: { name: string; onAllow: () => Promise<unknown>; onDecline: () => Promise<unknown> }) {
+  const { t } = useTranslation();
+  return (
+    <AnswerCard testId="own-computer-environment-request" title={t("ownComputers.requestTitle", { name })} onAllow={onAllow} onDecline={onDecline}>
+      <p>{t("ownComputers.allowsEnvironment", { name })}</p>
+    </AnswerCard>
+  );
+}
+
+function AnswerCard({ testId, title, onAllow, onDecline, children }: {
+  testId: string;
+  title: string;
+  onAllow: () => Promise<unknown>;
+  onDecline: () => Promise<unknown>;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const answer = async (send: () => Promise<unknown>) => {
     setBusy(true);
@@ -102,18 +132,17 @@ export function PairingRequestCard({ request, onAllow, onDecline }: {
   };
   return (
     <section
-      aria-labelledby="own-computer-request-title"
+      aria-labelledby={`${testId}-title`}
       className="mb-5 overflow-hidden rounded-lg bg-card shadow-(--depth-plane)"
-      data-testid="own-computer-request"
+      data-testid={testId}
       data-settings-transient
     >
-      <h3 id="own-computer-request-title" className="flex items-center gap-2 border-b border-border px-3.5 py-2.5 text-body-sm font-semibold">
-        <PendingAnswerDot testId="own-computer-request-dot" inline />
-        {t("ownComputers.requestTitle", { name: request.name })}
+      <h3 id={`${testId}-title`} className="flex items-center gap-2 border-b border-border px-3.5 py-2.5 text-body-sm font-semibold">
+        <PendingAnswerDot testId={`${testId}-dot`} inline />
+        {title}
       </h3>
       <div className="grid gap-3 px-3.5 py-3 text-body-sm">
-        <Digits value={request.digits} label={t("ownComputers.digitsLabel", { digits: request.digits })} />
-        <p>{t("ownComputers.compare", { name: request.name })}</p>
+        {children}
         <div className="flex gap-2">
           <Button type="button" size="sm" disabled={busy} onClick={() => { void answer(onAllow); }}>
             {t("ownComputers.allow")}

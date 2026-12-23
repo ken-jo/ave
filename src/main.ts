@@ -529,6 +529,7 @@ async function main() {
         ? null : tailnetPairedSharingRuntime,
       ownComputers: ownComputers?.receiver,
       ownComputerJobs: ownComputers?.answerJobs,
+      remoteEnvironment: ownComputers?.remoteEnvironment,
       // An own-device pairing the owner never clicked to approve is still a
       // grant, so it lands in the same audit log every other one does.
       log: (message) => log.info(message),

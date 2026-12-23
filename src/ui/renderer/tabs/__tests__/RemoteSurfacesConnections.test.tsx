@@ -8,8 +8,8 @@ import type { TailnetSharingSnapshot } from "../../../../shared/tailnet-sharing.
 import type { AveApi } from "../../types.js";
 import { RemoteSurfacesTab } from "../RemoteSurfacesTab.js";
 
-const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], jobs: [], workers: [], projects: [], asking: null, request: null };
-const REQUEST = { id: "request-1", name: "laptop", digits: "482913" };
+const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], jobs: [], workers: [], projects: [], canOpen: false, asking: null, request: null, environmentRequest: null };
+const REQUEST = { id: "request-1", name: "laptop", digits: "482913", environment: false };
 const STUDIO = { id: "i1", name: "studio", lastUsedAt: Date.now() };
 const PROJECTS = [{ id: "p1", name: "shop-api", path: "/work/shop-api" }, { id: "p2", name: "reports", path: "/work/reports" }];
 
@@ -22,6 +22,7 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
   const own = {
     snapshot: vi.fn(async () => current ? { ok: true as const, snapshot: current } : { ok: false as const, error: "own-computers-unavailable" }),
     ask: vi.fn(done), cancel: vi.fn(done), allow: vi.fn(done), decline: vi.fn(done), cut: vi.fn(done),
+    open: vi.fn<OwnComputersApi["open"]>(done), allowEnvironment: vi.fn(done), declineEnvironment: vi.fn(done),
     allowWork: vi.fn(done), endWork: vi.fn(done), stopJob: vi.fn(done),
     undoJob: vi.fn<OwnComputersApi["undoJob"]>(done),
     giveWork: vi.fn(done), givenJobs: vi.fn(async () => []), stopGivenJob: vi.fn(done), closeGivenJob: vi.fn(done), leaveWork: vi.fn(done),
@@ -67,6 +68,41 @@ describe("pairing", () => {
     expect(card().getByTestId("own-computer-digits")).toHaveTextContent("000 111");
     fireEvent.click(card().getByRole("button", { name: "거절" }));
     await waitFor(() => expect(own.decline).toHaveBeenCalledWith("request-2"));
+  });
+
+  it("says what a pairing allows, also when it opens this whole computer", async () => {
+    const { show } = await open({ ...EMPTY, request: REQUEST });
+    const card = () => screen.getByTestId("own-computer-request");
+    expect(card()).toHaveTextContent("공유한 대화를 열 수 있습니다");
+    expect(card()).not.toHaveTextContent("모든 대화를 보고");
+    await show({ request: { ...REQUEST, environment: true } });
+    expect(card()).toHaveTextContent("허용하면 laptop에서 이 컴퓨터의 모든 대화를 보고, 승인하고, 터미널을 쓸 수 있습니다.");
+    expect(card()).not.toHaveTextContent("공유한 대화를");
+  });
+
+  it("asks once more before a paired computer opens this whole one", async () => {
+    const { own, show } = await open({ ...EMPTY, incoming: [STUDIO], environmentRequest: { id: "i1", name: "studio" } });
+    const card = () => within(screen.getByTestId("own-computer-environment-request"));
+    card().getByText("허용하면 studio에서 이 컴퓨터의 모든 대화를 보고, 승인하고, 터미널을 쓸 수 있습니다.");
+    fireEvent.click(card().getByRole("button", { name: "거절" }));
+    await waitFor(() => expect(own.declineEnvironment).toHaveBeenCalledWith("i1"));
+    await waitFor(() => expect(card().getByRole("button", { name: "허용" })).toBeEnabled());
+    fireEvent.click(card().getByRole("button", { name: "허용" }));
+    await waitFor(() => expect(own.allowEnvironment).toHaveBeenCalledWith("i1"));
+    await show({ environmentRequest: null });
+    expect(screen.queryByTestId("own-computer-environment-request")).toBeNull();
+  });
+
+  it("opens a computer in Ave where that is possible, and says what to do when it must be allowed there first", async () => {
+    const { own, openExternalUrl } = await open({ ...EMPTY, canOpen: true, outgoing: [{ id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" }] });
+    own.open.mockResolvedValueOnce({ ok: false, error: "needs-consent" });
+    const press = () => fireEvent.click(screen.getByRole("button", { name: "office 열기" }));
+    press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("office에서 먼저 허용해야 합니다. 그 컴퓨터의 설정 › 연결에서 허용한 뒤 열기를 다시 누르세요.");
+    press();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(own.open.mock.calls).toEqual([["o1"], ["o1"]]);
+    expect(openExternalUrl).not.toHaveBeenCalled();
   });
 
   it("asks a computer from the list, shows the digits, and withdraws on cancel", async () => {

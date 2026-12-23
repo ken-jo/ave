@@ -297,6 +297,10 @@ export const CHANNELS = {
     allow: "ave:own-computers:allow",
     decline: "ave:own-computers:decline",
     cut: "ave:own-computers:cut",
+    // Shows a paired computer as a work environment, in a window of its own.
+    open: "ave:own-computers:open",
+    allowEnvironment: "ave:own-computers:allow-environment",
+    declineEnvironment: "ave:own-computers:decline-environment",
     // Which paired computer may hand work to this one, and in which folders.
     allowWork: "ave:own-computers:allow-work",
     endWork: "ave:own-computers:end-work",

@@ -4,12 +4,21 @@ import { Button } from "../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
+import type { OwnComputerOpenFailure } from "../../../shared/own-computers.js";
 import type { AveApi } from "../types.js";
 import { Row, Rows } from "./connection-rows.js";
 import { relativeTime } from "./git-marketplace/labels.js";
 import { activePhones, countConnections, type Change, type Connections } from "./use-connections.js";
 
 const STATE_KEYS = { connected: "ownComputers.stateConnected", offline: "ownComputers.stateOffline", ended: "ownComputers.stateEnded" } as const;
+
+const OPEN_FAILURE_KEYS: Record<OwnComputerOpenFailure, string> = {
+  offline: "ownComputers.failureOffline",
+  "no-answer": "ownComputers.failureNoAnswer",
+  "not-paired": "connections.openNotPaired",
+  "not-available": "connections.openNotAvailable",
+  "needs-consent": "connections.openNeedsConsent",
+};
 
 interface Question {
   readonly title: string;
@@ -28,6 +37,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
 }) {
   const { t, locale } = useTranslation();
   const [question, setQuestion] = useState<Question | null>(null);
+  const [openProblem, setOpenProblem] = useState<string | null>(null);
   const [undoProblem, setUndoProblem] = useState<string | null>(null);
   const own = api.ownComputers;
   const { computers, sharing, telegram, localApi } = connections;
@@ -46,11 +56,21 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
     const result = await own.undoJob(id).catch(() => null);
     setUndoProblem(result?.ok ? null : t(result?.error === "changed" ? "connections.undoChanged" : "ownComputers.changeFailed"));
   };
+  const openComputer = async (id: string, name: string, origin: string | null) => {
+    if (!computers?.canOpen) {
+      if (origin) void api.openExternalUrl(origin);
+      return;
+    }
+    setOpenProblem(null);
+    const result = await own.open(id).catch(() => null);
+    setOpenProblem(result?.ok ? null : t(result ? OPEN_FAILURE_KEYS[result.error] : "ownComputers.changeFailed", { name }));
+  };
   const telegramName = t("connections.telegram");
   const localApiName = t("localApiSurfaces.sectionTitle");
 
   return (
     <div className="grid gap-5" data-testid="connection-list">
+      {openProblem ? <p role="alert" className="text-body-sm text-destructive">{openProblem}</p> : null}
       <Rows>
         {counts.remote + counts.work + counts.other === 0 ? (
           <Row name={t("connections.none")} detail={t("connections.noneHint")}>
@@ -62,7 +82,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           <Row key={id} name={name} kind={t("connections.kindOpensThere")} detail={t(STATE_KEYS[state])} live={state === "connected"}>
             {state === "ended" ? action(t("connections.clear"), t("connections.clearNamed", { name }), () => { void change(() => own.cut(id)); }) : (
               <>
-                {action(t("connections.open"), t("connections.openNamed", { name }), () => { if (origin) void api.openExternalUrl(origin); }, origin === null)}
+                {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name, origin); }, origin === null)}
                 {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
                   t("ownComputers.cutEffect"),
                   workers.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),

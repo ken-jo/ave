@@ -352,8 +352,8 @@ loopback. The sharing headers are trusted on that local hop. See the
 ### Pairing two of the owner's computers
 
 Reachable only once the owner set up the Tailscale connection; without it there
-is no listener. A pairing only proves which computer asks: it permits no work,
-names no folder and grants no conversation.
+is no listener. A pairing proves which computer asks. It lets that computer
+be opened from there (below), and permits no handed-over work and no folder for it.
 
 ```text
 POST /tailnet/v4/peers/request     { publicKey, nodeId }  no key; one at a time, five in five minutes
@@ -361,6 +361,7 @@ POST /tailnet/v4/peers/confirm     { id, nonce }
 POST /tailnet/v4/peers/status      { id }
 POST /tailnet/v4/peers/withdraw    { id }
 POST /tailnet/v4/peers/self        Authorization: Bearer <key>
+POST /tailnet/v4/peers/open        Authorization: Bearer <key>
 POST /tailnet/v4/peers/leave       Authorization: Bearer <key>
 ```
 
@@ -378,6 +379,24 @@ The receiving side keeps a digest and the account in
 secret store. Each request is checked after its body arrived, so an ended key is
 refused on an open connection too. A pairing ends when either side cuts it off,
 after 30 days without use, or when the computer changes its Tailscale account.
+
+### Opening another of the owner's computers
+
+A paired computer may open this one as a work environment once the person allowed
+it here on a card that says so; the pairing record keeps that, and `open` asks
+here when it is missing (`needs-consent`). It then answers with a
+ticket: random, kept as a digest, valid once and for 60 seconds. The browser view
+goes to `/environment/enter?ticket=…`, gets a session cookie (`__Host-`, HttpOnly,
+SameSite=Strict) and is sent on to `/environment/`. The pairing key never enters a
+page.
+
+Every request below `/environment/` needs the owner account, the session, and the
+page's own origin; a POST also needs the page token, and is checked again once its
+body arrived. A GET changes nothing. A newer session
+of the same computer replaces the older one. The environment itself outlives a
+lost connection. It ends with the pairing and when sharing is switched off, which
+also ends its session and running answers. Without something to answer the
+requests, or an address of this computer, `open` says `unavailable`.
 
 ### Jobs from another of the owner's computers
 

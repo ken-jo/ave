@@ -12,7 +12,7 @@ import {
 import { ConnectionList } from "./ConnectionList.js";
 import { Row, Rows } from "./connection-rows.js";
 import { GrantWorkDialog } from "./GrantWorkDialog.js";
-import { AddComputerDialog, PairingRequestCard } from "./OwnComputerPairing.js";
+import { AddComputerDialog, EnvironmentRequestCard, PairingRequestCard } from "./OwnComputerPairing.js";
 import { TailnetAccessContent } from "./TailnetAccessContent.js";
 import { countConnections, useConnections } from "./use-connections.js";
 import type { AveApi } from "../types.js";
@@ -198,6 +198,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
 
   const counts = connections === null ? { remote: 0, work: 0, other: 0 } : countConnections(connections);
   const request = computers?.request ?? null;
+  const environmentRequest = computers?.environmentRequest ?? null;
   const canPermit = computers?.incoming.filter(({ id }) => !computers.work.some(({ computerId }) => computerId === id)) ?? [];
   const openTab = (next: ConnectionTab) => {
     setTab(next);
@@ -227,6 +228,14 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           request={request}
           onAllow={async () => { if (await change(() => api.ownComputers.allow(request.id))) setTab("manage"); }}
           onDecline={() => change(() => api.ownComputers.decline(request.id))}
+        />
+      ) : null}
+      {environmentRequest ? (
+        <EnvironmentRequestCard
+          key={environmentRequest.id}
+          name={environmentRequest.name}
+          onAllow={() => change(() => api.ownComputers.allowEnvironment(environmentRequest.id))}
+          onDecline={() => change(() => api.ownComputers.declineEnvironment(environmentRequest.id))}
         />
       ) : null}
       {failed ? <p role="alert" className="text-body-sm text-destructive">{t("ownComputers.changeFailed")}</p> : null}
