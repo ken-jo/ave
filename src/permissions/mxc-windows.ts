@@ -32,6 +32,7 @@ import {
 import { errorMessage } from "../shared/error-message.js";
 import { getHostResources } from "../main/host-resources.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
+import type { MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { compileGlobMatcher, globToRegExp } from "../lib/glob-matcher.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
 import { createSensitivePathMatcher, protectedControlEntryFor } from "./sensitive-paths.js";
@@ -245,7 +246,7 @@ type MxcRawIpProbeEvidence = Readonly<Record<MxcRawIpTarget, MxcRawIpTargetResul
 };
 type MxcStartDiagnostic = "STATUS_DLL_INIT_FAILED" | "nonzero-exit" | "launch-rejected" | "startup-deadline"
   | "unsupported-arch" | "runtime-root-unproved" | "base-container-start-failed";
-type MxcStartSupport = Extract<MxcSupport, { state: "unavailable" }>
+export type MxcStartSupport = Extract<MxcSupport, { state: "unavailable" }>
   | (Extract<MxcSupport, { state: "available" }> & { readonly rawIpProbe?: MxcRawIpProbeVerdict });
 type MxcLanProbeTarget = { readonly address: string; readonly port: number };
 type MxcHostIpv6Route = "absent" | "present" | "unknown";
@@ -664,7 +665,7 @@ async function closeMxcStartupListener(release: () => Promise<void>): Promise<bo
 
 // The slow half of detectMxcSupport (a cold container start; up to a minute): run after detectMxcPrerequisites passed, off the boot path.
 export async function probeMxcPowerShellStart(
-  deps: DetectMxcSupportDeps, openListener?: typeof openInvocationProxyListener,
+  deps: DetectMxcSupportDeps, openListener?: typeof openInvocationProxyListener, early?: MxcEarlyStartAnswer,
 ): Promise<MxcStartSupport> {
   const isWindows = deps.platform === "win32";
   const unavailable = (reason: MxcUnavailableReason, detail: string): MxcStartSupport => ({
@@ -700,6 +701,10 @@ export async function probeMxcPowerShellStart(
 
   const measure = isWindows && openListener !== undefined;
   const available = { state: "available", windowsBuild: deps.windowsBuild } as const;
+  const supportFrom = ({ code, stdout, stderr }: MxcRunResult): MxcStartSupport => {
+    const start = classifyMxcStartProbe(code, stdout, stderr);
+    return start.ok ? available : unavailable(start.reason, start.detail);
+  };
   let rawIpProbe: MxcRawIpProbeVerdict = { rawIp: "unknown", reason: "listener-unavailable", reachableTargets: [], udpArrival: "unmeasured" };
   let result: Awaited<ReturnType<typeof launch>> | undefined;
   try {
@@ -782,7 +787,9 @@ export async function probeMxcPowerShellStart(
             if (helper !== undefined && after !== undefined) log.warn(mxcProbeHelperWarning(helper, after, "after-spawn"));
             const helperHeld = helper !== undefined && after === undefined;
             const evidence = parsed === undefined || helperHeld ? parsed : { ...parsed, capabilitySids: null };
-            const udpArrival = await udp?.observe(evidence?.udp ?? "unmeasured", MXC_RAW_IP_TARGET_TIMEOUT_MS) ?? "unmeasured";
+            if (started !== undefined) early?.onAnswer(supportFrom(started));
+            const watch = udp?.observe(evidence?.udp ?? "unmeasured", MXC_RAW_IP_TARGET_TIMEOUT_MS);
+            const udpArrival = await (watch && early ? raceWithAbort(watch, early.signal).catch(() => undefined) : watch) ?? "unmeasured";
             rawIpProbe = classifyMxcRawIpProbe(evidence, controlRefused, udpArrival, {
               hostIpv6Route: hostNetwork?.hostIpv6Route ?? "unknown",
               launchMode: result?.request.runtimeConfig.networkProxy === listener.url ? "proxy" : undefined,
@@ -811,9 +818,8 @@ export async function probeMxcPowerShellStart(
       const isSessionFailure = (code !== null && (code >>> 0) === 0xc0000142) || /STATUS_DLL_INIT_FAILED|0xC0000142/i.test(`${stdout}\n${stderr}`);
       return unavailable(isSessionFailure ? "unverified-session" : "powershell-start-failed", detail);
     }
-    const start = classifyMxcStartProbe(started.code, started.stdout, started.stderr);
-    if (!start.ok) return unavailable(start.reason, start.detail);
-    if (!measure) return available;
+    const support = supportFrom(started);
+    if (support.state !== "available" || !measure) return support;
     log.info({ launcherSha256: pinnedWxcExecSha256(deps.arch), schema: request.version,
       network: request.network, windowsBuild: deps.windowsBuild }, "MXC raw IP startup measurement");
     if (rawIpProbe.udpArrival !== "arrived" && rawIpProbe.reachableTargets.length > 0) log.warn("raw-ip-reachable");
@@ -2135,7 +2141,7 @@ export async function resolveHostWxcExecPath(expectedIdentity?: string): Promise
 
 // Run one detection step against this host's shipped binary, in a fresh probe directory.
 async function withHostMxcDeps<T extends MxcSupport>(
-  step: (deps: DetectMxcSupportDeps) => Promise<T>,
+  step: (deps: DetectMxcSupportDeps, assertLaunch: () => void) => Promise<T>,
   expectedLauncherIdentity: string | undefined,
   assertRoot?: () => void,
   probeHelper?: MxcStartProbeHelper,
@@ -2179,7 +2185,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
             resolve({ code, stdout: String(stdout), stderr: String(stderr) });
           });
         }),
-    });
+    }, assertLaunch);
   } finally {
     if (probeDirectory !== os.tmpdir()) await rm(probeDirectory, { recursive: true, force: true });
   }
@@ -2206,7 +2212,7 @@ export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHel
 }
 
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
-export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string): Promise<MxcStartSupport> {
+export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string, early?: MxcEarlyStartAnswer): Promise<MxcStartSupport> {
   // The probe starts a container too: a runtime root that was not proved private refuses it, under its own reason.
   const { MxcRuntimeRootError, requireMxcContainerStartRoot } = await import("./mxc-runtime-root.js");
   try {
@@ -2216,7 +2222,14 @@ export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: str
     const openListener = process.platform === "win32"
       ? (await import("./egress-invocation-listener.js")).openInvocationProxyListener : undefined;
     const probeHelper = process.platform === "win32" ? await resolveHostMxcStartProbeHelper() : undefined;
-    return await withHostMxcDeps(deps => probeMxcPowerShellStart(deps, openListener), launcherIdentity, () => {
+    return await withHostMxcDeps((deps, assertLaunch) => probeMxcPowerShellStart(deps, openListener, early && {
+      signal: early.signal,
+      onAnswer: (support) => {
+        // The same last check the full answer passes. A refusal here is left to that one to report.
+        try { assertLaunch(); } catch { return; }
+        early.onAnswer(support);
+      },
+    }), launcherIdentity, () => {
       if (requireMxcContainerStartRoot() !== root) throw new MxcRuntimeRootError("Container runtime root changed before the start probe");
     }, probeHelper);
   } catch (error) {

@@ -1128,6 +1128,22 @@ describe("shutdown hooks", () => {
     expect(standbys.browserCodeStandbyRunMayArm(run)).toBe(false);
   });
 
+  it("ends the packet watch of a container start check at quit", async () => {
+    vi.resetModules();
+    const { runShutdownHooks } = await configuredShutdown();
+    const { answerBeforeWatchEnds } = await import("../../permissions/mxc-start-watch.js");
+    let signal: AbortSignal | undefined;
+    await answerBeforeWatchEnds(async (early) => {
+      signal = early.signal;
+      return { state: "available", windowsBuild: null };
+    });
+    expect(signal?.aborted).toBe(false);
+
+    runShutdownHooks();
+
+    expect(signal?.aborted).toBe(true);
+  });
+
   it("contains a throwing hook so the ones after it still run", async () => {
     vi.resetModules();
     const { registerShutdownHook, runShutdownHooks } = await configuredShutdown();
