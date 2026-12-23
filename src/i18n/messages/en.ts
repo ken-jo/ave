@@ -2426,6 +2426,7 @@ export const en = {
   "folderView.searchPlaceholder": "Find in this folder",
   "folderView.searchResults": "Files in this folder",
   "folderView.searchNone": "No matching files in this folder",
+  "fileSearch.limitReached": "The search stopped at its limit. Some files may not be shown.",
   "folderView.refresh": "Refresh",
   "folderView.sideChat": "Side chat",
   "folderView.loading": "Loading",

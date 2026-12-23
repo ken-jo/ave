@@ -197,6 +197,18 @@ describe("FolderView", () => {
     expect(within(results).getByRole("option").textContent).toBe("payments/retry-policy.ts");
   });
 
+  it("says that the search stopped at its limit instead of that nothing matches", async () => {
+    Object.assign(window.ave.workspace, { searchFiles: vi.fn(async (query: string) => ({ ok: true, matches: [], truncated: query === "deep" })) });
+    await openView();
+    const none = /No matching files|맞는 파일이 없습니다/;
+    fireEvent.change(screen.getByTestId("folder-search"), { target: { value: "deep" } });
+    await screen.findByTestId("folder-search-limit");
+    expect(screen.getByTestId("folder-search-results").textContent).not.toMatch(none);
+    fireEvent.change(screen.getByTestId("folder-search"), { target: { value: "other" } });
+    await waitFor(() => expect(screen.queryByTestId("folder-search-limit")).toBeNull());
+    expect(screen.getByTestId("folder-search-results").textContent).toMatch(none);
+  });
+
   describe("refresh", () => {
     const SRC = `${ROOT}/src`;
     const original = { root: listings[ROOT], src: listings[SRC] };

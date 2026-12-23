@@ -121,6 +121,8 @@ export interface PendingResourceTemplate {
 
 export interface UseResourceMentionResult {
   open: boolean;
+  /** The file search for this mention stopped at a limit. Can be true with no rows, and then `open` is false. */
+  limitReached: boolean;
   items: ResourceMentionItem[];
   activeIndex: number;
   setActiveIndex: (index: number) => void;
@@ -190,8 +192,9 @@ export function useResourceMention({
   const fileQuery = trigger?.query ?? null;
   // Results carry the query they answer: during the debounce and the search the previous query's rows must not be on screen,
   // or Enter would attach a match for text the user already changed.
-  const [fileResults, setFileResults] = useState<{ query: string; rows: ResourceMentionItem[] } | null>(null);
-  const fileRows = fileResults !== null && fileResults.query === fileQuery ? fileResults.rows : NO_ROWS;
+  const [fileResults, setFileResults] = useState<{ query: string; rows: ResourceMentionItem[]; truncated?: boolean } | null>(null);
+  const currentFiles = fileResults !== null && fileResults.query === fileQuery ? fileResults : null;
+  const fileRows = currentFiles?.rows ?? NO_ROWS;
 
   // Workspace files are searched in MAIN per query (debounced), not filtered here: main owns the roots, the sensitive filter
   // and the read-scope guard, so the renderer only ever sees paths main already vouched for.
@@ -209,7 +212,7 @@ export function useResourceMention({
             setFileResults({ query: fileQuery, rows: NO_ROWS });
             return;
           }
-          setFileResults({ query: fileQuery, rows: result.matches.map((match) => ({
+          setFileResults({ query: fileQuery, truncated: result.truncated, rows: result.matches.map((match) => ({
             key: `file::${match.path}`,
             serverId: "",
             target: {
@@ -347,7 +350,9 @@ export function useResourceMention({
     setActiveIndex(0);
   }, [triggerKey]);
 
-  const open = trigger !== null && items.length > 0 && dismissedToken !== triggerKey;
+  const shown = trigger !== null && dismissedToken !== triggerKey;
+  const open = shown && items.length > 0;
+  const limitReached = shown && currentFiles?.truncated === true;
 
   const move = useCallback((delta: number) => {
     setActiveIndex((i) => (items.length === 0 ? 0 : (i + delta + items.length) % items.length));
@@ -539,6 +544,7 @@ export function useResourceMention({
 
   return {
     open,
+    limitReached,
     items,
     activeIndex,
     setActiveIndex,
