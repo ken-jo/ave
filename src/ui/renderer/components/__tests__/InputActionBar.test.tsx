@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, fireEvent, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
 import { ComposerSandboxRow, ComposerStatusRow, InputActionBar, TurnControlButton } from "../InputActionBar.js";
@@ -1212,11 +1212,13 @@ describe("model card (status-row model cell)", () => {
     const card = await openPicker(view);
     await waitFor(() => expect(listLlmModels).toHaveBeenCalledTimes(1));
     expect(listLlmModels).toHaveBeenCalledWith(expect.objectContaining({ vendor: "openai-compatible", baseUrl: "http://llm.example.test/v1" }));
-    expect(card).toHaveTextContent(t("modelPicker.loading"));
+    const status = within(card).getByText(t("modelPicker.loading")).closest("[role='status']");
+    expect(status).not.toBeNull();
     expect(card).not.toHaveTextContent(t("llmTab.chatAwaitingCatalogue"));
 
     await act(async () => { reply.resolve({ ok: false, error: "model-list-fetch-failed" }); });
-    expect(card).toHaveTextContent(t("llmTab.chatCatalogueFailed"));
+    // The same live region changes its text, so a screen reader announces the failure once.
+    expect(within(card).getByText(t("llmTab.chatCatalogueFailed")).closest("[role='status']")).toBe(status);
     expect(card).not.toHaveTextContent(t("modelPicker.loading"));
     await act(async () => { onSettingsUpdated.mock.lastCall?.[0](settingsWithoutList() as never); });
     expect(listLlmModels).toHaveBeenCalledTimes(1);
@@ -1225,6 +1227,16 @@ describe("model card (status-row model cell)", () => {
     listLlmModels.mockResolvedValueOnce(ENDPOINT_LIST);
     await findOption(await openPicker(view), "api:openai-compatible::served-model");
     expect(listLlmModels).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks a provider with a stored key and no list", async () => {
+    const base = settingsWithoutList();
+    getSettings.mockResolvedValue({ ...base, llm: { ...base.llm, provider: "openai" }, activeChatModel: { kind: "api", vendor: "openai", model: "" } });
+    hasApiKey.mockImplementation(async (vendor) => vendor === "openai");
+    const view = renderBar();
+    await openPicker(view);
+    await waitFor(() => expect(listLlmModels).toHaveBeenCalledWith(expect.objectContaining({ vendor: "openai" })));
+    expect(listLlmModels.mock.calls.filter(([request]) => request.vendor === "openai")).toHaveLength(1);
   });
 
   it("joins a list request that is still running when the picker is opened again", async () => {
