@@ -51,7 +51,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
-import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
+import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, closedGitContainerRows, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
 export { isGrantPathWithin } from "./sandbox-write-policy.js";
 import { closeAllEgressRelayConnections, closeEgressRelayConnections, egressRelayViolationLines, startEgressRelayService, stopEgressRelayService, subscribeEgressRelayViolations } from "./egress-relay/relay.js";
 import { noteSandboxUnixSocketPolicy } from "./egress-identity.js";
@@ -633,7 +633,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
       ...allowRead.map((path) => policyGrantRow(path, "ro", "extension-manifest", true)),
       ...pierces.map((path) => policyGrantRow(path, "ro", "floor-pierce", true)),
     ],
-    launchGrants: [],
+    launchGrants: closedGitContainerRows(mandatory.closedGitContainers),
   });
   assertSandboxWritePolicySize([...writeFloor, ...requiredWrites], undefined, admitted.denyWrite);
   const grantEntries = [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
@@ -1966,7 +1966,7 @@ export function buildSandboxConfig(
     const requiredWriteKeys = requiredWriteDenies.length > 0 ? new Set(requiredWriteDenies.map(windowsDenyTargetKey)) : undefined;
     const denyWriteUnion: FilesystemPathEntry[] = [];
     const denyWriteSeen = new Set<string>();
-    for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...(trustedSettings.denyWrite ?? [])]) {
+    for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...mandatory.closedGitContainers.map(({ path }) => path), ...(trustedSettings.denyWrite ?? [])]) {
       const key = filesystemDenyEntryKey(p);
       if (!denyWriteSeen.has(key)) {
         denyWriteSeen.add(key);
@@ -2477,6 +2477,8 @@ export async function annotateWithSandboxViolations(
     && /destination path .*already exists and is not an empty directory/iu.test(annotated);
   if (deniedMetadata || blockedCloneDestination) {
     return `${annotated}\n\`.git\` metadata is protected; rerun outside the sandbox after approval\n`
+      + (/\.git[\\/](?:modules|worktrees)\b/iu.test(annotated)
+        ? "`.git/worktrees` and `.git/modules` are read-only: a sandboxed command cannot add, move or remove a linked worktree or submodule. With very many of them, some are read-only themselves.\n" : "")
       + 'Use the existing shell request with executionMode: "host" and a justification; host approval is required.';
   }
   return annotated;
