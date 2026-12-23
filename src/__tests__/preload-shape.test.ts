@@ -620,6 +620,13 @@ describe("preload contextBridge world shape lock", () => {
           "listWorkApprovals": "function",
           "listWorkBoard": "function",
           "listWorkflowTemplates": "function",
+          "localModels": [
+            "cancel",
+            "download",
+            "offers",
+            "remove",
+            "status",
+          ],
           "logs": [
             "tail",
           ],

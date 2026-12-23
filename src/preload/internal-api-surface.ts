@@ -48,6 +48,7 @@ import { buildGitRuntimeApiSurface } from "./git-runtime-api-surface.js";
 import { buildInstalledContentApiSurface } from "./installed-content-api-surface.js";
 import { buildTailnetSharingApiSurface } from "./tailnet-sharing-api-surface.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
+import { buildLocalModelsApiSurface } from "./local-models-api-surface.js";
 import type {
   PermissionReviewSuggestionPayload,
   UserApprovalHitPayload,
@@ -206,6 +207,7 @@ export function buildInternalApiSurface() {
   telegramConnection: buildTelegramConnectionApiSurface(),
   cliCommand: buildCliCommandApiSurface(),
   documentEngine: buildDocumentEngineApiSurface(),
+  localModels: buildLocalModelsApiSurface(),
   onSubscriptionRuntimeStatusUpdated: (
     handler: (event: SubscriptionRuntimeStatusUpdatedEvent) => void,
   ) => {

@@ -1,6 +1,6 @@
 import '../../../../../test/renderer/setup.js';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 import type { IpcDeps } from '../../../../ipc/types.js';
 import { registerMemoryMapHandlers } from '../../../../ipc/domains/memory-map.js';
@@ -33,6 +33,8 @@ async function pickModel(name: string, tab?: string) {
 }
 // The handlers load their runtime on the first request; load it here so its module graph is not transformed inside a waitFor.
 beforeAll(async () => { await import('../../../../ipc/domains/memory-map-runtime.js'); });
+// The local server's tab also offers downloads.
+beforeEach(() => { vi.stubGlobal('aveApi', makeMockAveApi().api); });
 afterEach(() => { setLocale(previousLocale); vi.unstubAllGlobals(); });
 
 describe('memory embeddings settings', () => {

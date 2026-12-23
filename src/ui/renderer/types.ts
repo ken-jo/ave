@@ -614,6 +614,7 @@ export type AvePreloadApi = {
     >;
   };
   documentEngine: DocumentEngineApi;
+  localModels: import("../../shared/local-models.js").LocalModelsApi;
   /** Open an http(s) URL in the system browser. Main-side rejects any other scheme. */
   openExternalUrl: (url: string) => Promise<{
     ok: boolean;

@@ -59,6 +59,7 @@ import { registerPermissionsHandlers } from "./domains/permissions.js";
 import { registerPermissionJudgeHandlers } from "./domains/permission-judge.js";
 import { registerDecisionModelHandlers } from "./domains/decision-models.js";
 import { registerOrchestratorHandlers } from "./domains/orchestrator.js";
+import { registerLocalModelHandlers } from "./domains/local-models.js";
 import { registerSafetyFilterHandlers } from "./domains/safety-filter.js";
 import { registerWindowHandlers } from "./domains/window.js";
 import { registerRoutineHandlers } from "./domains/routines.js";
@@ -154,6 +155,7 @@ export function registerIpcHandlers(
   registerPermissionJudgeHandlers(deps);
   registerDecisionModelHandlers(deps);
   registerOrchestratorHandlers(deps);
+  registerLocalModelHandlers(deps);
   registerSafetyFilterHandlers(deps);
   registerWindowHandlers(deps);
   registerRoutineHandlers(deps);

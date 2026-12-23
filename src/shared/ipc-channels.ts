@@ -213,6 +213,15 @@ export const SETTINGS = {
   chatRoute: "ave:settings:chat-route",
 } as const;
 
+/** Models for the model server on this computer. What changes something there needs a user gesture. */
+export const LOCAL_MODELS = {
+  status: "ave:local-models:status",
+  offers: "ave:local-models:offers",
+  download: "ave:local-models:download",
+  cancel: "ave:local-models:cancel",
+  remove: "ave:local-models:remove",
+} as const;
+
 export const MARKETPLACE = {
   announcements: "ave:marketplace:announcements",
 } as const;
