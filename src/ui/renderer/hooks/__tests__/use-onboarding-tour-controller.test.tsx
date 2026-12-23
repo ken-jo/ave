@@ -437,7 +437,7 @@ describe("useOnboardingTourController", () => {
     expect(result.current.tourState?.tipsEnabled).toBe(true);
   });
 
-  it.each(["0.16.1", "0.16.0-beta.1", "0.17.0"])("does not offer 0.16 notes in %s", async (version) => {
+  it.each(["0.16.1", "0.17.0-beta.1", "0.18.0"])("offers no release notes in %s", async (version) => {
     const returning = createApi(returningDecision);
     const getAppInfo = vi.fn(async () => ({ version }));
     const api = Object.assign(returning.api as object, { getAppInfo }) as never;

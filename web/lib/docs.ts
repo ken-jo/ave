@@ -300,7 +300,7 @@ const ko: Record<DocSlug, DocPage> = {
             ["entry", "JavaScript 모듈입니다."],
             ["process", "익스텐션 격리가 작동해야 하며 Windows에서는 사용할 수 없습니다."],
           ] },
-          { p: "Ave 0.16.0은 호스트 프로토콜 5를 사용합니다. 기기 코드 인증처럼 0.16.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.16.0을 선언합니다. 도구 핸들러는 handlers 객체 자체의 함수 속성으로 정의하세요. 상속된 메서드만 있는 도구는 비활성화됩니다." },
+          { p: "Ave 0.17.0은 호스트 프로토콜 5를 사용합니다. 의존성 선언이나 워커 출력 게시처럼 0.17.0에서 추가된 기능을 사용하는 플러그인은 최소 앱 버전 0.17.0을, 기기 코드 인증까지만 사용하는 플러그인은 0.16.0을 선언합니다. 도구 핸들러는 handlers 객체 자체의 함수 속성으로 정의하세요. 상속된 메서드만 있는 도구는 비활성화됩니다." },
         ],
       },
       {
@@ -481,7 +481,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "memory",
         h: "메모리와 지침",
         blocks: [
-          { p: "메모리에서 종류와 출처로 항목을 걸러 보세요. 메모리 맵에서는 관련 항목을 따라갈 수 있습니다. 작업을 마친 뒤 알려 준 교훈은 스킬에 반영할 수 있으며 저장을 되돌릴 수도 있습니다." },
+          { p: "메모리에서 종류와 출처로 항목을 걸러 보세요. 메모리 맵에서는 관련 항목을 따라갈 수 있습니다. 작업을 마친 뒤 알려 준 교훈은 스킬에 반영할 수 있으며 저장을 되돌릴 수도 있습니다. Ave는 겹치거나 오래된 메모리를 자동으로 정리하며, 정리된 메모리는 메모리 패널에서 복원할 수 있습니다. 정리에 쓸 모델은 설정 → 모델에서 고릅니다." },
           { p: "Ave 홈의 AGENTS.md에서 개인 지침은 관리 블록 바깥에 적으세요. 빌드가 바뀌면 Ave가 이 블록을 갱신합니다. 이전 agents.custom.md의 지침은 직접 옮겨야 합니다." },
         ],
       },
@@ -825,7 +825,7 @@ const en: Record<DocSlug, DocPage> = {
             ["entry", "A JavaScript module."],
             ["process", "Requires working extension isolation and is unavailable on Windows."],
           ] },
-          { p: "Ave 0.16.0 serves host protocol 5. For new methods such as device-code authentication, declare minimum app version 0.16.0. Define each tool handler as a function property on the handlers object itself. A tool with only an inherited method is disabled." },
+          { p: "Ave 0.17.0 serves host protocol 5. For features added in 0.17.0, such as declared dependencies and worker output publication, declare minimum app version 0.17.0. A plugin that needs nothing newer than device-code authentication declares 0.16.0. Define each tool handler as a function property on the handlers object itself. A tool with only an inherited method is disabled." },
         ],
       },
       {
@@ -1006,7 +1006,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "memory",
         h: "Memory and instructions",
         blocks: [
-          { p: "Filter saved memories by kind and source, then follow related entries on the memory map. After a task, you can teach Ave a lesson to save to a skill and undo the save." },
+          { p: "Filter saved memories by kind and source, then follow related entries on the memory map. After a task, you can teach Ave a lesson to save to a skill and undo the save. Ave merges duplicate memories and retires stale ones by itself. Restore a retired memory in the memory panel, and choose the model for this in Settings → Model." },
           { p: "Keep your instructions outside the managed block in AGENTS.md in the Ave home directory. Ave refreshes that block when the build changes. Copy over any instructions you want to keep from agents.custom.md." },
         ],
       },
