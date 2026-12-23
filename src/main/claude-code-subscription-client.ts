@@ -1,5 +1,6 @@
 // Qualify the installed CLI in an empty probe home; real turns validate its print protocol and isolation. Credentials stay in the isolated CLI home;
 // this module reads no token files and sends no model prompts.
+import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { constants as fsConstants, promises as fs } from "node:fs";
@@ -390,6 +391,10 @@ export class ClaudeCodeSubscriptionClient {
       ));
     } catch (error) {
       if (error instanceof ClaudeCodeSubscriptionError && error.code === "claude-code-runtime-unsafe-location") throw error;
+      if (error instanceof SubscriptionProxyError) {
+        this.lastStatus = claudeCodeSubscriptionStatus("unavailable", "unknown", found.version);
+        throw error;
+      }
       return this.remember(unavailableStatus());
     }
   }
@@ -436,10 +441,11 @@ export class ClaudeCodeSubscriptionClient {
     const epoch = this.epoch;
     this.loginStarting = true;
     try {
+      const proxy = await subscriptionProxyEnvironment("claude");
       await this.prepareExecutable(executable, epoch);
       const child = this.spawn(executable, ["auth", "login"], {
         cwd: this.workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir),
+        env: { ...sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
@@ -729,6 +735,8 @@ export class ClaudeCodeSubscriptionClient {
   ): Promise<{ stdout: string; code: number }> {
     const epoch = this.epoch;
     if (options.probeHome) await validateClaudeCodeRuntimeDirectories([options.probeHome]);
+    // A probe with its own empty home reads the version and contacts no one.
+    const proxy = options.probeHome ? {} : await subscriptionProxyEnvironment("claude");
     await this.prepareExecutable(executable, epoch);
     return await new Promise((resolvePromise, rejectPromise) => {
       let settled = false;
@@ -737,7 +745,7 @@ export class ClaudeCodeSubscriptionClient {
       const stdoutDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       const child = this.spawn(executable, args, {
         cwd: this.workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(options.probeHome ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir),
+        env: { ...sanitizedClaudeCodeEnvironment(options.probeHome ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,

@@ -259,6 +259,8 @@ export async function collectRoundStream(
                   ? t("be_streamCollector.nativeRuntimeRequired")
                   : subscriptionUnauthenticated
                     ? t("be_streamCollector.runtimeUnauthenticated")
+                    : event.providerError?.providerCode === "subscription-proxy-unusable"
+                    ? t("be_streamCollector.subscriptionProxyUnusable")
                     : subscriptionReleaseMetadataUnavailable
                       ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
                       : provider.subscriptionRuntime

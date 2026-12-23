@@ -50,6 +50,7 @@ export async function createNodeBootHost(options: NodeBootHostOptions): Promise<
     networkFetch,
     singleHopNetworkFetch,
     providerFetch: providers.providerFetch,
+    resolveProviderRoutes: providers.resolveProviderRoutes,
     exit: (code) => process.exit(code),
     relaunch: () => { throw new Error("relaunch-unsupported"); },
     close: async () => { await Promise.all([dispatcher.destroy(), providers.close()]); },

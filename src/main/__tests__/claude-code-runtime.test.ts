@@ -1,3 +1,4 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -9,7 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { StreamEvent, ToolSchema } from "../../engine/llm/types.js";
 import { ClaudeCodeConversationRuntime } from "../claude-code-conversation-runtime.js";
 import {
@@ -232,6 +233,39 @@ describe("CLI conversation boundary", () => {
     expect(validate).toHaveBeenCalledTimes(2);
     expect(validate.mock.calls.every((call) => call.length === 1)).toBe(true);
     expect(harness.spawn).not.toHaveBeenCalled();
+  });
+
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const h = await conversation();
+    await expect(collect(h.runtime.streamTurn("prompt"))).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("keeps an inherited proxy out of the child when Ave resolves a direct route", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const h = await conversation();
+    const done = collect(h.runtime.streamTurn("prompt"));
+    const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init()); child.send(assistant()); child.send(result()); child.close();
+    await done;
+
+    expect(Object.keys(h.calls[0]?.options.env ?? {}).filter((name) => /proxy/iu.test(name))).toEqual([]);
+  });
+
+  it("starts the child on the proxy Ave resolved, not the inherited one", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
+    const h = await conversation();
+    const done = collect(h.runtime.streamTurn("prompt"));
+    const child = await arrivalBeforeCompletion(h.started, done);
+    child.send(init()); child.send(assistant()); child.send(result()); child.close();
+    await done;
+
+    expect(h.calls[0]?.options.env).toMatchObject({ HTTPS_PROXY: "http://proxy.test:8080" });
   });
 
   it("keeps prompts off argv, disables built-ins, verifies result, and cleans its config", async () => {
@@ -471,6 +505,24 @@ async function clientHarness(
 }
 
 describe("CLI account and verification boundary", () => {
+  it("says that the configured proxy cannot be used for status, verification and sign-in", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const h = await clientHarness((child) => { child.send({ loggedIn: false }); child.close(1); });
+    await expect(h.client.getStatus()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(h.client.verify()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(h.client.startBrowserLogin()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("asks for the account status on the proxy Ave resolved", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const h = await clientHarness((child) => { child.send({ loggedIn: false }); child.close(1); });
+    await h.client.getStatus();
+    expect(h.calls[0]?.options.env).toMatchObject({ HTTPS_PROXY: "http://proxy.test:8080" });
+  });
+
   it("classifies the documented logged-out exit 1 as signed out", async () => {
     const h = await clientHarness((child) => { child.send({ loggedIn: false }); child.close(1); });
     expect(await h.client.getStatus()).toMatchObject({ runtime: "unverified", connection: "signed-out" });

@@ -1,4 +1,5 @@
 import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
+import type { ResolveProxyRoutes } from "../main/subscription-proxy.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { MainWindow } from "../main/main-window-host.js";
 import type { WebContents } from "electron";
@@ -70,6 +71,7 @@ export interface BootHost {
   readonly networkFetch: typeof fetch;
   readonly singleHopNetworkFetch: HostFetchTransport;
   readonly providerFetch: ProviderFetch;
+  readonly resolveProviderRoutes: ResolveProxyRoutes;
   resolveProxy?: (url: string) => Promise<string>;
   readonly desktop?: DesktopHostCapabilities;
   exit(code: number): never | void;

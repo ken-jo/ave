@@ -66,6 +66,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     encryption: desktopEncryption(desktopSecretEncryption),
     ...createDesktopNetworkFetch(),
     providerFetch: providers.providerFetch,
+    resolveProviderRoutes: providers.resolveProviderRoutes,
     resolveProxy,
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),

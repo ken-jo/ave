@@ -5,7 +5,7 @@ import { Agent, Dispatcher, ProxyAgent, fetch as undiciFetch } from "undici";
 import type { ProviderEndpoint, ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
 import type { EgressRelayRoute } from "../permissions/egress-relay/relay.js";
-import { createUpstreamProxyRouter, proxyOrigin } from "../permissions/upstream-proxy.js";
+import { createUpstreamProxyRouter, proxyOrigin, type UpstreamProxyRouter } from "../permissions/upstream-proxy.js";
 import { DEFAULT_UPSTREAM_PROXY } from "../shared/upstream-proxy.js";
 import { sendWithDispatcherHandoff } from "./dispatcher-handoff.js";
 import type { HostFetchTransport } from "./host-fetch-guard.js";
@@ -25,6 +25,8 @@ export interface ProviderTransportOptions {
 
 export interface ProviderTransport {
   providerFetch: ProviderFetch;
+  // The routes a request to `url` would take now; rejects when the configured proxy cannot be used.
+  resolveProviderRoutes(url: string): Promise<readonly EgressRelayRoute[]>;
   close(): Promise<void>;
 }
 
@@ -47,19 +49,31 @@ function proxyFailure(error: Error, route: Exclude<EgressRelayRoute, { kind: "di
   return Object.assign(new Error(`the configured proxy ${endpoint} could not be reached (${code})`), { code });
 }
 
+async function routesFor(upstream: UpstreamProxyRouter, target: string): Promise<readonly EgressRelayRoute[]> {
+  const url = new URL(target);
+  const scheme = url.protocol === "https:" ? "https" : "http";
+  const { routes, reason } = await upstream.router({
+    host: canonicalRelayHost(url.hostname) ?? url.hostname,
+    port: Number(url.port || (scheme === "https" ? 443 : 80)),
+    scheme,
+  });
+  if (routes.length > 0) return routes;
+  throw Object.assign(new Error(`the configured proxy cannot be used: ${reason ?? "no usable route"}`), { code: "AVE_PROXY_UNUSABLE" });
+}
+
 class ProviderDispatcher extends Dispatcher {
   // Keyed by route and trust, so an idle socket of an earlier route is never reused.
   private readonly agents = new Map<string, Dispatcher>();
 
   constructor(
-    private readonly upstream: ReturnType<typeof createUpstreamProxyRouter>,
+    private readonly upstream: UpstreamProxyRouter,
     private readonly extraCa: () => readonly string[],
   ) {
     super();
   }
 
   override dispatch(options: Dispatcher.DispatchOptions, handler: Handler): boolean {
-    void this.routesFor(options.origin).then(
+    void routesFor(this.upstream, String(options.origin)).then(
       (routes) => this.send(options, handler, routes),
       (error: unknown) => this.fail(handler, error),
     );
@@ -68,18 +82,6 @@ class ProviderDispatcher extends Dispatcher {
 
   private fail(handler: Handler, error: unknown): void {
     handler.onResponseError?.(null as unknown as ResponseController, error instanceof Error ? error : new Error(String(error)));
-  }
-
-  private async routesFor(origin: Dispatcher.DispatchOptions["origin"]): Promise<readonly EgressRelayRoute[]> {
-    const url = new URL(String(origin));
-    const scheme = url.protocol === "https:" ? "https" : "http";
-    const { routes, reason } = await this.upstream.router({
-      host: canonicalRelayHost(url.hostname) ?? url.hostname,
-      port: Number(url.port || (scheme === "https" ? 443 : 80)),
-      scheme,
-    });
-    if (routes.length > 0) return routes;
-    throw Object.assign(new Error(`the configured proxy cannot be used: ${reason ?? "no usable route"}`), { code: "AVE_PROXY_UNUSABLE" });
   }
 
   // A later route is tried only as the PAC answer lists it, and only while nothing was sent.
@@ -166,6 +168,7 @@ export function createProviderTransport(options: ProviderTransportOptions = {}):
   const configured = build("configured");
   return {
     providerFetch: (endpoint) => (endpoint === "configured" ? configured : vendor).send,
+    resolveProviderRoutes: (url) => routesFor(upstream, url),
     close: async () => { await Promise.all([vendor.dispatcher.close(), configured.dispatcher.close()]); },
   };
 }

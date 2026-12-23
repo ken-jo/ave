@@ -1439,6 +1439,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // be_streamCollector
   "be_streamCollector.runtimeUnauthenticated": "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요.",
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다.",
+  "be_streamCollector.subscriptionProxyUnusable": "설정된 프록시로는 구독 실행 환경을 시작할 수 없습니다. 구독이 쓰는 모든 주소에 비밀번호 없는 HTTP 또는 HTTPS 프록시 하나가 필요합니다.",
   "be_streamCollector.nativeRuntimeRequired": "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요.",
   "be_streamCollector.imageInputUnsupported": "대화에 포함된 이미지를 선택한 모델로 보낼 수 없습니다. 이미지를 받는 모델로 바꾸거나, 이미지가 없는 새 대화를 시작해 주세요.",
   "be_streamCollector.providerRefusal": "모델이 이 요청에 대한 답변을 거절해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요.",
@@ -2545,6 +2546,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // formatIpcError
   "formatIpcError.subscriptionRuntimeUnauthenticated": "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요.",
   "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable": "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다.",
+  "formatIpcError.subscriptionProxyUnusable": "설정된 프록시로는 구독 실행 환경을 시작할 수 없습니다. 구독이 쓰는 모든 주소에 비밀번호 없는 HTTP 또는 HTTPS 프록시 하나가 필요합니다.",
   "formatIpcError.subscriptionRuntimeNativeRequired": "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요.",
   "formatIpcError.subscriptionModelNotSupported": "선택한 모델을 사용할 수 없습니다. 설정에서 지원되는 모델을 선택하세요.",
   "formatIpcError.missingPluginPromptEnvelope": "템플릿 프롬프트의 출처 정보가 없습니다.",

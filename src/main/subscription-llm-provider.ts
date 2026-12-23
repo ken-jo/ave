@@ -205,7 +205,7 @@ function subscriptionFailure(
     failure instanceof SubscriptionRuntimeServiceError
     && (failure.code === "subscription-chat-unavailable" || failure.code === "subscription-model-not-supported"
       || failure.code === "subscription-runtime-native-required" || failure.code === "subscription-runtime-unauthenticated"
-      || failure.code === "subscription-runtime-release-metadata-unavailable")
+      || failure.code === "subscription-runtime-release-metadata-unavailable" || failure.code === "subscription-proxy-unusable")
   ) {
     return {
       type: "error",
@@ -223,6 +223,8 @@ function subscriptionFailure(
               ? "subscription runtime publisher could not be authenticated"
               : failure.code === "subscription-runtime-release-metadata-unavailable"
                 ? "subscription runtime release metadata unavailable"
+                : failure.code === "subscription-proxy-unusable"
+                  ? "configured proxy cannot be used by the subscription runtime"
                 : "subscription runtime chat unavailable",
       },
     };

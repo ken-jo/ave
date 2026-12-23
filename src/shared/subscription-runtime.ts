@@ -527,6 +527,7 @@ export type SubscriptionRuntimeErrorCode =
   | "subscription-runtime-native-required"
   | "subscription-runtime-unauthenticated"
   | "subscription-runtime-release-metadata-unavailable"
+  | "subscription-proxy-unusable"
   | "subscription-runtime-version-unsupported"
   | "subscription-runtime-incompatible"
   | "subscription-login-in-progress"

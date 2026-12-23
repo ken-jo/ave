@@ -1437,6 +1437,7 @@ export const en = {
   // be_streamCollector
   "be_streamCollector.runtimeUnauthenticated": "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again.",
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass.",
+  "be_streamCollector.subscriptionProxyUnusable": "Ave cannot start the subscription runtime on the configured proxy. It needs one HTTP or HTTPS proxy without a password for all hosts of the subscription.",
   "be_streamCollector.nativeRuntimeRequired": "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again.",
   "be_streamCollector.imageInputUnsupported": "Images in this conversation cannot be sent to the selected model. Switch to an image-capable model, or start a new conversation without images.",
   "be_streamCollector.providerRefusal": "The model declined to answer this request, so nothing from this response was kept. Rephrase the request or start a new conversation to try again.",
@@ -2543,6 +2544,7 @@ export const en = {
   // formatIpcError
   "formatIpcError.subscriptionRuntimeUnauthenticated": "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again.",
   "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable": "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass.",
+  "formatIpcError.subscriptionProxyUnusable": "Ave cannot start the subscription runtime on the configured proxy. It needs one HTTP or HTTPS proxy without a password for all hosts of the subscription.",
   "formatIpcError.subscriptionRuntimeNativeRequired": "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again.",
   "formatIpcError.subscriptionModelNotSupported": "The selected model is unavailable. Choose a supported model in Settings.",
   "formatIpcError.missingPluginPromptEnvelope": "Template prompt source information is missing.",
