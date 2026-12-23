@@ -24,9 +24,13 @@ export const ORCHESTRATOR_MESSAGE_CHARS = 8_000;
 /** Why the model for easy tasks cannot take a request at all. Nobody judges then. */
 const MISFIT_REASONS = ["attachment", "too-long"] as const;
 export type MisfitReason = typeof MISFIT_REASONS[number];
+/** Why the model for easy tasks gave no answer: not there, the key or access refused, the model unknown, or every try failed. */
+const UNSERVED_REASONS = ["easy-unavailable", "easy-refused", "easy-missing", "easy-busy"] as const;
+/** Moves the host makes because the easy model cannot answer, not because it struggles. */
+export type LeaveReason = MisfitReason | typeof UNSERVED_REASONS[number];
 const FIRST_REASONS = ["easy", "hard", "judge-failed", "easy-unavailable", ...MISFIT_REASONS] as const;
 const RAISE_REASONS = [
-  "harder-message", "answer-was-wrong", "tools-failed", "same-input-failed", "long-turn", "easy-unavailable", ...MISFIT_REASONS,
+  "harder-message", "answer-was-wrong", "tools-failed", "same-input-failed", "long-turn", ...UNSERVED_REASONS, ...MISFIT_REASONS,
 ] as const;
 export type RaiseReason = typeof RAISE_REASONS[number];
 

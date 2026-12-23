@@ -18,6 +18,9 @@ const RAISED_TEXT = {
   "same-input-failed": "modelPick.raised.sameInputFailed",
   "long-turn": "modelPick.raised.longTurn",
   "easy-unavailable": "modelPick.raised.easyUnavailable",
+  "easy-refused": "modelPick.raised.easyRefused",
+  "easy-missing": "modelPick.raised.easyMissing",
+  "easy-busy": "modelPick.raised.easyBusy",
   attachment: "modelPick.raised.attachment",
   "too-long": "modelPick.raised.tooLong",
 } as const;
@@ -69,7 +72,7 @@ export function ModelPickLines({ model, messageId, onOpenProviders }: {
             ? t("modelPick.held", { model: raised.model, held: raised.held })
             : t(RAISED_TEXT[raised.reason], { model: raised.model })}
           probabilityLabel={t(raised.reason === "answer-was-wrong" ? "modelPick.wrongProbability" : "modelPick.hardProbability")}
-          onConnect={raised.held && !pinned ? onOpenProviders : undefined}
+          onConnect={(raised.held || raised.reason === "easy-refused") && !pinned ? onOpenProviders : undefined}
           {...(raised.held ? { chosen } : { other, chosen })}
           choose={model.choose}
         />

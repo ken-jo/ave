@@ -1,4 +1,5 @@
-import type { StuckWatch } from "../orchestrator.js";
+import { reasonToLeave, type StuckWatch } from "../orchestrator.js";
+import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
@@ -121,8 +122,6 @@ const MAX_REASONING_ONLY_NUDGES = 2;
 export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 // Bound schema drops despite a shrinking tool set so pathological rejections cannot burn the turn.
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
-/** Failures that say the model cannot be reached or used at all, whatever is asked. */
-const UNAVAILABLE_MODEL: ReadonlySet<string> = new Set(["network", "api-key", "model"]);
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
@@ -169,7 +168,7 @@ export async function queryLoop(
       /** Set while the conversation may still move up to the model for hard tasks. */
       stuckWatch?: StuckWatch;
       /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
-      leaveEasy?: () => Promise<boolean>;
+      leaveEasy?: (reason: LeaveReason) => Promise<boolean>;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -347,6 +346,10 @@ export async function queryLoop(
     // Whether the turn already has something of an answer. Until then it may start over on another model.
     let answered = false;
     let unreachable = false;
+    let triesUsedUp = false;
+    // The turn starts over: everything above and below is bound to the route, so the loop is entered anew instead of changed.
+    const startOver = () => queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
+      { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
@@ -361,6 +364,7 @@ export async function queryLoop(
             } : undefined;
         },
         onStatus: (status) => {
+          if (status.phase === "attempt") triesUsedUp = status.attempt === status.maxAttempts;
           if (status.phase === "fallback") {
             turnModelSettings = undefined;
             roundFellBack = true;
@@ -1251,6 +1255,8 @@ export async function queryLoop(
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {
+        // The easy model's window was not known, or smaller than stated.
+        if (!answered && await bounds.leaveEasy?.("too-long")) return startOver();
         log.warn(
           `queryLoop: EARLY-EXIT(context_error after token preflight) — round=${roundIndex} err="${(stream.errorMessage ?? "").slice(0, 100)}" (estimator drift suspected)`,
         );
@@ -1294,14 +1300,6 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
-        // The easy model cannot serve and has said nothing: the turn starts over, on the hard model when that one can be used. Everything
-        // above is bound to the route, so the loop is entered anew instead of changed.
-        if (bounds.leaveEasy && !answered && (unreachable || UNAVAILABLE_MODEL.has(stream.classification))) {
-          await bounds.leaveEasy();
-          return queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
-            { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
-        }
-
         // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
         const rejectedTool = rejectedToolNameFromError(
           stream.providerError,
@@ -1362,6 +1360,11 @@ export async function queryLoop(
           // Schema retry does not consume an assistant round; total iterations remain budget-bounded.
           continue;
         }
+
+        // The easy model cannot answer and has said nothing: the hard one does. When that one cannot be used either, a model that could
+        // not be reached gets its usual tries.
+        const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp }) : undefined;
+        if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver();
 
         if (
           self.shouldAutoCompactForRateLimit(stream) &&

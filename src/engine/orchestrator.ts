@@ -3,7 +3,7 @@ import type { ChatRouteRef } from "../shared/chat-route.js";
 import type { DecisionModelEntry } from "../shared/decision-model.js";
 import { parseFileMentionReferences } from "../shared/file-mention-reference.js";
 import {
-  activeOrchestrator, ORCHESTRATOR_MESSAGE_CHARS, ORCHESTRATOR_THRESHOLD, type MisfitReason, type ModelPick, type RaiseReason,
+  activeOrchestrator, ORCHESTRATOR_MESSAGE_CHARS, ORCHESTRATOR_THRESHOLD, type LeaveReason, type MisfitReason, type ModelPick, type RaiseReason,
 } from "../shared/orchestrator.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
@@ -130,10 +130,31 @@ async function startOver(self: ConversationLoop, signal: AbortSignal): Promise<b
   return true;
 }
 
+const NO_IMAGES = /(?:does not|doesn't|cannot|not) (?:support|accept|take)[^.]{0,40}(?:image|vision)|(?:image|vision)[^.]{0,40}not supported/i;
+const NO_MODEL = /model.{0,120}(?:not found|does not exist|not loaded)|(?:unknown|no such) model/i;
+
+/** Why a failed first request means that the easy model cannot answer this turn. Undefined for a declined answer and for a request that
+ * would be refused anywhere: those stay errors. */
+export function reasonToLeave(
+  { classification, providerError }: { classification: string; providerError: { statusCode?: number; messagePreview: string } },
+  { unreachable, triesUsedUp }: { unreachable: boolean; triesUsedUp: boolean },
+): LeaveReason | undefined {
+  const { statusCode, messagePreview } = providerError;
+  if (unreachable) return "easy-unavailable";
+  if (classification === "refusal") return undefined;
+  if (NO_IMAGES.test(messagePreview)) return "attachment";
+  if (statusCode === 401 || statusCode === 403) return "easy-refused";
+  if (statusCode === 404 || NO_MODEL.test(messagePreview)) return "easy-missing";
+  if (triesUsedUp) return "easy-busy";
+  if (statusCode !== undefined) return undefined;
+  return classification === "api-key" ? "easy-refused" : classification === "model" ? "easy-missing"
+    : classification === "network" ? "easy-unavailable" : undefined;
+}
+
 /** Moves up at once because the easy model cannot serve, whatever the switch for stuck conversations says. Only for a turn that has
  * not had an answer yet. False when the conversation has to stay where it is. */
 export async function leaveEasy(
-  self: ConversationLoop, messageId: string, reason: MisfitReason | "easy-unavailable", signal: AbortSignal,
+  self: ConversationLoop, messageId: string, reason: LeaveReason, signal: AbortSignal,
 ): Promise<boolean> {
   if (!mayMoveUp(self)) return false;
   const unchanged = unchangedSince(self);

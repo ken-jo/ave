@@ -178,7 +178,7 @@ async function* attemptStreamWithRetries(
     });
     try {
       callbacks?.onAttempt?.(provider, params);
-      yield* attemptStream(provider, callbacks?.givesUpOn ? { ...params, singleTry: true } : params);
+      yield* attemptStream(provider, attempt === 1 && callbacks?.givesUpOn ? { ...params, singleTry: true } : params);
       return;
     } catch (err) {
       throwIfAborted(params.abortSignal);
