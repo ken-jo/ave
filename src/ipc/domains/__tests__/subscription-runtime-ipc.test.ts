@@ -737,6 +737,32 @@ describe("common subscription runtime IPC", () => {
     expect(readModels()).toEqual([selection, { kind: "none", reason: "no-connected-provider" }]);
   });
 
+  it("asks for a model once a subscription is signed in while no model is chosen, and for a provider after sign-out", async () => {
+    const { deps, currentLlm } = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const send = vi.fn();
+    deps.getAppWindows.mockReturnValue([{
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send },
+    }]);
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    const readModels = () => send.mock.calls.filter(([name]) => name === SETTINGS.updated).map(([, snapshot]) => snapshot.activeChatModel);
+    const signedOut = { ...readyStatus("codex"), connection: "signed-out" } as const;
+
+    runtime.getStatus.mockResolvedValueOnce(signedOut);
+    await invoke(CHANNELS.settings.subscriptionRuntimeStatus, "codex");
+    runtime.getStatus.mockResolvedValueOnce(readyStatus("codex"));
+    await invoke(CHANNELS.settings.subscriptionRuntimeStatus, "codex", { refresh: true });
+    await vi.waitFor(() => expect(readModels()).toEqual([{ kind: "none", reason: "no-model-selected" }]));
+    expect(currentLlm().activeChatRuntime).toEqual({ kind: "api" });
+
+    runtime.logout.mockResolvedValueOnce(signedOut);
+    await invoke(CHANNELS.settings.subscriptionLogout, "codex");
+    await vi.waitFor(() => expect(readModels().at(-1)).toEqual({ kind: "none", reason: "no-connected-provider" }));
+  });
+
   it("serves settings status and catalog reads from the runtime cache unless the user asks to check again", async () => {
     const deps = makeDeps();
     const { registerSettingsHandlers } = await import("../settings.js");

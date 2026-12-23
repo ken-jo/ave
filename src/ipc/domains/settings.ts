@@ -57,6 +57,7 @@ import type {
 import { SettingsWriteRefusedError } from "../../data/settings-store.js";
 import type { ActiveChatModel } from "../../shared/active-chat-model.js";
 import {
+  noteSubscriptionConnection,
   resolveMainActiveChatModel,
   type ActiveChatModelSettingsReader,
   type SubscriptionConnectionReader,
@@ -467,6 +468,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     request: number | undefined,
     result: SubscriptionRuntimeActionResult,
     notify: boolean,
+    choosingModel = false,
   ): boolean => {
     if (statusRequestByProvider.get(provider) !== request || mutationsByProvider.has(provider)) return false;
     const connected = result.ok && result.status.connection === "connected";
@@ -476,6 +478,14 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     connectionByProvider.set(provider, observation);
     if (notify && previous) publishSubscriptionRuntimeStatusUpdated(provider);
     const route = settingsService.get("llm")?.activeChatRuntime;
+    noteSubscriptionConnection(provider, connected);
+    if (route?.kind !== "subscription" && (connected ? !choosingModel : previous)) {
+      // With no chat model yet, a sign-in turns "connect a provider" into "choose a model".
+      void resolveMainActiveChatModel(settingsService).then((active) =>
+        active.kind === "none" ? broadcastSettingsSnapshot(deps, () => connectionByProvider.get(provider) === observation) : undefined,
+      ).catch((err) => { log.warn({ err }, "Could not publish subscription status"); });
+      return true;
+    }
     if (route?.kind !== "subscription" || route.provider !== provider) return true;
     const transition = activeChatRuntimeTransitionRevision;
     void broadcastSettingsSnapshot({
@@ -494,6 +504,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       runtime: SubscriptionRuntimeService,
       runtimeId: SubscriptionRuntimeId,
     ) => Promise<SubscriptionRuntimeStatus>,
+    choosingModel = false,
   ): Promise<SubscriptionRuntimeActionResult> => {
     startStatusRequest(provider);
     mutationsByProvider.set(provider, (mutationsByProvider.get(provider) ?? 0) + 1);
@@ -505,7 +516,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       if (remaining > 0) mutationsByProvider.set(provider, remaining);
       else mutationsByProvider.delete(provider);
     }
-    publishActiveSubscriptionStatus(provider, startStatusRequest(provider), result, false);
+    publishActiveSubscriptionStatus(provider, startStatusRequest(provider), result, false, choosingModel);
     publishSubscriptionRuntimeStatusUpdated(provider);
     return result;
   };
@@ -1281,7 +1292,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         return { ok: false as const, error: "subscription-chat-unavailable" as const };
       }
       const selectionIntentRevision = ++activeChatRuntimeSelectionIntentRevision;
-      const verified = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.verify(provider));
+      // The switch below announces the chosen model itself.
+      const verified = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.verify(provider), true);
       if (!verified.ok) {
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", verified.error);
         return verified;

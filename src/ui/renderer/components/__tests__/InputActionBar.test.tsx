@@ -12,6 +12,8 @@ import type { ConversationShellRoute, ConversationShellRouteStatus } from "../..
 import type { SubscriptionRuntimeId, SubscriptionRuntimeStatus } from "../../../../shared/subscription-runtime.js";
 import { ERROR_MESSAGE_KEYS } from "../../tabs/SubscriptionProvidersSection.js";
 import type { AveApi } from "../../types.js";
+import { getOnboardingBlockerCount, subscribeOnboardingBlockers } from "../../../../components/ui/modal-presence.js";
+import { requestModelPicker } from "../../utils/model-picker-request.js";
 import type { RolePreset } from "../../../../data/role-presets.js";
 import type {
   DynamicNativeMenuAction,
@@ -968,6 +970,27 @@ describe("model card (status-row model cell)", () => {
     await act(async () => { fireEvent.click(view.getByTestId("iab-status-model")); });
     return view.findByTestId("model-quick-picker");
   };
+  it("opens on a request for its own conversation, one made before it was drawn included, and registers while open", async () => {
+    getSettings.mockResolvedValue(settingsWithPins());
+    let present = 0;
+    const countPresent = () => { present = getOnboardingBlockerCount(); };
+    const stop = subscribeOnboardingBlockers(countPresent);
+    try {
+      const view = renderBar({ sessionId: "chat-a" });
+      expect(view.queryByTestId("model-quick-picker")).toBeNull();
+      act(() => { requestModelPicker("chat-a"); });
+      const card = await view.findByTestId("model-quick-picker");
+      expect(present).toBe(1);
+      fireEvent.keyDown(card, { key: "Escape" });
+      await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
+      expect(present).toBe(0);
+      act(() => { requestModelPicker("chat-b"); });
+      expect(view.queryByTestId("model-quick-picker")).toBeNull();
+      expect(await renderBar({ sessionId: "chat-b" }).findByTestId("model-quick-picker")).toBeTruthy();
+    } finally {
+      stop();
+    }
+  });
   const onSubscription = (model: string | null) => {
     const base = settingsWithPins();
     return {

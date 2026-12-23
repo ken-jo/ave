@@ -4273,6 +4273,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "modelBilling.apiKey": "설정한 본인의 API 키로 청구됩니다.",
 
   // modelPicker
+  "modelPicker.choose": "모델 선택하기",
   "modelPicker.searchPlaceholder": "모델 또는 공급자 검색",
   "modelPicker.providers": "공급자",
   "modelPicker.models": "모델",
@@ -6156,6 +6157,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "welcomeDialog.connectBody": "Ave는 모델 제공자를 통해 답합니다. API 키, 이미 쓰고 있는 구독, 키 없이 쓰는 모델 중 하나를 고르세요. 설정에서 언제든 바꿀 수 있습니다.",
   "welcomeDialog.providerReady": "연결되어 있어 바로 대화할 수 있습니다.",
   "welcomeDialog.providerMissing": "아직 준비된 제공자가 없습니다. 대화하려면 먼저 하나를 설정하세요.",
+  "welcomeDialog.modelMissing": "제공자가 연결되었습니다. 이제 대화할 모델을 고르세요.",
   "welcomeDialog.providerChecking": "제공자 상태를 확인하는 중…",
   "welcomeDialog.openProviderSettings": "제공자 설정하기",
   "welcomeDialog.continue": "계속",

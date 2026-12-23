@@ -104,12 +104,18 @@ describe("main's active chat model", () => {
     },
   );
 
-  it("does not adopt a credential saved for a vendor that is not active", async () => {
+  it("asks for a model, and picks none itself, when only a vendor that is not active has a credential", async () => {
     const settingsService = fakeSettings({ secrets: { "llm.apiKey.claude": "sk-ant-test" } });
-    expect(await resolveMainActiveChatModel(settingsService)).toEqual({
-      kind: "none",
-      reason: "no-connected-provider",
-    });
+    expect(await resolveMainActiveChatModel(settingsService)).toEqual({ kind: "none", reason: "no-model-selected" });
+    expect(await providerFor(settingsService)).toBeNull();
+  });
+
+  it("asks for a model when an installed gateway has a key or needs none", async () => {
+    const keyed = fakeSettings({ presets: [PRESET], secrets: { [marketplaceProviderPresetSecretKey(PRESET.providerId)]: "fixture-key" } });
+    expect(await resolveMainActiveChatModel(keyed)).toEqual({ kind: "none", reason: "no-model-selected" });
+    const keyless = fakeSettings({ presets: [{ ...PRESET, requiresApiKey: false }] });
+    expect(await resolveMainActiveChatModel(keyless)).toEqual({ kind: "none", reason: "no-model-selected" });
+    expect(await resolveMainActiveChatModel(fakeSettings({ presets: [PRESET] }))).toEqual({ kind: "none", reason: "no-connected-provider" });
   });
 
   it("reports a connected handshake-only route with no model as no-model-selected", async () => {

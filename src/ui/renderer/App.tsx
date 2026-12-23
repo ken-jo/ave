@@ -64,6 +64,7 @@ import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
 import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
+import { requestModelPicker } from "./utils/model-picker-request.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
 import { getWebSurfaces } from "./preview/web-surfaces.js";
@@ -1901,6 +1902,10 @@ export function App() {
     openProviderSettings();
     return settingsPresenceKey(paneId);
   }, [openProviderSettings]);
+  const openWelcomeModelPicker = useCallback(() => {
+    setActiveView("home");
+    return requestModelPicker(chatGroupSessions.read(chatGroupsRef.current.focusedId)?.currentSessionId ?? "");
+  }, [chatGroupSessions, setActiveView]);
   const openGuideDestination = useCallback((destination: GuideDestination) => {
     switch (destination) {
       case "provider": openProviderSettings(); return;
@@ -3446,9 +3451,11 @@ export function App() {
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
+              modelMissing={activeChatModel?.kind === "none" && activeChatModel.reason === "no-model-selected"}
               onShown={onboarding.markWelcomeSeen}
               onGateEvaluated={onboarding.recordWelcomeGateEvaluation}
               onOpenProviderSettings={openWelcomeProviderSettings}
+              onOpenModelPicker={openWelcomeModelPicker}
               onReturnFromProviderSettings={handleInlineSettingsSaved}
               onSettle={onboarding.settleWelcome}
               onCloseForNow={onboarding.closeWelcomeForNow}

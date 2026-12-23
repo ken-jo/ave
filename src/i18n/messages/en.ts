@@ -4271,6 +4271,7 @@ export const en = {
   "modelBilling.apiKey": "Billed to your configured API key.",
 
   // modelPicker
+  "modelPicker.choose": "Choose a model",
   "modelPicker.searchPlaceholder": "Search models or providers",
   "modelPicker.providers": "Providers",
   "modelPicker.models": "Models",
@@ -6154,6 +6155,7 @@ export const en = {
   "welcomeDialog.connectBody": "Ave answers through a model provider: an API key, a subscription you already use, or a model that needs no key. You can change it any time in Settings.",
   "welcomeDialog.providerReady": "Ave is connected and ready to chat.",
   "welcomeDialog.providerMissing": "No provider is ready yet. Set one up to start chatting.",
+  "welcomeDialog.modelMissing": "A provider is connected. Now choose a model to chat with.",
   "welcomeDialog.providerChecking": "Checking your provider…",
   "welcomeDialog.openProviderSettings": "Set up a provider",
   "welcomeDialog.continue": "Continue",

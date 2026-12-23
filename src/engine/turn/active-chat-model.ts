@@ -7,6 +7,7 @@ import {
 import {
   canUseLlmVendorWithoutApiKey,
   getLlmVendorSettings,
+  LLM_VENDORS,
 } from "../../shared/llm-vendor-defaults.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
@@ -40,6 +41,30 @@ async function activeApiRouteConnected(
   return await settingsService.hasStoredSecret(secretKeyFor(vendor));
 }
 
+/** Subscriptions whose latest status answer said connected. Asking a runtime takes seconds, so settings reads never do. */
+const connectedSubscriptions = new Set<SubscriptionRuntimeId>();
+
+export function noteSubscriptionConnection(provider: SubscriptionRuntimeId, connected: boolean): void {
+  if (connected) connectedSubscriptions.add(provider);
+  else connectedSubscriptions.delete(provider);
+}
+
+/** Whether anything the user set up could serve a chat once they choose one of its models. */
+async function hasConnectedProvider(settingsService: ActiveChatModelSettingsReader): Promise<boolean> {
+  if (connectedSubscriptions.size > 0) return true;
+  const { vendors } = settingsService.get("llm");
+  for (const vendor of LLM_VENDORS) {
+    const block = vendors?.[vendor];
+    if (block && canUseLlmVendorWithoutApiKey(vendor, block)) return true;
+    if (vendor === "vertex-ai" ? block?.vertexProject : await settingsService.hasStoredSecret(secretKeyFor(vendor))) return true;
+  }
+  for (const preset of settingsService.get("marketplace").installedProviderPresets ?? []) {
+    if (preset.requiresApiKey === false ? preset.baseUrl.trim()
+      : await settingsService.hasStoredSecret(marketplaceProviderPresetSecretKey(preset.providerId))) return true;
+  }
+  return false;
+}
+
 export async function resolveMainActiveChatModel(
   settingsService: ActiveChatModelSettingsReader,
   env: NodeJS.ProcessEnv = process.env,
@@ -50,5 +75,9 @@ export async function resolveMainActiveChatModel(
     return resolveActiveChatModel(llm, await isSubscriptionConnected?.(llm.activeChatRuntime.provider) === true);
   }
   if (llm.retiredProvider) return resolveActiveChatModel(llm, false);
-  return resolveActiveChatModel(llm, await activeApiRouteConnected(settingsService, env));
+  const active = resolveActiveChatModel(llm, await activeApiRouteConnected(settingsService, env));
+  // Another connected provider needs a model choice, not a key; which model is the user's to say.
+  return active.kind === "none" && active.reason === "no-connected-provider" && await hasConnectedProvider(settingsService)
+    ? { kind: "none", reason: "no-model-selected" }
+    : active;
 }

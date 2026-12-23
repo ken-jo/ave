@@ -29,6 +29,8 @@ export interface WelcomeDialogProps {
   workspaceReady: boolean;
   /** The app's chat readiness, null while it loads. */
   providerReady: boolean | null;
+  /** A provider is connected and no model is chosen yet: Welcome asks for the model, not for a key. */
+  modelMissing: boolean;
   /** Welcome painted for this request. */
   onShown: () => void;
   /**
@@ -36,6 +38,8 @@ export interface WelcomeDialogProps {
    * aside while that view is registered (mounted and drawn in its pane), whichever pane has focus.
    */
   onOpenProviderSettings: () => string;
+  /** Opens the chat's model list and returns the registry key it holds while open; Welcome waits the same way. */
+  onOpenModelPicker: () => string;
   /** The user came back from provider settings; readiness is probed again. */
   onReturnFromProviderSettings: () => void;
   onSettle: (outcome: WelcomeOutcome) => Promise<boolean>;
@@ -77,8 +81,10 @@ export function WelcomeDialog({
   request,
   workspaceReady,
   providerReady,
+  modelMissing,
   onShown,
   onOpenProviderSettings,
+  onOpenModelPicker,
   onReturnFromProviderSettings,
   onSettle,
   onCloseForNow,
@@ -295,11 +301,12 @@ export function WelcomeDialog({
     onCloseForNow();
   }, [saving, onCloseForNow, returnFocus]);
 
-  const openProviderSettings = useCallback(() => {
+  const stepAsideFor = useCallback((openSurface: () => string) => {
     sawSettingsRef.current = false;
     setPhase("away");
-    setAwayKey(onOpenProviderSettings());
-  }, [onOpenProviderSettings]);
+    setAwayKey(openSurface());
+  }, []);
+  const ready = providerReady === true && !modelMissing;
 
   // Continue hands focus to the new step's heading, so its context is read first and a second Enter does not land on the
   // button that replaced Continue.
@@ -374,12 +381,12 @@ export function WelcomeDialog({
             className="flex items-center gap-2 text-body-sm"
             role="status"
             data-testid="welcome-dialog:provider-status"
-            data-ready={providerReady === true ? "true" : "false"}
+            data-ready={ready ? "true" : "false"}
           >
-            {providerReady === true
+            {ready
               ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden />
               : <CircleDashed className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />}
-            {t(providerReady === true
+            {t(modelMissing ? "welcomeDialog.modelMissing" : ready
               ? "welcomeDialog.providerReady"
               : providerReady === null ? "welcomeDialog.providerChecking" : "welcomeDialog.providerMissing")}
           </p>
@@ -410,12 +417,16 @@ export function WelcomeDialog({
               <Button type="button" variant="ghost" disabled={saving} onClick={() => void settle("dismiss")} data-testid="welcome-dialog:skip">
                 {t("welcomeDialog.skip")}
               </Button>
-              {providerReady === true ? (
+              {ready ? (
                 <Button type="button" disabled={saving} onClick={continueToStart} data-testid="welcome-dialog:continue">
                   {t("welcomeDialog.continue")}
                 </Button>
+              ) : modelMissing ? (
+                <Button type="button" disabled={saving} onClick={() => stepAsideFor(onOpenModelPicker)} data-testid="welcome-dialog:choose-model">
+                  {t("modelPicker.choose")}
+                </Button>
               ) : (
-                <Button type="button" disabled={saving} onClick={openProviderSettings} data-testid="welcome-dialog:open-provider-settings">
+                <Button type="button" disabled={saving} onClick={() => stepAsideFor(onOpenProviderSettings)} data-testid="welcome-dialog:open-provider-settings">
                   {t("welcomeDialog.openProviderSettings")}
                 </Button>
               )}

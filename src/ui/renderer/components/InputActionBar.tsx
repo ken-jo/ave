@@ -1,5 +1,5 @@
 /** Main composer actions and session controls share one line. */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { ArrowUp, Brain, Check, ChevronRight, HelpCircle, Lightbulb, Paperclip, Square } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
@@ -39,6 +39,8 @@ import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
 import { MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
+import { handleModelPickerRequests, modelPickerPresenceKey } from "../utils/model-picker-request.js";
+import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
@@ -454,6 +456,7 @@ export function ComposerStatusRow({
         <>
           <PlanUsageComposerControls />
           <ModelQuickPicker
+            sessionId={sessionId}
             vendorModel={vendorModel}
             displayModel={displayModel}
             enableThinking={enableThinkingChat}
@@ -821,6 +824,7 @@ function ReasoningGauge({ level }: { level: ReasoningLevel }): React.JSX.Element
 }
 
 function ModelQuickPicker({
+  sessionId,
   vendorModel,
   displayModel,
   enableThinking,
@@ -828,6 +832,7 @@ function ModelQuickPicker({
   onToggleThinking,
   onOpenModelSettings,
 }: {
+  sessionId: string | undefined;
   vendorModel: string;
   displayModel: string;
   enableThinking: boolean;
@@ -841,6 +846,15 @@ function ModelQuickPicker({
   // told the chip is not outside, and the chip toggles like the trigger does. Whichever of the two opened the card gets focus back when it closes.
   const chipRef = useRef<HTMLButtonElement>(null);
   const openedByChipRef = useRef(false);
+  const drawn = useContext(OnboardingSurfaceVisibilityContext);
+  useOnboardingBlocker(open, "settings", modelPickerPresenceKey(sessionId));
+  useEffect(() => {
+    if (!drawn) return;
+    return handleModelPickerRequests(sessionId, () => {
+      openedByChipRef.current = false;
+      setOpen(true);
+    });
+  }, [drawn, sessionId]);
   // Held from mount, so opening never waits for a read that checks a subscription's connection.
   const [settings, setSettings] = useState<AppSettings | null>(null);
   useEffect(() => {
