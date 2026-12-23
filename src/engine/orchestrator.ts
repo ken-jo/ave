@@ -96,28 +96,38 @@ const quietly = (work: Promise<void>): Promise<void> => work.catch((error: unkno
   log.warn({ err: error }, "the orchestrator could not finish; the conversation keeps its model");
 });
 
+/** What `work` gives within one limit counted from now, whatever ran before it; undefined when it takes longer. */
+function turnLimit(signal: AbortSignal): <T>(work: Promise<T>) => Promise<T | undefined> {
+  const endsAt = performance.now() + TOOL_TIMEOUT_POLICY.orchestratorMs;
+  return async (work) => {
+    const outcome = await runWithCeiling(() => work, Math.max(1, endsAt - performance.now()), signal, "orchestrator");
+    return outcome.ok ? outcome.value : undefined;
+  };
+}
+
 async function pickFirst(self: ConversationLoop, easy: ChatRouteRef, judge: Judge, message: TaskMessage): Promise<void> {
   const unchanged = unchangedSince(self);
+  const limit = turnLimit(message.signal);
+  // Prepared beside the question, so a yes does not wait for it afterwards.
+  const prepared = self.usableProvider(easy).catch(() => null);
   const { decide } = await import("./decision/decision-model.js");
-  const judged = await runWithCeiling((signal) => Promise.all([
-    decide(self.deps, judge, {
-      state: judgeState(self, message), questions: { easy: EASY }, timeoutMs: TOOL_TIMEOUT_POLICY.orchestratorMs, signal,
-      functionId: MODEL_CALL_FUNCTION_IDS.orchestrator,
-    }),
-    self.usableProvider(easy),
-  ]), TOOL_TIMEOUT_POLICY.orchestratorMs, message.signal, "orchestrator");
+  const outcome = await decide(self.deps, judge, {
+    state: judgeState(self, message), questions: { easy: EASY }, timeoutMs: TOOL_TIMEOUT_POLICY.orchestratorMs, signal: message.signal,
+    functionId: MODEL_CALL_FUNCTION_IDS.orchestrator,
+  });
+  const isEasy = outcome.kind === "answers" && outcome.answers.easy.probability >= ORCHESTRATOR_THRESHOLD;
+  const provider = isEasy ? await limit(prepared) : null;
   if (message.signal.aborted || !unchanged()) return;
-  const [outcome, provider] = judged.ok ? judged.value : [undefined, null];
   const { messageId } = message;
   const { settingsService } = self.deps;
   const hard = chatRouteModelName(settingsService, undefined);
-  if (outcome?.kind !== "answers") {
-    if (outcome) log.info({ reason: outcome.reason }, "the judge gave no answer; using the model for hard tasks");
+  if (outcome.kind !== "answers") {
+    log.info({ reason: outcome.reason }, "the judge gave no answer; using the model for hard tasks");
     await self.applyModelPick({ first: { reason: "judge-failed", messageId, model: hard, judge: judgeName(judge) } });
     return;
   }
   const basis = { messageId, probability: outcome.answers.easy.probability, latencyMs: outcome.latencyMs, judge: judgeName(judge) };
-  if (basis.probability < ORCHESTRATOR_THRESHOLD) await self.applyModelPick({ first: { ...basis, reason: "hard", model: hard } });
+  if (!isEasy) await self.applyModelPick({ first: { ...basis, reason: "hard", model: hard } });
   else if (!provider) await self.applyModelPick({ first: { ...basis, reason: "easy-unavailable", model: hard } });
   else await self.applyModelPick({ first: { ...basis, reason: "easy", model: chatRouteModelName(settingsService, easy) } }, { route: easy, provider });
 }
@@ -127,16 +137,21 @@ async function judgeLater(
   self: ConversationLoop, judge: Judge, message: TaskMessage, onRaised: (from: string, to: string, reason: RaiseReason) => void,
 ): Promise<void> {
   const unchanged = unchangedSince(self);
+  const limit = turnLimit(message.signal);
+  const prepared = self.usableProvider(undefined).catch(() => null);
   const { decide } = await import("./decision/decision-model.js");
   const outcome = await decide(self.deps, judge, {
     state: judgeState(self, message), questions: { wrong: WRONG, harder: HARDER }, timeoutMs: TOOL_TIMEOUT_POLICY.orchestratorMs,
     signal: message.signal, functionId: MODEL_CALL_FUNCTION_IDS.orchestrator,
   });
-  if (outcome.kind !== "answers" || message.signal.aborted || !unchanged()) return;
+  if (outcome.kind !== "answers") return;
   const { wrong, harder } = outcome.answers;
   const isWrong = wrong.probability >= ORCHESTRATOR_THRESHOLD;
   if (!isWrong && harder.probability < ORCHESTRATOR_THRESHOLD) return;
-  await moveUp(self, {
+  const provider = await limit(prepared);
+  // Not known in time: this turn stays where it is, and the next message is judged again.
+  if (provider === undefined || message.signal.aborted || !unchanged()) return;
+  await moveUp(self, provider, {
     reason: isWrong ? "answer-was-wrong" : "harder-message",
     messageId: message.messageId,
     probability: isWrong ? wrong.probability : harder.probability,
@@ -145,17 +160,14 @@ async function judgeLater(
   }, onRaised);
 }
 
-/** Moves to the hard model at once before a turn's first request, else from the next turn on. Its model is checked first. */
+/** Moves to the hard model at once before a turn's first request, else from the next turn on. Without a provider for it, it says so. */
 async function moveUp(
-  self: ConversationLoop, basis: Omit<NonNullable<ModelPick["raised"]>, "model" | "held">,
+  self: ConversationLoop, provider: Awaited<ReturnType<ConversationLoop["usableProvider"]>>, basis: Omit<NonNullable<ModelPick["raised"]>, "model" | "held">,
   onRaised: (from: string, to: string, reason: RaiseReason) => void, nextTurn = false,
 ): Promise<void> {
-  const unchanged = unchangedSince(self);
   const { settingsService } = self.deps;
   const from = chatRouteModelName(settingsService, self.conversationRoute);
   const model = chatRouteModelName(settingsService, undefined);
-  const provider = await self.usableProvider(undefined);
-  if (!unchanged()) return;
   if (!provider) {
     await self.applyModelPick({ ...self.modelPick, raised: { ...basis, model, held: from } });
     return;
@@ -185,7 +197,9 @@ export function watchForStuck(
   const raise = (reason: RaiseReason) => {
     if (moved) return;
     moved = true;
-    void quietly(moveUp(self, { reason, messageId }, onRaised, true));
+    const unchanged = unchangedSince(self);
+    void quietly(self.usableProvider(undefined).then((provider) =>
+      unchanged() ? moveUp(self, provider, { reason, messageId }, onRaised, true) : undefined));
   };
   return {
     toolResults(calls, results) {

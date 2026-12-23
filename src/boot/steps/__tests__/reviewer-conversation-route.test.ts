@@ -13,6 +13,8 @@ import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import type { ProviderConfig, StreamTurnParams } from "../../../engine/llm/types.js";
 import { configureHostResources } from "../../../main/host-resources.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
+import type { ChatRouteRef } from "../../../shared/chat-route.js";
+import type { DecisionModelEntry } from "../../../shared/decision-model.js";
 import { getLlmVendorSettings, llmVendorModelOptions } from "../../../shared/llm-vendor-defaults.js";
 import { systemSubagentRouteIdentity } from "../../../shared/system-subagent-model.js";
 import { ToolRegistry } from "../../../tools/registry.js";
@@ -34,6 +36,9 @@ vi.mock("../../../engine/llm/provider-factory.js", async (original) => ({
       yield { type: "message_complete", stopReason: "end_turn" };
     },
   }),
+}));
+vi.mock("../../../engine/decision/decision-model.js", () => ({
+  decide: async () => ({ kind: "answers", answers: { easy: { type: "boolean", probability: 0.95 } }, latencyMs: 1, usage: {} }),
 }));
 vi.mock("../reviewer-wiring.js", () => ({ wireReviewerAgent: wired.reviewer }));
 vi.mock("../judge-wiring.js", () => ({ wireJudgeAgent: () => undefined }));
@@ -66,8 +71,10 @@ afterEach(async () => {
   await cleanupTmpDir(dir);
 });
 
-it.each(["the chat model in Settings", "its own configured model"] as const)(
-  "keeps the permission reviewer on %s when the conversation's route changes", async (reviewerModel) => {
+it.each([
+  ["the chat model in Settings", "the person"], ["its own configured model", "the person"], ["the chat model in Settings", "the orchestrator"],
+] as const)(
+  "keeps the permission reviewer on %s when %s moves the conversation to another model", async (reviewerModel, mover) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const llm = structuredClone(DEFAULT_SETTINGS.llm);
     llm.provider = "openai";
@@ -76,6 +83,11 @@ it.each(["the chat model in Settings", "its own configured model"] as const)(
     const ownRoute = systemSubagentRouteIdentity(llm, "gemini");
     const conversationDestination = systemSubagentRouteIdentity(llm, "claude");
     assert(ownModel && ownRoute && conversationDestination);
+    const conversationRoute: ChatRouteRef = { kind: "api", vendor: "claude", model: "conversation-model", route: conversationDestination };
+    const judge: DecisionModelEntry = {
+      ref: { vendor: "gemini", model: "judge", route: ownRoute, wire: "chat" }, inputLimitBytes: 65_536, runsOnThisComputer: false,
+      consentedAt: "2026-01-02T03:04:05.000Z",
+    };
     const own = reviewerModel === "its own configured model";
     writeFileSync(wired.settingsPath, JSON.stringify({
       permissions: { judge: { model: own ? { vendor: "gemini", model: ownModel, route: ownRoute } : null } },
@@ -83,7 +95,9 @@ it.each(["the chat model in Settings", "its own configured model"] as const)(
     const getSecret = (key: string): string | null => `${key}-value`;
     const settingsService = {
       get: (key: string) => key === "llm" ? llm : key === "marketplace" ? { installedProviderPresets: [] }
-        : key === "features" ? { suggestedRepliesEnabled: false } : {},
+        : key === "features" ? { suggestedRepliesEnabled: false }
+          : key === "orchestrator" && mover === "the orchestrator" ? { mode: "by-task", easy: conversationRoute, raise: true }
+            : key === "decisionModels" ? [judge] : {},
       getSecret,
       getSecrets: (keys: readonly string[]) => readSecretsThrough({ getSecret }, keys),
       onChanged: vi.fn(),
@@ -105,8 +119,9 @@ it.each(["the chat model in Settings", "its own configured model"] as const)(
     const loop = new ConversationLoop(makeConversationLoopDeps({
       settingsService: settingsService as unknown as ConstructorParameters<typeof ConversationLoop>[0]["settingsService"],
       toolRegistry: new ToolRegistry(), permissionManager: context.permissionManager,
+      picksModelByTask: true,
     }));
-    await loop.setConversationRoute({ kind: "api", vendor: "claude", model: "conversation-model", route: conversationDestination });
+    if (mover === "the person") await loop.setConversationRoute(conversationRoute);
     await loop.runTurn("Hello.", undefined, undefined, userKeyboardTurn());
     expect(wired.sent).toEqual([{ vendor: "claude", model: "conversation-model" }]);
 

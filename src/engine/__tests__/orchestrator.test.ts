@@ -233,6 +233,32 @@ describe("a new conversation gets its model by its task", () => {
     expect(planLoop.modelPick?.first?.reason).toBe("easy-unavailable");
   });
 
+  it("does not wait longer for a sign-in check that takes its time, on either side", async () => {
+    let checked: Promise<boolean> = new Promise(() => undefined);
+    const deps = { isSubscriptionConnected: () => checked };
+    const plan = host({ orchestrator: { easy: PLAN }, deps });
+    const planLoop = await plan.openLoop();
+    const startedAt = performance.now();
+    await send(planLoop, "Do it.");
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(plan.models).toEqual([HARD]);
+    expect(planLoop.modelPick?.first).toMatchObject({ reason: "easy-unavailable", probability: 0.93 });
+
+    const { llm, models, openLoop } = host({ deps });
+    const loop = await openLoop();
+    await send(loop, "Start.");
+    llm.activeChatRuntime = PLAN;
+    says({ wrong: 0.1, harder: 0.95 });
+    const nextAt = performance.now();
+    await send(loop, "Redesign it.");
+    expect(performance.now() - nextAt).toBeLessThan(2_000);
+    expect(models).toEqual([EASY, EASY]);
+    expect(loop.modelPick?.raised).toBeUndefined();
+    checked = Promise.resolve(false);
+    await send(loop, "Redesign it now.");
+    expect(loop.modelPick?.raised?.held).toBe(EASY);
+  });
+
   it("asks while the parts of the turn that need no model run", async () => {
     const { openLoop } = host();
     const loop = await openLoop();

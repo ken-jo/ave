@@ -1447,6 +1447,8 @@ describe("main-owned settings fields on ave:settings:update", () => {
     ["upstreamProxy", "upstream-proxy-settings-main-owned"],
     // A decision model is saved only after its test and the answer about consent.
     ["decisionModels", "decision-model-settings-main-owned"],
+    // Which model answers a conversation: only the app's own window changes it, on a click.
+    ["orchestrator", "orchestrator-settings-main-owned"],
   ])("refuses a patch that names %s and writes nothing", async (field, error) => {
     const deps = makeDeps([makeWindow()]);
     const { registerSettingsHandlers } = await import("../settings.js");
