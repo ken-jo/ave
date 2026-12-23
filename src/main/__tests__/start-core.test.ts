@@ -48,7 +48,7 @@ it("owns the stops before any listener starts and gives both listeners one timel
     );
 
     await core.startTailnetSurface();
-    expect(transports.maybeStartTailnetObserverServer.mock.lastCall![0]).not.toHaveProperty("tailnetPairedSharingRuntime");
+    expect(transports.maybeStartTailnetObserverServer.mock.lastCall?.[0]).not.toHaveProperty("tailnetPairedSharingRuntime");
   } finally {
     core.conversationSurfaceRuntime.sharedProjection.stop();
   }
