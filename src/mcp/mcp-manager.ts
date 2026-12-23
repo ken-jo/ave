@@ -1,5 +1,6 @@
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
+import { contributedMcpAccess } from "./holder-demand.js";
 import { mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
 import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -2479,6 +2480,17 @@ export class McpManager {
     this.governance.unregisterRuntimeApproval(config.id);
     this.governance.registerRuntimeApproval(userApproval);
     return { storedTrust: stored };
+  }
+
+  /** The folders every saved server approval lets a contained server write, whether or not that server runs now. */
+  async savedWriteFolders(): Promise<readonly string[]> {
+    const { servers, primaryInvalid } = await this.readConfigFile();
+    if (primaryInvalid) throw new Error("MCP server configuration cannot be read");
+    const receipts = contributedMcpAccess();
+    for (const server of servers) {
+      if (server.transport === "stdio" && server.sandboxEnabled === true) receipts.push(await this.readUserServerTrust(server) ?? "");
+    }
+    return receipts.flatMap(receipt => readMcpAccess(receipt)?.scope.folders ?? []);
   }
 
   async getManagementState(): Promise<McpManagementState> {

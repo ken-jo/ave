@@ -193,8 +193,8 @@ export class PluginContributionTrustStore {
     this.save({ ...identityOf(identity), approvalDigest, ...(carriedFrom ? { carriedFrom } : {}) });
   }
 
-  hasMcpAccess(): boolean {
-    return this.kind === "mcpServer" && [...this.approvals.values()].some(record => record.mcpAccess !== undefined);
+  mcpAccessReceipts(): string[] {
+    return this.kind !== "mcpServer" ? [] : [...this.approvals.values()].flatMap(record => record.mcpAccess === undefined ? [] : [record.mcpAccess]);
   }
 
   /** The scope belongs to the server's name in its package, so every generation reads the one record that holds it. */
