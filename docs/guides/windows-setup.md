@@ -44,6 +44,8 @@ See Settings → Permissions for isolation status.
 
 When boot refuses, the log shows `boot: MXC holder runtime unavailable` with the reason, for example `Development extension host refused: D:\src\ave is writable by S-1-5-11`. `bun run start` and other plain builds do not include the development holder.
 
+Extension confinement is a separate switch and is off by default. With it on, a development build refuses a hook or server program that the container does not accept and shows no "Run once" card. See [how hooks and servers start](./local-plugin-development.md#how-hooks-and-servers-start).
+
 ## 3. What the Windows launcher sets
 
 `scripts/run-electron.mjs` (with `scripts/lib/electron-launch-options.mjs` and `scripts/electron-flags.mjs`) applies these on `win32`:

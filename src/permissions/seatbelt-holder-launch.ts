@@ -20,7 +20,7 @@ import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from ".
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
-import { buildSeatbeltSandboxWritePolicy, type McpWriteScope } from "./sandbox-write-policy.js";
+import { buildSeatbeltSandboxWritePolicy, type ClosedGitContainer } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -77,14 +77,15 @@ export interface SeatbeltHolderFloors {
   /** The write roots as the mandatory write policy narrowed them. */
   readonly allowWrite: readonly string[];
   readonly routingPins?: readonly string[];
+  readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly lookups: PosixPolicyLookups;
 }
 
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
-export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots"> & { mcp?: McpWriteScope }, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
+export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const mandatory = await runWithSandboxWritePreflight(signal, () => buildSeatbeltSandboxWritePolicy(
-    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path), undefined, input.mcp));
+    [...input.writeRoots], undefined, sensitive.map(entry => typeof entry === "string" ? entry : entry.path)));
   // A shell reports a withheld root beside its result; a holder has no result, and running it without a root it was
   // admitted to write would fail later and opaquely, so the start is refused by name.
   if (mandatory.narrowedWriteRoots.length > 0) {
@@ -98,6 +99,7 @@ export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaun
     floors: Object.freeze([...seatbeltHolderFloorRows(), ...mandatory.literalRows, ...mandatory.patternRows]),
     allowWrite: Object.freeze([...mandatory.allowWrite]),
     routingPins: Object.freeze(mandatory.routingPins),
+    closedGitContainers: Object.freeze(mandatory.closedGitContainers),
     lookups: { ...lookups, foldsCase },
   };
 }
@@ -170,7 +172,7 @@ export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, ho
     || (!inChain && ![...grants.readonly, ...grants.readwrite].some(coversCwd))) {
     throw new SeatbeltHolderLaunchError("cwd-ungranted", `Container holder working directory is outside its filesystem grants: ${cwd}`);
   }
-  const profile = buildSeatbeltHolderProfile({ model, grants, lookups, unixSocketRoots: [], routingPins: host.routingPins, proxyPort, labels: input.labels });
+  const profile = buildSeatbeltHolderProfile({ model, grants, lookups, unixSocketRoots: [], routingPins: host.routingPins, closedGitContainers: host.closedGitContainers, proxyPort, labels: input.labels });
   const env = Object.freeze(holderEnvironment(input.env, input.network));
   const argv = Object.freeze(["-p", profile, HOLDER_SHELL, "-c", HOLDER_READY_SHIM, "ave-holder", input.command, ...input.args]);
   const record = { profile, argv, env, cwd, proxyPort };

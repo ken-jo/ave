@@ -75,7 +75,7 @@ describe("the extension start card, notice and audit rows at boot", () => {
     asker.notify(late, "unattended");
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(2));
     const bodies = deliver.mock.calls.map(([notice]) => notice.body);
-    expect(bodies[0]).toMatch(/^Notes \(notes\) was not started: the container check did not finish in time and you declined to run it without OS isolation\. Restart Ave to run the check again; if the Windows sandbox is not installed, install it/);
+    expect(bodies[0]).toMatch(/^Notes \(notes\) was not started: the container check did not finish in time and you declined to run it without OS isolation\. Restart Ave to run the check again\.$/);
     expect(bodies[1]).toMatch(/^Notes \(notes\) was not started: the container check did not finish in time, it would run without OS isolation and nobody approved it\./);
     setLocale("ko");
     await asker.ask([late], { sessionId: "s1" });

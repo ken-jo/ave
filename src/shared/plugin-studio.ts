@@ -2,7 +2,7 @@ import type { AgentPluginMcpDiagnostic } from "./agent-plugin-mcp-diagnostic.js"
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
 import type { McpServerConfigDto } from "../mcp/types.js";
 import type { ImportedHookEntry } from "../hooks/hook-import-export.js";
-import type { ComponentConsent } from "./git-marketplace.js";
+import type { ComponentConsent, ComponentStartConfinement } from "./git-marketplace.js";
 
 export type StudioOrigin =
   | { kind: "copied"; from: { kind: string; name: string; version?: string } }
@@ -96,7 +96,7 @@ export interface StudioLocalPreview {
   description: string;
   files: Array<{ path: string; text: string | null }>;
   components: AgentPluginComponents;
-  hookConfinement: "sandboxed" | "user-permissions";
+  startConfinement: ComponentStartConfinement;
   treeDigest: string;
   expiresAt: string;
 }
@@ -130,7 +130,7 @@ export interface LocalExecutionReview {
   path: string;
   scope: "profile" | "project";
   components: AgentPluginComponents;
-  hookConfinement: StudioLocalPreview["hookConfinement"];
+  startConfinement: ComponentStartConfinement;
   pendingMcp: string[];
   pendingHooks: number[];
 }
