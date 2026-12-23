@@ -7724,7 +7724,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowTemplates.requestChanges": "변경 요청",
   "workflowTemplates.openJoinFolder": "병합 폴더 열기",
   "workflowTemplates.openJoinFailed": "병합 폴더를 열 수 없습니다.",
-  "workflowTemplates.joinResolveHint": "실패한 병합은 Ave가 되돌렸기 때문에 병합 폴더에는 충돌 표시가 없습니다. 충돌을 해결하려면 그 폴더에서 터미널을 여세요. `git worktree list`로 각 단계의 커밋을 볼 수 있습니다. 위에 나온 단계마다 `git merge COMMIT`을 실행하고, 파일을 고친 뒤 커밋하세요. 그런 다음 병합 재시도를 누르세요.",
+  "workflowTemplates.joinResolveHint": "실패한 병합은 Ave가 되돌렸기 때문에 병합 폴더에는 충돌 표시가 없습니다. 충돌을 해결하려면 그 폴더에서 터미널을 열고 `git worktree list`를 실행하세요. 단계마다 한 줄씩, 단계 이름으로 끝나는 폴더 경로와 커밋 코드가 나옵니다. 위에 나온 단계마다 그 코드를 넣어 `git merge COMMIT`을 실행하세요. 충돌이 나오면 파일을 고친 뒤 `git commit -a --no-edit`을 실행하세요. 그런 다음 병합 재시도를 누르세요.",
   "workflowTemplates.examples": "예시 템플릿",
   "workflowTemplates.exampleSteps": "예시 단계",
   "workflowTemplates.exampleParallel": "병렬",
