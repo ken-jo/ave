@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,7 @@ async function freePort(): Promise<number> {
 async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSettings>, run: (sides: {
   readonly laptop: SeededElectronContext; readonly office: SeededElectronContext;
   readonly pages: { readonly laptop: Page; readonly office: Page };
-  readonly serve: Awaited<ReturnType<typeof startServe>>; readonly projects: readonly string[]; readonly shoot: (name: string) => Promise<void>;
+  readonly serve: Awaited<ReturnType<typeof startServe>>; readonly restartOfficeWithOldPairing: () => Promise<Page>; readonly projects: readonly string[]; readonly shoot: (name: string) => Promise<void>;
 }) => Promise<void>): Promise<void> {
   const testInfo = test.info();
   const bin = testInfo.outputPath("cli");
@@ -39,7 +39,8 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
 
   const serve = await startServe({ to: ports.office, host: hostOf("office"), login: OWNER, tls: true });
 
-  const launch = (name: "laptop" | "office", others: Record<string, number | null>) => launchSeededElectron({
+  const launch = (name: "laptop" | "office", others: Record<string, number | null>, prepareHome?: (aveHome: string) => Promise<void>) => launchSeededElectron({
+    ...(prepareHome && { prepareHome }),
     mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
     historyRows: [{ role: "user", content: "Own computers", createdAt: Date.now() }],
     settings: name === "office" ? officeSettings : buildE2eBaseSettings(true, "ko"),
@@ -81,7 +82,22 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
         }
       }
     };
-    await run({ laptop, office, pages, serve, projects, shoot });
+    /** Starts it again as it was before a card said what a pairing opens. */
+    const restartOfficeWithOldPairing = async () => {
+      const kept = testInfo.outputPath("kept");
+      const folders = ["tailnet-sharing", "secrets"];
+      for (const folder of folders) await cp(join(office.aveHome, folder), join(kept, folder), { recursive: true });
+      const file = join(kept, "tailnet-sharing", "own-computers.json");
+      const records = JSON.parse(await readFile(file, "utf8")) as { incoming: { environment?: true }[] };
+      for (const incoming of records.incoming) delete incoming.environment;
+      await writeFile(file, JSON.stringify(records));
+      opened.splice(opened.indexOf(office), 1);
+      await teardownSeededElectron(office);
+      const again = await launch("office", { [hostOf("laptop")]: ports.laptop }, (aveHome) => cp(kept, aveHome, { recursive: true }));
+      opened.push(again);
+      return openInlineSettings(again.app, again.page, "remote-surfaces");
+    };
+    await run({ laptop, office, pages, serve, projects, shoot, restartOfficeWithOldPairing });
   } finally {
     for (const context of opened) await teardownSeededElectron(context);
     await serve.close();
@@ -261,6 +277,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
   const model = await startModel({
     "Hello from the laptop": { text: "First answer from the office." },
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
+    "Give a link": { text: "Read [the page](https://site.example.test/page)." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
@@ -326,21 +343,77 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await there.keyboard.press("Escape");
       await shoot("conversation");
 
+      const refused = there.getByTestId("refused-from-afar");
+      const staysThere = async (act: () => Promise<unknown>) => {
+        await expect(refused).toHaveCount(0, { timeout: 10_000 });
+        await act();
+        await expect(refused).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+        await expect(there.getByText("The file is written.")).toBeVisible();
+      };
+      await staysThere(() => there.keyboard.press("ControlOrMeta+f"));
+      await staysThere(() => there.keyboard.press("ControlOrMeta+Shift+/"));
+      await staysThere(() => there.keyboard.press("ControlOrMeta+k"));
+      await expect(there.getByTestId("slash-picker-trigger")).toHaveCount(0);
+      await composer.fill("/");
+      await expect(there.getByText("새 터미널 패널").first()).toBeVisible();
+      await expect(there.getByText(/설정 열기|업무 보드 보기|스케줄 보기|새 웹 패널/u)).toHaveCount(0);
+      await expect(there.getByText(/^\/(?:memory|model|permission|remember)/u)).toHaveCount(0);
+      await there.screenshot({ path: testInfo.outputPath("commands.png") });
+      await staysThere(() => say("/memory"));
+      await expect(composer).toHaveValue("/memory");
+      await composer.fill("");
+      await say("Give a link");
+      await staysThere(() => there.getByRole("link", { name: "the page" }).click());
+
+      // Copying there writes to this computer's clipboard, and pasting takes from it; the page cannot read it.
+      const paste = () => laptop.app.evaluate(({ webContents }, url) => {
+        webContents.getAllWebContents().find((contents) => contents.getURL() === url)?.paste();
+      }, there.url());
+      await there.getByText("First answer from the office.").hover();
+      await there.getByRole("button", { name: "복사", exact: true }).first().click();
+      await expect(composer).toHaveValue("");
+      await composer.focus();
+      await paste();
+      await expect(composer).toHaveValue("First answer from the office.");
+      await composer.fill("");
+      expect(await there.evaluate(() => navigator.clipboard.readText().then(() => "read", (error: Error) => error.name))).toBe("NotAllowedError");
+      await staysThere(() => composer.evaluate((element) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" }));
+        element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
+      }));
+
       const windows = process.platform === "win32";
       const rows = there.locator(".xterm-rows").first();
       const type = async (text: string) => {
         await there.locator(".xterm-helper-textarea").first().focus();
         await there.keyboard.type(`${text}\n`);
       };
+      await expect(refused).toHaveCount(0, { timeout: 10_000 });
       await there.getByTestId("sidebar-terminal").click();
       await expect(there.locator(".xterm-helper-textarea").first()).toBeAttached({ timeout: 30_000 });
       await type(windows ? 'clear; "pid-$PID-"' : "PS1='% '; clear; echo pid-$$-");
       await expect(rows).toContainText(/pid-\d+-/u, { timeout: 30_000 });
       const shell = Number(/pid-(\d+)-/u.exec(await rows.textContent() ?? "")?.[1]);
       expect(() => process.kill(shell, 0)).not.toThrow();
+      await there.locator(".xterm-helper-textarea").first().focus();
+      await paste();
+      await expect(rows).toContainText("First answer from the office.");
+      await expect(refused).toHaveCount(0);
+      await there.keyboard.press("Control+c");
       await expect(there.getByTestId("terminal-pane-host-chip")).toContainText("에이전트 접근 없음");
       await expect(there.getByTestId("pane-action-surface.chat")).toHaveCount(0);
       await shoot("terminal");
+      await type("clear; echo https://site.example.test/$((1+1))".replace("$((1+1))", windows ? "$(1+1)" : "$((1+1))"));
+      await expect(rows).toContainText("site.example.test/2");
+      await expect(refused).toHaveCount(0, { timeout: 10_000 });
+      const box = await rows.locator("> div", { hasText: "https://site.example.test/2" }).last().boundingBox();
+      await there.keyboard.down("ControlOrMeta");
+      await there.mouse.move((box?.x ?? 0) + 30, (box?.y ?? 0) + 6);
+      await there.mouse.move((box?.x ?? 0) + 40, (box?.y ?? 0) + 6);
+      await there.mouse.click((box?.x ?? 0) + 40, (box?.y ?? 0) + 6);
+      await there.keyboard.up("ControlOrMeta");
+      await expect(refused).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
       await expect(list(pages.office)).toContainText("지금 사용 중 · 대화 열림 · 터미널 1개 열림");
 
       serve.cutLine();
@@ -376,4 +449,27 @@ test("one computer works in the other: conversation, card, terminal, a broken li
     untilCut.settle("");
     await model.close();
   }
+});
+
+test("a pairing made before asks once more on the opened computer", async () => {
+  test.setTimeout(180_000);
+  const testInfo = test.info();
+  await withTwoComputers(buildE2eBaseSettings(true, "ko"), async ({ laptop, pages, restartOfficeWithOldPairing }) => {
+    await pair(pages);
+    const office = await restartOfficeWithOldPairing();
+    await expect(list(office)).toContainText("laptop원격 연결 · 이 컴퓨터를 엶");
+    const open = pages.laptop.getByRole("button", { name: "office 열기" });
+    await open.click();
+    await expect(pages.laptop.getByText("office에서 먼저 허용해야 합니다.")).toBeVisible();
+    const card = office.getByTestId("own-computer-environment-request");
+    await expect(card).toContainText("허용하면 laptop에서 이 컴퓨터의 모든 대화를 보고, 승인하고, 터미널을 쓸 수 있습니다.");
+    await office.screenshot({ path: testInfo.outputPath("consent-again.png") });
+    await card.getByRole("button", { name: "허용" }).click();
+    await expect(card).toHaveCount(0);
+    const { strip, there } = await openThere(laptop, pages.laptop);
+    await expect(strip.getByText("office", { exact: true })).toBeVisible();
+    // A page that closes itself takes the window with it.
+    await there.evaluate(() => { setTimeout(() => window.close(), 0); });
+    await expect.poll(() => laptop.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getTitle()))).not.toContain("office");
+  });
 });

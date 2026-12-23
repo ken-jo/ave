@@ -1,7 +1,7 @@
 /** Runs Ave's screen in a browser view on another computer: stands in for the part of Electron that its unchanged preload uses,
  * and carries what goes through it to the opened computer. Loads before the renderer. */
 import { CHANNELS } from "./contract/app-contract.js";
-import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "./shared/main-window-role.js";
+import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE, REMOTE_REFUSAL_EVENT } from "./shared/main-window-role.js";
 import { parseTerminalDataEvent } from "./shared/terminal-session.js";
 import { REMOTE_REFUSALS_SAID } from "./shared/remote-environment-access.js";
 import { createRemoteCallLine } from "./shared/remote-call-line.js";
@@ -59,6 +59,14 @@ function sayRefusal(): void {
   document.body.append(refusal);
   refusalOver = setTimeout(() => refusal.remove(), REFUSAL_MS);
 }
+window.addEventListener(REMOTE_REFUSAL_EVENT, sayRefusal);
+// A link opens in a page of the opened computer; here the window would only stop it.
+document.addEventListener("click", (event) => {
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+  if (!link || event.defaultPrevented || link.origin === location.origin) return;
+  event.preventDefault();
+  sayRefusal();
+});
 function setConnected(value: boolean): void {
   connected = value;
   if (value) broken.remove();

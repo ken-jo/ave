@@ -1,3 +1,4 @@
+import { commandRefusedFromAfar } from "../components/slash-picker-data.js";
 import {
   useCallback,
   useRef,
@@ -221,6 +222,10 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // classification.
 
       if (mode === "default" && !opts?.preserveComposer) {
+        if (commandRefusedFromAfar(trimmed)) {
+          notifyRefused();
+          return;
+        }
         if (await handleCompactCommand(trimmed)) {
           if (debugStreamEnabled) debugLog("handleAsk", "skip:compact-command-handled");
           setQuestion("");

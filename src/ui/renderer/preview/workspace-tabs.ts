@@ -1,3 +1,4 @@
+import { refusedFromAfar } from "../utils/main-window-role.js";
 import type { BrowserSessionActor } from "../../../shared/browser-surface.js";
 import { requestTerminalFocus } from "./live-terminal-registry.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,6 +23,10 @@ export type WorkspaceTabKind =
   | "activity"
   // Side-chat kind is absent from the launcher until its independent conversation loop can provide a reachable body.
   | "side-chat";
+
+/** Kinds that an opened screen leaves at the computer itself. */
+export const TABS_AT_THE_COMPUTER: ReadonlySet<WorkspaceTabKind> = new Set(["browser", "file-browser", "side-chat"]);
+const tabRefusedFromAfar = (kind: WorkspaceTabKind) => TABS_AT_THE_COMPUTER.has(kind) && refusedFromAfar();
 export type WorkspaceTabMode = "ephemeral" | "pinned";
 
 /** Identity source of a content tab. The content-tab `kind` is derived from the source (`browser` → browser viewer,
@@ -236,6 +241,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   }, []);
 
   const addTab = useCallback((kind: WorkspaceTabKind) => {
+    if (tabRefusedFromAfar(kind)) return;
     // Minted in the user's event, not in the updater: the id names the focus request, and an updater may run twice.
     const id = mintTabId(kind);
     if (kind === "terminal") requestTerminalFocus(id);
@@ -247,6 +253,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
   }, []);
 
   const ensureContainerTab = useCallback((kind: WorkspaceTabKind) => {
+    if (tabRefusedFromAfar(kind)) return;
     setState((prev) => {
       const existing = prev.tabs.find((tab) => tab.kind === kind && tab.content === null);
       if (existing) {
@@ -264,6 +271,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
     if (!content) return;
     const key = contentKey(content);
     const kind = contentKind(content);
+    if (tabRefusedFromAfar(kind)) return;
     setState((prev) => {
       // R1: a tab already shows this content — activate it, keep its mode.
       const existing = prev.tabs.find((tab) => tab.content && contentKey(tab.content) === key);
@@ -295,6 +303,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
     if (!content) return;
     const key = contentKey(content);
     const kind = contentKind(content);
+    if (tabRefusedFromAfar(kind)) return;
     setState((prev) => {
       // R1: reuse an existing tab for this content, promoting it if ephemeral.
       const existing = prev.tabs.find((tab) => tab.content && contentKey(tab.content) === key);
@@ -368,7 +377,7 @@ export function useWorkspaceTabs(): WorkspaceTabsStore {
 
   const openBrowserTab = useCallback((rawUrl: string): string | null => {
     const url = normalizeBrowserNavigationUrl(rawUrl);
-    if (!url) return null;
+    if (!url || refusedFromAfar()) return null;
     // Taken in the user's event, outside the updater (see openAgentBrowserTab).
     const id = mintTabId("browser");
     const tab: WorkspaceTab = { id, kind: "browser", ordinal: nextOrdinalRef.current.browser++, mode: "pinned", content: null };

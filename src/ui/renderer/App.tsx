@@ -1,4 +1,4 @@
-import { isRemoteMainWindow, isSecondaryMainWindow } from "./utils/main-window-role.js";
+import { isRemoteMainWindow, isSecondaryMainWindow, viewRefusedFromAfar } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
@@ -1081,6 +1081,7 @@ export function App() {
   // The focused pane owns the active location; useActiveView owns restoration and persistence.
   /** Bare terminal/web destinations reuse an unshown surface before creating one; fresh always creates an instance. */
   const showInstanceView = useCallback((paneId: string, view: InstanceViewKey, fresh = false) => {
+    if (viewRefusedFromAfar(view)) return;
     const kind = SURFACE_KIND_OF_VIEW[view];
     const shown = new Set(Object.values(chatGroups.contentById).map((content) => content.surface));
     const unshown = fresh
@@ -1252,6 +1253,7 @@ export function App() {
   // A view that names a project file (the side panel's tree) asks to see it in a folder view: a new one, opened where the
   // terminal request above opens, that walks to the path as a restored view walks back to where it was.
   useEffect(() => handleFolderViewAtRequests(({ path, projectRoot }) => {
+    if (viewRefusedFromAfar("folder")) return;
     const folder = mainSurfaces.create("folder", { projectRoot });
     mainSurfaces.setFolderLocation(folder.tabId, { path: projectRoot, selection: path });
     const location: ViewLocation = { view: "folder", surface: folder.tabId };
@@ -2373,7 +2375,7 @@ export function App() {
         openNewSurface: (view) => showInstanceView(chatGroupsRef.current.focusedId, view, true),
         pluginViews,
         locale,
-      }).concat({
+      }).concat(isRemoteMainWindow() ? [] : [{
         id: "reload-local-content",
         label: t("pluginStudio.reloadLocalContent"),
         run: async () => {
@@ -2387,7 +2389,7 @@ export function App() {
         id: "getting-started",
         label: withShortcutHint(t("gettingStarted.commandOpen"), "app.startTour", shortcutSettings),
         run: openGettingStarted,
-      }, PANEL_COMMANDS.map((command) => ({
+      }], PANEL_COMMANDS.map((command) => ({
         id: command.id,
         label: withShortcutHint(t(command.labelKey), command.id, shortcutSettings),
         run: () => runPanelCommand(command.id),
@@ -2886,6 +2888,7 @@ export function App() {
           onAttachText={(text) => attachToComposer(text, { focusedGroupId: chatGroups.focusedId, ownChatGroup: surfacePaneChatGroup(paneId) })}
           // A link the user modifier-clicks in the terminal opens as a new page beside it when the canvas has room, else in its place.
           onOpenLink={(url) => {
+            if (viewRefusedFromAfar("web")) return;
             const page = mainSurfaces.create("browser", { url, projectRoot: surface.projectRoot });
             const location: ViewLocation = { view: "web", surface: page.tabId };
             const beside = chatGroups.canSplit && chatGroups.splitFits(paneId, "row", measuredCanvasSize(chatGroupCanvasRef.current))

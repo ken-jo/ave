@@ -472,8 +472,11 @@ come down one stream. Both pass a hidden window of the opened computer
   strip, and it stays while the page loads, breaks or has ended. No agent tool reaches
   the view: it has no preload and is no browser tab.
 - **What the screen leaves out.** Pages, folders, plans, memory, search and settings of
-  the opened computer, and the conversation beside a terminal. A call that is refused
-  reads as a sentence wherever the screen shows it.
+  the opened computer, and the conversation beside a terminal. Commands for them are
+  not listed; a shortcut or a link that leads there says that this is possible only at
+  the opened computer. A refused call reads as the same sentence.
+- **The clipboard.** The page may write to the clipboard of the computer in front and
+  never read it. Text is pasted by the person's own paste; pictures and files are not.
 - **The opened computer says so.** The title band and the row of the connection name who
   works here and what is open: a conversation, terminals, also after the view closed.
   Both end the connection.

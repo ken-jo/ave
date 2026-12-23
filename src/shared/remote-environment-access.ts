@@ -1,5 +1,5 @@
 /** What the screen of an opened computer may ask of it. Closed: a name that is not here is refused, and an event that is not here is not sent. */
-import { CHANNELS, PERMISSIONS, SETTINGS, WORK_BOARD } from "../contract/app-contract.js";
+import { CHANNELS, PERMISSIONS, SETTINGS, UI, WORK_BOARD } from "../contract/app-contract.js";
 
 export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   // Conversations: find, open, read, start, write, stop.
@@ -58,6 +58,8 @@ export const REMOTE_REFUSALS_SAID: ReadonlySet<string> = new Set([
   CHANNELS.starred.add, CHANNELS.starred.remove, CHANNELS.shell.openExternal, PERMISSIONS.setMode,
   CHANNELS.workspace.pickRoot, CHANNELS.workspace.removeRoot, CHANNELS.workspace.reveal, CHANNELS.workspace.openPath, CHANNELS.workspace.openInEditor,
   CHANNELS.workspace.saveEdit,
+  // Menus of the system.
+  UI.nativeContextMenu, UI.dynamicMenu,
 ]);
 
 /** Asked for by the screen as it starts, and empty from afar: these stay at the computer itself. */

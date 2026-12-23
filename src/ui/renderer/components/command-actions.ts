@@ -2,7 +2,7 @@ import { Activity, Bot, Folder, Globe, MessageSquare, Table, Terminal, type Luci
 import { getPluginViewLabel, toViewKey } from "../api-client.js";
 import { t } from "../../../i18n/runtime.js";
 import { isRemoteMainWindow } from "../utils/main-window-role.js";
-import type { WorkspaceTabKind } from "../preview/workspace-tabs.js";
+import { TABS_AT_THE_COMPUTER, type WorkspaceTabKind } from "../preview/workspace-tabs.js";
 import type { PluginUiExtension } from "../types.js";
 import type { InstanceViewKey } from "../../../shared/view-key.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
@@ -26,8 +26,6 @@ interface WorkspaceLauncherItem {
   icon: LucideIcon;
 }
 
-const HERE_ONLY: ReadonlySet<WorkspaceTabKind> = new Set(["browser", "file-browser", "side-chat"]);
-
 const LAUNCHERS: readonly WorkspaceLauncherItem[] = [
   { kind: "preview", labelKey: "chatPreviewRail.launcher.review", shortcutId: "workspace.openReview", icon: Table },
   { kind: "terminal", labelKey: "chatPreviewRail.launcher.terminal", shortcutId: null, icon: Terminal },
@@ -38,7 +36,10 @@ const LAUNCHERS: readonly WorkspaceLauncherItem[] = [
   { kind: "side-chat", labelKey: "chatPreviewRail.launcher.sideChat", shortcutId: "workspace.openSideChat", icon: MessageSquare },
 ];
 
-export const WORKSPACE_TAB_LAUNCHER = isRemoteMainWindow() ? LAUNCHERS.filter(({ kind }) => !HERE_ONLY.has(kind)) : LAUNCHERS;
+export const WORKSPACE_TAB_LAUNCHER = isRemoteMainWindow() ? LAUNCHERS.filter(({ kind }) => !TABS_AT_THE_COMPUTER.has(kind)) : LAUNCHERS;
+
+/** The commands whose place an opened screen has. */
+const FROM_AFAR: ReadonlySet<string> = new Set(["home", "new-chat", "new-terminal-panel"]);
 
 /** Build the default quick-action list from app state. Kept separate from SlashPicker so App can build the actions without
  * pulling the picker — and its menu bridge — into the startup path. */
@@ -59,7 +60,7 @@ export function buildQuickActions({
   /** The UI language plugin labels resolve against. */
   locale: string;
 }): QuickAction[] {
-  return [
+  const actions: QuickAction[] = [
     { id: "home",       label: t("commandActions.goHome"),        run: () => setActiveView("home") },
     { id: "work-board", label: t("commandActions.viewWorkBoard"), run: () => setActiveView("work-board") },
     { id: "routines",   label: t("commandActions.viewRoutines"),  run: () => setActiveView("routines") },
@@ -77,4 +78,5 @@ export function buildQuickActions({
       };
     }),
   ];
+  return isRemoteMainWindow() ? actions.filter(({ id }) => FROM_AFAR.has(id)) : actions;
 }
