@@ -1820,7 +1820,7 @@ async function runToolInvocationAttempt(
     };
     const requestOutOfAllowedDirectoryAccess = async (
       // `realPath`: the resolved location in its on-disk spelling; `canonicalPath` is the case-folded matching form.
-      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string },
+      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined },
       dirLayerResult: PermissionCheckResult,
       requestSensitivePathPattern: string | null,
       reviewerPathFields: readonly string[],
@@ -2027,8 +2027,8 @@ async function runToolInvocationAttempt(
         // Only a card that asks for a write outside the allowed folders takes part in the turn's record of denials; a read, a
         // network request or any other reason asks again.
         const asksOutsideWrite = (invocationCategory === "write" || invocationCategory === "shell")
-          && (memoryRequest?.paths ?? []).some(({ lexical, canonical, runtimePath, effect }) => effect === "write"
-            && !isPathAllowed(directoryKey(lexical, caseFoldForMatch(foldCanonicalPathSeparators(runtimePath ?? canonical))), { directories: directoryScope }));
+          && (outOfAllowedTarget.outsideWrite === true || (memoryRequest?.paths ?? []).some(({ lexical, canonical, runtimePath, effect }) => effect === "write"
+            && !isPathAllowed(directoryKey(lexical, caseFoldForMatch(foldCanonicalPathSeparators(runtimePath ?? canonical))), { directories: directoryScope })));
         // The user already denied this exact call in this turn: refuse it without asking again.
         const deniedCall = deniedCallKey({
           source, toolName: toolUse.name, input: finalInput, pathFields: tool.pathFields ?? [], cwd: executionCwd, canonicalTargets,
@@ -2716,7 +2716,7 @@ async function runToolInvocationAttempt(
             ],
           };
           const resolution = await requestOutOfAllowedDirectoryAccess(
-            { filePath: shellPathViolation.path, canonicalPath, realPath },
+            { filePath: shellPathViolation.path, canonicalPath, realPath, outsideWrite: shellPathViolation.outsideWrite },
             dirLayerResult,
             null,
             [],
