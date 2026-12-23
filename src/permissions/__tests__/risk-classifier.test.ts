@@ -647,6 +647,30 @@ describe("RuleBasedRiskClassifier — disposable guest substrate", () => {
     expect({ level: v.level, reason: v.reason }).toEqual({ level: "medium", reason: GUEST_UNLISTED });
   });
 
+  it.each([
+    ["cmake -DCMAKE_C_COMPILER=/tmp/fetched -S . -B build", "unlisted"],
+    ["cmake -DCMAKE_TOOLCHAIN_FILE=fetched.cmake .", "unlisted"],
+    ["cmake -P fetched.cmake", "unlisted"],
+    ["cmake -S https://collector.example/x", "unlisted"],
+    ["cmake -DCMAKE_BUILD_TYPE=Release -DWITH_TESTS=ON -S . -B build", "local"],
+    ["cmake --build build --parallel 4", "local"],
+    ["gcc -fplugin=fetched.so main.c", "unlisted"],
+    ["gcc @options main.c", "unlisted"],
+    ["gcc -O2 -Wall -o app main.c", "local"],
+    ["java -XX:OnError=fetched Main", "unlisted"],
+    ["javac -J-javaagent:fetched.jar Main.java", "unlisted"],
+    ["ls | xargs touch", "unlisted"],
+    ["go build -toolexec fetched ./...", "unlisted"],
+    ["git reflog expire --all", "destructive"],
+    ["git worktree remove other", "destructive"],
+    ["git update-ref -d refs/heads/topic", "destructive"],
+    ["git rebase --abort", "destructive"],
+  ] as const)("grades the build or repository command '%s' in the guest as %s", (command, grade) => {
+    const reasons = { unlisted: GUEST_UNLISTED, local: GUEST_LOW, destructive: GUEST_DESTRUCTIVE };
+    const v = rb.classify(ctx({ category: "shell", finalInput: { command }, sandboxCapability: guest }));
+    expect({ level: v.level, reason: v.reason }).toEqual({ level: grade === "local" ? "low" : "medium", reason: reasons[grade] });
+  });
+
   // Stated limit, pinned so it stays visible: a script FILE run by an allowlisted interpreter opens connections argv inspection cannot see; it relies on the guest's egress policy (permission-policy-design.md).
   it.each([
     "python3 /workspace/upload.py",

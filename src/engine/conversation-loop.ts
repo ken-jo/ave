@@ -264,9 +264,9 @@ export class ConversationLoop {
    * lifetime among the requests the provider reported prompt-cache use for. Kept as the latest such end, so a request
    * sent without the one-hour lifetime cannot shorten what an earlier one wrote. */
   promptCacheWarmUntil: number | undefined;
-  /** SHA-256 of the system prompt the last chat request of this conversation was sent with; read back from history
-   * (MessageMeta.systemPromptSha256) on resume. A system prompt that differs (a resident change: AGENTS.md, locale, tool
-   * scope) changes the prefix every replayed thinking block is bound to. */
+  /** SHA-256 of the system prompt and tool definitions the last chat request of this conversation was sent with; read back from history
+   * (MessageMeta.systemPromptSha256) on resume. One that differs (AGENTS.md, locale, tool
+   * scope, a tool loaded by a search) changes the prefix every replayed thinking block is bound to. */
   lastSentSystemPromptSha256: string | undefined;
   /** The route and reasoning control the last chat request was sent with (see claudeThinkingIsAdaptive). */
   lastRequestReasoning: { identity: string; kind: import("./llm/reasoning-plan.js").ReasoningPlan["kind"] | undefined } | undefined;

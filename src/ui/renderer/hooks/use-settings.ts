@@ -1,16 +1,13 @@
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getVendorOption } from "../constants.js";
 import { llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
-import { isIpcErrorResult, type AppSettings, type AveApi } from "../types.js";
+import { isIpcErrorResult, type AveApi } from "../types.js";
 import {
   canUseLlmVendorWithoutApiKey,
   DEFAULT_LLM_VENDOR,
   getLlmVendorSettings,
   narrowLlmVendor,
-  isLLMVendor,
   isLlmRouteRetirement,
-  isRetiredLlmModelMarker,
   type LLMVendor,
   type LlmRouteRetirement,
 } from "../../../shared/llm-vendor-defaults.js";
@@ -18,15 +15,12 @@ import {
   DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES,
   isSubscriptionRuntimeId,
   isSubscriptionRuntimeProvableOnUse,
-  subscriptionRuntimeDescriptor,
   type SubscriptionChatRuntimeSelection,
   type SubscriptionRuntimeCapabilities,
-  type SubscriptionRuntimeId,
 } from "../../../shared/subscription-runtime.js";
 import { selectSubscriptionRuntimeUiPolicy, type SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
 import {
   resolveContextWindowForRoute,
-  resolveRouteModelRetirement,
   resolveSubscriptionImageTokenRoute,
   type ResolvedOutputTokenLimit,
   type RouteInputModalities,
@@ -468,103 +462,4 @@ export function useSettings(api: AveApi): UseSettingsResult {
     settingsLoaded,
     activeChatModel,
   };
-}
-
-interface ApiModelCardChoice {
-  kind: "api";
-  vendor: LLMVendor;
-  vendorLabel: string;
-  modelId: string;
-  /** The model the chat is on right now. */
-  current: boolean;
-}
-
-/**
- * The card's row for an active subscription runtime. A subscription session
- * has exactly one active route, and this is it — it is never one of several
- * candidates, so `current` is always `true` and it is never clickable.
- * `modelId` is null when the runtime has no model of its own to name (see
- * `SubscriptionRuntimeDescriptor.supportsModelSelection`).
- */
-interface SubscriptionModelCardChoice {
-  kind: "subscription";
-  provider: SubscriptionRuntimeId;
-  vendorLabel: string;
-  modelId: string | null;
-  current: true;
-}
-
-export type ModelCardChoice = ApiModelCardChoice | SubscriptionModelCardChoice;
-
-/** Show the active runtime as checked and API pins as alternatives; resolve pins against offered models and retain user
- * order. */
-export function modelCardChoices(llm: AppSettings["llm"], activeChatModel: ActiveChatModel): ModelCardChoice[] {
-  const pinned = llm.pinnedModels ?? [];
-  const offered = new Map<string, Set<LLMVendor>>();
-  const active = llm.provider;
-  const marker = isRetiredLlmModelMarker(llm.retiredProvider) ? llm.retiredProvider : null;
-  // A pin saves the vendor and model on its configured route, independently of which cached endpoint offered it.
-  const retired = (vendor: LLMVendor, modelId: string) =>
-    (marker !== null && marker.vendor === vendor && marker.model === modelId) ||
-    resolveRouteModelRetirement({ ...llm, provider: vendor }, undefined, modelId) !== undefined;
-  const activeBlock = llm.vendors[active];
-  const currentModel = activeBlock && llmRouteModel(
-    activeBlock,
-    active === "openai-compatible" ? llm.marketplaceProviderPresetId : undefined,
-  );
-  const offer = (vendor: LLMVendor, modelId: string) => {
-    let models = offered.get(modelId);
-    if (!models) {
-      models = new Set();
-      offered.set(modelId, models);
-    }
-    models.add(vendor);
-  };
-  // Synced catalogues first: a model a provider actually answered with belongs
-  // to THAT provider, and `offered` keeps insertion order — offering the active
-  // vendor's bundled line first made a pin resolve to whichever vendor happens
-  // to be active rather than to the one serving it.
-  for (const entry of Object.values(llm.modelListCache ?? {})) {
-    // The cache is persisted host data keyed by vendor string; only entries naming a known vendor can be offered as a pick.
-    if (!isLLMVendor(entry.vendor)) continue;
-    for (const modelId of entry.models) offer(entry.vendor, modelId);
-  }
-  for (const modelId of getVendorOption(active).modelOptions) {
-    offer(active, modelId);
-  }
-  // A saved subscription keeps the stored API choice unchecked, even when the subscription is disconnected.
-  const activeRuntime = llm.activeChatRuntime;
-  const subscription = activeRuntime?.kind === "subscription" ? activeRuntime : null;
-  const choices: ModelCardChoice[] = [];
-  for (const modelId of pinned) {
-    for (const vendor of offered.get(modelId) ?? []) {
-      if (retired(vendor, modelId)) continue;
-      choices.push({
-        kind: "api",
-        vendor,
-        vendorLabel: getVendorOption(vendor).label,
-        modelId,
-        // A pinned API model can equal the vendor/model the settings still hold for the API path even while a subscription runtime
-        // is what the chat is actually on — that stale match is not "current".
-        current: subscription === null && !llm.retiredProvider && vendor === active && modelId === currentModel,
-      });
-    }
-  }
-  // A retired vendor leaves its configured model as an unselected candidate; a retired model is not offered at all.
-  if (subscription === null && currentModel && !retired(active, currentModel) && !choices.some((choice) =>
-    choice.kind === "api" && choice.vendor === active && choice.modelId === currentModel
-  )) {
-    choices.unshift({ kind: "api", vendor: active, vendorLabel: getVendorOption(active).label, modelId: currentModel, current: !llm.retiredProvider });
-  }
-  if (activeChatModel?.kind === "subscription" && activeChatModel.provider === subscription?.provider
-    && isSubscriptionRuntimeId(activeChatModel.provider)) {
-    choices.unshift({
-      kind: "subscription",
-      provider: activeChatModel.provider,
-      vendorLabel: subscriptionRuntimeDescriptor(activeChatModel.provider).planName,
-      modelId: activeChatModel.model,
-      current: true,
-    });
-  }
-  return choices;
 }

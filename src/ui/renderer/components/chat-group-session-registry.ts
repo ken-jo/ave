@@ -104,8 +104,9 @@ export interface ChatGroupSessionHandle {
   currentSessionProject: SessionProjectSummary;
   /** Load a session into this tile, refusing mid-turn. */
   loadSession: (sessionId: string) => Promise<boolean>;
-  /** Put text in this tile's composer without sending it. */
-  prefillComposer: (text: string) => void;
+  /** Send `text` as the user's message, called from their click, leaving the composer's draft alone. Resolves whether the
+   * host took it (a turn started, or it joined the running one's queue). */
+  sendSuggestion: (text: string) => Promise<boolean>;
   /** Offer text to this tile's composer, unsent: it lands only when the composer is empty, and the caret goes there either way.
    * Resolves whether the text landed (false: the user's own draft was kept). */
   offerComposerText: (text: string) => boolean;
@@ -164,7 +165,7 @@ const EMPTY_CHAT_GROUP_SESSION: ChatGroupSessionHandle = Object.freeze({
   paneHidden: false,
   currentSessionProject: {},
   loadSession: async () => false,
-  prefillComposer: () => {},
+  sendSuggestion: async () => false,
   offerComposerText: () => false,
   focusComposer: () => {},
   stageAppMessage: () => {},
@@ -595,7 +596,7 @@ export class ChatGroupSessionRegistry {
       paneHidden: handle.paneHidden,
       currentSessionProject: handle.currentSessionProject,
       loadSession: async (sessionId: string) => await live()?.loadSession(sessionId) ?? false,
-      prefillComposer: (text: string) => live()?.prefillComposer(text),
+      sendSuggestion: async (text: string) => await live()?.sendSuggestion(text) ?? false,
       offerComposerText: (text: string) => live()?.offerComposerText(text) ?? false,
       focusComposer: () => live()?.focusComposer(),
       stageAppMessage: (text: string, source: string) => live()?.stageAppMessage(text, source),

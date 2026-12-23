@@ -70,6 +70,22 @@ describe("settings in-place editor", () => {
     await waitFor(() => expect(view.container.querySelector('[data-settings-section="appearance-terminal"]')).toBeNull());
     expect(requiredFixture(view.container.querySelector<HTMLElement>('[data-settings-section="web-search-engine"]')).hidden).toBe(false);
   });
+  it.each([true, false])("keeps the page being worked in when the pane narrows, and the category list otherwise (worked in: %s)", async (workedIn) => {
+    const observed: Array<{ element: Element; resize: (width: number) => void }> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: (entries: unknown[]) => void) {}
+      observe(element: Element) { observed.push({ element, resize: (width) => this.callback([{ target: element, contentRect: { width } }]) }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    const view = await renderSettings();
+    const layout = requiredFixture(view.container.querySelector<HTMLElement>("[data-settings-layout]"));
+    const section = requiredFixture(view.container.querySelector<HTMLElement>('[data-settings-section="web-search-engine"]'));
+    if (workedIn) act(() => requiredFixture(section.querySelector<HTMLElement>("button, input")).focus());
+    act(() => { for (const each of observed) if (each.element.contains(layout)) each.resize(400); });
+    expect(layout.dataset.settingsLayout).toBe("narrow");
+    expect(section.closest(".hidden") === null).toBe(workedIn);
+  });
   it("finds the terminal behaviour settings and shows only the changed one among them", async () => {
     const settings = structuredClone(DEFAULT_SETTINGS);
     settings.appearance.terminal = { ...settings.appearance.terminal, scrollback: DEFAULT_SETTINGS.appearance.terminal.scrollback + 1000 };

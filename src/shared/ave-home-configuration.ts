@@ -13,6 +13,7 @@ import { admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRul
 import { initialAveHomeTrustManifest } from "./ave-home-trust.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
+import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 const CONFIGURATION_FILES = ["settings.json", "policy.json", "ave-secrets.json"] as const;
 
@@ -386,9 +387,11 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
       ...(commit && { documents: commit.documents.map(hex), manifest: hex(commit.manifest) }),
     });
     const output = withWindowsPathKindHelper(helper => {
-      // Keep the verified image pinned through exit. The previous synchronous launch had no explicit deadline.
+      // The verified image stays pinned through exit. A helper ended at the deadline leaves whole documents and no marker, or a
+      // committed directory; the next boot finishes either.
       const result = spawnSync(helper, ["--commit-home-config-v1"], {
         input, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+        timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {
         throw new Error("Configuration helper did not complete");

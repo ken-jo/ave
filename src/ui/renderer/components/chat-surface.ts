@@ -20,7 +20,7 @@ export const DECISION_PLATE_LIFTED = "hover:shadow-[var(--depth-plane),var(--sig
  * hairline (`border`); a floating one leaves its edge to `--elevation-floating`, which ends in an inset hairline. The composer is the one well (`elevation: "well"`): concave, on the sink ground (docs/DESIGN.md,
  * Depth). The card that needs the user's answer now (`elevation: "signal"`) is the plane with the signal halo: a glow with
  * no ring edge and no border, so it can never be taken for the focus ring that composes over it (docs/DESIGN.md, Signal).
- * The colour transition names its properties, so a focus outline is never in it.
+ * The colour transition names its properties, so a focus outline is never in it; the composer's focus line turns it off.
  */
 export const chatSurface = cva(
   "border transition-[background-color,border-color,color] duration-(--motion-fast) ease-enter motion-reduce:transition-none",

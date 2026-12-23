@@ -1,3 +1,4 @@
+import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
@@ -9,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../host-resources.js";
 import sharp from "sharp";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { makeRecordedSpawn } from "../../__tests__/test-helpers.js";
 import { buildImagePreparationEntry } from "../../__tests__/support/image-preparation-runtime.js";
 import {
@@ -333,6 +334,38 @@ describe("native RPC timeout context", () => {
       expect(harness.runtime.isTurnActive()).toBe(false);
     },
   );
+
+  it("says that the configured proxy cannot be used instead of starting", async () => {
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080, auth: { username: "someone", password: "s3cret" } }]);
+    onTestFinished(() => configureSubscriptionProxy(async () => [{ kind: "direct" }]));
+    const harness = await createInitializedHarness(() => undefined);
+    await expect(harness.runtime.startTurn({ text: "private request" })).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    await expect(harness.runtime.verifyIsolation()).rejects.toMatchObject({ code: "subscription-proxy-unusable" });
+    expect(harness.spawnCalls).toHaveLength(0);
+  });
+
+  it("keeps an inherited proxy out of the child when Ave resolves a direct route", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const harness = await createInitializedHarness(() => undefined);
+    harness.runtime.startTurn({ text: "private request" }).catch(() => undefined);
+    await vi.waitFor(() => expect(harness.spawnCalls).toHaveLength(1));
+    harness.runtime.stop();
+
+    expect(Object.keys(harness.spawnCalls[0]?.options.env ?? {}).filter((name) => /proxy/iu.test(name))).toEqual([]);
+  });
+
+  it("starts the child on the proxy Ave resolved, not the inherited one", async () => {
+    vi.stubEnv("HTTPS_PROXY", "http://inherited.test:1");
+    configureSubscriptionProxy(async () => [{ kind: "http", host: "proxy.test", port: 8080 }]);
+    onTestFinished(() => { vi.unstubAllEnvs(); configureSubscriptionProxy(async () => [{ kind: "direct" }]); });
+    const harness = await createInitializedHarness(() => undefined);
+    harness.runtime.startTurn({ text: "private request" }).catch(() => undefined);
+    await vi.waitFor(() => expect(harness.spawnCalls).toHaveLength(1));
+    harness.runtime.stop();
+
+    expect(harness.spawnCalls[0]?.options.env).toMatchObject({ HTTPS_PROXY: "http://proxy.test:8080" });
+  });
 
   it("does not apply the RPC response deadline to an acknowledged running turn", async ({ signal }) => {
     const gate = holdExecutableVerification();

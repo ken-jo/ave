@@ -120,4 +120,13 @@ describe("app command cards — plugins", () => {
     expect(resolvePlugin(ipc, "notes-sync", "plugin.uninstall")).toMatchObject({ ok: true });
     expect(resolvePlugin(ipc, "other", "plugin.uninstall")).toEqual({ ok: false, error: "not-found" });
   });
+
+  it("lets a kept switch-on be taken back", () => {
+    const { state, ipc } = cardHost();
+    state.plugin.enabled = false;
+    state.plugin.enableKept = true;
+    expect(resolvePlugin(ipc, "notes-sync", "plugin.disable")).toMatchObject({
+      ok: true, target: { card: { consequence: { kind: "disable-plugin" } } },
+    });
+  });
 });

@@ -57,6 +57,7 @@ function makeLoop(selected = false) {
     toolRegistry: new ToolRegistry(),
     memoryManager: { sessions },
     networkFetch: fetch,
+    providerFetch: () => fetch,
     subscriptionProviderFactory,
   } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
   return { loop, llm, requests, sessions, subscriptionProviderFactory };

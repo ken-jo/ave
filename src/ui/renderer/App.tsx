@@ -14,7 +14,8 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
-import { ReleaseBadge } from "./components/ReleaseBadge.js";
+import { ReleaseNotice } from "./components/ReleaseNotice.js";
+import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -65,6 +66,7 @@ import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
 import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
+import { requestModelPicker } from "./utils/model-picker-request.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
 import { getWebSurfaces } from "./preview/web-surfaces.js";
@@ -169,6 +171,7 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
+import { subscriptionRuntimeInstallCommand } from "../../shared/subscription-runtime.js";
 import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
@@ -1142,7 +1145,10 @@ export function App() {
     [navigateToLocation],
   );
   // A view deep in the tree (a file action whose setting is missing) asks for a setting to be shown.
+  const welcomeFollowRef = useRef<((key: string) => void) | null>(null);
   useEffect(() => handleSettingsSectionRequests((request) => {
+    // Settings opened from the model list Welcome is waiting for keep it waiting.
+    welcomeFollowRef.current?.(settingsPresenceKey(newPaneTargetRef.current ?? chatGroupsRef.current.focusedId));
     navigateToSettingsPath({ tab: normalizeSettingsTab(request.tab), ...(request.section ? { section: request.section } : {}) });
   }), [navigateToSettingsPath]);
   // Refresh the list after a Suggestions card arrives so its row receives the attention count.
@@ -1217,11 +1223,14 @@ export function App() {
 
   // A file explorer outside the main area (the side panel's tree) asks for a terminal in a folder: it opens beside the
   // focused pane when the canvas has room, otherwise in that pane, as the folder view's own "open terminal here" does.
-  useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command }) => {
+  // An install command from settings opens the same way, in the project folder.
+  useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command, installCommand }) => {
+    const run = installCommand && subscriptionRuntimeInstallCommand(installCommand.runtimeId, installCommand.commandIndex);
     const projectRoot = requestedProjectRoot ?? surfaceProjectRoot();
     if (!projectRoot) return;
-    const terminal = mainSurfaces.create("terminal", { cwd: dir, projectRoot });
+    const terminal = mainSurfaces.create("terminal", { cwd: dir ?? projectRoot, projectRoot });
     if (command !== undefined) stageTerminalCommand(terminal.tabId, command);
+    else if (run !== undefined) stageTerminalCommand(terminal.tabId, run, { submit: true });
     const location: ViewLocation = { view: "terminal", surface: terminal.tabId };
     const paneId = chatGroups.focusedId;
     const beside = chatGroups.canSplit && chatGroups.splitFits(paneId, "row", measuredCanvasSize(chatGroupCanvasRef.current))
@@ -1898,6 +1907,12 @@ export function App() {
     guideFocusRequestedRef.current = false;
     return requested;
   }, []);
+  const { markReleaseSeen } = onboarding;
+  // Seen is recorded once the notes are on screen, not on the click.
+  const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
+    { tab: "getting-started", section: "getting-started-release-notes" },
+    () => markReleaseSeen(id),
+  ), [markReleaseSeen, navigateToSettingsPath]);
   const openGettingStartedFocused = useCallback(() => {
     guideFocusRequestedRef.current = true;
     setGuideFocusRequestSeq((seq) => seq + 1);
@@ -1911,9 +1926,15 @@ export function App() {
   // Welcome follows the Settings view in the pane the route goes to (the focused one, or a pane being created), not focus.
   const openWelcomeProviderSettings = useCallback(() => {
     const paneId = newPaneTargetRef.current ?? chatGroupsRef.current.focusedId;
+    welcomeFollowRef.current = null;
     openProviderSettings();
     return settingsPresenceKey(paneId);
   }, [openProviderSettings]);
+  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
+    welcomeFollowRef.current = follow;
+    setActiveView("home");
+    return requestModelPicker(chatGroupSessions.read(chatGroupsRef.current.focusedId)?.currentSessionId ?? "");
+  }, [chatGroupSessions, setActiveView]);
   const openGuideDestination = useCallback((destination: GuideDestination) => {
     switch (destination) {
       case "provider": openProviderSettings(); return;
@@ -2911,6 +2932,7 @@ export function App() {
           <IdleMemoryNotice visible={idleMemoryNoticeVisible} onSeen={handleIdleMemoryNoticeSeen}
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
+          <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>
@@ -3012,16 +3034,6 @@ export function App() {
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
-                  releaseBadge={onboarding.releaseBadge ? (
-                    <ReleaseBadge
-                      scenarioId={onboarding.releaseBadge}
-                      onOpen={(id) => navigateToSettingsPath(
-                        { tab: "getting-started", section: "getting-started-release-notes" },
-                        () => onboarding.markReleaseSeen(id),
-                      )}
-                      onDismiss={onboarding.markReleaseSeen}
-                    />
-                  ) : null}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell
@@ -3462,9 +3474,12 @@ export function App() {
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
+              modelMissing={activeChatModel?.kind === "none" && activeChatModel.reason === "no-model-selected"}
+              modelChosen={chatModelConfigured === true}
               onShown={onboarding.markWelcomeSeen}
               onGateEvaluated={onboarding.recordWelcomeGateEvaluation}
               onOpenProviderSettings={openWelcomeProviderSettings}
+              onOpenModelPicker={openWelcomeModelPicker}
               onReturnFromProviderSettings={handleInlineSettingsSaved}
               onSettle={onboarding.settleWelcome}
               onCloseForNow={onboarding.closeWelcomeForNow}

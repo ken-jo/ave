@@ -1,4 +1,5 @@
 // Keep subscription credentials, process transports, safe status projection, and shutdown within this main-process boundary.
+import { SubscriptionProxyError } from "./subscription-proxy.js";
 import { join } from "node:path";
 import type { OpenOAuthLogin } from "./oauth-login.js";
 import { claimPrivateOwnership } from "./codex-executable-location.js";
@@ -346,7 +347,6 @@ export class AcpSubscriptionRuntimeRegistry {
 }
 
 const MAX_QUEUED_EVENTS = 256;
-const HOST_TOOL_ACCEPTED = "Ave accepted the host tool request and will provide its result in the next model round.";
 
 export type SubscriptionOpenAuthorizationUrl = OpenOAuthLogin;
 
@@ -390,6 +390,8 @@ export interface SubscriptionTextSessionOptions {
   // Settings-normalized parent selection for a transient sub-agent Codex candidate. It is considered only after the current live catalog rejects that
   // candidate; catalog lookup failures remain fail-closed.
   readonly fallbackSelection?: SubscriptionChatRuntimeSelection;
+  // A further model round of the message whose first round read the sign-in. Claude Code only: a CLI process per round must not repeat that read.
+  readonly continuation?: boolean;
 }
 
 interface CodexTextRuntimePaths {
@@ -587,6 +589,7 @@ function codexRuntimeErrorCode(
 // Maps every provider-specific failure to the stable renderer-safe union.
 export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntimeErrorCode {
   if (error instanceof SubscriptionRuntimeServiceError) return error.code;
+  if (error instanceof SubscriptionProxyError) return error.code;
   if (error instanceof ChatGptPlanRuntimeError) return error.code;
   if (error instanceof CodexUserRuntimeError) return codexRuntimeErrorCode(error.code);
   if (error instanceof CodexAppServerError) {
@@ -1040,7 +1043,8 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
         queue.finish();
         void this.cancelActiveTurn().catch(() => undefined);
       });
-      return HOST_TOOL_ACCEPTED;
+      // An answer could let the agent start another model request before the cancel arrives. The cancel ends the open call.
+      return new Promise<never>(() => undefined);
     });
 
     void (async () => {
@@ -1495,6 +1499,13 @@ export class SubscriptionRuntimeService {
     return { status, safetyEpoch };
   }
 
+  // The proof a further round of the same message relies on. A sign-out, a failed session or a failed status read leaves none.
+  private continuedProof(provider: SubscriptionRuntimeId): TurnProof | null {
+    if (!isClaudeCodeSubscriptionProviderId(provider)) return null;
+    const status = this.claudeCodeStatusProjection(this.claudeCodeClient.getCachedStatus());
+    return status.capabilities.chat ? { status, safetyEpoch: this.safetyEpoch(provider) } : null;
+  }
+
   // Opens one main-owned, Ave-governed session after rechecking availability.
   async openTextSession(
     selection: SubscriptionChatRuntimeSelection,
@@ -1520,12 +1531,18 @@ export class SubscriptionRuntimeService {
     ) {
       throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
     }
-    const { status, safetyEpoch } = await this.proveForTurn(safeSelection.provider);
+    const { status, safetyEpoch } = (options.continuation ? this.continuedProof(safeSelection.provider) : null)
+      ?? await this.proveForTurn(safeSelection.provider);
     if (!status.capabilities.chat) throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
 
     let effectiveSelection = safeSelection;
-    if (
-      (safeSelection.provider === "codex" || isClaudeCodeSubscriptionProviderId(safeSelection.provider))
+    if (isClaudeCodeSubscriptionProviderId(safeSelection.provider)) {
+      // Claude Code's model list is local; the status above already covers the account.
+      if (safeSelection.model !== undefined && !catalogChatModelIds("claude").includes(safeSelection.model)) {
+        throw new SubscriptionRuntimeServiceError("subscription-model-not-supported");
+      }
+    } else if (
+      safeSelection.provider === "codex"
       && (safeSelection.model !== undefined || safeFallbackSelection !== undefined)
     ) {
       // Persisted selections and transient sub-agent overrides bypass the renderer IPC. Re-enumerate against the current subscription-scoped catalog before
@@ -1569,10 +1586,9 @@ export class SubscriptionRuntimeService {
           ), safetyEpoch);
         }
         if (isClaudeCodeSubscriptionProviderId(effectiveSelection.provider)) {
-          const executable = await this.claudeCodeClient.verifiedRuntime();
           const paths = this.claudeCodeClient.getRuntimePaths();
           const runtime = this.createClaudeCodeConversationRuntime({
-            resolveRuntime: async () => executable,
+            resolveRuntime: () => this.claudeCodeClient.verifiedRuntime(),
             runtimeHome: paths.runtimeHome,
             workspaceDir: paths.workspaceDir,
             runtimeTempDir: paths.runtimeTempDir,

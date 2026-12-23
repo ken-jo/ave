@@ -58,6 +58,7 @@ function loopOnModel(model: string, contextWindow?: number): ConversationLoop {
   return {
     provider: null,
     deps: {
+      providerFetch: () => fetch,
       settingsService: {
         get: (key: string) => (key === "llm" ? llm : {}),
       },
@@ -256,6 +257,7 @@ describe("reasoning — a chat round on a model whose levels nobody states", () 
       };
     }
     const loop = new ConversationLoop({
+      providerFetch: () => fetch,
       settingsService: { get: (key: string) => key === "marketplace" ? { installedProviderPresets: [] } : llm, getSecret: () => "test-key" },
       systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
       toolRegistry: new ToolRegistry(),

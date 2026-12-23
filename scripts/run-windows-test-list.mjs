@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +14,13 @@ export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1
 export const WINDOWS_TEST_WORKERS = 2;
 export const WINDOWS_TIER_TEST_SHARDS = [1, 2];
 const TEST_ARGS = ["run", "test:vitest", "--", "run"];
-export const WINDOWS_BATCH_FILE_BUDGET = COMMAND_LINE_BUDGET_CHARS - commandLineLength("bun.exe", TEST_ARGS);
+// The coverage gate reads what these suites reach in code that only runs on Windows.
+const COVERAGE_SUITES = "src/permissions/";
+const COVERAGE_DIRECTORY = "coverage/platform";
+const coverageArgs = (id) => ["--coverage", "--coverage.include=src/permissions/**/*.ts", "--coverage.reporter=json", `--coverage.reportsDirectory=${COVERAGE_DIRECTORY}/${id}`];
+// Reserve the longest command prefix, so a plan holds with and without coverage.
+const LONGEST_TEST_ARGS = [...TEST_ARGS, ...coverageArgs("batch-00")];
+export const WINDOWS_BATCH_FILE_BUDGET = COMMAND_LINE_BUDGET_CHARS - commandLineLength("bun.exe", LONGEST_TEST_ARGS);
 const WINDOWS_PLAN_TIERS = ["native"];
 
 /** AVE_WINDOWS_TEST_TIERS names the tiers the build job selected, comma-separated. */
@@ -75,7 +81,7 @@ function assertShardAssignment(shards, ids, collected, what) {
   if (missing.length) throw new Error(`${what} omits ${missing.length} collected suite(s), first ${missing[0]}`);
   for (const shard of shards) {
     if (!Array.isArray(shard.batches) || shard.batches.some(batch => !Array.isArray(batch) || batch.length === 0
-      || commandLineLength("bun.exe", [...TEST_ARGS, ...batch.map(file => `./${file}`)]) > COMMAND_LINE_BUDGET_CHARS)
+      || commandLineLength("bun.exe", [...LONGEST_TEST_ARGS, ...batch.map(file => `./${file}`)]) > COMMAND_LINE_BUDGET_CHARS)
       || JSON.stringify(shard.batches.flat()) !== JSON.stringify(shard.files)) {
       throw new Error(`${what} shard ${shard.id} has invalid batches`);
     }
@@ -98,15 +104,33 @@ export function windowsShardFiles(plan, shard, root, expectedTiers, tier = "defa
   return windowsShard(plan, shard, root, expectedTiers, tier, eventName, ciPlanPath).files;
 }
 
-function runWindowsTests(batches) {
+/** The vitest commands of a shard. With coverage, the permission suites run apart so only they are instrumented. */
+export function windowsTestCommands(batches, coverage) {
+  const command = (files, extra = []) => ({ files, args: [...TEST_ARGS, ...extra, ...files.map(file => `./${file}`)] });
+  if (!coverage) return batches.map(files => command(files));
+  return batches.flatMap((files, index) => {
+    const measured = files.filter(file => file.startsWith(COVERAGE_SUITES));
+    const rest = files.filter(file => !file.startsWith(COVERAGE_SUITES));
+    return [
+      ...measured.length > 0 ? [{ ...command(measured, coverageArgs(`batch-${index + 1}`)), report: `${COVERAGE_DIRECTORY}/batch-${index + 1}/coverage-final.json` }] : [],
+      ...rest.length > 0 ? [command(rest)] : [],
+    ];
+  });
+}
+
+function runWindowsTests(commands) {
   const bun = process.platform === "win32" ? "bun.exe" : "bun";
   runCommand(bun, ["run", "test:prepare"], { cwd: process.cwd(), label: "windows-tests" });
+  if (commands.some(({ report }) => report)) rmSync(COVERAGE_DIRECTORY, { recursive: true, force: true });
   let failures = 0;
-  for (const [index, files] of batches.entries()) {
+  for (const [index, { files, args, report }] of commands.entries()) {
     const start = performance.now();
-    try { runCommand(bun, [...TEST_ARGS, ...files.map(file => `./${file}`)], { cwd: process.cwd(), label: "windows-tests" }); }
+    try {
+      runCommand(bun, args, { cwd: process.cwd(), label: "windows-tests" });
+      if (report && !existsSync(report)) throw new Error(`no coverage report at ${report}`);
+    }
     catch (error) { failures++; console.error(error.message); }
-    finally { console.log(`[windows-tests] batch ${index + 1}/${batches.length}: ${files.length} files, ${Math.round(performance.now() - start)} ms`); }
+    finally { console.log(`[windows-tests] batch ${index + 1}/${commands.length}: ${files.length} files, ${Math.round(performance.now() - start)} ms`); }
   }
   if (failures > 0) throw new Error(`${failures} Windows test batch(es) failed`);
 }
@@ -126,5 +150,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const files = batches.flat();
   console.log(`Windows ${tier} shard ${shard}: ${files.length} suite(s), ${availableParallelism()} logical CPU(s)`);
   if (tier === "default") console.log(`[windows-tests] planned files: ${JSON.stringify(files)}`);
-  runWindowsTests(batches);
+  runWindowsTests(windowsTestCommands(batches, process.env.AVE_PLATFORM_COVERAGE === "1"));
 }

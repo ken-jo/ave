@@ -111,7 +111,7 @@ new image is published.
 | `chat-todo-queue`, `chat-question-card` | A seeded task list and message queue during a scripted response, or a scripted question with fixed choices. |
 | `chat-permission-llm-review`, `chat-permission-directory`, `chat-permission-risk` | Scripted tool calls and reviewer replies drive the host's review and approval states. |
 | `alert-*` (6 keys) | Host notification cards seeded through the alert IPC channel; action variants also run a scripted conversation. |
-| `chat-app-update` | Seeded via the real `ave:update:state` IPC channel (`app.evaluate` → `webContents.send`), matching the shape in `src/shared/update-state.ts`. Captures the `[data-testid="app-update-badge-available"]` element. |
+| `chat-app-update` | Seeded via the real `ave:update:state` IPC channel (`app.evaluate` → `webContents.send`), matching the shape in `src/shared/update-state.ts`. Captures the opened explanation, `[data-testid="toolbar-status-indicator-popover"]`. |
 | `chat-plugin-panel` | The view fixture's sidebar panel open inline, showing its mount-time tool result (`executionMode: 'allow'`, so no approval card covers it). |
 | `plugin-permission-grant` | The "Approve Tool Execution" host card raised by the view fixture's mount-time tool call (reviewer kept ON via `keepReviewer`). Cropped to `[data-testid="tool-approval-panel"]`. |
 | `_smoke-settings-llm` (not a docs key — smoke-only) | Opens the inline settings panel on the model tab and captures the main app window. |

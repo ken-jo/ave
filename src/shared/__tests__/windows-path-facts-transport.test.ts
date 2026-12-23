@@ -62,6 +62,7 @@ const { execute, helper, startHost, openHelper, closeHelper, verifyHelper, start
   spawnDrive: vi.fn(),
 }));
 vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
+vi.mock("../../boot/desktop-environment-proxy.js", () => ({ applyEnvironmentProxy: async () => {} }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
 vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
 vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
@@ -1645,10 +1646,14 @@ describe("Windows desktop facts lease", () => {
       setReply(child, JSON.stringify([MISSING]));
       expect(first).toThrow(home.WindowsAveHomeDaclRefusedError);
       expect(home.getAveHomePrivacyDiagnostic()?.category).toBe("read-back-failed");
+      const report = vi.fn();
+      home.setAveHomeWriteCheckFailureReporter(report);
       setReply(child, "", 4);
       expect(second).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+      expect(report.mock.calls).toEqual([[{ kind: "exit", status: 4 }]]);
       setReply(child, JSON.stringify([allowed]));
       second();
+      expect(report).toHaveBeenCalledOnce();
       expect(home.getAveHomePrivacyDiagnostic()).toBeUndefined();
       expect(startProcess).toHaveBeenCalledOnce();
       expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))

@@ -97,9 +97,18 @@ function explicitTestTmpRoot(): string[] {
   return root === null ? [] : [root];
 }
 
+let realAveHome: { spelling: string; canonical: string } | undefined;
+
+/** The account's real Ave home is resolved once, since policy code asks for the Ave home once per path pattern; a home a test mocks is resolved each time. */
+function canonicalHome(home: string): string {
+  if (home !== resolve(join(inject("realAccountHome"), ".ave"))) return canonicalPath(home);
+  if (realAveHome?.spelling !== home) realAveHome = { spelling: home, canonical: canonicalPath(home) };
+  return realAveHome.canonical;
+}
+
 function refuseUnder(path: string, action: string, realHomes: readonly string[], allowTestTmp = true, caseInsensitive = process.platform !== "linux", testTmpRoots?: readonly string[]): void {
   // Check both named and resolved paths so links cannot hide real-home access.
-  const homes = [...new Set(realHomes.flatMap((home) => [home, canonicalPath(home)]))];
+  const homes = [...new Set(realHomes.flatMap((home) => [home, canonicalHome(home)]))];
   const paths = [resolve(path), canonicalPath(path)];
   // Treat Windows and macOS paths case-insensitively by default.
   const fold = (p: string) => (caseInsensitive ? p.toLowerCase() : p);
