@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
@@ -23,6 +24,7 @@ import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop
 import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 
 const NOT_OFFERED = ["ask_user_question", "memory_read", "memory_search", "memory_write", "routine_schedule", "terminal_read", "agent_spawn", "agent_send", "skill_load", "browser_execute", "app_view"];
+setupCommittedAveHome("ave-own-computer-home-");
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ave-own-computer-job-")); });
 afterEach(async () => {
