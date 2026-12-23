@@ -115,7 +115,7 @@ export function GivenJobCard({ given, api, onUseResult }: {
           {failed ? <p role="alert" className="text-destructive">{t("ownComputers.changeFailed")}</p> : null}
           <div className="flex flex-wrap gap-2">
             {isOpen ? <Button type="button" size="sm" variant="outline" disabled={!reached || job === null} onClick={() => { void change(() => api.stopGivenJob(id)); }}>{t("connections.stop")}</Button> : null}
-            {result ? <Button type="button" size="sm" disabled={used} onClick={() => setUsed(onUseResult(result))}>{t(used ? "givenWork.used" : "givenWork.use")}</Button> : null}
+            {result ? <Button type="button" size="sm" disabled={used} onClick={() => setUsed(onUseResult(`${t("givenWork.resultFrom", { name: given.computerName })}\n\n${result}`))}>{t(used ? "givenWork.used" : "givenWork.use")}</Button> : null}
             {!isOpen || !reached ? <Button type="button" size="sm" variant="outline" onClick={() => { void change(() => api.closeGivenJob(id)); }}>{t("givenWork.close")}</Button> : null}
           </div>
         </div>

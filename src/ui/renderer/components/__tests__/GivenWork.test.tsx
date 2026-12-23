@@ -43,7 +43,7 @@ describe("a job card", () => {
     // What a person calls it, once.
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["파일 쓰기"]);
     fireEvent.click(screen.getByRole("button", { name: "대화에 넣기" }));
-    expect(onUseResult).toHaveBeenCalledWith("<b>Fixed</b> 3");
+    expect(onUseResult).toHaveBeenCalledWith("office에서 한 일의 결과:\n\n<b>Fixed</b> 3");
     expect(screen.getByRole("button", { name: "입력창에 넣음" })).toBeDisabled();
   });
 
