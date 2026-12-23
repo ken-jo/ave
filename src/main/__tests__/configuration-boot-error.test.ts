@@ -46,7 +46,10 @@ async function nativeCallsBlocked(): Promise<() => unknown> {
     if (request === "koffi") throw Object.assign(new Error("The specified module could not be found."), { code: "ERR_DLOPEN_FAILED" });
     return load.call(Module, request, ...rest);
   });
+  // koffi is asked for before anything of Windows itself, so the platform name is all another host needs.
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   expect(() => lockWindowsExecutable("C:\\Ave\\helper.exe")).toThrow("The specified module could not be found.");
+  platform.mockRestore();
   return windowsNativeCallsError;
 }
 
