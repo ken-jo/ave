@@ -16,7 +16,7 @@ import type { SubscriptionTextSession } from "../../main/subscription-runtime-se
 import type { ProviderErrorDiagnostics } from "../llm/provider-error-diagnostics.js";
 import { subscriptionRateLimit, subscriptionTransportFailure } from "../../main/subscription-transport-error-diagnostics.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
-import type { LLMProvider, StreamEvent } from "../llm/types.js";
+import type { StreamEvent } from "../llm/types.js";
 import { OpenAiProvider } from "../llm/openai/provider.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { createSystemSubagentProviderPlan } from "../system-subagent-route.js";
