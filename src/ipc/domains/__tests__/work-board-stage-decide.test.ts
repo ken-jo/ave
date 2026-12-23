@@ -717,27 +717,26 @@ it("shows stored delegation edges only for the parent session of this legacy ite
   expect(listPersistedSpawnsForOrigin).toHaveBeenCalledExactlyOnceWith("parent-run");
 });
 
-it("redeems ordinary decisions locally and forwards an attestation for requested output approval", async () => {
+it("spends an ordinary decision before the engine and leaves the record of an output approval to it", async () => {
   const { event, engine } = setup();
   await bindDefaultProject(event);
-  const attest = vi.spyOn(securitySettingsGestures, "attest");
-  const redeem = vi.spyOn(securitySettingsGestures, "redeem");
+  const redeem = vi.spyOn(securitySettingsGestures, "redeemSurface");
   try {
     const plan = { runId: RUN, planHash: HASH, decision: "approve" };
     await expect(decide(WORK_BOARD.decidePlan, event, 7, plan)).resolves.toMatchObject({ ok: true });
     expect(engine.decidePlan).toHaveBeenCalledOnce();
     await expect(decide(WORK_BOARD.retryStage, event, 7, retryInput)).resolves.toEqual({ ok: true });
     await expect(decide(WORK_BOARD.decideStage, event, 7, gateInput)).resolves.toMatchObject({ ok: true });
-    expect(redeem).toHaveBeenLastCalledWith(expect.objectContaining({ surface: event.sender }),
+    expect(redeem).toHaveBeenLastCalledWith(expect.objectContaining({ surface: testSurface(event.sender) }),
       { channel: WORK_BOARD.decideStage, payload: workBoardDecisionKey(WORK_BOARD.decideStage, 7, gateInput) });
     const approval = { ...gateInput, outputHash: HASH };
     await expect(decide(WORK_BOARD.decideStage, event, 7, { ...approval, decision: "reject" })).resolves.toMatchObject({ ok: true });
-    expect(attest).not.toHaveBeenCalled();
+    expect(redeem).toHaveBeenCalledTimes(4);
     await expect(decide(WORK_BOARD.decideStage, event, 7, approval)).resolves.toMatchObject({ ok: true });
-    expect(attest).toHaveBeenCalledOnce();
+    expect(redeem).toHaveBeenCalledTimes(4);
     expect(engine.decideStageGate).toHaveBeenLastCalledWith(7, approval,
       { kind: "local-desktop", receipt: { epoch: expect.any(String), surface: testSurface(event.sender), attestation: { kind: "native-input", inputSeq: expect.any(Number), receivedAt: expect.any(Number) } } });
-  } finally { redeem.mockRestore(); attest.mockRestore(); }
+  } finally { redeem.mockRestore(); }
 });
 
 it("spends the app-wide receipt on the actual decision channel and binding", async () => {

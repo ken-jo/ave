@@ -348,8 +348,9 @@ it.each([
         expect.soft(discardIndex).not.toHaveBeenCalled();
       }
       if (absent || inactive) {
-        expect.soft(await main.searchSessionsWithCurrentPolicy("boot evidence")).toHaveLength(0);
-        expect.soft(await isolated.searchSessionsWithCurrentPolicy("detachment evidence")).toHaveLength(0);
+        const unanswered = { unanswered: absent ? "off" : "unavailable" };
+        expect.soft(await main.searchSessionsWithCurrentPolicy("boot evidence")).toEqual(unanswered);
+        expect.soft(await isolated.searchSessionsWithCurrentPolicy("detachment evidence")).toEqual(unanswered);
         expect(openIndex).not.toHaveBeenCalled();
       } else {
         expect(await main.searchSessionsWithCurrentPolicy("boot evidence")).toHaveLength(1);
@@ -407,7 +408,7 @@ it.each([
     const discardIndex = vi.spyOn(SessionSearchIndex.prototype, "discard");
     try {
       await repository.verifyOrRebuildSearchIndex();
-      expect.soft(await repository.searchSessionsWithCurrentPolicy("indexed before refusal")).toEqual([]);
+      expect.soft(await repository.searchSessionsWithCurrentPolicy("indexed before refusal")).toEqual({ unanswered: "unavailable" });
       await repository.saveSession(sessionId, [{ role: "user", content: "changed after refusal" }]);
       await repository.saveSessionMetadata(sessionId, { projectRoot, title: "Changed title" });
       await expect(repository.detachSessionsFromProject(projectRoot)).resolves.toBe(1);
@@ -515,7 +516,7 @@ it.each(["failed", "refused"] as const)("keeps progress and other reads responsi
       answer.resolve(outcome === "failed" ? Promise.reject(new Error("native answer failed"))
         : { state: "unavailable", reason: "powershell-start-failed", windowsBuild: "10.0.26300.9711" });
       await verify;
-      expect(await search).toEqual([]);
+      expect(await search).toEqual({ unanswered: "unavailable" });
       expect(openIndex).toHaveBeenCalledTimes(0);
       expect(updateIndex).toHaveBeenCalledTimes(0);
       expect(discardIndex).toHaveBeenCalledTimes(0);
@@ -547,7 +548,7 @@ it("refuses index work still waiting for a native answer when the store closes, 
       await repository.saveSession(sessionId, [{ role: "user", content: "saved before closing" }]);
       const search = repository.searchSessionsWithCurrentPolicy("saved before closing");
       repository.closeSearchIndex();
-      expect(await search).toEqual([]);
+      expect(await search).toEqual({ unanswered: "unavailable" });
       expect(existsSync(join(dir, "sessions", ".search-repair.json"))).toBe(true);
       answer.resolve(MXC_OK);
       await repository.searchIndexIdle();
@@ -586,7 +587,7 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
       await main.saveSession(duringId, [{ role: "user", content: "new transcript evidence" }]);
       await empty.saveSession(duringId, [{ role: "user", content: "new transcript evidence" }]);
       await Promise.all([main.searchIndexIdle(), empty.searchIndexIdle()]);
-      expect.soft(await main.searchSessionsWithCurrentPolicy("retained evidence")).toEqual([]);
+      expect.soft(await main.searchSessionsWithCurrentPolicy("retained evidence")).toEqual({ unanswered: "unavailable" });
       expect.soft(readFileSync(index).equals(originalIndex)).toBe(true);
       expect.soft(existsSync(emptyIndex)).toBe(false);
       expect.soft(openIndex).not.toHaveBeenCalled();

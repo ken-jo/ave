@@ -615,13 +615,15 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
     ...aveHomeReadBoundaryRoots(), ...namespaceRoots, ...(pinnedOwnership?.hostStorageRoots ?? []),
   ]);
   const requiredWrites = new Set(mandatory.windowsRequiredWriteDenies);
+  const ownWorktreeConfigs = new Set(mandatory.windowsOwnWorktreeConfigs.map(foldPath));
   // Only the mandatory floor's own copy of a required row gives way to it; sensitive and configured denies keep their outcome.
   const writeFloor = literalDenies([...sensitiveWriteDenies, ...admitted.denyWrite,
     ...mandatory.denyWrite.filter(entry => !requiredWrites.has(typeof entry === "string" ? entry : entry.path))], true);
   const model = buildPolicyModel({
     floors: [
       ...readDenies.map((path) => policyFloorRow(path, "denied", "read-boundary", true)),
-      ...writeFloor.map((path) => policyFloorRow(path, "ro", "protected-name", true)),
+      ...writeFloor.map((path): PolicyFloorRow => ({ ...policyFloorRow(path, "ro", "protected-name", true),
+        ...(ownWorktreeConfigs.has(foldPath(path)) ? { ownWorktreeConfig: true as const } : {}) })),
       ...[...requiredWrites].map((path) => requiredWriteDenyRow(path)),
       ...protectedFloor.map((path) => policyFloorRow(path, "denied", "secrets", true)),
       // The user's denies stay spellings: a pattern is expanded when the launch is ranked.
