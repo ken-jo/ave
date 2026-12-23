@@ -89,7 +89,12 @@ function openSection({ orchestrator = {}, filter = {}, judges = [JUDGE], setup }
 }
 
 const press = async (id: string) => { fireEvent.click(await screen.findByTestId(id)); };
-const review = async () => within(await screen.findByTestId("agent-setup-review"));
+/** The dialog, once its changes are listed. */
+const review = async () => {
+  const dialog = await screen.findByTestId("agent-setup-review");
+  await waitFor(() => { expect(dialog).not.toHaveTextContent(t("agentPresets.waiting")); });
+  return within(dialog);
+};
 const row = (id: string) => screen.getByTestId(`agent-setup-row:${id}`);
 
 beforeEach(() => { window.ave = makeMockAveNamespace().ns as unknown as Window["ave"]; });
