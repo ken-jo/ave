@@ -42,3 +42,32 @@ test('plugin-config Switch toggles a loaded plugin active/inactive and back', as
     await quitElectron(app);
   }
 });
+
+test('an option keeps the keyboard after Space, while its save restarts the extension and the options are read again', async ({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome }) => {
+  const { app, mainWindow } = await admitFixturePlugins({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome });
+  const settings = await openInlineSettings(app, mainWindow, 'plugin-config');
+  try {
+    await settings.locator('[data-testid="plugin-config:row:e2e-toggle-plugin"]').click();
+    const option = settings.locator('[id="pcfg:e2e-toggle-plugin:notify"]');
+    await expect(option).toBeEnabled({ timeout: 15_000 });
+    for (const checked of ['true', 'false', 'true']) {
+      await option.focus();
+      await mainWindow.keyboard.press('Space');
+      await expect(option).toHaveAttribute('aria-checked', checked);
+      // The save restarts the extension; the options are read again within about a second.
+      const lost = await option.evaluate(async (element) => {
+        const ends = performance.now() + 2_500;
+        while (performance.now() < ends) {
+          if (document.activeElement !== element) return document.activeElement?.tagName ?? 'nothing';
+          await new Promise((resolve) => { requestAnimationFrame(resolve); });
+        }
+        return null;
+      });
+      expect(lost).toBeNull();
+      await expect(option).toHaveAttribute('aria-checked', checked);
+    }
+  } finally {
+    await closeInlineSettings(app, settings).catch(() => {});
+    await quitElectron(app);
+  }
+});
