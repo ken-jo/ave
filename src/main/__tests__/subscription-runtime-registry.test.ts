@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpSubscriptionRuntimeConfigStore } from "../acp-subscription-runtime-config.js";
 import { AcpSubscriptionRuntimeClient } from "../acp-subscription-runtime-client.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
+import type { GenericMessage } from "../../engine/llm/types.js";
+import { SubscriptionToolBridgeClient, readSubscriptionToolMcpServerConfig } from "../subscription-tool-mcp-server.js";
 import { createSubscriptionLlmProvider } from "../subscription-llm-provider.js";
 import {
   AcpSubscriptionRuntimeRegistry,
@@ -111,7 +113,61 @@ class AnsweringAcpChild extends EventEmitter {
   }
 }
 
-async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringAcpChild) {
+/** An agent that calls one Ave tool in each of its first prompts and answers the last one. A cancelled prompt ends as the protocol says. */
+class ToolCallingAcpChild extends EventEmitter {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly pid = -1;
+  exitCode: number | null = null;
+  readonly kill = vi.fn(() => true);
+  private input = "";
+  private promptId: number | undefined;
+  private bridge: SubscriptionToolBridgeClient | undefined;
+
+  constructor(private readonly step: { path: string } | { answer: string }) {
+    super();
+    this.stdin.on("data", (chunk) => {
+      this.input += String(chunk);
+      const lines = this.input.split("\n");
+      this.input = lines.pop() ?? "";
+      for (const line of lines) this.reply(JSON.parse(line));
+    });
+  }
+
+  private send(frame: object): void {
+    this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  }
+
+  private reply({ id, method, params }: {
+    id: number; method: string; params: { mcpServers?: { env: Record<string, string> }[] };
+  }): void {
+    if (method === "initialize") {
+      this.send({ id, result: { protocolVersion: 1, authMethods: [{ id: "login" }, { id: "cached_token" }] } });
+    } else if (method === "session/new") {
+      this.bridge = new SubscriptionToolBridgeClient(readSubscriptionToolMcpServerConfig(params.mcpServers?.[0]?.env));
+      this.send({ id, result: { sessionId: "session-1" } });
+    } else if (method === "session/prompt") {
+      this.promptId = id;
+      if ("path" in this.step) {
+        void this.bridge?.callTool("read_project_file", { path: this.step.path }).catch(() => undefined);
+        return;
+      }
+      this.send({ method: "session/update", params: { sessionId: "session-1", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: this.step.answer },
+      } } });
+      this.send({ id, result: { stopReason: "end_turn" } });
+    } else if (method === "session/cancel") {
+      this.send({ id: this.promptId, result: { stopReason: "cancelled" } });
+    } else this.send({ id, result: {} });
+  }
+}
+
+async function withProvider<T>(
+  provider: AcpSubscriptionProviderId,
+  spawn: () => EventEmitter,
+  run: (llm: ReturnType<typeof createSubscriptionLlmProvider>) => Promise<T>,
+): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), "ave-acp-answer-"));
   roots.push(root);
   const namespace = testNamespace(root);
@@ -128,7 +184,7 @@ async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringA
     clients,
     sessionClientFactory: (options) => new AcpSubscriptionSessionClient({
       ...options, platform: "win32", clientVersion: "test",
-      resolveExecutable: async (path) => path, spawn: () => child as unknown as ChildProcess,
+      resolveExecutable: async (path) => path, spawn: () => spawn() as unknown as ChildProcess,
     }),
   });
   const service = await SubscriptionRuntimeService.create(async () => undefined, {
@@ -137,12 +193,16 @@ async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringA
     codexClient: { stop: vi.fn() } as unknown as CodexAppServerClient, acpRegistry,
   });
   try {
-    return await collectAsyncIterable(createSubscriptionLlmProvider({ selection: { kind: "subscription", provider }, service }).streamTurn({
-      model: "default", systemPrompt: "Answer.", messages: [{ role: "user", content: "Show me\nan example." }],
-    }));
+    return await run(createSubscriptionLlmProvider({ selection: { kind: "subscription", provider }, service }));
   } finally {
     await service.stop();
   }
+}
+
+function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringAcpChild) {
+  return withProvider(provider, () => child, (llm) => collectAsyncIterable(llm.streamTurn({
+    model: "default", systemPrompt: "Answer.", messages: [{ role: "user", content: "Show me\nan example." }],
+  })));
 }
 
 afterEach(async () => {
@@ -231,5 +291,42 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
       { type: "message_complete", stopReason: "end_turn" },
     ]);
     expect(child.prompt).toContain("an example.");
+  });
+
+  it.each(["kimi-code", "grok-build"] as const)("completes a turn with two tool calls and a final answer (%s)", async (provider) => {
+    const steps = [{ path: "README.md" }, { path: "LICENSE" }, { answer: "Both files are read." }];
+    const children = steps.map((step) => new ToolCallingAcpChild(step));
+    const messages: GenericMessage[] = [{ role: "user", content: "Read both files." }];
+    const rounds = await withProvider(provider, () => {
+      const child = children.shift();
+      if (!child) throw new Error("Unexpected runtime start");
+      return child;
+    }, async (llm) => {
+      const seen = [];
+      for (let round = 0; round < steps.length; round += 1) {
+        const events = await collectAsyncIterable(llm.streamTurn({
+          model: "default", systemPrompt: "Answer.", messages: [...messages],
+          tools: [{ name: "read_project_file", description: "Read one project file.", inputSchema: {
+            type: "object", properties: { path: { type: "string" } }, required: ["path"],
+          } }],
+        }));
+        seen.push(events);
+        const call = events.find((event) => event.type === "tool_call");
+        if (call?.type !== "tool_call") break;
+        messages.push(
+          { role: "assistant", content: "", toolCalls: [{ id: call.id, name: call.name, input: call.input }] },
+          { role: "tool_result", toolUseId: call.id, toolName: call.name, content: "file text" },
+        );
+      }
+      return seen;
+    });
+    const toolRound = (path: string) => [
+      { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path } },
+      { type: "message_complete", stopReason: "tool_use" },
+    ];
+    expect(rounds).toEqual([
+      toolRound("README.md"), toolRound("LICENSE"),
+      [{ type: "text_delta", text: "Both files are read." }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
   });
 });
