@@ -1172,7 +1172,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
     const selected = await pickNativeFiles({
       title: `Select ${subscriptionRuntimeDescriptor(providerValue).label} executable`,
-      properties: ["openFile", "dontAddToRecent"],
+      // The link itself, not its target: macOS would answer with the version it points to now.
+      properties: ["openFile", "dontAddToRecent", "noResolveAliases"],
       ...(process.platform === "win32"
         ? { filters: [{ name: "Executable", extensions: ["exe"] }] }
         : {}),

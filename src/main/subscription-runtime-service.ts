@@ -212,10 +212,8 @@ export class AcpSubscriptionRuntimeRegistry {
     const client = this.clients[provider];
     const previous = client.getConfiguredExecutable();
     const status = await client.setExecutable(pickerPath);
-    const canonicalPath = client.getConfiguredExecutable();
-    if (!canonicalPath) throw new Error("acp-subscription-missing-canonical-executable");
     try {
-      await this.configStore.setExecutable(provider, canonicalPath);
+      await this.configStore.setExecutable(provider, pickerPath);
     } catch (error) {
       if (previous) {
         await client.setExecutable(previous);

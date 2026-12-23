@@ -526,18 +526,18 @@ export class AcpSubscriptionRuntimeClient {
     return this.currentStatus();
   }
 
-  // Main-only canonical path for the config store; never crosses IPC.
+  // Main-only path for the config store; never crosses IPC.
   getConfiguredExecutable(): string | null {
     return this.executablePath;
   }
 
-  // Store only a canonical, non-executed picker-approved path.
+  // Checks the picked file without running it, and keeps the path as picked: an installer that moves a link to its new version is followed.
   async setExecutable(candidate: string): Promise<AcpSubscriptionStatus> {
     return this.withOperationLock(async () => {
-      const executable = await resolveAcpSubscriptionExecutable(candidate, this.platform);
+      await resolveAcpSubscriptionExecutable(candidate, this.platform);
       await this.stopUnsafe();
       this.completedLoginError = null;
-      this.executablePath = executable;
+      this.executablePath = candidate;
       this.verified = false;
       this.status = unverifiedStatus(this.options.provider);
       return this.currentStatus();

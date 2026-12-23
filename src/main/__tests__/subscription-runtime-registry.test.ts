@@ -1,7 +1,7 @@
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -20,6 +20,7 @@ import { AcpSubscriptionSessionClient, type AcpSubscriptionPromptHandle } from "
 import type { AcpSubscriptionProviderId, AcpSubscriptionStatus } from "../../shared/acp-subscription.js";
 import type { AcpSubscriptionMcpServerConfig } from "../acp-subscription-runtime-config.js";
 import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
+import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { collectAsyncIterable } from "../../__tests__/test-helpers.js";
 import { claimFakeRuntimeDirectories, createSubscriptionRuntimeNamespace } from "../../__tests__/support/subscription-runtime-namespace.js";
@@ -327,4 +328,41 @@ describe.each(["kimi-code", "grok-build"] as const)("a %s program the person upd
     signOut();
     await expect(turn()).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
   });
+});
+
+it.runIf(canCreateSymlinks()).each(["kimi-code", "grok-build"] as const)("keeps the link the person picked for %s and follows it to a new version", async (provider) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-acp-picked-")));
+  roots.push(root);
+  const versions = ["1", "2"].map((name) => join(root, process.platform === "win32" ? `cli-${name}.exe` : `cli-${name}`)) as [string, string];
+  for (const path of versions) writeFileSync(path, "fixture", { mode: 0o755 });
+  const link = join(root, process.platform === "win32" ? "cli.exe" : "cli");
+  symlinkSync(versions[0], link);
+  for (const folder of ["home", "workspace", "tmp"]) mkdirSync(join(root, folder));
+  const saved = new Map<string, unknown>();
+  const namespace: FeatureNamespaceHandle = {
+    ...testNamespace(root), dir: root,
+    readJson: async <T>(name: string, fallback: T) => (saved.get(name) as T | undefined) ?? fallback,
+    writeJson: async (name, value) => { saved.set(name, value); },
+  };
+  const client = (executablePath: string | null) => new AcpSubscriptionRuntimeClient({
+    provider, executablePath, runtimeHome: join(root, "home"), workspaceDir: join(root, "workspace"), runtimeTempDir: join(root, "tmp"),
+    spawn: () => {
+      const child = new RuntimeProcessFixture();
+      setImmediate(() => { child.stdout.write("cli 1.0.0\n"); setImmediate(() => child.emit("close", 0)); });
+      return child as unknown as ChildProcess;
+    },
+  });
+  const configStore = new AcpSubscriptionRuntimeConfigStore(namespace);
+  const picked = client(null);
+  const registry = await AcpSubscriptionRuntimeRegistry.create({
+    namespace, configStore, sessionClientFactory: () => new FakeSession(),
+    clients: { "kimi-code": picked, "grok-build": picked },
+  });
+  await registry.setExecutable(provider, link);
+  const restarted = client(await configStore.getExecutable(provider));
+  await expect(restarted.checkedExecutable()).resolves.toBe(versions[0]);
+  rmSync(link);
+  symlinkSync(versions[1], link);
+  rmSync(versions[0]);
+  await expect(restarted.checkedExecutable()).resolves.toBe(versions[1]);
 });
