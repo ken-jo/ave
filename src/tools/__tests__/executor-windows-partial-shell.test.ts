@@ -115,6 +115,7 @@ import type { TerminalObservedCommand } from "../../shared/agent-observation.js"
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import * as childProcess from "node:child_process";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
@@ -204,6 +205,8 @@ function gateResolving(
 }
 
 // Windows host shell cwds are pinned through the shipped path-kind helper; boot configures its resources first.
+
+withTemporaryPolicyHome();
 
 describe("ToolExecutor — Windows partial shell Plan B", () => {
   beforeEach(() => {
@@ -476,7 +479,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const ORIGINS = ["chat", "host", "headless", "live routine", "detached routine"] as const;
 
     let advice = "";
-    async function outcomes(mode: "strict" | "auto" | "allow") {
+    async function outcomes(mode: "strict" | "auto" | "allow", name: keyof typeof ROWS) {
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
         mxcShellCapability());
@@ -506,27 +509,26 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
       const seen: Record<string, string> = {};
       try {
-        for (const [name, row] of Object.entries(ROWS)) {
-          for (const origin of ORIGINS) {
-            execute.mockClear();
-            send.mockClear();
-            parse.mockClear();
-            hasRecipient.mockReturnValue(origin !== "detached routine");
-            const input = origin === "host" ? { command: row.command, executionMode: "host", justification: "Use the host execution environment" } : { command: row.command };
-            const run = () => executor.executeAll([{ id: `${name}-${origin}`, name: tool.name, input }], {
-              sessionId: `dynamic-${mode}`, executionCwd: testRoot, permissionContext: permissionContext({
-                headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
-              }),
-            });
-            const [result] = await (origin.endsWith("routine")
-              ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
-            const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
-            const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
-            const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
-            if (name === "count" && origin === "chat" && mode === "strict") advice = String(result?.content);
-            seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
-              + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
-          }
+        const row = ROWS[name];
+        for (const origin of ORIGINS) {
+          execute.mockClear();
+          send.mockClear();
+          parse.mockClear();
+          hasRecipient.mockReturnValue(origin !== "detached routine");
+          const input = origin === "host" ? { command: row.command, executionMode: "host", justification: "Use the host execution environment" } : { command: row.command };
+          const run = () => executor.executeAll([{ id: `${name}-${origin}`, name: tool.name, input }], {
+            sessionId: `dynamic-${mode}`, executionCwd: testRoot, permissionContext: permissionContext({
+              headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
+            }),
+          });
+          const [result] = await (origin.endsWith("routine")
+            ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
+          const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
+          const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
+          const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
+          if (name === "count" && origin === "chat" && mode === "strict") advice = String(result?.content);
+          seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
+            + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
         }
       } finally {
         gate.disposeAll();
@@ -535,97 +537,98 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       return seen;
     }
 
-    it("denies a variable path operand before the card in every mode and leaves every other row as it was", async () => {
-      const seen: Record<string, Record<string, string>> = {};
-      for (const mode of ["strict", "auto", "allow"] as const) seen[mode] = await outcomes(mode);
+    const EXPECTED: Record<"strict" | "auto" | "allow", Record<string, string>> = {
+      allow: {
+        "count chat": "deny contained-dynamic-path [parse container]",
+        "count detached routine": "deny",
+        "count headless": "deny",
+        "count host": "card1+run [parse host]",
+        "count live routine": "run",
+        "literal chat": "run",
+        "literal detached routine": "run",
+        "literal headless": "run",
+        "literal host": "run [parse host]",
+        "literal live routine": "run",
+        "pipe chat": "run",
+        "pipe detached routine": "deny",
+        "pipe headless": "deny",
+        "pipe host": "run [parse host]",
+        "pipe live routine": "run",
+        "read chat": "deny contained-dynamic-path [parse container]",
+        "read detached routine": "deny",
+        "read headless": "deny",
+        "read host": "card1+run [parse host]",
+        "read live routine": "run",
+        "write chat": "deny contained-dynamic-path [parse container]",
+        "write detached routine": "deny",
+        "write headless": "deny",
+        "write host": "card1+run [parse host]",
+        "write live routine": "card1+run",
+      },
+      auto: {
+        "count chat": "deny contained-dynamic-path [parse container]",
+        "count detached routine": "deny",
+        "count headless": "deny",
+        "count host": "card1+run [parse host]",
+        "count live routine": "run",
+        "literal chat": "run",
+        "literal detached routine": "run",
+        "literal headless": "run",
+        "literal host": "run [parse host]",
+        "literal live routine": "run",
+        "pipe chat": "run",
+        "pipe detached routine": "deny",
+        "pipe headless": "deny",
+        "pipe host": "run [parse host]",
+        "pipe live routine": "run",
+        "read chat": "deny contained-dynamic-path [parse container]",
+        "read detached routine": "deny",
+        "read headless": "deny",
+        "read host": "card1+run [parse host]",
+        "read live routine": "run",
+        "write chat": "deny contained-dynamic-path [parse container]",
+        "write detached routine": "deny",
+        "write headless": "deny",
+        "write host": "card1+run [parse host]",
+        "write live routine": "card1+run",
+      },
+      strict: {
+        "count chat": "deny contained-dynamic-path [parse container]",
+        "count detached routine": "deny",
+        "count headless": "deny",
+        "count host": "card1+run [parse host]",
+        "count live routine": "card1+run",
+        "literal chat": "run",
+        "literal detached routine": "deny",
+        "literal headless": "deny",
+        "literal host": "card1+run [parse host]",
+        "literal live routine": "card1+run",
+        "pipe chat": "card1+run",
+        "pipe detached routine": "deny",
+        "pipe headless": "deny",
+        "pipe host": "card1+run [parse host]",
+        "pipe live routine": "card1+run",
+        "read chat": "deny contained-dynamic-path [parse container]",
+        "read detached routine": "deny",
+        "read headless": "deny",
+        "read host": "card1+run [parse host]",
+        "read live routine": "card1+run",
+        "write chat": "deny contained-dynamic-path [parse container]",
+        "write detached routine": "deny",
+        "write headless": "deny",
+        "write host": "card1+run [parse host]",
+        "write live routine": "card1+run",
+      },
+    };
+
+    // One case per mode and command: together they resolve enough paths to near the time limit of a single case on Windows.
+    it.each((["strict", "auto", "allow"] as const).flatMap((mode) => (Object.keys(ROWS) as (keyof typeof ROWS)[]).map((name) => ({ mode, name }))))(
+      "gives the $name command its outcome from every origin in $mode mode", async ({ mode, name }) => {
+      expect(await outcomes(mode, name)).toEqual(Object.fromEntries(Object.entries(EXPECTED[mode]).filter(([row]) => row.startsWith(`${name} `))));
+      if (mode !== "strict" || name !== "count") return;
       // A dynamic value that binds no path gets no path advice.
       expect(advice).toContain("dynamic argument is not allowed: $k. Use a literal value instead.");
       expect(advice).not.toContain("pipe the item");
-      expect(seen).toMatchInlineSnapshot(`
-        {
-          "allow": {
-            "count chat": "deny contained-dynamic-path [parse container]",
-            "count detached routine": "deny",
-            "count headless": "deny",
-            "count host": "card1+run [parse host]",
-            "count live routine": "run",
-            "literal chat": "run",
-            "literal detached routine": "run",
-            "literal headless": "run",
-            "literal host": "run [parse host]",
-            "literal live routine": "run",
-            "pipe chat": "run",
-            "pipe detached routine": "deny",
-            "pipe headless": "deny",
-            "pipe host": "run [parse host]",
-            "pipe live routine": "run",
-            "read chat": "deny contained-dynamic-path [parse container]",
-            "read detached routine": "deny",
-            "read headless": "deny",
-            "read host": "card1+run [parse host]",
-            "read live routine": "run",
-            "write chat": "deny contained-dynamic-path [parse container]",
-            "write detached routine": "deny",
-            "write headless": "deny",
-            "write host": "card1+run [parse host]",
-            "write live routine": "card1+run",
-          },
-          "auto": {
-            "count chat": "deny contained-dynamic-path [parse container]",
-            "count detached routine": "deny",
-            "count headless": "deny",
-            "count host": "card1+run [parse host]",
-            "count live routine": "run",
-            "literal chat": "run",
-            "literal detached routine": "run",
-            "literal headless": "run",
-            "literal host": "run [parse host]",
-            "literal live routine": "run",
-            "pipe chat": "run",
-            "pipe detached routine": "deny",
-            "pipe headless": "deny",
-            "pipe host": "run [parse host]",
-            "pipe live routine": "run",
-            "read chat": "deny contained-dynamic-path [parse container]",
-            "read detached routine": "deny",
-            "read headless": "deny",
-            "read host": "card1+run [parse host]",
-            "read live routine": "run",
-            "write chat": "deny contained-dynamic-path [parse container]",
-            "write detached routine": "deny",
-            "write headless": "deny",
-            "write host": "card1+run [parse host]",
-            "write live routine": "card1+run",
-          },
-          "strict": {
-            "count chat": "deny contained-dynamic-path [parse container]",
-            "count detached routine": "deny",
-            "count headless": "deny",
-            "count host": "card1+run [parse host]",
-            "count live routine": "card1+run",
-            "literal chat": "run",
-            "literal detached routine": "deny",
-            "literal headless": "deny",
-            "literal host": "card1+run [parse host]",
-            "literal live routine": "card1+run",
-            "pipe chat": "card1+run",
-            "pipe detached routine": "deny",
-            "pipe headless": "deny",
-            "pipe host": "card1+run [parse host]",
-            "pipe live routine": "card1+run",
-            "read chat": "deny contained-dynamic-path [parse container]",
-            "read detached routine": "deny",
-            "read headless": "deny",
-            "read host": "card1+run [parse host]",
-            "read live routine": "card1+run",
-            "write chat": "deny contained-dynamic-path [parse container]",
-            "write detached routine": "deny",
-            "write headless": "deny",
-            "write host": "card1+run [parse host]",
-            "write live routine": "card1+run",
-          },
-        }
-      `);
     });
 
     it("names the operand and the literal and pipe forms in the refusal", async () => {
@@ -1368,7 +1371,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
-  it.skipIf(!PROVEN_WINDOWS_GIT)("runs a grammar-proven git read through the proven Git Bash without a card, and asks otherwise", async () => {
+  const GIT_READS = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
+
+  async function withCommittedRepository(check: (harness: ReturnType<typeof gitBashHarness>) => Promise<void>): Promise<void> {
     const harness = gitBashHarness();
     try {
       const git = (...args: string[]) => {
@@ -1382,15 +1387,24 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       // Other workers' temp churn must not change the shared ancestors the repository proof pins.
       stabilizeFixtureAncestorStats(harness.project);
       onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
-      const reads = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
+      await check(harness);
+    } finally {
+      harness.dispose();
+      await cleanupTmpDir(join(harness.project, ".git"));
+    }
+  }
+
+  // One case per question: together they run enough commands to near the time limit of a single case.
+  it.skipIf(!PROVEN_WINDOWS_GIT)("runs a grammar-proven git read through the proven Git Bash without a card once the installation is proven", () =>
+    withCommittedRepository(async (harness) => {
       // Until both installation proofs report, every read keeps the card.
-      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
-      expect(harness.cards).toHaveLength(reads.length);
+      for (const command of GIT_READS) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
+      expect(harness.cards).toHaveLength(GIT_READS.length);
       expect(harness.execute).not.toHaveBeenCalled();
 
       windowsGitFacts.proven = true;
-      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBeUndefined();
-      expect(harness.cards).toHaveLength(reads.length);
+      for (const command of GIT_READS) expect((await harness.run("git-read", command))?.is_error, command).toBeUndefined();
+      expect(harness.cards).toHaveLength(GIT_READS.length);
       // The launch is the proven Git Bash running the proven git image with owned argv and environment.
       for (const launch of harness.launches) {
         expect(launch?.shell.cmd).toBe(WINDOWS_BASH);
@@ -1401,12 +1415,18 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           .toEqual(["LANG", "LC_ALL", "MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV", "PATH"]);
         expect(launch?.environment).toMatchObject({ PATH: "/usr/bin:/bin", MSYS_NO_PATHCONV: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
       }
-      expect(harness.launches).toHaveLength(reads.length);
+      expect(harness.launches).toHaveLength(GIT_READS.length);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    }));
 
+  it.skipIf(!PROVEN_WINDOWS_GIT)("asks for a git lookalike and for a git read whose installation, drive or turn is not trusted", () =>
+    withCommittedRepository(async (harness) => {
+      windowsGitFacts.proven = true;
+      expect((await harness.run("git-read", "git status"))?.is_error).toBeUndefined();
       // Lookalikes the grammar does not prove keep the card.
       const lookalikes = ["git log | sort", "git -c core.pager=x log", "git log --output=x", "./git log", "git log -p", "git log; pwd", "GIT_DIR=x git log", "git log > out.txt"];
       for (const command of lookalikes) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
-      expect(harness.cards).toHaveLength(reads.length + lookalikes.length);
+      expect(harness.cards).toHaveLength(lookalikes.length);
 
       // A changed install, a network drive and a tainted turn each keep the card.
       windowsGitFacts.current = false;
@@ -1416,14 +1436,18 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
       setWindowsDriveTypeForTest();
       expect((await harness.run("git-read", "git status", { context: { trustOrigin: "agent-message" } }))?.is_error).toBe(true);
-      expect(harness.cards).toHaveLength(reads.length + lookalikes.length + 3);
+      expect(harness.cards).toHaveLength(lookalikes.length + 3);
       // A substitute drive (not a local volume) runs nothing: the proof and the path policy both refuse it.
       windowsGitFacts.localDrive = false;
       expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
       windowsGitFacts.localDrive = true;
-      expect(harness.execute).toHaveBeenCalledTimes(reads.length);
+      expect(harness.execute).toHaveBeenCalledOnce();
       expect(existsSync(harness.permissionsFile)).toBe(false);
+    }));
 
+  it.skipIf(!PROVEN_WINDOWS_GIT)("allows a proven git read with the sandbox off only for an attended local turn", () =>
+    withCommittedRepository(async (harness) => {
+      windowsGitFacts.proven = true;
       explicitlySandboxOff("win32");
       const command = "git log --oneline -n 1";
       const check = vi.spyOn(harness.manager, "checkDetailed");
@@ -1438,17 +1462,13 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       } }))?.is_error).toBe(true);
       expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
       expect(harness.cards).toHaveLength(cardsBeforeHeadless);
-      expect(harness.execute).toHaveBeenCalledTimes(reads.length + 1);
+      expect(harness.execute).toHaveBeenCalledTimes(1);
       const session = "git-read-remote";
       await harness.run(session, command, { context: {
         remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), session),
       } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
-    } finally {
-      harness.dispose();
-      await cleanupTmpDir(join(harness.project, ".git"));
-    }
-  });
+    }));
 
   it.skipIf(!PROVEN_WINDOWS_GIT).each([
     { firstVersion: new Error("Version probe timed out"), secondDecision: "allow", secondReason: "verified-host-read", probeCount: 2 },

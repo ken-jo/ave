@@ -30,6 +30,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
@@ -287,6 +288,8 @@ function executePowerShell(toolContext: ToolExecutionContext, command = "Write-O
 }
 
 withSourceHostResources();
+
+withTemporaryPolicyHome();
 
 describe("builtin shell — Windows MXC containers", () => {
   it.runIf(ORIGINAL_PLATFORM === "win32").each([1, 2])(
