@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { runGitProbeAsync } from "../../shared/host-git-probe.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
@@ -71,6 +71,92 @@ it.runIf(process.platform === "win32").each(["foreign", "linked", "wrong linked 
     }
   },
 );
+
+// A grant lets a sandboxed command write the enclosing repository's metadata, so anything Git could read differently refuses it.
+describe.runIf(process.platform === "win32")("an ordinary repository above the project", () => {
+  let base: string;
+  let root: string;
+  let project: string;
+  let gitdir: string;
+  let entries: string;
+  let layout: { exitCode: number; stdout: string; stderr?: string };
+  let onProbe: (args: readonly string[]) => void;
+  const refusals: string[] = [];
+
+  beforeEach(() => {
+    base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-enclosing-")));
+    root = join(base, "repository");
+    project = join(root, "project");
+    gitdir = join(root, ".git");
+    for (const path of [project, join(gitdir, "objects", "info"), join(gitdir, "refs")]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(gitdir, "config"), "[core]\n\tbare = false\n");
+    writeFileSync(join(gitdir, "HEAD"), "ref: refs/heads/main\n");
+    entries = "";
+    layout = { exitCode: 0, stdout: `${[
+      root, gitdir, gitdir, join(gitdir, "HEAD"), join(gitdir, "objects"), join(gitdir, "config"), join(gitdir, "config.worktree"),
+    ].join("\n")}\n` };
+    onProbe = () => {};
+    refusals.length = 0;
+    setWindowsDriveQueryForTest(() => "\\Device\\HarddiskVolume1");
+    configureEnclosingRepository(() => true);
+    vi.mocked(runGitProbeAsync).mockImplementation(async (_executable, args) => {
+      onProbe(args);
+      if (args.includes("--file")) return { exitCode: entries === "" ? 1 : 0, stdout: entries };
+      return layout;
+    });
+  });
+  afterEach(async () => {
+    configureEnclosingRepository(() => false);
+    setWindowsDriveQueryForTest();
+    vi.mocked(runGitProbeAsync).mockReset();
+    await cleanupTmpDir(base);
+  });
+
+  const discover = (signal?: AbortSignal, cwd = project) => discoverEnclosingRepository(project, cwd, signal, reason => refusals.push(reason));
+
+  it("grants it, and withdraws the grant when its configuration changes before launch", async () => {
+    const grant = await discover();
+    expect(refusals).toEqual([]);
+    expect(grant).toMatchObject({ root, gitdir, common: gitdir });
+    expect(() => grant!.verify()).not.toThrow();
+    writeFileSync(join(gitdir, "config"), "[core]\n\tbare = false\n\thooksPath = elsewhere\n");
+    expect(() => grant!.verify()).toThrow("Enclosing repository changed before launch");
+  });
+
+  it.each([
+    ["an include", () => { entries = "include.path\nother.config\0"; }, "Git config contains includes"],
+    ["a hook path in a home directory", () => { entries = "core.hookspath\n~/hooks\0"; }, "Configured hook path cannot be verified"],
+    ["an empty hook path", () => { entries = "core.hookspath\n\0"; }, "Configured hook path cannot be verified"],
+    ["a hook path that holds the repository", () => { entries = `core.hookspath\n${base}\0`; }, "Configured hook path overlaps a required or protected path"],
+    ["borrowed objects", () => { writeFileSync(join(gitdir, "objects", "info", "alternates"), `${base}\n`); }, "Git config is missing or object alternates are configured"],
+    ["a configuration file shared by a hard link", () => { linkSync(join(gitdir, "config"), join(base, "other-name")); }, "Repository routing entry is not a regular file"],
+    ["a layout Git reads elsewhere", () => { layout.stdout = layout.stdout.replace(root, base); }, "Git layout probe disagrees with the verified paths"],
+    ["a layout Git cannot read", () => { layout = { exitCode: 1, stdout: "" }; }, "Git layout probe failed (exit 1)"],
+    ["a configuration changed while it is read", () => {
+      onProbe = args => { if (args.includes("--file")) writeFileSync(join(gitdir, "config"), "[core]\n\tbare = true\n\teditor = x\n"); };
+    }, "Repository routing changed during probing"],
+  ] as const)("refuses %s", async (_label, arrange, reason) => {
+    arrange();
+    expect(await discover()).toBeUndefined();
+    expect(refusals).toEqual([expect.stringContaining(reason)]);
+  });
+
+  it("trusts a repository of another owner only by its exact path, for this one read", async () => {
+    const readable = layout;
+    layout = { exitCode: 128, stdout: "", stderr: `fatal: detected dubious ownership in repository at '${root}'` };
+    onProbe = args => { if (args.some(arg => arg === `safe.directory=${root.replaceAll("\\", "/")}`)) layout = readable; };
+    expect(await discover()).toMatchObject({ root, safeDirectory: root.replaceAll("\\", "/") });
+  });
+
+  it("refuses a cancelled launch, a folder outside the project and a disabled setting without asking Git", async () => {
+    expect(await discover(AbortSignal.abort())).toBeUndefined();
+    expect(await discover(undefined, base)).toBeUndefined();
+    configureEnclosingRepository(() => false);
+    expect(await discover()).toBeUndefined();
+    expect(refusals).toEqual(["Launch cancelled", expect.stringContaining("Shell cwd is outside the project"), "Enclosing repository setting is off"]);
+    expect(runGitProbeAsync).not.toHaveBeenCalled();
+  });
+});
 
 it("requires both Seatbelt metadata directories to be inside the enclosing worktree", () => {
   const root = join(tmpdir(), "repo");
