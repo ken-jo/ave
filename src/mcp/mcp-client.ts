@@ -2164,7 +2164,8 @@ class StdioTransport implements McpTransport {
       this.attachContained(windowsExtensionJobHolder(job));
       return;
     }
-    const processGroup = !start && process.platform !== "win32";
+    // Killing a launcher such as npx or uv leaves the server it started. Their own process group ends them together.
+    const processGroup = process.platform !== "win32";
     this.process = this.attempt.createChild("legacy", () => {
       assertCreate();
       return spawn(executable, spawnCommand.args, {
@@ -2370,7 +2371,7 @@ class StdioTransport implements McpTransport {
     }
     if (proc.exitCode === null && proc.signalCode === null) {
       // A descendant can keep the pipes open after the server exits. A signal alone proves nothing.
-      const processGroup = this.config.sandboxEnabled === false && process.platform !== "win32";
+      const processGroup = process.platform !== "win32";
       const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs, { processGroup });
       if (proc.pid !== undefined) {
         const exited = new Promise<void>((resolve, reject) => {
