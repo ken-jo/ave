@@ -66,10 +66,10 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-executable.ts": {
     "node:fs": ["promises"],
-    "./codex-executable-artifact.js": ["hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
+    "./codex-executable-artifact.js": ["openExecutableFile", "verifySealedFiles"],
     "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "CodexLocationTrustInputs"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
-    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy"],
+    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy", "readClaudeCodeSource"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./user-cli-discovery.js": ["CliDiscoveryEnvironment"],
   },
@@ -80,11 +80,12 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "../lib/logger.js": ["createLogger"],
     "../lib/transient-fs-lock-retry.js": ["renameDirectoryOnce"],
     "./codex-executable-artifact.js": [
-      "CodexExecutableArtifactError", "codexCompanionSource", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
-      "verifyCodexExecutableArtifact", "CodexExecutableArtifact",
+      "CodexExecutableArtifactError", "codexCompanionSource", "copyExecutableFile", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
+      "verifyCodexExecutableArtifact", "verifySealedFiles", "CodexExecutableArtifact", "ExecutableArtifactFile",
     ],
     "./codex-executable-location.js": [
-      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory", "CodexLocationTrustInputs",
+      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateDirectories", "createPrivateObjects", "createPrivateTempDirectory",
+      "CodexLocationTrustInputs",
     ],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./process-liveness.js": ["currentProcessId", "processAlive"],
@@ -103,15 +104,17 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "streamTurn": "90b197e62f3894bbe1b948b92c65723c9a6d166dcc701357a6649d440145b90e"
   },
   "claude-code-executable.ts": {
-    "pinClaudeCodeExecutable": "b296d37401ffd2ca1223f1af8f54632803f205e801715c412d758a3d8ed9e63b"
+    "pinClaudeCodeExecutable": "386e489ecfd9482b4dd79228860f8229f8e53c356a2ceb8b286794028f47a9a4"
   },
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
     "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
-    "copyContents": "533d50f5e5df2144faf6e4d9c3a7b57f9531bc1b24ac61332361e5d2bc7d2d06",
-    "removeCopy": "7930593b0b6009a895a82585c3fe964412b29539678403834c1c1119f7371a26",
+    "bundleFiles": "1782a93bb19676052846ce8dc9f6ea59e437674b2e7d02053953a283e1cb2a0b",
+    "removeBundle": "83603c89b319bb971eacd19b9e35f37bd37d0b1dbf262806701facd86f504ef5",
+    "copyContents": "cb04913c0d92c1f7755347e2f02362f7ad3c7ecdca3815f3ceb86f543050ecfd",
+    "removeCopy": "060f9de887389da11a2ae03fc7e401ee2b754305e8a9d4418ec15eb87494e38a",
     "sweepStaleCopies": "dfeceeaea0618ffb497c7ad6c824ddae77838c300638de8873258c039ed9e8de",
-    "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
+    "discardStaging": "167b8671a88c0eb8e7515886b90cf6d7b284b01ef4c48b51494c492c9fd8502d"
   }
 };
 
@@ -120,10 +123,10 @@ const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, rea
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
   "claude-code-executable.ts": { realpath: ["candidate"] },
-  // Copies are found, leased and removed one regular file at a time: no recursive removal and no link is followed.
+  // Copies are found, leased and removed one entry at a time: no recursive removal and no link is followed.
   "subscription-runtime-copies.ts": {
-    lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging"], writeFile: ["lease"], unlink: ["lease", "path"],
-    rmdir: ["claimed", "staging"],
+    lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging", "path"], writeFile: ["lease"], unlink: ["lease", "path"],
+    rmdir: ["claimed", "staging", "path"],
   },
 };
 
@@ -442,7 +445,7 @@ describe("subscription launch policy", () => {
     const source = readFileSync(new URL("../claude-code-authenticity.ts", import.meta.url));
     expect(createHash("sha256").update(source).digest("hex"),
       "Publisher verifier changed; review fixed origins, subprocess commands, private public-metadata paths and credential isolation before updating this source freeze")
-      .toBe("6733b8f52312090a3c55dc670516e417f0d0e4f28ac516d44d3902337f6754d2");
+      .toBe("b86a818e154487e1ff4da9bc5ff5292e4a356506cd73dccbea6ab5c17458c7ba");
   });
 
   it.each([

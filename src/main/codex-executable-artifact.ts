@@ -15,7 +15,7 @@ import { hostPlatform } from "../shared/platform.js";
 const HASH_BUFFER_BYTES = 1024 * 1024;
 const COPY_BUFFER_BYTES = 64 * 1024;
 
-interface ExecutableArtifactFile {
+export interface ExecutableArtifactFile {
   readonly executable: string;
   readonly contentHash: string;
 }
@@ -172,6 +172,15 @@ export async function verifyCodexExecutableArtifact(
   for (const file of files) {
     if (dirname(file.executable) !== directory) throw new CodexExecutableArtifactError();
   }
+  await verifySealedFiles(directory, files, routeKind);
+}
+
+// The files of one private copy, at any depth below its directory: private location, sealed mode, single link and expected bytes.
+export async function verifySealedFiles(
+  directory: string,
+  files: readonly ExecutableArtifactFile[],
+  routeKind: CodexLocationRequest["routeKind"] = "native",
+): Promise<void> {
   await assertCodexLocations([
     { path: directory, kind: "private-directory", routeKind },
     ...files.map((file) => ({ path: file.executable, kind: "executable" as const, routeKind })),
