@@ -138,6 +138,10 @@ describe("host program launch source guard", () => {
     }
   });
 
+  it("reaches the direct Windows start through shared/sync-process.ts only", () => {
+    expect(files.filter(({ text }) => text.includes("windows-sync-process.js")).map(({ path }) => path)).toEqual(["shared/sync-process.ts"]);
+  });
+
   it("keeps managed child termination outside the launch boundary", () => {
     const file = files.find(({ path }) => path === "permissions/child-termination.ts");
     expect(file?.text).toContain("terminateChildProcess(child,");

@@ -57,7 +57,8 @@ function migrateOtherProcess(home: string): string[] {
   });
   setAveHomeConfigurationOwner(undefined);
   try { return JSON.parse(execFileSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, [bundle, home], {
-    encoding: "utf8", windowsHide: true,
+    // The bundle lies in a temporary folder, so koffi is found only through this path.
+    encoding: "utf8", windowsHide: true, env: { ...process.env, NODE_PATH: resolve("node_modules") },
   })); } finally { setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true }); }
 }
 
