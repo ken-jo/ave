@@ -1539,6 +1539,13 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(hkcuAfterStop).toBeGreaterThan(appStop);
     expect(ownershipAssertion).toBeGreaterThan(hkcuAfterStop);
     expect(normalUninstall).toBeGreaterThan(ownershipAssertion);
+    const unpackedStart = runPass.indexOf('"win-unpacked"');
+    const recheck = runPass.lastIndexOf(
+      "await assertRuntimeNotificationArtifacts(state.machineInstall)",
+    );
+    expect(unpackedStart).toBeGreaterThan(ownershipAssertion);
+    expect(recheck).toBeGreaterThan(unpackedStart);
+    expect(normalUninstall).toBeGreaterThan(recheck);
     expect(runPass).not.toContain(
       "cleanupOwnedRuntimeNotificationArtifacts(state.machineInstall)",
     );
