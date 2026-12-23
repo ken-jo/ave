@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import type { AppSettings, LLMSettings, SettingsService } from "../../../data/settings-store.js";
+import { getLlmVendorSettings } from "../../../shared/llm-vendor-defaults.js";
 import {
   marketplaceProviderPresetSecretKey,
   type MarketplaceInstalledProviderPreset,
 } from "../../../shared/marketplace-package-assets.js";
 import { rendererSettingsSnapshot } from "../../../ipc/domains/settings.js";
-import { resolveMainActiveChatModel } from "../active-chat-model.js";
+import { noteSubscriptionConnection, resolveMainActiveChatModel } from "../active-chat-model.js";
 import { buildProvider, generateText } from "../provider.js";
 import type { ConversationLoopDeps } from "../types.js";
 
@@ -154,7 +155,27 @@ describe("main's active chat model", () => {
     });
     expect(isSubscriptionConnected.mock.calls).toEqual([["codex"], ["codex"]]);
     expect(settingsService.get("llm").activeChatRuntime).toEqual(selection);
-    expect(settingsService.hasStoredSecret).not.toHaveBeenCalled();
+  });
+
+  it("asks for a model when the active subscription is signed out and another provider is connected", async () => {
+    const selection = { kind: "subscription", provider: "codex", model: "example-model" } as const;
+    const keyed = fakeSettings({ llm: { activeChatRuntime: selection }, secrets: { "llm.apiKey.openai": "sk-test" } });
+    expect(await resolveMainActiveChatModel(keyed, undefined, async () => false)).toEqual({ kind: "none", reason: "no-model-selected" });
+    noteSubscriptionConnection("codex", true);
+    try {
+      // A stale answer about the signed-out subscription itself is no other provider.
+      expect(await resolveMainActiveChatModel(fakeSettings({ llm: { activeChatRuntime: selection } }), undefined, async () => false))
+        .toEqual({ kind: "none", reason: "no-connected-provider" });
+    } finally {
+      noteSubscriptionConnection("codex", false);
+    }
+  });
+
+  it("asks for a model when an endpoint that needs no key is set up", async () => {
+    const settingsService = fakeSettings({ llm: { vendors: {
+      "openai-compatible": { ...getLlmVendorSettings({}, "openai-compatible"), model: "", baseUrl: "http://127.0.0.1:8000/v1" },
+    } } });
+    expect(await resolveMainActiveChatModel(settingsService)).toEqual({ kind: "none", reason: "no-model-selected" });
   });
 
   it("reports a retired provider as its own reason", async () => {

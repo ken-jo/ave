@@ -64,6 +64,7 @@ import {
 } from "../../engine/turn/active-chat-model.js";
 import {
   MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH,
+  SUBSCRIPTION_RUNTIME_DESCRIPTORS,
   isSubscriptionRuntimeId,
   subscriptionRuntimeDescriptor,
   type SubscriptionLoginMethod,
@@ -487,14 +488,15 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     if (notify && previous) publishSubscriptionRuntimeStatusUpdated(provider);
     const route = settingsService.get("llm")?.activeChatRuntime;
     noteSubscriptionConnection(provider, connected);
-    if (route?.kind !== "subscription" && (connected ? !choosingModel : previous)) {
-      // With no chat model yet, a sign-in turns "connect a provider" into "choose a model".
-      void resolveMainActiveChatModel(settingsService).then((active) =>
+    const servesChat = route?.kind === "subscription" && route.provider === provider;
+    if (!servesChat && (connected ? !choosingModel : previous)) {
+      // With no usable chat model, a sign-in turns "connect a provider" into "choose a model".
+      void resolveMainActiveChatModel(settingsService, undefined, deps.isSubscriptionConnected).then((active) =>
         active.kind === "none" ? broadcastSettingsSnapshot(deps, () => connectionByProvider.get(provider) === observation) : undefined,
       ).catch((err) => { log.warn({ err }, "Could not publish subscription status"); });
       return true;
     }
-    if (route?.kind !== "subscription" || route.provider !== provider) return true;
+    if (!servesChat) return true;
     const transition = activeChatRuntimeTransitionRevision;
     void broadcastSettingsSnapshot({
       ...deps,
@@ -731,9 +733,19 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return { ok: true, path: result.canceled ? null : result.filePaths[0] };
   });
 
-  const readSettings = desktopCalls.request("main", "settings/get", async () => ({
-    snapshot: wireObject(await rendererSettingsSnapshot(settingsService, undefined, deps.isSubscriptionConnected)),
-  }));
+  let askedEverySubscription = false;
+  const readSettings = desktopCalls.request("main", "settings/get", async () => {
+    const snapshot = await rendererSettingsSnapshot(settingsService, undefined, deps.isSubscriptionConnected);
+    const { activeChatModel } = snapshot;
+    if (!askedEverySubscription && activeChatModel.kind === "none" && activeChatModel.reason === "no-connected-provider") {
+      askedEverySubscription = true;
+      // One may be signed in from an earlier run without ever having been chosen; its answer broadcasts when it arrives.
+      for (const { id } of SUBSCRIPTION_RUNTIME_DESCRIPTORS) {
+        void readSubscriptionStatus(id, false).catch((err) => { log.warn({ err }, "Could not read subscription status"); });
+      }
+    }
+    return { snapshot: wireObject(snapshot) };
+  });
   ipcMain.handle(CHANNELS.settings.get, async (event) => {
     if (!admitHostRendererSender(event, CHANNELS.settings.get)) return UNAUTHORIZED_FRAME;
     return (await readSettings({ deadlineMs: Number.MAX_SAFE_INTEGER })).snapshot;
@@ -1128,6 +1140,15 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
 
   // All providers pass through this host-only boundary. The renderer can name only a static provider
   // id; executable paths, verification URLs, credentials, and raw runtime output remain main-owned.
+  const readSubscriptionStatus = async (provider: SubscriptionRuntimeId, refresh: boolean): Promise<SubscriptionRuntimeStatusResult> => {
+    let request = refresh ? startStatusRequest(provider) : undefined;
+    const result = await runSubscriptionAction(provider, (runtime) => runtime.getStatus(provider, {
+      allowCached: !refresh,
+      onLiveRead: () => { request ??= startStatusRequest(provider); },
+    }));
+    const current = publishActiveSubscriptionStatus(provider, request, result, true);
+    return refresh && !current ? { ...result, superseded: true } : result;
+  };
   handleCall(CHANNELS.settings.subscriptionRuntimeStatus, ["provider", "options"], async ({ provider: providerValue, options: optionsValue }: { provider: unknown; options?: unknown }) => {
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1135,14 +1156,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     // Explicit refreshes re-run discovery; other card reads may reuse a settled status.
     const refresh = typeof optionsValue === "object" && optionsValue !== null
       && (optionsValue as { refresh?: unknown }).refresh === true;
-    let request = refresh ? startStatusRequest(providerValue) : undefined;
-    const result = await runSubscriptionAction(providerValue, (runtime, provider) => runtime.getStatus(provider, {
-      allowCached: !refresh,
-      onLiveRead: () => { request ??= startStatusRequest(provider); },
-    }));
-    const current = publishActiveSubscriptionStatus(providerValue, request, result, true);
-    const reply: SubscriptionRuntimeStatusResult = refresh && !current ? { ...result, superseded: true } : result;
-    return reply;
+    return readSubscriptionStatus(providerValue, refresh);
   });
   const chooseRuntime = command(CHANNELS.settings.subscriptionChooseRuntime, async ({ provider: chosen, executable }: { provider: SubscriptionRuntimeId; executable?: string }) => {
     const result = executable === undefined

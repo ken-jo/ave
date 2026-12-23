@@ -50,8 +50,11 @@ export function noteSubscriptionConnection(provider: SubscriptionRuntimeId, conn
 }
 
 /** Whether anything the user set up could serve a chat once they choose one of its models. */
-async function hasConnectedProvider(settingsService: ActiveChatModelSettingsReader): Promise<boolean> {
-  if (connectedSubscriptions.size > 0) return true;
+async function hasConnectedProvider(
+  settingsService: ActiveChatModelSettingsReader,
+  signedOut?: SubscriptionRuntimeId,
+): Promise<boolean> {
+  if ([...connectedSubscriptions].some((provider) => provider !== signedOut)) return true;
   const { vendors } = settingsService.get("llm");
   for (const vendor of LLM_VENDORS) {
     const block = vendors?.[vendor];
@@ -71,13 +74,13 @@ export async function resolveMainActiveChatModel(
   isSubscriptionConnected?: SubscriptionConnectionReader,
 ): Promise<ActiveChatModel> {
   const llm = settingsService.get("llm");
-  if (llm.activeChatRuntime.kind === "subscription") {
-    return resolveActiveChatModel(llm, await isSubscriptionConnected?.(llm.activeChatRuntime.provider) === true);
-  }
-  if (llm.retiredProvider) return resolveActiveChatModel(llm, false);
-  const active = resolveActiveChatModel(llm, await activeApiRouteConnected(settingsService, env));
+  const subscription = llm.activeChatRuntime.kind === "subscription" ? llm.activeChatRuntime.provider : undefined;
+  if (!subscription && llm.retiredProvider) return resolveActiveChatModel(llm, false);
+  const active = resolveActiveChatModel(llm, subscription
+    ? await isSubscriptionConnected?.(subscription) === true
+    : await activeApiRouteConnected(settingsService, env));
   // Another connected provider needs a model choice, not a key; which model is the user's to say.
-  return active.kind === "none" && active.reason === "no-connected-provider" && await hasConnectedProvider(settingsService)
+  return active.kind === "none" && active.reason === "no-connected-provider" && await hasConnectedProvider(settingsService, subscription)
     ? { kind: "none", reason: "no-model-selected" }
     : active;
 }

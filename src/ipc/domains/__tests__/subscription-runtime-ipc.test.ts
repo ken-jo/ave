@@ -763,6 +763,33 @@ describe("common subscription runtime IPC", () => {
     await vi.waitFor(() => expect(readModels().at(-1)).toEqual({ kind: "none", reason: "no-connected-provider" }));
   });
 
+  it("asks for a model when another subscription is signed in while the active one is signed out", async () => {
+    const { deps } = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "", baseUrl: null } },
+      activeChatRuntime: { kind: "subscription", provider: "codex", model: "example-model" },
+    });
+    const send = vi.fn();
+    deps.getAppWindows.mockReturnValue([{ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }]);
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers({ ...deps, isSubscriptionConnected: async () => false } as never);
+    await invoke(CHANNELS.settings.subscriptionRuntimeStatus, "kimi-code");
+    await vi.waitFor(() => expect(send.mock.calls.filter(([name]) => name === SETTINGS.updated).map(([, snapshot]) => snapshot.activeChatModel))
+      .toEqual([{ kind: "none", reason: "no-model-selected" }]));
+  });
+
+  it("asks every subscription for its status once, behind the first settings read that finds no provider", async () => {
+    const { deps } = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    runtime.getStatus.mockReturnValue(new Promise(() => {}));
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+    await expect(invoke(CHANNELS.settings.get)).resolves.toMatchObject({ activeChatModel: { reason: "no-connected-provider" } });
+    await invoke(CHANNELS.settings.get);
+    await vi.waitFor(() => expect(runtime.getStatus.mock.calls.map(([provider]) => provider).sort())
+      .toEqual(["chatgpt-plan", "claude-code", "codex", "grok-build", "kimi-code"]));
+  });
+
   it("serves settings status and catalog reads from the runtime cache unless the user asks to check again", async () => {
     const deps = makeDeps();
     const { registerSettingsHandlers } = await import("../settings.js");
