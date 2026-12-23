@@ -528,6 +528,8 @@ export interface ToolSchema {
 
 export type StreamEvent =
   | { type: "text_delta"; text: string }
+  /** The whole answer text of this request so far; the provider took back a part it had already sent. */
+  | { type: "text_replaced"; text: string }
   | { type: "reasoning_delta"; text: string }
   | {
       type: "tool_call";
@@ -717,6 +719,8 @@ export interface StreamTurnParams {
   onRequestControls?: (controls: RequestGenerationControls) => void;
   /** Explicit catalog identity used by this route's reasoning decision. */
   catalogModel?: string;
+  /** The first try of a caller that goes elsewhere when no connection comes about, so the client must not repeat it by itself. */
+  singleTry?: true;
   /** Client-side stream smoothing (word/char chunking via Vercel smoothStream). */
   streamSmoothing?: StreamSmoothing;
   /** Enable extended thinking / reasoning (Claude Sonnet 4.5+, Opus 4+). */

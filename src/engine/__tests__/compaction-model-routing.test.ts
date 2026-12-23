@@ -3,6 +3,7 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { conversationRouteWithModel } from "../conversation-route.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { createProvider } from "../llm/provider-factory.js";
 import type { GenericMessage, LLMProvider, ProviderConfig, StreamTurnParams } from "../llm/types.js";
@@ -50,7 +51,9 @@ function makeLoop(selected = false) {
   });
   vi.mocked(createProvider).mockImplementation((config: ProviderConfig) => providerFor(config.vendor));
   const subscriptionProviderFactory = vi.fn((selection: SubscriptionChatRuntimeSelection) => providerFor("openai", selection));
-  const sessions = { saveSession: vi.fn(), listSessions: vi.fn(() => []) };
+  const sessions = {
+    saveSession: vi.fn(), listSessions: vi.fn(() => []), loadSessionMetadata: vi.fn(() => null), saveSessionMetadata: vi.fn(async () => undefined),
+  };
   const loop = new ConversationLoop({
     settingsService: { get: (key: string) => key === "llm" ? llm : DEFAULT_SETTINGS.marketplace, getSecret: vi.fn(() => "route-secret"), getSecrets(keys: readonly string[]) { return readSecretsThrough(this, keys); }, },
     systemPromptBuilder: { build: () => "system" },
@@ -90,7 +93,9 @@ describe("hidden compaction instance routing", () => {
 
   it("follows the current session model through a fresh instance when unset", async () => {
     const { loop, requests } = makeLoop();
-    await loop.setSessionModelOverride("session-model");
+    const route = conversationRouteWithModel(loop, "session-model");
+    assert(route);
+    await loop.setConversationRoute(route);
     const mainProvider = loop.provider;
     const builds = vi.mocked(createProvider).mock.calls.length;
     await loop.generateCompactionText("history");
@@ -247,8 +252,10 @@ describe("turn-start compaction after a model switch", () => {
 
   it("sends one complete recap to the last serving route, skipping a model that never ran", async () => {
     const made = await session();
-    await made.loop.setSessionModelOverride("unused-model");
-    await made.loop.resetSessionModelOverride();
+    const unused = conversationRouteWithModel(made.loop, "unused-model");
+    assert(unused);
+    await made.loop.setConversationRoute(unused);
+    await made.loop.setConversationRoute(undefined);
     await made.runNewTurn();
 
     const [summary] = made.summaries();

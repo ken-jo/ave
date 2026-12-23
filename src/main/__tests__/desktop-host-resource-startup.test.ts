@@ -46,6 +46,7 @@ vi.mock("../../../scripts/lib/windows-locked-executable.mjs", async original => 
   ...await original<typeof import("../../../scripts/lib/windows-locked-executable.mjs")>(),
   lockWindowsExecutable: io.lockHelper,
 }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", () => ({ execFile: vi.fn(), spawnSync: io.spawnHelper }));
 const notification = vi.hoisted(() => ({
   created: vi.fn(),

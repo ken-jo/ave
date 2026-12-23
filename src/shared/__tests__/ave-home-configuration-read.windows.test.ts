@@ -34,6 +34,7 @@ beforeEach(() => {
   };
 });
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, fstatSync: vi.fn(actual.fstatSync) };

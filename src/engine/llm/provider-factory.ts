@@ -16,6 +16,8 @@ import type {
   StreamTurnParams,
   StructuredOutputRequest,
 } from "./types.js";
+import type { DecisionWire } from "../../shared/decision-model.js";
+import type { DecisionUsageListener } from "./vercel/adapter.js";
 import { createOpenAiProvider } from "./openai/provider.js";
 
 let adapterModuleP: Promise<typeof import("./vercel/adapter.js")> | null = null;
@@ -96,6 +98,17 @@ export async function createEmbeddingModel(config: ProviderConfig, modelId: stri
     config.vendor, config.apiKey, config.baseUrl, config.fetch,
     { wire: config.wire, getRetiredModelId: config.getRetiredModelId }, config.providerMetadata,
   ).embeddingModel(modelId);
+}
+
+export async function createDecisionModel(config: ProviderConfig, modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener) {
+  const { VercelUnifiedProvider } = await loadAdapterModule();
+  return new VercelUnifiedProvider(
+    config.vendor, config.apiKey, config.baseUrl, config.fetch,
+    {
+      wire: config.wire, vertexProject: config.vertexProject, vertexLocation: config.vertexLocation,
+      getRetiredModelId: config.getRetiredModelId,
+    }, config.providerMetadata,
+  ).decisionModel(modelId, wire, onUsage);
 }
 
 export { llmVendorSecretKey as secretKeyFor } from "../../shared/llm-vendor-defaults.js";

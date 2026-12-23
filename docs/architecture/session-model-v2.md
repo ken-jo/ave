@@ -46,6 +46,8 @@ interface SessionMetadata {
   summaryPreamble?: string;
   checkpoints?: Checkpoint[];
   title?: string;
+  chatRoute?: ChatRouteRef;
+  modelPick?: ModelPick;
 }
 ```
 
@@ -60,6 +62,34 @@ Rules:
 - Missing or invalid `sessionKind` is normalized to `"main"`.
 - `routineId` without `sessionKind: "routine"` is still a main session; routine
   metadata never acts as a fallback discriminator.
+- `chatRoute` is the model this conversation runs on: a provider model with the
+  destination it was chosen for, or a subscription plan. Without it the
+  conversation follows Settings. A reopened, forked or branched conversation keeps it.
+- `modelPick` is why it runs there: what the orchestrator judged for the first
+  message, its one move up, or that the person chose. `pinned` keeps the orchestrator
+  out until the person picks "Auto" again, which goes back to what was decided and
+  judges nothing twice. It is a record for the window; the engine takes the model from
+  `chatRoute`.
+
+The engine reads a conversation's model only through `conversationLlmSettings`
+(`src/engine/conversation-route.ts`), which lays that route over Settings and
+never writes them. A change applies at the next turn boundary, on the history the
+session holds. The key, address and limits stay the provider's own; if the address
+is no longer the one the route was chosen for, no request is sent. A route that
+the person chose and that cannot be used ends the turn with a message naming its
+model, never with the Settings model or a fallback entry in its place. Permission review, sub-agents and
+work outside the conversation keep reading Settings.
+
+With the orchestrator on (`src/engine/orchestrator.ts`), the first message a person
+sends is judged beside the turn steps that need no model, and the turn waits for the
+verdict, one second at most, before it reads its model. Replacing that message drops
+the pick and judges again, unless the person chose. A message the easy model cannot
+take (an image, or a request over its window) goes to the model in Settings without a
+judge, at the start and later. So does a turn whose easy model cannot be reached or
+lost its key: after one failed try and before any part of an answer, the turn starts
+over on the model in Settings, and the conversation stays there. These are the only
+changes of route inside a turn. `modelPick` records each, and the line under the
+message is its only notice.
 
 UI state may expose a generic `currentSessionTitle` for the currently loaded
 conversation. It must not expose a routine-specific current-title state. Routine

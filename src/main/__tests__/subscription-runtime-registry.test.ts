@@ -1,20 +1,28 @@
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpSubscriptionRuntimeConfigStore } from "../acp-subscription-runtime-config.js";
 import { AcpSubscriptionRuntimeClient } from "../acp-subscription-runtime-client.js";
+import type { CodexAppServerClient } from "../codex-app-server-client.js";
+import { createSubscriptionLlmProvider } from "../subscription-llm-provider.js";
 import {
   AcpSubscriptionRuntimeRegistry,
+  SubscriptionRuntimeService,
   type AcpSubscriptionSessionClientFactory,
   type AcpSubscriptionSessionTransport,
 } from "../subscription-runtime-service.js";
-import type { AcpSubscriptionPromptHandle } from "../acp-subscription-session-client.js";
-import type { AcpSubscriptionProviderId } from "../../shared/acp-subscription.js";
+import { AcpSubscriptionSessionClient, type AcpSubscriptionPromptHandle } from "../acp-subscription-session-client.js";
+import type { AcpSubscriptionProviderId, AcpSubscriptionStatus } from "../../shared/acp-subscription.js";
 import type { AcpSubscriptionMcpServerConfig } from "../acp-subscription-runtime-config.js";
 import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { collectAsyncIterable } from "../../__tests__/test-helpers.js";
+import { claimFakeRuntimeDirectories, createSubscriptionRuntimeNamespace } from "../../__tests__/support/subscription-runtime-namespace.js";
 
 const roots: string[] = [];
 
@@ -65,10 +73,86 @@ class FakeSession implements AcpSubscriptionSessionTransport {
   }
 }
 
+// A child that signs in, opens a session and answers one prompt with the given session updates.
+class AnsweringAcpChild extends EventEmitter {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly pid = -1;
+  readonly exitCode = null;
+  readonly kill = vi.fn(() => true);
+  prompt = "";
+  private input = "";
+
+  constructor(private readonly commands: "before" | "after", private readonly answer: readonly object[]) {
+    super();
+    this.stdin.on("data", (chunk) => {
+      this.input += String(chunk);
+      const lines = this.input.split("\n");
+      this.input = lines.pop() ?? "";
+      for (const line of lines) this.reply(JSON.parse(line));
+    });
+  }
+
+  private reply({ id, method, params }: { id: number; method: string; params: { prompt?: { text: string }[] } }): void {
+    const send = (updates: readonly object[], result: object, resultFirst: boolean) => {
+      const frames: object[] = updates.map((update) => ({ method: "session/update", params: { sessionId: "session-1", update } }));
+      frames.splice(resultFirst ? 0 : frames.length, 0, { id, result });
+      this.stdout.write(frames.map((frame) => `${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`).join(""));
+    };
+    if (method === "initialize") send([], { protocolVersion: 1, authMethods: [{ id: "login" }, { id: "cached_token" }] }, true);
+    else if (method === "session/new") {
+      send([{ sessionUpdate: "available_commands_update", availableCommands: [] }], { sessionId: "session-1" }, this.commands === "after");
+    }
+    else if (method === "session/prompt") {
+      this.prompt = params.prompt?.[0]?.text ?? "";
+      send(this.answer, { stopReason: "end_turn" }, false);
+    } else send([], {}, true);
+  }
+}
+
+async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringAcpChild) {
+  const root = mkdtempSync(join(tmpdir(), "ave-acp-answer-"));
+  roots.push(root);
+  const namespace = testNamespace(root);
+  const clients = { "kimi-code": configuredClient("kimi-code", root), "grok-build": configuredClient("grok-build", root) };
+  const connected: AcpSubscriptionStatus = {
+    provider, runtime: "ready", connection: "connected", pendingLogin: null, pendingDeviceCode: null,
+    canOpenVerificationUrl: false, version: "test", promptCapabilities: { image: false, embeddedContext: false },
+  };
+  vi.spyOn(clients[provider], "getStatus").mockResolvedValue(connected);
+  vi.spyOn(clients[provider], "verify").mockResolvedValue(connected);
+  const acpRegistry = await AcpSubscriptionRuntimeRegistry.create({
+    namespace,
+    configStore: new AcpSubscriptionRuntimeConfigStore(namespace),
+    clients,
+    sessionClientFactory: (options) => new AcpSubscriptionSessionClient({
+      ...options, platform: "win32", clientVersion: "test",
+      resolveExecutable: async (path) => path, spawn: () => child as unknown as ChildProcess,
+    }),
+  });
+  const service = await SubscriptionRuntimeService.create(async () => undefined, {
+    namespace: createSubscriptionRuntimeNamespace(), claimRuntimeDirectories: claimFakeRuntimeDirectories,
+    claudeCodeReleaseFetch: async () => { throw new Error("Unexpected release metadata request"); },
+    codexClient: { stop: vi.fn() } as unknown as CodexAppServerClient, acpRegistry,
+  });
+  try {
+    return await collectAsyncIterable(createSubscriptionLlmProvider({ selection: { kind: "subscription", provider }, service }).streamTurn({
+      model: "default", systemPrompt: "Answer.", messages: [{ role: "user", content: "Show me\nan example." }],
+    }));
+  } finally {
+    await service.stop();
+  }
+}
+
 afterEach(async () => {
   for (const root of roots.splice(0)) await cleanupTmpDir(root);
   vi.restoreAllMocks();
 });
+
+// The clients are built for Windows, also on a runner of another system.
+beforeEach(() => { vi.stubEnv("SystemRoot", "C:\\Windows"); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
   it("prepares an isolated v6 Grok runtime, streams through one session, and stops it with the registry", async () => {
@@ -127,5 +211,25 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
 
     await registry.stopAll();
     expect(sessions[0]?.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["kimi-code", "after"], ["kimi-code", "before"], ["grok-build", "after"],
+  ] as const)("streams an answer of several lines past updates Ave does not show (%s, commands %s the session opens)", async (provider, commands) => {
+    const child = new AnsweringAcpChild(commands, [
+      { sessionUpdate: "plan", entries: [] },
+      { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "First,\nthink." } },
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Example:\r\n\n" } },
+      { sessionUpdate: "a_later_protocol_update", detail: "not shown" },
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\tindented\n" } },
+    ]);
+
+    await expect(answerFrom(provider, child)).resolves.toEqual([
+      { type: "reasoning_delta", text: "First,\nthink." },
+      { type: "text_delta", text: "Example:\r\n\n" },
+      { type: "text_delta", text: "\tindented\n" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]);
+    expect(child.prompt).toContain("an example.");
   });
 });

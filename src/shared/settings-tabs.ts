@@ -1,5 +1,6 @@
 export const SETTINGS_TABS = [
   "llm",
+  "agent-setup",
   "appearance",
   "chat",
   "notifications",
@@ -24,6 +25,7 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
  * end up with two different labels depending on which surface is doing the naming. Keys only; resolving them needs the renderer's `t`, and this module is shared with the main process. */
 export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   llm: "settingsContent.tabLlm",
+  "agent-setup": "settingsContent.tabAgentSetup",
   appearance: "settingsContent.tabAppearance",
   chat: "settingsContent.tabChat",
   notifications: "settingsContent.tabNotifications",
@@ -44,7 +46,8 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
 
 /** Settings links resolve globally unique DOM section anchors; tests check registry and anchors in both directions. */
 export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
-  llm: ["llm-providers", "llm-model-chooser", "llm-thinking", "llm-fallback", "llm-pricing-overrides", "llm-model-catalog", "llm-compaction", "llm-memory-manager"],
+  llm: ["llm-providers", "llm-model-chooser", "llm-thinking", "llm-fallback", "llm-pricing-overrides", "llm-model-catalog"],
+  "agent-setup": ["agent-orchestrator", "llm-compaction", "llm-memory-manager", "memory-embeddings", "agent-background", "local-models"],
   appearance: ["appearance-language", "appearance-theme", "appearance-font", "appearance-terminal", "appearance-zoom"],
   chat: [
     "chat-optimization",
@@ -53,7 +56,6 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
     "chat-processing-display",
     "chat-experimental",
     "chat-privacy",
-    "memory-embeddings",
     "session-indexing",
   ],
   notifications: ["chat-signals", "notifications-delivery", "notifications-notices"],
@@ -133,6 +135,9 @@ export function parseSettingsPath(path: unknown): SettingsPath | null {
   const [tab, section] = segments;
   if (tab === "chat" && section === "chat-documents") return { tab: "about", section };
   if (tab === "chat" && section === "chat-signals") return { tab: "notifications", section };
+  if ((tab === "llm" && (section === "llm-compaction" || section === "llm-memory-manager")) || (tab === "chat" && section === "memory-embeddings")) {
+    return { tab: "agent-setup", section };
+  }
   if (!isSettingsTab(tab)) return null;
   if (section === undefined) return { tab };
   return isSettingsSection(tab, section) ? { tab, section } : null;

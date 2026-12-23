@@ -5,6 +5,7 @@ import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
+import { llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
 import type { QueueDelivery } from "../../shared/chat-origin.js";
 import type { IpcDeps } from "../types.js";
@@ -104,8 +105,9 @@ export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, cha
   let route: string | undefined;
   let connected = false;
   let revision = 0;
+  const activeRuntime = () => llmSettingsForRoute(deps.settingsService, loop.conversationRoute)?.activeChatRuntime;
   const probe = (): void => {
-    const selection = deps.settingsService.get("llm")?.activeChatRuntime;
+    const selection = activeRuntime();
     const request = ++revision;
     route = JSON.stringify(selection);
     connected = selection?.kind !== "subscription";
@@ -119,12 +121,13 @@ export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, cha
   };
   const offProvider = loop.onProviderReadinessChanged?.(probe);
   const offSubscription = onSubscriptionRuntimeStatusChanged(provider => {
-    const selection = deps.settingsService.get("llm")?.activeChatRuntime;
+    const selection = activeRuntime();
     if (selection?.kind === "subscription" && selection.provider === provider) probe();
   });
   return {
-    isReady: () => !loop.providerPending && loop.hasProvider?.() === true
-      && JSON.stringify(deps.settingsService.get("llm")?.activeChatRuntime) === route && connected,
+    // A conversation on its own route that cannot be used still sends: the turn names what is missing, Settings would not.
+    isReady: () => !loop.providerPending && (loop.conversationRoute !== undefined
+      || (loop.hasProvider?.() === true && JSON.stringify(activeRuntime()) === route && connected)),
     probe,
     dispose: () => { ++revision; offProvider?.(); offSubscription(); },
   };

@@ -46,6 +46,7 @@ export function assembleAppServices(
     sideChatConversationLoop: ctx.sideChatConversationLoop,
     paneChatLoops: ctx.paneChatLoops,
     sideChatMemoryManager: ctx.sideChatMemoryManager,
+    backgroundUsage: ctx.backgroundUsage,
     // Pass group-loop resolution through to IPC so secondary chat groups can be built.
     listChatGroupLoops: ctx.listChatGroupLoops,
     findLoopBySessionId: ctx.findLoopBySessionId,
@@ -130,7 +131,6 @@ export function assembleAppServices(
         attempt(() => ctx.pluginTelemetry?.stop());
         attempt(() => ctx.memoryMaintenanceCoordinator.stop());
         attempt(() => ctx.memoryCaptureService.stop());
-        attempt(() => ctx.preferenceRefreshService.stop());
         attempt(() => ctx.idleScheduler?.stop());
         attempt(() => ctx.a2aRemoteRuntime?.dispose());
         const stopRoutines = attemptAsync(() => ctx.routinesScheduler.stop());

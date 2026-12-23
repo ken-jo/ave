@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { sessionDisplayTitle } from "../../../shared/suggestions-session.js";
+import { ConversationModelContext, useConversationEnvironment, useConversationModel } from "../hooks/use-conversation-model.js";
 import { ChatContextProvider, type ChatContextValue } from "../context/ChatContext.js";
 import { ChatView } from "../ChatView.js";
 import type { ComposerHandle } from "./Composer.js";
@@ -421,6 +422,9 @@ export function ChatGroupSession({
     onChatNewRefused: reportChatNewRefused,
     focusSessionHolder: env.focusChatGroup,
   });
+  const conversationModel = useConversationModel(api, currentSessionId);
+  // What the composer shows and measures by: the conversation's own model where it has one, else the window's.
+  const chatEnv = useConversationEnvironment(api, env, conversationModel);
   // The tile's own conversation decides the project its panels read files from (plan D1): the window's selection only stands
   // in until the tile holds a conversation. A conversation without a root belongs to the 기본 프로젝트.
   const conversationProject = useMemo(() => {
@@ -539,32 +543,32 @@ export function ChatGroupSession({
     () => estimateOutgoingUserMessageTokens(
       composedDraft.text,
       composedDraft.attachments,
-      env.llmImageTokenRoute,
+      chatEnv.llmImageTokenRoute,
     ),
-    [composedDraft, env.llmImageTokenRoute],
+    [composedDraft, chatEnv.llmImageTokenRoute],
   );
 
   const { usedTokens, contextBudget, effectiveBudget, contextOverflowPct, tpmLimit, tpmPct, isTpmOverflow } =
     useContextBudget({
       entries,
-      contextWindow: env.llmContextWindow,
-      ...(env.llmInputLimit !== undefined ? { inputLimit: env.llmInputLimit } : {}),
-      llmVendor: env.subscriptionRuntimeSelected ? undefined : env.llmVendor,
-      llmModel: env.subscriptionRuntimeSelected ? undefined : env.llmModel,
+      contextWindow: chatEnv.llmContextWindow,
+      ...(chatEnv.llmInputLimit !== undefined ? { inputLimit: chatEnv.llmInputLimit } : {}),
+      llmVendor: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmVendor,
+      llmModel: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmModel,
       draftTokenEstimate,
-      enabled: env.apiUsageProjectionAvailable,
+      enabled: chatEnv.apiUsageProjectionAvailable,
     });
 
   const { costEstimate, costBadgeClass } = useCostEstimate({
     entries,
     draft: composedDraft,
-    llmVendor: env.subscriptionRuntimeSelected ? undefined : env.llmVendor,
-    llmModel: env.subscriptionRuntimeSelected ? undefined : env.llmModel,
-    imageRoute: env.llmImageTokenRoute,
-    ...(env.subscriptionRuntimeSelected || env.llmRoutePricing === undefined ? {} : { pricingRoute: env.llmRoutePricing }),
-    maxOutputTokens: env.maxOutputTokens,
-    outputLimitSource: env.maxOutputTokensSource,
-    enabled: env.apiUsageProjectionAvailable,
+    llmVendor: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmVendor,
+    llmModel: chatEnv.subscriptionRuntimeSelected ? undefined : chatEnv.llmModel,
+    imageRoute: chatEnv.llmImageTokenRoute,
+    ...(chatEnv.subscriptionRuntimeSelected || chatEnv.llmRoutePricing === undefined ? {} : { pricingRoute: chatEnv.llmRoutePricing }),
+    maxOutputTokens: chatEnv.maxOutputTokens,
+    outputLimitSource: chatEnv.maxOutputTokensSource,
+    enabled: chatEnv.apiUsageProjectionAvailable,
   });
   // An interrupting send is the user's own stop of the running turn: that turn's closing frames stay silent, unless the host
   // refuses the send and the turn goes on.
@@ -592,11 +596,11 @@ export function ChatGroupSession({
     markLastAssistantInterrupted: markInterruptedBySend, unmarkLastAssistantInterrupted: unmarkInterruptedBySend,
     appendSystemEntry, setErrorWithThought, handleCompactCommand, sessionLoad, applyLoadedSession,
     refreshSessions: env.refreshSessions, attachments, setAttachments,
-    llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
-    llmReadyWithoutApiKey: env.chatReadyWithoutApiKey,
-    activeChatModel: env.activeChatModel,
+    llmVendor: chatEnv.llmVendor, llmModel: chatEnv.llmModel, llmRouteModalities: chatEnv.llmRouteModalities,
+    llmReadyWithoutApiKey: chatEnv.chatReadyWithoutApiKey,
+    activeChatModel: chatEnv.activeChatModel,
     settingsReady: env.settingsLoaded,
-    subscriptionRuntimePolicy: env.subscriptionRuntimePolicy,
+    subscriptionRuntimePolicy: chatEnv.subscriptionRuntimePolicy,
     onOpenSettings: env.onOpenSettings, setQuestion, handleAskRef,
   });
   // A send empties the composer before main answers, and a refused one puts the draft back: what the attachments hold in
@@ -1225,7 +1229,7 @@ export function ChatGroupSession({
     entries, streaming, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
-    hasApiKey: env.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
+    hasApiKey: chatEnv.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
     onOpenSettings: env.onOpenSettings,
     onOpenMemory: env.onOpenMemory,
     onOpenRoutine: env.onOpenRoutine,
@@ -1234,29 +1238,29 @@ export function ChatGroupSession({
     composerFocusRequest,
     ...search,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
-    llmContextWindow: env.llmContextWindow, llmInputLimit: env.llmInputLimit,
+    llmContextWindow: chatEnv.llmContextWindow, llmInputLimit: chatEnv.llmInputLimit,
     autoCompactEnabled: env.autoCompactEnabled,
     tpmLimit, tpmPct, isTpmOverflow,
-    usageAvailable: env.apiUsageProjectionAvailable,
+    usageAvailable: chatEnv.apiUsageProjectionAvailable,
     rolePresets: env.rolePresets, activePreset: env.activePreset,
     activePresetId: env.activePresetId, setActivePresetId: env.setActivePresetId,
-    subscriptionRuntimePolicy: env.subscriptionRuntimePolicy,
-    subscriptionImageAttachmentProvider: env.subscriptionImageAttachmentProvider,
-    subscriptionFileAttachmentProvider: env.subscriptionFileAttachmentProvider,
-    subscriptionUnavailableProvider: env.subscriptionUnavailableProvider,
-    subscriptionPendingProvider: env.subscriptionPendingProvider,
+    subscriptionRuntimePolicy: chatEnv.subscriptionRuntimePolicy,
+    subscriptionImageAttachmentProvider: chatEnv.subscriptionImageAttachmentProvider,
+    subscriptionFileAttachmentProvider: chatEnv.subscriptionFileAttachmentProvider,
+    subscriptionUnavailableProvider: chatEnv.subscriptionUnavailableProvider,
+    subscriptionPendingProvider: chatEnv.subscriptionPendingProvider,
     attachments, setAttachments, attachmentNCounter,
     enableThinkingChat: env.enableThinkingChat,
     processingDisplayLevel: env.processingDisplayLevel,
     busyEnterMode: env.busyEnterMode,
-    reasoningAvailable: env.chatReasoningAvailable,
+    reasoningAvailable: chatEnv.chatReasoningAvailable,
     toggleThinking: env.toggleThinking, costEstimate, costBadgeClass,
-    activeVendor: env.apiUsageProjectionAvailable ? env.llmVendor : undefined,
-    llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
-    llmImageTokenRoute: env.llmImageTokenRoute,
+    activeVendor: chatEnv.apiUsageProjectionAvailable ? chatEnv.llmVendor : undefined,
+    llmVendor: chatEnv.llmVendor, llmModel: chatEnv.llmModel, llmRouteModalities: chatEnv.llmRouteModalities,
+    llmImageTokenRoute: chatEnv.llmImageTokenRoute,
   }), [
     entries, streaming, editBusy,
-    question, composerDraft, currentSessionId, hidden, env, search, memoryFix, dismissMemoryFix, composerFocusRequest,
+    question, composerDraft, currentSessionId, hidden, env, chatEnv, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
     attachments, setAttachments, costEstimate, costBadgeClass,
@@ -1273,6 +1277,7 @@ export function ChatGroupSession({
     handleEditSave(index, text, transcriptView), [handleEditSave, transcriptView]);
 
   const content = (
+    <ConversationModelContext.Provider value={conversationModel}>
     <ChatContextProvider value={chatContextValue}>
       {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
           Settings or another view routed over it, nor a tile the tree hides). */}
@@ -1388,6 +1393,7 @@ export function ChatGroupSession({
         />
       )}</HoldWhileClosing>
     </ChatContextProvider>
+    </ConversationModelContext.Provider>
   );
 
   // A turn's end re-reads it (the agent may have added or changed an item), and so does coming back from the schedule panel.

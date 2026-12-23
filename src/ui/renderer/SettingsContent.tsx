@@ -1,4 +1,3 @@
-import { MemoryEmbeddingsSection } from "./components/MemoryEmbeddingsSection.js";
 import { SessionIndexingSection } from "./components/SessionIndexingSection.js";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/react.js";
@@ -23,6 +22,7 @@ import {
   Keyboard,
   Network,
   ListChecks,
+  Route,
   ChevronLeft,
   ChevronRight,
   type LucideIcon,
@@ -38,6 +38,7 @@ import { DiagnosticsTab } from "./tabs/DiagnosticsTab.js";
 import { RemoteSurfacesTab } from "./tabs/RemoteSurfacesTab.js";
 import { UsageDashboard } from "./components/UsageDashboard.js";
 import { LlmTab } from "./tabs/LlmTab.js";
+import { AgentSetupTab } from "./tabs/AgentSetupTab.js";
 import { AppearanceTab } from "./tabs/AppearanceTab.js";
 import { NotificationsTab } from "./tabs/NotificationsTab.js";
 import { ChatTab } from "./tabs/ChatTab.js";
@@ -75,6 +76,7 @@ const SETTINGS_NAV: { group: string; items: SettingsNavItem[] }[] = [
     group: "settingsContent.groupAccountModel",
     items: [
       { value: "llm", icon: Brain, labelKey: SETTINGS_TAB_LABEL_KEYS["llm"] },
+      { value: "agent-setup", icon: Route, labelKey: SETTINGS_TAB_LABEL_KEYS["agent-setup"] },
       { value: "usage", icon: BarChart3, labelKey: SETTINGS_TAB_LABEL_KEYS["usage"] },
     ],
   },
@@ -237,6 +239,8 @@ export function SettingsContent({
     // regions stay visible).
     setMobileDepth("detail");
   }, [selectTab]);
+
+  const openProviders = useCallback(() => handleTabValueChange("llm"), [handleTabValueChange]);
 
   // Flush pending debounced saves before shutdown so an immediate quit cannot lose a just-toggled setting.
   useEffect(() => {
@@ -643,6 +647,20 @@ export function SettingsContent({
             />
           </TabsContent>
 
+          <TabsContent data-settings-panel="agent-setup" forceMount={filterActive ? true : undefined} value="agent-setup" className={tabContentCls}>
+            <AgentSetupTab
+              api={api}
+              background={{
+                memoryRetrievalEmbeddings: { on: s.memoryRetrievalEmbeddings, set: s.setMemoryRetrievalEmbeddings },
+                idlePreferenceRefresh: { on: s.idlePreferenceRefresh, set: s.setIdlePreferenceRefresh },
+                idleMemoryConsolidation: { on: s.idleMemoryConsolidation, set: s.setIdleMemoryConsolidation },
+              }}
+              settingsLoaded={s.settingsLoaded}
+              onSaved={onSaved}
+              onOpenProviders={openProviders}
+            />
+          </TabsContent>
+
           <TabsContent data-settings-panel="appearance" forceMount={filterActive ? true : undefined} value="appearance" className={tabContentCls}>
             <AppearanceTab />
           </TabsContent>
@@ -657,12 +675,6 @@ export function SettingsContent({
               setBusyEnterMode={s.setBusyEnterMode}
               streamSmoothing={s.streamSmoothing}
               setStreamSmoothing={s.setStreamSmoothing}
-              idlePreferenceRefresh={s.idlePreferenceRefresh}
-              setIdlePreferenceRefresh={s.setIdlePreferenceRefresh}
-              idleMemoryConsolidation={s.idleMemoryConsolidation}
-              setIdleMemoryConsolidation={s.setIdleMemoryConsolidation}
-              memoryRetrievalEmbeddings={s.memoryRetrievalEmbeddings}
-              setMemoryRetrievalEmbeddings={s.setMemoryRetrievalEmbeddings}
               suggestedRepliesEnabled={s.suggestedRepliesEnabled}
               setSuggestedRepliesEnabled={s.setSuggestedRepliesEnabled}
               automaticSkillMemory={s.automaticSkillMemory}
@@ -678,7 +690,6 @@ export function SettingsContent({
               onPiiRedactToggle={() => s.setPiiRedactEnabled(!s.piiRedactEnabled)}
               onImmediateChange={chatSave.schedule}
             />
-            <MemoryEmbeddingsSection api={api.memoryMap} />
             <SessionIndexingSection enabled={s.sessionIndexingWithoutContainment} onChange={s.setSessionIndexingWithoutContainment} />
             {/* ChatTab is fully immediate-apply — no deferred-save bar needed. */}
           </TabsContent>
@@ -710,6 +721,7 @@ export function SettingsContent({
               exactDenyDraft={exactDenyDraft}
               onExactDenySaved={onExactDenySaved}
               onDiscardExactDeny={onDiscardExactDeny}
+              onOpenProviders={openProviders}
             />
           </TabsContent>
           {/* The only tab that needs the raw target: its sections live inside

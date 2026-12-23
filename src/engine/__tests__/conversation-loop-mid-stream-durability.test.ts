@@ -387,6 +387,32 @@ describe("mid-stream durability", () => {
     });
   });
 
+  it.each(["", "Accepted "])("shows and saves only the kept text when a provider takes a part back after prefill %j", async (prefill) => {
+    const provider = new ScriptedProvider([
+      ...(prefill ? [[
+        { type: "text_delta", text: prefill },
+        { type: "message_complete", stopReason: "max_tokens" },
+      ] satisfies StreamEvent[]] : []),
+      [
+        { type: "text_delta", text: "Kept. " }, { type: "text_delta", text: "Draft" },
+        { type: "text_replaced", text: "Kept. " }, { type: "text_delta", text: "Final" },
+        { type: "message_complete", stopReason: "end_turn" },
+      ],
+    ]);
+    const loop = buildLoop(
+      new MemoryManager({ aveDir: dir }), new ToolRegistry(), provider, fakeLlmSettings({ provider: "openai-compatible" }),
+    );
+    const frames: ChatStreamEvent[] = [];
+    const sink = legacyChatSink((_channel, event) => { frames.push(event as ChatStreamEvent); }, { streamId: 1 });
+    const result = await runStreamedTurn(loop, "write", sink, streamedKeyboardTurn(loop));
+
+    expect(frames).toContainEqual({ type: "text_replaced", streamId: 1, text: `${prefill}Kept. ` });
+    const text = `${prefill}Kept. Final`;
+    expect(result).toMatchObject({ text, stopReason: "end_turn" });
+    const reloaded = (new MemoryManager({ aveDir: dir }).sessions.loadSession(SESSION_ID) ?? []) as GenericMessage[];
+    expect(reloaded.at(-1)).toMatchObject({ role: "assistant", content: text });
+  });
+
   it("settles the same literal answer with suggestions enabled or disabled and retries only the auxiliary call", async () => {
     const chunks = ["  시작합니다. 이 답변은 후속 제안을 받을 만큼 충분히 긴 한국어 문장입니다. ", "\n<suggested_", "replies>literal</suggested_replies>", "  \n"];
     const text = chunks.join("");

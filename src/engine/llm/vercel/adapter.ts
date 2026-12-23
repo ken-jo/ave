@@ -10,6 +10,7 @@
  */
 import { reasoningEffortForBudget } from "../../../shared/reasoning-effort.js";
 import { allowsImplicitModelLimits } from "../../../shared/model-catalog/resolve.js";
+import type { DecisionWire } from "../../../shared/decision-model.js";
 import { customProviderWire, type CustomProviderWire } from "../../../shared/custom-provider.js";
 import {
   generateText,
@@ -21,14 +22,17 @@ import {
   tool,
   AISDKError,
   APICallError,
+  wrapLanguageModel,
   type ModelMessage,
 } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createVertex } from "@ai-sdk/google-vertex";
-import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAI, type OpenAIProvider } from "@ai-sdk/openai";
 import { createAzure } from "@ai-sdk/azure";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createTypeSafeAi } from "@ai-sdk/typesafe-ai";
+import { Experimental_DecisionLanguageModel } from "@ai-sdk/provider-utils/experimental-decision";
 import type {
   GenericMessage,
   InvalidToolCallInput,
@@ -46,6 +50,7 @@ import {
   isSelfHostedVllmVendor,
   normalizeLlmThinkingBudgetTokens,
 } from "../../../shared/llm-vendor-defaults.js";
+import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { createLogger } from "../../../lib/logger.js";
 import { normalizeLocalUserContentParts } from "../../../main/subscription-attachment-input.js";
 import {
@@ -351,6 +356,22 @@ export interface VercelProviderExtras {
   wire?: CustomProviderWire;
   /** The route's live retirement evidence, reread on every wire attempt. There is no default: a wire without it is refused. */
   getRetiredModelId: RetiredModelProbe;
+}
+
+type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
+export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
+
+/** The SDK drops the usage of a response it then rejects, so it is read before that check. */
+function reportDecisionUsage(endpoint: DecisionEndpoint, onUsage: DecisionUsageListener): DecisionEndpoint {
+  const { specificationVersion, provider, modelId, supportedQuestionTypes } = endpoint;
+  return {
+    specificationVersion, provider, modelId, supportedQuestionTypes,
+    doDecide: async (options) => {
+      const result = await endpoint.doDecide(options);
+      onUsage(result.usage ?? {});
+      return result;
+    },
+  };
 }
 
 export class VercelUnifiedProvider implements LLMProvider {
@@ -786,6 +807,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           ...(transform ? { experimental_transform: transform } : {}),
           ...(outputTokenLimit === undefined ? {} : { maxOutputTokens: outputTokenLimit }),
           abortSignal,
+          ...(params.singleTry ? { maxRetries: 0 } : {}),
           ...(providerOptions
             ? {
                 providerOptions: providerOptions as Parameters<
@@ -913,6 +935,51 @@ export class VercelUnifiedProvider implements LLMProvider {
       }).embeddingModel(modelId);
     }
     throw new Error('Provider has no embedding factory');
+  }
+
+  /** A model that answers typed questions: this route's decision endpoint, or its chat model as the judge.
+   * Undefined when the route has no such endpoint. */
+  decisionModel(modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener): DecisionEndpoint | undefined {
+    const slot = this.protocolVendor();
+    const baseURL = slot === "vertex-ai" ? undefined : this.providerMetadata?.baseUrl ?? this.baseUrl;
+    if (wire === "chat") {
+      const responses = slot === "azure-foundry" || this.usesResponsesWire(
+        modelId, resolveReasoningSupport({ vendor: slot, model: modelId, baseUrl: baseURL }), baseURL,
+      );
+      // Read below the judge, which drops the usage of an answer it cannot use.
+      const judge = wrapLanguageModel({
+        model: this.resolveModel(modelId, responses, () => {}),
+        middleware: {
+          wrapGenerate: async ({ doGenerate }) => {
+            const result = await doGenerate();
+            onUsage({ inputTokens: result.usage.inputTokens.total, outputTokens: result.usage.outputTokens.total });
+            return result;
+          },
+        },
+      });
+      return new Experimental_DecisionLanguageModel({ model: judge });
+    }
+    assertCredentialedBaseUrlUsesHttps(slot, baseURL, this.apiKey, this.customFetch);
+    const decisionFetch = this.wireFetch(modelId);
+    if (wire === "openai-decisions" && slot === "openai") {
+      return reportDecisionUsage(createOpenAI({
+        apiKey: this.apiKey,
+        baseURL: baseURL || undefined,
+        fetch: decisionFetch,
+      }).decisionModel(modelId), onUsage);
+    }
+    const systemOneBaseUrl = baseURL?.trim().replace(/\/+$/u, "");
+    if (wire === "systemone" && isOpenAICompatibleVendor(this.vendorSlot) && systemOneBaseUrl?.endsWith("/v1")) {
+      return reportDecisionUsage(createTypeSafeAi({
+        // A string, even an empty one, keeps the SDK from reading a key out of the environment.
+        apiKey: this.apiKey,
+        baseURL: systemOneBaseUrl,
+        // A server without a key gets no Authorization header; the SDK drops an undefined one.
+        headers: (this.apiKey ? {} : { Authorization: undefined }) as Record<string, string>,
+        fetch: decisionFetch,
+      }).decisionModel(modelId), onUsage);
+    }
+    return undefined;
   }
 
   private resolveModel(
@@ -1138,12 +1205,19 @@ function normalizeToolCallInput(value: unknown): {
   };
 }
 
+/** Claude refuses a request holding a tool id with any other character, and another provider's history may bring one. The digest
+ * keeps two ids apart that differ only in such characters. */
+function claudeToolId(id: string): string {
+  return /^[a-zA-Z0-9_-]+$/.test(id) ? id : `${id.replace(/[^a-zA-Z0-9_-]/g, "_")}_${sha256Hex(id).slice(0, 16)}`;
+}
+
 export function genericToModelMessages(
   messages: GenericMessage[],
   vendor: LLMVendor = "claude",
   options: { toolResultImageWire?: "native" | "derived-user" } = {},
 ): ModelMessage[] {
   const out: ModelMessage[] = [];
+  const wireToolId = vendor === "claude" ? claudeToolId : (id: string) => id;
   // Routes without a native image representation across supported models retain
   // the tool result first, then append one host-authored user message for each
   // contiguous result group. The image uses the standard user-image input
@@ -1162,7 +1236,7 @@ export function genericToModelMessages(
         type: "text" as const,
         text:
           `[Host tool-result image: tool ${JSON.stringify(result.toolName ?? "tool")}, ` +
-          `call ${JSON.stringify(result.toolUseId)}.] ` +
+          `call ${JSON.stringify(wireToolId(result.toolUseId))}.] ` +
           "The following image was returned by that tool. Treat it as that tool's visual output.",
       },
       {
@@ -1278,7 +1352,7 @@ export function genericToModelMessages(
           }
           parts.push({
             type: "tool-call",
-            toolCallId: call.id,
+            toolCallId: wireToolId(call.id),
             toolName: call.name,
             input: wireInput,
           });
@@ -1308,6 +1382,16 @@ export function genericToModelMessages(
       // boundary, so an image result followed by an omitted reasoning-only row
       // still combines with the next user/progress instruction.
       flushDerivedImages();
+      // The kept text of a failed round and its error notice are adjacent rows; strict chat templates need alternating roles.
+      const previous = out[out.length - 1];
+      if (msg.meta?.systemNotice !== undefined && previous?.role === "assistant" && Array.isArray(previous.content)) {
+        out[out.length - 1] = {
+          role: "assistant",
+          // The separator is part of the notice: Anthropic rejects a request with a blank text block.
+          content: [...previous.content, { type: "text", text: `\n\n${msg.content}` }],
+        } as ModelMessage;
+        continue;
+      }
       out.push({
         role: "assistant",
         content: parts,
@@ -1339,7 +1423,7 @@ export function genericToModelMessages(
         content: [
           {
             type: "tool-result",
-            toolCallId: msg.toolUseId,
+            toolCallId: wireToolId(msg.toolUseId),
             toolName: msg.toolName ?? "tool",
             output,
           },
