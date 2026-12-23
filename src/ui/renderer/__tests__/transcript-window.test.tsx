@@ -17,6 +17,7 @@ import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcr
 import { TranscriptHeights } from "../state/transcript-heights.js";
 import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
 import { transcriptText } from "../state/transcript-text.js";
+import { childControl, TranscriptView } from "../state/transcript-view.js";
 import { bindTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
 import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
 
@@ -492,9 +493,12 @@ describe("transcript window", () => {
     const live: ChatEntry[] = [{ kind: "user", text: "Next" }, { kind: "assistant", text: "so far", streaming: true }];
     const failed: ChatEntry[] = [{ kind: "user", text: "Again" }, { kind: "assistant", text: "raw failure", systemNotice: "stream-error" }];
     const turns = [makeTurn(0, work), makeTurn(6, failed), makeTurn(8, live, true)];
-    expect(transcriptText(turns, "full")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext\n\nso far");
+    const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "s" });
+    expect(transcriptText(turns, "full", view)).toBe("Question\n\n**Answer**\n\nAgain\n\nNext\n\nso far");
     // This level does not show an answer that may still turn out to be a step.
-    expect(transcriptText(turns, "tools")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
+    expect(transcriptText(turns, "tools", view)).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
+    view.toggle(childControl(view, turns[2].identity, "work", 1, undefined, "Next"), true);
+    expect(transcriptText(turns, "full", view)).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
   });
 
   it("uses complete scalar and line boundaries in both views", () => {

@@ -261,7 +261,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const records = onOpenRoutine ? scheduleRunRecords : undefined;
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records,
-    () => transcriptText(turns, processingDisplayLevel));
+    () => transcriptText(turns, processingDisplayLevel, view));
   const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;
