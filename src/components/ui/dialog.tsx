@@ -8,13 +8,13 @@ import { OnboardingDialogKindContext, registerOpenModal } from "./modal-presence
  * Modal v1 — solid card surface
  * ─────────────────────────────────────────────────────────────────────────
  *  Centered modals use a solid `bg-card` body so body text remains readable
- *  against the dimmed + blurred overlay behind. The earlier "glass" variant
+ *  against the dimmed overlay behind. The earlier "glass" variant
  *  (`bg-action-view/5`) only worked for OverlayCard which floats directly
  *  over the chat surface — over a darkened backdrop, the 5% accent tint
  *  let the dim bleed through and washed out the content.
  *
  *  Visual contract:
- *    - DialogOverlay: themed --overlay backdrop + soft blur
+ *    - DialogOverlay: themed --overlay backdrop, dim only
  *    - DialogContent: solid `bg-card` + subtle accent border so the modal
  *      still picks up the bundle accent without sacrificing legibility.
  *      OverlayCard keeps its own glass styling (still applies to routine
