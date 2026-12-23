@@ -188,7 +188,7 @@ describe("a new conversation gets its model by its task", () => {
     expect(JSON.parse(asked[0]?.state ?? "")).toEqual({
       message: "Fix [File: report.txt] please", files: ["report.txt"], projectOpen: false, profile: "Writer",
     });
-    expect(asked[0]?.questions).not.toMatch(/someone|secret folder|Private/);
+    expect(asked[0]?.questions).not.toMatch(/example|secret folder|Private/);
   });
 
   it("leaves a judge that missed the limit twice in a row alone for a while, and a test answered in time brings it back", async () => {
