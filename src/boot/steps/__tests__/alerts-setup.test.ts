@@ -1,3 +1,4 @@
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBootHostFixture, createDesktopHostFixture, createPluginWindowsFixture } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
@@ -224,6 +225,26 @@ describe("setupAlerts", () => {
     else expect(records).toEqual({});
     await ctx.alertsService.flush();
   }, 2_000);
+
+  it("inherited options leave what the host prepared in place", async () => {
+    const { ctx } = context();
+    const { runtime, config, stop } = await startPreparedRuntime("fixturemail");
+    try {
+      vi.mocked(ctx.pluginRuntime.setConfigOverride).mockImplementation((id, next) => runtime.setConfigOverride(id, next));
+      installed = [{ name: "fixturemail", version: "1.0.0", sourceId: "ave", originCommit: null }];
+      disposers.push(await setupAlerts(ctx));
+      records = { retiredfixture: { config: { senders: ["original"] }, enabled: true, sourceId: "ave", retiredAtAppVersion: "0.12.0",
+        successors: { plugins: [{ pluginId: "fixturemail" }], hostKinds: [] }, consumedBy: [],
+      } };
+      await ctx.alertsService.register("fixturemail", { configInherits: [{ pluginId: "retiredfixture", from: "senders", to: "allowed" }] });
+      await ctx.alertsService.flush();
+      expect(ctx.settingsService.getPluginConfig("fixturemail")).toEqual({ allowed: ["original"] });
+      await expect(runtime.restartPlugin("fixturemail", { skipPreparation: true })).resolves.toBe("started");
+      await expect(config()).resolves.toEqual({ allowed: ["original"], preparedTool: "/prepared/tool" });
+    } finally {
+      await stop();
+    }
+  });
 
   it("keeps consent committed when the Settings notification cannot reach the window", async () => {
     const { ctx, send } = context();

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
+import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { invokeAppIpcHandlerFromFrame, makeAppIpcInvoker } from "./test-helpers.js";
 import type { ApprovalGate } from "../../../permissions/approval-gate.js";
@@ -945,6 +946,27 @@ describe("ave:plugins:config:set", () => {
       ok: false, error: "plugin-config-save-failed", invalidOption: { key: "baseUrl", format: "uri" },
     });
     expect(setPluginConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["options", ["ave:plugins:config:set", "plugin-config", "installed", { kept: "new" }]],
+    ["a secret that had a plain copy", ["ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "secret"]],
+  ] as const)("the restarted plugin still has what the host prepared after saving %s", async (_what, [channel, ...args]) => {
+    const { deps, setPluginConfig, restartPlugin, seedPluginConfig } = await setup();
+    const { runtime, config, stop } = await startPreparedRuntime("plugin-config");
+    try {
+      seedPluginConfig({ kept: "new", apiKey: "plain" });
+      deps.pluginRuntime.setConfigOverride.mockImplementation((id: string, next: Record<string, unknown>) => runtime.setConfigOverride(id, next));
+      restartPlugin.mockImplementation((async (id: string, options: { skipPreparation?: boolean }) => runtime.restartPlugin(id, options)) as never);
+      const result = await invoke(channel, ...args);
+      expect(result).toMatchObject({ ok: true });
+      await expect(config()).resolves.toEqual({ kept: "new", preparedTool: "/prepared/tool" });
+      // Neither the settings file nor the settings page gets the prepared value.
+      expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith("plugin-config", { kept: "new" });
+      expect(JSON.stringify([result, await invoke("ave:plugins:config:get", "plugin-config")])).not.toContain("preparedTool");
+    } finally {
+      await stop();
+    }
   });
 
   it("waits for the shared plugin lifecycle lock before saving or restarting", async () => {
