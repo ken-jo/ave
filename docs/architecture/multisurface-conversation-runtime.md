@@ -352,7 +352,8 @@ loopback. The sharing headers are trusted on that local hop. See the
 
 Not reachable yet: the app does not hand the listener its `ownComputers` option,
 so these routes answer 404. The part that hands work over connects it together
-with its settings section. A pairing starts no work and grants no conversation.
+with its settings section. A pairing only proves which computer asks: it permits
+no work, names no folder and grants no conversation.
 
 ```text
 POST /tailnet/v4/peers/request     { publicKey, nodeId }  no key; one at a time, five in five minutes
@@ -372,7 +373,7 @@ This is the numeric comparison of Bluetooth pairing. The key is derived on both
 sides and is not sent while pairing. Later requests carry it, over the HTTPS of
 the node whose stable id was compared.
 
-The receiving side keeps a digest, the account and the chosen folders in
+The receiving side keeps a digest and the account in
 `tailnet-sharing/own-computers.json`; the asking side keeps the key in the host
 secret store. Each request is checked after its body arrived, so an ended key is
 refused on an open connection too. A pairing ends when either side cuts it off,
