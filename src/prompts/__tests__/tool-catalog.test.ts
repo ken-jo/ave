@@ -82,12 +82,31 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
     const prompt = fullPrompt(builder, toolScope);
     expect(prompt).toContain("<available-tools>");
     expect(prompt).toContain("현재 로드되어 있어도 builtin 이라는 뜻은 아닙니다.");
-    expect(prompt).toContain("### builtin");
-    expect(prompt).toContain("### plugin:com.example.meeting");
-    expect(prompt).toContain("**meeting_start**");
-    expect(prompt).toContain("**meeting_stop**");
+    expect(prompt).toContain("### plugin:com.example.meeting\n- meeting_start\n- meeting_stop");
     expect(prompt).not.toContain("<tool-catalog>");
     expect(prompt).not.toContain("사용하려면 먼저 `tool_search({query})`");
+  });
+
+  it("names each loaded extension tool under its source and leaves the descriptions to the tool definitions", () => {
+    const registry = seedRegistry();
+    const builder = makeBuilder(registry);
+    const toolScope = {
+      activePluginIds: new Set(["com.example.meeting"]), includeBuiltins: true, includeMcp: true, includeEgress: true, deferral: false,
+    };
+    const prompt = fullPrompt(builder, toolScope);
+    const definitions = registry.getToolSchemasForScope(toolScope);
+    expect(definitions.map((tool) => tool.name)).toEqual(["bash", "meeting_start", "meeting_stop"]);
+    for (const { description } of definitions) expect(prompt).not.toContain(description);
+    expect(prompt).not.toContain("### builtin");
+    // The prompt is not rebuilt when a tool loads mid-turn, so it must not say what an unlisted tool is.
+    expect(prompt).not.toContain("나머지 로드된 도구");
+  });
+
+  it("omits the tool section when only builtins without shared guidance are loaded", () => {
+    const toolScope = {
+      activePluginIds: new Set<string>(), includeBuiltins: true, includeMcp: false, includeEgress: true, deferral: false,
+    };
+    expect(fullPrompt(makeBuilder(seedRegistry()), toolScope)).not.toContain("<available-tools>");
   });
 
   it("nothing deferred → section omitted", () => {

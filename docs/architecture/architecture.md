@@ -1498,10 +1498,11 @@ one-hour write (`cache_creation.ephemeral_1h_input_tokens`); otherwise the
 request counts as five minutes (`writtenPromptCacheTtl`).
 
 The system prompt holds only resident sections: role, safety, AGENTS.md, tool
-strategy, the loaded tool listing, environment and the continuity guard. Two
+strategy, browser guidance and the sources of loaded extension tools,
+environment and the continuity guard. Two
 turns of one conversation therefore send the same system bytes, and a change
 between turns does not rewrite the cached system block and the history behind
-it. The tool listing follows the tool scope, as the tools array does, and the
+it. That browser and source section follows the tool scope, as the tools array does, and the
 tools array is first in the provider's order. The system prompt changes only
 on a resident change (AGENTS.md, locale, tool scope, environment). When it
 changes, the turn stops replaying every signed thinking block, because each

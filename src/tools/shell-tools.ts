@@ -2298,7 +2298,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
 
   readonly name = "bash";
   readonly unattendedEffect = "safe";
-  readonly systemPromptDescription = "Run a non-interactive shell command in the local repository under permission and path checks. " +
+  private readonly baseDescription = "Run a non-interactive shell command in the local repository under permission and path checks. " +
     "Prefer the dedicated tools when one fits: grep_files instead of grep/rg, glob_files or list_files instead of " +
     "find/ls, read_file instead of cat/head/tail, edit_file or apply_patch instead of sed -i, write_file instead of " +
     "echo/heredoc redirects. Quote paths that contain spaces. " +
@@ -2313,7 +2313,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     "built-in equivalent.";
 
   get description(): string {
-    return this.systemPromptDescription + (hasWindowsGitBashHostGuidance() ?
+    return this.baseDescription + (hasWindowsGitBashHostGuidance() ?
         " Prefer PowerShell for commands that do not require Bash, since Git Bash runs on the host here and normally requires approval unless the command qualifies as a project read or has an applicable approval." : "");
   }
   readonly inputSchema = BashToolInputSchema;
@@ -4475,14 +4475,14 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
 
   readonly name = "powershell";
   readonly unattendedEffect = "safe";
-  readonly systemPromptDescription = "Run a non-interactive PowerShell command in the local repository under the host's permission checks. " +
+  private readonly baseDescription = "Run a non-interactive PowerShell command in the local repository under the host's permission checks. " +
     "Prefer the dedicated tools when one fits: grep_files, glob_files or list_files to search and list, read_file " +
     "to read, edit_file or apply_patch to edit, write_file to create a file. Quote paths that contain spaces. " +
     `The command runs in the foreground until it exits or timeoutSeconds (default ${SHELL_DEFAULT_TIMEOUT_SECONDS}) ` +
     "elapses. PowerShell always runs in the foreground, so leave run_in_background unset.";
 
   get description(): string {
-    return `${this.systemPromptDescription}${hasWindowsGitBashHostGuidance() ?
+    return `${this.baseDescription}${hasWindowsGitBashHostGuidance() ?
       " PowerShell runs isolated by default here, and eligible in-project reads such as a standalone Get-Location can run without an approval prompt." : ""}`;
   }
   readonly inputSchema = PowerShellToolInputSchema;
