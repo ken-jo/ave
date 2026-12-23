@@ -370,10 +370,12 @@ Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)
 focusable element. A raw `box-shadow: var(--depth-*)` would silently replace any ring.
 
 The focus indicator of a depth primitive (the fields, the select trigger, buttons, toggles,
-slider thumbs, segmented options) and of the composer well is the outline, not a ring:
+slider thumbs, segmented options) is the outline, not a ring:
 `focus-visible:outline-2 outline-offset-2 outline-ring`, a 2px foreground line drawn at once.
 The outline never sits in a `transition-property`, so it cannot fade in or ride a press, and it
 leaves the box-shadow to the depth alone. A raw element keeps the global 2px focus outline.
+The composer well, focused most of the time, shows a quiet 1px `ui-line` in its own transparent border slot instead, also
+drawn at once (an outline only in forced colours).
 
 ### Depth roles
 
