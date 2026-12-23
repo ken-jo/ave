@@ -1258,6 +1258,9 @@ export const en = {
   "be_permissionModeApply.externalModeForbidden": "Permission mode '{mode}' cannot be set from outside the app. Change it in the app's permission settings.",
   "be_permissionModeApply.externalDurableForbidden": "A permission mode change requested from outside the app applies to the current session only and cannot be saved permanently.",
 
+  // be_platformBridge
+  "be_platformBridge.answerRestarted": "Ave: the answer was interrupted and is written again:",
+
   // be_pluginChildTransport
   "be_pluginChildTransport.terminationUnverified": "Extension child process termination is unverified: {pluginId}. It keeps its folder access and cannot restart until Ave restarts ({code})",
 
