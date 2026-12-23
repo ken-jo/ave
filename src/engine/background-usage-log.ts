@@ -95,7 +95,7 @@ export class BackgroundUsageLog {
   }
 
   private price(vendor: LLMVendor, model: string, servedRoute: TokenUsage["servedRoute"], route: BackgroundCall["llm"]): ResolvedModelPricing {
-    const llm = route ?? this.options.settings.get("llm");
+    const llm = (typeof route === "function" ? route() : route) ?? this.options.settings.get("llm");
     const { baseUrl, reportedPricing, reportedPricingEndpoint } = resolveContextWindowForRoute(
       { ...llm, provider: vendor }, this.options.settings.get("marketplace").installedProviderPresets, model,
     );

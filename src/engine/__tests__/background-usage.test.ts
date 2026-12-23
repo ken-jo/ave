@@ -2,17 +2,23 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LlmReviewerProviderAdapter } from "../../boot/steps/reviewer-wiring.js";
+import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { wireJudgeAgent } from "../../boot/steps/judge-wiring.js";
+import { LlmReviewerProviderAdapter, wireReviewerAgent } from "../../boot/steps/reviewer-wiring.js";
 import type { LLMSettings, SettingsService } from "../../data/settings-store.js";
 import { MemoryCaptureService } from "../../memory/memory-capture-service.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { MemoryReviewerService, type MemoryReviewTask } from "../../memory/memory-reviewer-service.js";
+import { judgeRequest, judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { freshVendorBlocks } from "../../shared/llm-vendor-defaults.js";
 import { setBackgroundUsageRecorder } from "../background-usage.js";
 import { BackgroundUsageLog } from "../background-usage-log.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams, StructuredOutputRequest } from "../llm/types.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { generateSuggestedReplies } from "../suggested-replies.js";
+import { systemSubagentLlmSettings } from "../system-subagent-route.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../telemetry/model-call-ids.js";
 import { generateTextForRoute, generateTextOnCachedPrefix } from "../turn/provider.js";
 import { getUsageSummary, type BackgroundUsageSources } from "../usage-stats.js";
@@ -168,6 +174,43 @@ describe.each(["api", "subscription"] as const)("background calls on the usage p
     else expect(row?.subscription).toMatchObject({ segments: 1, outputTokens: expect.any(Number) });
     if (mode === "subscription") expect((await s.recorded())[0]?.subscription?.source).toBe("local-estimate");
   });
+});
+
+it("prices the reviewer and the judge from their own provider when the chat uses another", async () => {
+  const s = await setup();
+  const baseUrl = "https://review.example/v1";
+  const model = { vendor: "openai-compatible" as const, model: "review-model",
+    route: { baseUrl, credentialScope: "review-key", marketplaceProviderPresetId: "review-route" } };
+  const key = llmModelListCacheKey(model.vendor, baseUrl, "review-route");
+  const llm = { ...s.llm, modelListCache: { [key]: { vendor: model.vendor, baseUrl, credentialScope: "review-route", endpoint: `${baseUrl}/models`,
+    models: [model.model], modelEntries: [{ id: model.model, pricing: { prompt: "0.000001", completion: "0.000002" } }], fetchedAt: new Date().toISOString() } } };
+  const settings = { get: (name: string) => (name === "llm" ? llm : { installedProviderPresets: [{ providerId: "review-route", baseUrl }] }) } as unknown as SettingsService;
+  const calls = new BackgroundUsageLog({ dir: s.dir, settings });
+  setBackgroundUsageRecorder((call) => calls.record(call));
+  const provider = { vendor: model.vendor, streamTurn: () => answer("api") } as LLMProvider;
+  const permissionManager = new PermissionManager(join(s.dir, "permissions.json"));
+  const reviewer = wireReviewerAgent({
+    permissionManager, networkFetch: unusedNetworkFetch, verdictCachePath: join(s.dir, "verdicts.jsonl"),
+    readSettings: () => ({ mode: "llm", fallbackOnError: "rule" }),
+    readActiveLlm: () => ({ provider: model.vendor, model: model.model }), streamProviderFor: () => provider,
+    selectedModel: { label: model.model, available: true }, selectedModelLlm: () => systemSubagentLlmSettings(settings, model),
+  });
+  for (const consumer of [reviewer.classifier, reviewer.rationaleScopeReviewer, reviewer.approvalSentenceSelector]) {
+    await (consumer as unknown as { provider: LlmReviewerProviderAdapter }).provider.complete({ model: model.model, systemPrompt: "s", userPrompt: "p" });
+  }
+  const { chain } = wireJudgeAgent({
+    permissionManager, reviewer, settings: judgeSettings({ chain: [{ id: "selected", provider: "builtin-llm", model }] }),
+    providerForModel: () => provider, llmForModel: (selected) => systemSubagentLlmSettings(settings, selected),
+    networkFetch: unusedNetworkFetch, resolveRootSessionId: (id) => id,
+  });
+  // The scripted "{}" is no verdict; only the call's price matters here.
+  await chain[0]?.judge?.judge(judgeRequest(), new AbortController().signal).catch(() => undefined);
+
+  const rows = await calls.read();
+  expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["ave.reviewer", "ave.rationale-review", "ave.selector", "ave.judge"]));
+  for (const row of rows) {
+    expect(row.usage).toMatchObject({ vendorModel: model.model, pricing: { source: "endpoint-report", rates: { inputPer1M: 1, outputPer1M: 2 } } });
+  }
 });
 
 it("counts a suggested replies call", async () => {

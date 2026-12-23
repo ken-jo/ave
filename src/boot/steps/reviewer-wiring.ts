@@ -22,6 +22,7 @@ import {
   type ReviewerSettingsBlock,
   type PermissionSettingsFile,
 } from "../../permissions/permission-settings-store.js";
+import type { LLMSettings } from "../../data/settings-store.js";
 import type { LLMProvider, LLMVendor, StreamEvent, TokenUsage } from "../../engine/llm/types.js";
 import { streamBackgroundCall } from "../../engine/background-usage.js";
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
@@ -48,7 +49,12 @@ class ReviewerProviderError extends Error {
 /** Collect text and final usage from the streaming provider into one buffered reviewer response.
  * Each consumer (classifier, rationale review, sentence selector, judge) gets its own adapter naming its call class. */
 export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
-  constructor(private readonly provider: LLMProvider, readonly functionId: ModelCallFunctionId) {}
+  /** `llm` gives the settings of a separately chosen model, which name its price list; without it the chat settings apply. */
+  constructor(
+    private readonly provider: LLMProvider,
+    readonly functionId: ModelCallFunctionId,
+    private readonly llm?: () => LLMSettings,
+  ) {}
 
   async complete(params: {
     model: string;
@@ -64,7 +70,7 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
       messages: [{ role: "user", content: params.userPrompt }],
       functionId: this.functionId,
       abortSignal: params.abortSignal,
-    });
+    }, this.llm);
     for await (const event of stream) {
       if (params.abortSignal?.aborted) {
         throw new Error("reviewer LLM call aborted");
@@ -107,6 +113,8 @@ export interface WireReviewerDeps {
   readActiveLlm: () => ActiveReviewerLlmIdentity;
   /** An unset selection follows chat; an unavailable explicit selection must fail without substituting rules or another model. */
   selectedModel?: { label: string; available: boolean };
+  /** The settings of an explicitly selected model's route, for the price of its calls. */
+  selectedModelLlm?: () => LLMSettings;
   /** A null provider means unconfigured; wiring must fail closed. */
   streamProviderFor?: (vendor: string) => LLMProvider | null;
   /** Test-only cache path override. */
@@ -225,18 +233,18 @@ export function wireReviewerAgent(deps: WireReviewerDeps): WireReviewerResult {
     if (upstream) {
       const reviewerSettings: ReviewerSettings = {
         mode: "llm",
-        provider: new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.reviewer),
+        provider: new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.reviewer, deps.selectedModelLlm),
         model: effectiveSettings.model,
         fallbackOnError: settings.fallbackOnError,
       };
       classifier = createRiskClassifier(reviewerSettings);
       rationaleScopeReviewer = new LlmRationaleScopeReviewer(
-        new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.rationaleReview),
+        new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.rationaleReview, deps.selectedModelLlm),
         effectiveSettings.model,
         deps.selectedModel ? undefined : () => deps.permissionManager.isChatRuntimeReviewerHeld(),
       );
       approvalSentenceSelector = new LlmApprovalSentenceSelector(
-        new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.selector),
+        new LlmReviewerProviderAdapter(upstream, MODEL_CALL_FUNCTION_IDS.selector, deps.selectedModelLlm),
         effectiveSettings.model,
       );
       log.info(

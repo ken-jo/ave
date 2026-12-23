@@ -3,7 +3,8 @@ import { createServer, type Server } from 'node:http';
 import { mkdtemp, mkdir, open, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { type BackgroundCall, setBackgroundUsageRecorder } from '../../../engine/background-usage.js';
 import type { SettingsService } from '../../../data/settings-store.js';
 import { MEMORY_EMBEDDING_CONSENT_VERSION, type MemoryEmbeddingConfig } from '../../../shared/memory-embedding-config.js';
 import type { MemoryMapProgress } from '../../../shared/memory-map.js';
@@ -66,6 +67,15 @@ async function fixture(allowedDomains = ['127.0.0.1']) {
   }, pauseResponse: () => { let release!: () => void; responseWait = new Promise<void>(resolve => { release = resolve; }); return release; }, provider, host, settings, audit, namespace, catalog, requests, chokepoint, progress, key, consent, get config() { return config; }, set config(value) { config = value; }, set dimensions(value: number) { dimensions = value; }, set inconsistent(value: boolean) { inconsistent = value; }, set fail(value: boolean) { fail = value; } };
 }
 describe('provider memory embeddings', () => {
+  it('reports the tokens of an embedding request as memory work', async () => {
+    const f = await fixture();
+    f.consent();
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder(call => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    await f.provider.embed(f.provider.namespace(), ['Private'], new AbortController().signal);
+    expect(recorded).toMatchObject([{ kind: 'ave.memory-review', vendor: 'openai-compatible', model: 'embed-a', usage: { inputTokens: 1, outputTokens: 0 } }]);
+  });
   it('denies a consented provider absent from the host allow-list before sending credentials or text', async () => {
     const f = await fixture([]);
     f.consent();

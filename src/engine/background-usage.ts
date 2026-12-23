@@ -21,8 +21,8 @@ export interface BackgroundCall {
   /** Absent when the provider reported none: the call's cost is then unknown, not zero. */
   usage?: TokenUsage;
   subscription?: SubscriptionUsageTelemetry;
-  /** The route the call was resolved with; the current settings when absent. */
-  llm?: LLMSettings;
+  /** The route the call was resolved with; the current settings when absent. A function is read only when the call is priced. */
+  llm?: LLMSettings | (() => LLMSettings);
 }
 
 let recorder: ((call: BackgroundCall) => void) | undefined;
@@ -45,7 +45,7 @@ export function reportBackgroundCall(call: BackgroundCall): void {
 export async function* streamBackgroundCall(
   provider: LLMProvider,
   params: StreamTurnParams,
-  llm?: LLMSettings,
+  llm?: BackgroundCall["llm"],
 ): AsyncIterable<StreamEvent> {
   let served: Pick<BackgroundCall, "vendor" | "model"> = { vendor: provider.vendor, model: params.model };
   const source = provider instanceof FallbackProvider

@@ -62,6 +62,8 @@ export interface SuggestionModelRoute {
   provider: LLMProvider;
   model: string;
   catalogModel?: string;
+  /** The settings a separately chosen model was resolved with, for its price; the chat settings when absent. */
+  llm?: LLMSettings;
 }
 
 function prefix(text: string, limit: number): string {
@@ -71,6 +73,7 @@ function prefix(text: string, limit: number): string {
 
 const reportCall = (route: SuggestionModelRoute, usage?: TokenUsage): void => reportBackgroundCall({
   kind: MODEL_CALL_FUNCTION_IDS.suggestedReplies, vendor: route.provider.vendor, model: route.model, ...(usage ? { usage } : {}),
+  ...(route.llm ? { llm: route.llm } : {}),
 });
 
 function recordUsage(route: SuggestionModelRoute, pricingOverrides: LLMSettings["pricingOverrides"], usage: TokenUsage): void {

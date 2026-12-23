@@ -4,6 +4,8 @@ import { embedMany } from 'ai';
 import type { SettingsService } from '../../data/settings-store.js';
 import { createEmbeddingModel, secretKeyFor } from '../../engine/llm/provider-factory.js';
 import { createPublicModelProviderFetch, selectProviderRuntimeFetch } from '../../engine/llm/marketplace-provider-fetch.js';
+import { reportBackgroundCall } from '../../engine/background-usage.js';
+import { MODEL_CALL_FUNCTION_IDS } from '../../engine/telemetry/model-call-ids.js';
 import { noRetirementEvidence } from '../../engine/llm/model-wire-gate.js';
 import { LLM_VENDORS, getLlmVendorSettings, canUseLlmVendorWithoutApiKey, isOpenAICompatibleVendor } from '../../shared/llm-vendor-defaults.js';
 import { marketplaceProviderPresetSecretKey } from '../../shared/marketplace-package-assets.js';
@@ -169,7 +171,13 @@ export class ProviderEmbeddings {
       const model = await createEmbeddingModel({ vendor: route.vendor, apiKey, baseUrl: route.baseUrl, wire: route.block.wire, fetch: fetchImpl, providerMetadata: route.preset, getRetiredModelId: noRetirementEvidence }, modelId);
       const outcome = await runWithCeiling(abortSignal => embedMany({ model, values, abortSignal, maxParallelCalls: 1, maxRetries: 0, telemetry: { isEnabled: false, recordInputs: false, recordOutputs: false } }), TOOL_TIMEOUT_POLICY.modelStreamIdleCeilingMs, signal, 'memory embeddings');
       if (!outcome.ok) throw outcome.error;
-      const { embeddings } = outcome.value;
+      const { embeddings, usage } = outcome.value;
+      reportBackgroundCall({
+        kind: MODEL_CALL_FUNCTION_IDS.memoryReview, vendor: route.vendor, model: modelId,
+        // The SDK gives NaN when the provider reported no count.
+        ...(usage.tokens > 0 ? { usage: { inputTokens: usage.tokens, outputTokens: 0 } } : {}),
+        llm: { ...this.settings.get('llm'), marketplaceProviderPresetId: route.preset?.providerId },
+      });
       assertCurrent();
       if (embeddings.length !== values.length) throw new MemoryMapHostError('provider-embedding-failed');
       const dimensions = namespace.dimensions || embeddings[0]?.length;
