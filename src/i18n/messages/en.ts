@@ -2239,7 +2239,7 @@ export const en = {
   "connections.kindOpensThere": "Remote · opened from here",
   "connections.kindTakes": "A2A · sends work",
   "connections.listed": "Connected: {count}. See and end them under Manage.",
-  "connections.localApiOn": "On · programs on this computer only",
+  "connections.localApiOn": "On · programs on this computer only · changes apply after a restart",
   "connections.needsTailscale": "Tailscale has to be set up",
   "connections.needsTailscaleHint": "Both computers have to be in the same Tailscale account.",
   "connections.noFolders": "No folder is open as a project. Open a folder as a project first.",

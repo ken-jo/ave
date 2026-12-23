@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import type { GiveWorkResult, OwnComputersSnapshot } from "../../../shared/own-computers.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
+import { rendererShortcutPlatform } from "../hooks/use-shortcuts.js";
 
 const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }] };
 
@@ -41,4 +42,22 @@ it.each([false, true])("sends a draft for the other computer nowhere once its pe
   await app.press({ key: "Enter" });
   await waitFor(() => expect(app.textarea.value).toBe(""));
   expect(app.giveWork).not.toHaveBeenCalled();
+});
+
+it("does not guide the turn here with a draft for the other computer", async () => {
+  const app = await chooseOffice();
+  await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+  app.type("Run the tests in shop-api");
+  await app.press({ key: "k", code: "KeyK", ...(rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true }) });
+  expect(app.api.chatGuide).not.toHaveBeenCalled();
+  expect(app.textarea.value).toBe("Run the tests in shop-api");
+});
+
+it("guides the turn here once this computer is chosen", async () => {
+  const app = await chooseOffice();
+  await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+  fireEvent.change(app.who(), { target: { value: "" } });
+  app.type("Look at the log first");
+  await app.press({ key: "k", code: "KeyK", ...(rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true }) });
+  expect(app.api.chatGuide).toHaveBeenCalledOnce();
 });

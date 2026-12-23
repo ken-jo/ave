@@ -139,7 +139,7 @@ function AnswerCard({ testId, title, onAllow, onDecline, children }: {
     >
       <h3 id={`${testId}-title`} className="flex items-center gap-2 border-b border-border px-3.5 py-2.5 text-body-sm font-semibold">
         <PendingAnswerDot testId={`${testId}-dot`} inline />
-        {title}
+        <span className="min-w-0 break-words">{title}</span>
       </h3>
       <div className="grid gap-3 px-3.5 py-3 text-body-sm">
         {children}

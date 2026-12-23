@@ -1,6 +1,7 @@
 /** Handing a message to another computer from one conversation: who can take it, and the jobs handed over from here. */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GivenJob, GiveWorkResult, OwnComputersSnapshot } from "../../../shared/own-computers.js";
+import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import type { AveApi } from "../types.js";
 
 const STATE_AGAIN_MS = 15_000;
@@ -29,6 +30,10 @@ export function useGivenWork(api: AveApi, conversationId: string | undefined) {
   const [refusal, setRefusal] = useState<WorkRefusal | null>(null);
   const shown = useRef(conversationId);
   shown.current = conversationId;
+  useEffect(() => {
+    shown.current = conversationId;
+    return () => { shown.current = undefined; };
+  }, [conversationId]);
 
   const refresh = useCallback(async () => {
     const [snapshot, given] = await Promise.all([
@@ -61,12 +66,17 @@ export function useGivenWork(api: AveApi, conversationId: string | undefined) {
     return () => clearInterval(timer);
   }, [isChosen, refresh]);
 
-  /** Resolves to what was refused, so that the text can go back to the person. */
+  /** Resolves to what was refused, so that the text can go back to the person. After a switch it waits in its own conversation. */
   const give = useCallback(async (text: string): Promise<WorkRefusal | null> => {
     if (!worker || !folder || !conversationId) return null;
     setRefusal(null);
     const result = await api.ownComputers.giveWork(conversationId, worker.computerId, folder.id, text).catch(() => ({ ok: false as const, error: "own-computers-rejected" as const }));
-    if (result.ok || shown.current !== conversationId) return null;
+    if (result.ok) return null;
+    if (shown.current !== conversationId) {
+      const parked = takeComposerDraft(conversationId);
+      parkComposerDraft(conversationId, parked.text ? `${text}\n\n${parked.text}` : text, parked.appSource, parked.pendingAppDrafts);
+      return null;
+    }
     const refused = { text, computer: worker.name, error: result.error };
     setRefusal(refused);
     return refused;

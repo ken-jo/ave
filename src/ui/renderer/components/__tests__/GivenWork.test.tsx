@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { GivenJob, GiveWorkResult, OwnComputersApi, OwnComputersSnapshot, SentJob } from "../../../../shared/own-computers.js";
+import { clearComposerDrafts, parkComposerDraft, takeComposerDraft } from "../../state/composer-draft-store.js";
 import { useGivenWork } from "../../hooks/use-given-work.js";
 import type { AveApi } from "../../types.js";
 import { GivenJobCard, WorkerChoice } from "../GivenWork.js";
@@ -88,6 +89,24 @@ describe("choosing who does the work", () => {
     act(() => result.current.choice.choose("o1"));
     rerender({ id: "c2" });
     await waitFor(() => expect(result.current.choice.worker).toBeNull());
+  });
+
+  it("leaves what was refused in its own conversation when another one is shown by then", async () => {
+    clearComposerDrafts();
+    const { result, rerender, giveWork, unmount } = await hook({ ok: true });
+    for (const leave of [() => rerender({ id: "c2" }), unmount]) {
+      rerender({ id: "c1" });
+      await waitFor(() => expect(result.current.choice.workers).toHaveLength(1));
+      act(() => result.current.choice.choose("o1"));
+      let answer: (value: GiveWorkResult) => void = () => undefined;
+      giveWork.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      const given = result.current.give("Run the tests");
+      leave();
+      parkComposerDraft("c1", "And then");
+      await act(async () => { answer({ ok: false, error: "refused" }); await expect(given).resolves.toBeNull(); });
+      expect(takeComposerDraft("c1").text).toBe("Run the tests\n\nAnd then");
+      expect(takeComposerDraft("c2").text).toBe("");
+    }
   });
 
   it("keeps the chosen computer and says so when its permission ends, until the person chooses again", async () => {

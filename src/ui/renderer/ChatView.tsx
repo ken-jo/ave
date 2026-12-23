@@ -771,7 +771,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     setAttachments,
     restoreAppDraft,
     onAsk,
-    guide: messageQueueGuide,
+    // The turn that runs here gets nothing that was written for another computer.
+    guide: workChoice.worker ? undefined : messageQueueGuide,
     onAbort,
     isSubmitLocked,
     isDepartureLocked: chatSubmitBlocked ? undefined : isDepartureLocked,
