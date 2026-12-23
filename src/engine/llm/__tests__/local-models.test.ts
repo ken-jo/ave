@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openFeatureNamespace } from "../../../main/storage/feature-namespace.js";
@@ -291,7 +291,8 @@ describe("the local server", () => {
 
   it("tells the space left where its folder would be made", async () => {
     const { disk } = statusOf(await make().status());
-    expect(disk?.path).toBe(join(folder, "not", "made", "yet"));
+    // The page writes the home folder as "~"; some machines keep their temporary folder in it.
+    expect(disk?.path.replace(/^~/, () => homedir())).toBe(join(folder, "not", "made", "yet"));
     expect(disk?.freeBytes).toBeGreaterThan(0);
   });
 
