@@ -21,6 +21,7 @@ import {
   tool,
   AISDKError,
   APICallError,
+  type LanguageModel,
   type ModelMessage,
 } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -575,6 +576,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           : undefined,
         params.onRequestControls,
       );
+      leaveOpenedStreamErrorsToChain(model);
       const reasoningEffort = reasoningPlan?.kind === "openai-effort" ? reasoningPlan.effort : undefined;
       const useReasoning = params.enableThinking === true && reasoningEffort !== undefined;
 
@@ -1668,6 +1670,36 @@ export function mapAiSdkErrorToAve(err: unknown): MappedError {
     userMessage: classified.userMessage,
     rawError: raw,
     providerError: withProviderErrorClassification(diagnostics, classified.category),
+  };
+}
+
+type ProviderModel = Extract<LanguageModel, { specificationVersion: "v4" }>;
+type ProviderStreamPart = Awaited<ReturnType<ProviderModel["doStream"]>>["stream"] extends ReadableStream<infer Part> ? Part : never;
+
+/**
+ * `streamText` repeats a request when a retryable error arrives in an open stream before any output. The fallback chain
+ * already repeats it, so both together multiply the requests and delay the next route. `maxRetries` cannot separate the
+ * two cases: it also covers requests that fail before a stream opens. The SDK never repeats an attempt that produced
+ * output, so an empty text block goes ahead of the error. `fullStreamToStreamEvent` emits nothing for it.
+ * This changes the given model, which `resolveModel` builds anew for every call.
+ */
+function leaveOpenedStreamErrorsToChain(model: ProviderModel): void {
+  const send = model.doStream;
+  model.doStream = async (options) => {
+    const { stream, ...rest } = await send.call(model, options);
+    return {
+      ...rest,
+      stream: stream.pipeThrough(new TransformStream<ProviderStreamPart, ProviderStreamPart>({
+        transform(part, controller) {
+          if (part.type === "error") {
+            const id = "opened-stream-error";
+            controller.enqueue({ type: "text-start", id });
+            controller.enqueue({ type: "text-end", id });
+          }
+          controller.enqueue(part);
+        },
+      })),
+    };
   };
 }
 
