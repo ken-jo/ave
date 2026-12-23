@@ -13,12 +13,17 @@ import { createDynamicTool } from "../base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { ApprovalGate, IPC_APPROVAL_REQUEST } from "../../permissions/approval-gate.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { clearTurnDenials, runWithTurnDenials } from "../pipeline/turn-denials.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("a write the user denied in this turn", () => {
   let root: string, project: string, sessionId: string, executor: ToolExecutor;
+  let useGate: (gate: ApprovalGate) => void;
   const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "deny-once" as const }));
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-turn-denial-")));
@@ -37,11 +42,12 @@ describe("a write the user denied in this turn", () => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     // Strict asks for every in-project write.
     manager.setMode("strict");
-    executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined);
+    useGate = (gate) => { executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined); };
+    useGate({ requestAndWait } as never);
   });
   afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });
-  const call = async (name: string, input: Record<string, unknown>) => (await executor.executeAll([{ id: randomUUID(), name, input }], {
-    sessionId, executionCwd: project, permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [] },
+  const call = async (name: string, input: Record<string, unknown>, context: { headless?: true } = {}) => (await executor.executeAll([{ id: randomUUID(), name, input }], {
+    sessionId, executionCwd: project, permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [], ...context },
   }))[0];
   const write = (path: string, content = "denied\n") => call("write_file", { path, content });
   const retryRefusal = t("be_executor.approvalDeniedEarlierInTurn", { name: "write_file" });
@@ -120,5 +126,87 @@ describe("a write the user denied in this turn", () => {
       expect((await write(path)).content).not.toBe(retryRefusal);
     });
     expect(requestAndWait).toHaveBeenCalledTimes(2);
+  });
+
+  describe("to a folder outside the project", () => {
+    let outside: string;
+    beforeEach(async () => { outside = join(root, "outside"); await mkdir(outside); });
+    const cardKinds = () => requestAndWait.mock.calls.map(([request]) => (request as { kind?: string }).kind);
+
+    it("raises one folder card for the repeated call, and asks again in a new turn", async () => {
+      const path = join(outside, "Target.txt");
+      await runWithTurnDenials(async () => {
+        const first = await write(path);
+        expect(first).toMatchObject({ is_error: true, hostRefused: true });
+        expect(first.content).not.toBe(retryRefusal);
+        for (let repeat = 0; repeat < 2; repeat += 1) {
+          expect(await write(path)).toMatchObject({ is_error: true, hostRefused: true, content: retryRefusal });
+        }
+        expect(cardKinds()).toEqual(["out-of-allowed-dir"]);
+      });
+      await runWithTurnDenials(async () => { expect((await write(path)).content).not.toBe(retryRefusal); });
+      expect(cardKinds()).toEqual(["out-of-allowed-dir", "out-of-allowed-dir"]);
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it("asks for another path, other content, another folder and another tool", async () => {
+      const path = join(outside, "target.txt");
+      const other = join(root, "other");
+      await mkdir(other);
+      await runWithTurnDenials(async () => {
+        await write(path);
+        const different = [
+          await write(join(outside, "second.txt")),
+          await write(path, "other content\n"),
+          await write(join(other, "target.txt")),
+          await call("apply_patch", { patch: `*** Begin Patch\n*** Add File: ${path}\n+denied\n*** End Patch` }),
+        ];
+        for (const result of different) expect(result.content).not.toContain("earlier in this turn");
+        expect(requestAndWait).toHaveBeenCalledTimes(5);
+      });
+    });
+
+    it("asks again once a message enters the running turn", async () => {
+      const path = join(outside, "target.txt");
+      await runWithTurnDenials(async () => {
+        await write(path);
+        clearTurnDenials();
+        expect((await write(path)).content).not.toBe(retryRefusal);
+      });
+      expect(requestAndWait).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the refusal of a run without an approver", async () => {
+      const path = join(outside, "target.txt");
+      await runWithTurnDenials(async () => {
+        const before = await call("write_file", { path, content: "denied\n" }, { headless: true });
+        await write(path);
+        const after = await call("write_file", { path, content: "denied\n" }, { headless: true });
+        expect(after.content).toBe(before.content);
+        expect(after.content).not.toBe(retryRefusal);
+      });
+      expect(requestAndWait).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks again after a card nobody answered", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const surface = makeMockWebContents();
+      const gate = new ApprovalGate(testSurface(surface));
+      const cards = () => surface.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_REQUEST).length;
+      useGate(gate);
+      try {
+        await runWithTurnDenials(async () => {
+          for (const expected of [1, 2]) {
+            const pending = write(join(outside, "target.txt"));
+            await vi.waitFor(() => expect(cards()).toBe(expected));
+            await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs);
+            expect((await pending).content).toBe(t("be_executor.approvalExpired", { name: "write_file" }));
+          }
+        });
+      } finally {
+        gate.disposeAll();
+        vi.useRealTimers();
+      }
+    });
   });
 });
