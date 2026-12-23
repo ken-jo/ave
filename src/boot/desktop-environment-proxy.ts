@@ -3,7 +3,7 @@
 import type { ProxyConfig, Session } from "electron";
 import { isIP } from "node:net";
 import { createLogger } from "../lib/logger.js";
-import { environmentNoProxy, environmentProxyConfigured, environmentProxyFor, noProxyEntries, parseProxyUrl, proxyOrigin } from "../permissions/upstream-proxy.js";
+import { environmentNoProxy, environmentProxyConfigured, environmentProxyFor, noProxyEntries, parseProxyUrl, proxyOrigin, withoutAllProxy } from "../permissions/upstream-proxy.js";
 
 const log = createLogger("proxy");
 
@@ -22,15 +22,26 @@ function bypassRules(list: string): string {
 }
 
 export interface EnvironmentProxy {
-  config: ProxyConfig;
+  // Absent when the computer's settings stay in place.
+  config?: ProxyConfig;
   // Reasons for the log; they name the variable, never its value.
   warnings: string[];
 }
 
-export function environmentSessionProxy(env: NodeJS.ProcessEnv): EnvironmentProxy | undefined {
+export function environmentSessionProxy(processEnv: NodeJS.ProcessEnv): EnvironmentProxy | undefined {
+  const env = withoutAllProxy(processEnv);
   if (!environmentProxyConfigured(env)) return undefined;
   const bypass = environmentNoProxy(env);
   if (bypass === "*") return { config: { mode: "direct" }, warnings: [] };
+  // The session cannot sign in to a proxy, so these variables would only stop requests that work through the computer's settings.
+  const withPassword = (["http", "https"] as const).flatMap((scheme) => {
+    const chosen = environmentProxyFor(env, scheme);
+    const parsed = chosen && parseProxyUrl(chosen.value);
+    return chosen && parsed?.ok && parsed.auth ? [chosen.name] : [];
+  });
+  if (withPassword.length > 0) {
+    return { warnings: [`${withPassword.join(" and ")} carries a password, which only model calls can send; other requests keep the computer's proxy settings`] };
+  }
   const warnings: string[] = [];
   const rules = (["http", "https"] as const).flatMap((scheme) => {
     const chosen = environmentProxyFor(env, scheme);
@@ -40,7 +51,6 @@ export function environmentSessionProxy(env: NodeJS.ProcessEnv): EnvironmentProx
       warnings.push(`${chosen.name} is ${parsed.reason === "socks" ? "a SOCKS proxy, which Ave does not support" : "not a usable proxy URL"}; requests that need it fail`);
       return [`${scheme}=${UNUSABLE_PROXY}`];
     }
-    if (parsed.auth) warnings.push(`${chosen.name} carries a password, which only model calls can send to the proxy`);
     return [`${scheme}=${proxyOrigin(parsed)}`];
   });
   return {
@@ -53,5 +63,5 @@ export async function applyEnvironmentProxy(session: () => Pick<Session, "setPro
   const proxy = environmentSessionProxy(env);
   if (!proxy) return;
   for (const warning of proxy.warnings) log.warn(warning);
-  await session().setProxy(proxy.config);
+  if (proxy.config) await session().setProxy(proxy.config);
 }

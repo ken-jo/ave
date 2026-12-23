@@ -5,7 +5,7 @@ import { Agent, Dispatcher, ProxyAgent, fetch as undiciFetch } from "undici";
 import type { ProviderEndpoint, ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
 import type { EgressRelayRoute } from "../permissions/egress-relay/relay.js";
-import { createUpstreamProxyRouter, proxyOrigin, type UpstreamProxyRouter } from "../permissions/upstream-proxy.js";
+import { createUpstreamProxyRouter, proxyOrigin, withoutAllProxy, type UpstreamProxyRouter } from "../permissions/upstream-proxy.js";
 import { DEFAULT_UPSTREAM_PROXY } from "../shared/upstream-proxy.js";
 import { sendWithDispatcherHandoff } from "./dispatcher-handoff.js";
 import type { HostFetchTransport } from "./host-fetch-guard.js";
@@ -42,7 +42,10 @@ function errorCode(error: unknown): string | undefined {
 function proxyFailure(error: Error, route: Exclude<EgressRelayRoute, { kind: "direct" }>): Error {
   const endpoint = proxyOrigin({ scheme: route.kind, host: route.host, port: route.port });
   const status = /^Proxy response \((\d{3})\)/u.exec(error.message)?.[1];
-  if (status === "407") return Object.assign(new Error(`the configured proxy ${endpoint} asks for a password that Ave does not have`), { code: "AVE_PROXY_AUTH" });
+  // A tunnel reports the status, a plain request the reason.
+  if (status === "407" || error.message === "Proxy Authentication Required (407)") {
+    return Object.assign(new Error(`the configured proxy ${endpoint} asks for a password that Ave does not have`), { code: "AVE_PROXY_AUTH" });
+  }
   if (status !== undefined) return Object.assign(new Error(`the configured proxy ${endpoint} refused the connection (${status})`), { code: "AVE_PROXY_REFUSED" });
   const code = errorCode(error);
   if (code === undefined || !UNREACHABLE_CODES.has(code)) return error;
@@ -98,12 +101,12 @@ class ProviderDispatcher extends Dispatcher {
         }
         if (property === "onResponseError") {
           return (controller: ResponseController, error: Error) => {
-            if (started || route.kind === "direct") return target.onResponseError?.(controller, error);
-            const failure = proxyFailure(error, route);
+            const failure = route.kind === "direct" ? error : proxyFailure(error, route);
+            const unreachable = !started && UNREACHABLE_CODES.has(errorCode(error) ?? "");
+            // The next attempt reads the computer's settings again, also after a move to a network that needs a proxy.
+            if (failure !== error || unreachable) this.upstream.invalidate();
             if (failure === error) return target.onResponseError?.(controller, error);
-            // The next attempt reads the computer's settings again.
-            this.upstream.invalidate();
-            if (rest.length > 0) return this.send(options, handler, rest);
+            if (!started && rest.length > 0) return this.send(options, handler, rest);
             return target.onResponseError?.(controller, failure);
           };
         }
@@ -150,7 +153,7 @@ export function createProviderTransport(options: ProviderTransportOptions = {}):
   const upstream = createUpstreamProxyRouter({
     settings: () => DEFAULT_UPSTREAM_PROXY,
     manualCredentials: async () => null,
-    env: options.env ?? (() => process.env),
+    env: () => withoutAllProxy((options.env ?? (() => process.env))()),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
   });
   const build = (endpoint: ProviderEndpoint): { dispatcher: ProviderDispatcher; send: HostFetchTransport } => {

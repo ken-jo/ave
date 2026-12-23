@@ -26,15 +26,23 @@ describe("proxy variables on the app session", () => {
     expect(environmentSessionProxy({ HTTPS_PROXY: "http://secure.test:8443", NO_PROXY: "*" })?.config).toEqual({ mode: "direct" });
   });
 
-  it("keeps a password out of the rules and the log", () => {
-    const proxy = environmentSessionProxy({ HTTPS_PROXY: "http://someone:s3cret@secure.test:8443" });
-    expect(proxy?.config.proxyRules).toBe("https=http://secure.test:8443");
-    expect(proxy?.warnings).toEqual(["HTTPS_PROXY carries a password, which only model calls can send to the proxy"]);
+  it("keeps the computer's settings when a variable carries a password, which the session cannot send", async () => {
+    const setProxy = vi.fn(async () => undefined);
+    const env = { HTTP_PROXY: "http://plain.test:8080", HTTPS_PROXY: "http://someone:s3cret@secure.test:8443" };
+    await applyEnvironmentProxy(() => ({ setProxy }), env);
+    expect(setProxy).not.toHaveBeenCalled();
+    expect(environmentSessionProxy(env)?.warnings).toEqual([
+      "HTTPS_PROXY carries a password, which only model calls can send; other requests keep the computer's proxy settings",
+    ]);
+  });
+
+  it("ignores ALL_PROXY", () => {
+    expect(environmentSessionProxy({ ALL_PROXY: "socks5://127.0.0.1:1080", all_proxy: "http://other.test:1" })).toBeUndefined();
   });
 
   it("points an unusable variable at a name that never resolves instead of going direct", () => {
-    const proxy = environmentSessionProxy({ ALL_PROXY: "socks5://127.0.0.1:1080" });
-    expect(proxy?.config.proxyRules).toBe("http=http://proxy.invalid:1;https=http://proxy.invalid:1");
-    expect(proxy?.warnings).toEqual(["ALL_PROXY is a SOCKS proxy, which Ave does not support; requests that need it fail"]);
+    const proxy = environmentSessionProxy({ HTTPS_PROXY: "socks5://127.0.0.1:1080" });
+    expect(proxy?.config?.proxyRules).toBe("https=http://proxy.invalid:1");
+    expect(proxy?.warnings).toEqual(["HTTPS_PROXY is a SOCKS proxy, which Ave does not support; requests that need it fail"]);
   });
 });

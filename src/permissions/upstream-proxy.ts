@@ -101,6 +101,12 @@ export function environmentProxyFor(env: NodeJS.ProcessEnv, scheme: "http" | "ht
   return undefined;
 }
 
+// Only the sandbox follows ALL_PROXY. Ave's own requests never did, and it often names a SOCKS proxy, which would stop them.
+export function withoutAllProxy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { ALL_PROXY: _upper, all_proxy: _lower, ...rest } = env;
+  return rest;
+}
+
 // The environment's NO_PROXY list (`no_proxy` first).
 export function environmentNoProxy(env: NodeJS.ProcessEnv): string {
   return env.no_proxy !== undefined && env.no_proxy.length > 0 ? env.no_proxy : env.NO_PROXY ?? "";

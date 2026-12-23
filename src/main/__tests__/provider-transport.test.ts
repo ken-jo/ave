@@ -152,6 +152,34 @@ describe("provider transport", () => {
     expect(events.at(-1)).toMatchObject({ type: "error", error: expect.stringContaining("asks for a password") });
   });
 
+  it("names the missing password for a plain http target too", async () => {
+    const proxy = await listen(http.createServer((_request, response) => response.writeHead(407).end()));
+    const { providerFetch } = transport({ resolveProxy: async () => `PROXY 127.0.0.1:${proxy}` });
+
+    const message = await failureOf(providerFetch("configured")("http://model.test/"));
+
+    expect(classifyProviderError(message).userMessage).toBe(t("be_errorClassifier.proxyPassword"));
+  });
+
+  it("ignores ALL_PROXY and follows the computer's settings", async () => {
+    const resolveProxy = vi.fn(async () => "DIRECT");
+    const { resolveProviderRoutes } = transport({ env: () => ({ ALL_PROXY: "socks5://127.0.0.1:1", all_proxy: "http://other.test:1" }), resolveProxy });
+
+    expect(await resolveProviderRoutes("https://model.test/")).toMatchObject([{ kind: "direct" }]);
+    expect(resolveProxy).toHaveBeenCalledOnce();
+  });
+
+  it("asks the computer again after a direct connection failed", async () => {
+    const resolveProxy = vi.fn(async () => "DIRECT");
+    const { providerFetch } = transport({ resolveProxy });
+    const url = `http://127.0.0.1:${await closedPort()}/`;
+
+    await failureOf(providerFetch("vendor")(url));
+    await failureOf(providerFetch("vendor")(url));
+
+    expect(resolveProxy).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses a proxy kind it cannot use instead of going direct", async () => {
     const { providerFetch } = transport({ resolveProxy: async () => "SOCKS5 127.0.0.1:1080" });
 

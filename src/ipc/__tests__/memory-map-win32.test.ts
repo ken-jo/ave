@@ -1,13 +1,7 @@
 import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
-import type { ClientRequest, IncomingMessage } from 'node:http';
-import type { RequestOptions } from 'node:https';
-import { Readable } from 'node:stream';
-import { promises as dns, type LookupAddress, type LookupAllOptions } from 'node:dns';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
-import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
 import { deferred } from '../../__tests__/support/deferred.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import type { IpcDeps } from '../types.js';
@@ -21,7 +15,6 @@ import { collectPermissionEvents } from '../../__tests__/support/permission-even
 import type { MemoryWorkerRunner } from '../../main/memory-map/worker-client-win32.js';
 import { BuildRegistry, type BuildOwner, type MemoryWorkerExit } from '../../main/memory-map/build-registry-win32.js';
 const state = vi.hoisted(() => ({
-  artifactRequest: vi.fn<(url: URL, options: RequestOptions, respond: (incoming: IncomingMessage) => void) => ClientRequest>(),
   handles: new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>>(),
   get: vi.fn(async (_readCatalog: ReadMemoryMapCatalog) => null),
   build: vi.fn(async (_readCatalog: ReadMemoryMapCatalog, _owner: BuildOwner, _assertLocal: () => void) => ({ snapshotId: 'snapshot' })),
@@ -35,7 +28,6 @@ const state = vi.hoisted(() => ({
   refreshAdmission: vi.fn<() => Promise<{ areSwitchesAvailable: () => boolean }>>(),
   dialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })), localConfined: true, releaseGateOpen: false,
 }));
-vi.mock('node:https', async importOriginal => ({ ...await importOriginal<typeof import('node:https')>(), request: state.artifactRequest }));
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: never) => state.handles.set(channel, handler) }, dialog: { showOpenDialog: state.dialog } }));
 vi.mock('../../main/memory-map/host-win32.js', async importOriginal => ({ ...await importOriginal<typeof import('../../main/memory-map/host-win32.js')>(), MemoryMapHost: class { constructor(options: { validatedModelPath: (signal: AbortSignal) => Promise<string>; runWorker: MemoryWorkerRunner }) { state.readModelPath = options.validatedModelPath; state.startWorker = options.runWorker; } get = state.get; build = state.build; cancel = state.cancel; invalidate = state.invalidate; retrieve = state.retrieve; } }));
 vi.mock('../../main/memory-map/model-manager-win32.js', async importOriginal => ({ ...await importOriginal<typeof import('../../main/memory-map/model-manager-win32.js')>(), LocalModelManager: class { constructor(options: { downloadFile?: typeof state.downloadFile }) { state.downloadFile = options.downloadFile; } validatedPath = state.validatedPath; status = state.status; download = state.download; cancel = state.modelCancel; adoptExistingFolder = state.adoptExistingFolder; } }));
@@ -65,7 +57,7 @@ const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 if (!originalPlatform) throw new Error('Missing platform descriptor');
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'linux' });
-  vi.clearAllMocks(); state.artifactRequest.mockReset(); state.handles.clear(); state.localConfined = true; state.releaseGateOpen = false;
+  vi.clearAllMocks(); state.handles.clear(); state.localConfined = true; state.releaseGateOpen = false;
   state.downloadFile = undefined;
   state.readModelPath = undefined;
   state.startWorker = undefined;
@@ -166,207 +158,59 @@ describe('memory map host boundary', () => {
     }
   });
 
-  const artifactDns: { lookup: (host: string, options: LookupAllOptions) => Promise<LookupAddress[]> } = dns;
-
-  async function artifactDownloader(transport?: typeof fetch) {
-    registerWindowsMemoryMapHandlers({ providerFetch: () => transport, settingsService: { get: () => undefined } } as unknown as IpcDeps,
+  type Send = NonNullable<ReturnType<IpcDeps['providerFetch']>['sendWithHandoff']>;
+  async function artifactDownloader(sendWithHandoff: Send) {
+    const providerFetch = vi.fn(() => Object.assign(vi.fn<typeof fetch>(), { sendWithHandoff }));
+    registerWindowsMemoryMapHandlers({ providerFetch, settingsService: { get: () => undefined } } as unknown as IpcDeps,
       () => ({ ok: true, options: {} }));
     await invoke('modelStatus');
     assert.ok(state.downloadFile);
+    expect(providerFetch).toHaveBeenCalledWith('vendor');
     return state.downloadFile;
   }
+  const redirectedUrl = 'https://artifacts.example.com/model';
 
-  function mockArtifactHttps(
-    replies: { status: number; location?: string; body?: string }[],
-    beforeSecure?: () => void,
-  ) {
-    const dial = vi.fn<(address: string) => void>();
-    const send = vi.fn<(url: string) => void>();
-    state.artifactRequest.mockImplementation((url, options, respond) => {
-      const request = new EventEmitter();
-      const socket = new EventEmitter();
-      const destroy = (error: Error) => queueMicrotask(() => request.emit('error', error));
-      const end = () => {
-        send(url.href);
-        const reply = replies.shift();
-        assert.ok(reply);
-        const incoming = Readable.from(reply.body ? [Buffer.from(reply.body)] : []);
-        respond(Object.assign(incoming, {
-          statusCode: reply.status,
-          rawHeaders: reply.location ? ['Location', reply.location] : [],
-        }) as IncomingMessage);
-      };
-      queueMicrotask(() => {
-        assert.ok(options.lookup);
-        const { autoSelectFamily } = options as { autoSelectFamily?: boolean };
-        options.lookup(url.hostname, { all: autoSelectFamily !== false }, (error, answers) => {
-          assert.ifError(error);
-          const [first, ...fallback] = Array.isArray(answers) ? answers.map(answer => answer.address) : [answers];
-          assert.ok(first);
-          dial(first);
-          request.emit('socket', socket);
-          beforeSecure?.();
-          for (const address of fallback) dial(address);
-          socket.emit('secureConnect');
-        });
-      });
-      return Object.assign(request, { destroy, end }) as unknown as ClientRequest;
-    });
-    return { dial, send };
-  }
-
-  it('refuses an artifact connection to a DNS answer outside the public network', async () => {
-    const publicAddress = { address: '93.184.216.34', family: 4 };
-    const refusedAddress = { address: '127.0.0.1', family: 4 };
-    const lookup = vi.spyOn(artifactDns, 'lookup')
-      .mockResolvedValueOnce([publicAddress]).mockResolvedValue([refusedAddress]);
-    const redirectedUrl = 'https://artifacts.example.com/model';
-    const { dial, send } = mockArtifactHttps([{ status: 302, location: redirectedUrl }]);
-    const transport = vi.fn<typeof fetch>().mockImplementation(async input => {
-      const [answer] = await artifactDns.lookup(new URL(String(input)).hostname, { all: true });
-      if (answer) dial(answer.address);
-      return new Response('unexpected');
-    });
-    try {
-      const download = await artifactDownloader(transport);
-      const result = await download(MODEL_FILES[0].name, new AbortController().signal, vi.fn()).catch(error => error);
-      expect(dial).not.toHaveBeenCalledWith(refusedAddress.address);
-      expect(dial).toHaveBeenCalledExactlyOnceWith(publicAddress.address);
-      expect(send).toHaveBeenCalledOnce();
-      expect(lookup.mock.calls.map(([host]) => host)).toEqual([new URL(modelFileUrl(MODEL_FILES[0].name)).hostname, 'artifacts.example.com']);
-      expect(result).toBeInstanceOf(Error);
-    } finally {
-      lookup.mockRestore();
-    }
-  });
-
-  it.each(['timeout', 'cancel'] as const)('settles a stalled artifact DNS lookup on %s', async outcome => {
-    const lookupStarted = deferred<void>();
-    const answers = deferred<LookupAddress[]>();
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockImplementation(() => {
-      lookupStarted.resolve();
-      return answers.promise;
-    });
-    const transport = vi.fn<typeof fetch>();
+  it('downloads the pinned artifact over the host transport and keeps cancellation attached', async () => {
+    const send = vi.fn<Send>().mockResolvedValueOnce(Response.redirect(redirectedUrl, 302)).mockResolvedValueOnce(new Response('model'));
     const controller = new AbortController();
-    const completed = vi.fn();
-    vi.useFakeTimers();
-    try {
-      const download = await artifactDownloader(transport);
-      const attempt = download(MODEL_FILES[0].name, controller.signal, vi.fn()).then(
-        response => completed(response),
-        error => completed(error),
-      );
-      await lookupStarted.promise;
-      if (outcome === 'cancel') controller.abort();
-      await vi.advanceTimersByTimeAsync(outcome === 'timeout' ? TOOL_TIMEOUT_POLICY.networkFetchDefaultMs : 0);
-      expect(completed).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }));
-      await attempt;
-      expect(transport).not.toHaveBeenCalled();
-      expect(state.artifactRequest).not.toHaveBeenCalled();
-    } finally {
-      answers.resolve([]);
-      lookup.mockRestore();
-      vi.useRealTimers();
-    }
+    const download = await artifactDownloader(send);
+    const response = await download(MODEL_FILES[0].name, controller.signal, vi.fn());
+
+    expect(await response.text()).toBe('model');
+    expect(send.mock.calls.map(([url]) => url)).toEqual([modelFileUrl(MODEL_FILES[0].name), redirectedUrl]);
+    controller.abort();
+    expect(send.mock.calls[1]?.[1].signal?.aborted).toBe(true);
   });
 
-  it('does not send another artifact request for a non-redirect 304 with Location', async () => {
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
-    const { send } = mockArtifactHttps([{ status: 304, location: 'https://artifacts.example.com/model' }]);
-    try {
-      const download = await artifactDownloader();
-      await expect(download(MODEL_FILES[0].name, new AbortController().signal, vi.fn()))
-        .rejects.toMatchObject({ code: 'model-download-failed' });
-      expect(send).toHaveBeenCalledExactlyOnceWith(modelFileUrl(MODEL_FILES[0].name));
-      expect(lookup).toHaveBeenCalledOnce();
-    } finally {
-      lookup.mockRestore();
-    }
+  it.each([
+    ['a non-redirect 304 with Location', new Response(null, { status: 304, headers: { location: redirectedUrl } })],
+    ['a redirect away from HTTPS', Response.redirect('http://artifacts.example.com/model', 302)],
+  ])('does not send another artifact request for %s', async (_name, reply) => {
+    const send = vi.fn<Send>().mockResolvedValue(reply);
+    const download = await artifactDownloader(send);
+    await expect(download(MODEL_FILES[0].name, new AbortController().signal, vi.fn()))
+      .rejects.toMatchObject({ code: 'model-download-failed' });
+    expect(send).toHaveBeenCalledOnce();
   });
 
-  it('streams the pinned artifact through HTTPS and keeps cancellation attached', async () => {
-    const address = { address: '93.184.216.34', family: 4 };
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockResolvedValue([address]);
-    const redirectedUrl = 'https://artifacts.example.com/model';
-    const { dial, send } = mockArtifactHttps([{ status: 302, location: redirectedUrl }, { status: 200, body: 'artifact' }]);
-    try {
-      const download = await artifactDownloader();
-      const controller = new AbortController();
-      const file = MODEL_FILES[0].name;
-      const response = await download(file, controller.signal, vi.fn());
-      expect(await response.text()).toBe('artifact');
-      expect(send.mock.calls.map(([url]) => url)).toEqual([modelFileUrl(file), redirectedUrl]);
-      expect(dial.mock.calls).toEqual([[address.address], [address.address]]);
-      expect(lookup).toHaveBeenCalledTimes(2);
-      const requestOptions = state.artifactRequest.mock.calls[1][1];
-      expect(requestOptions).toMatchObject({ agent: false, rejectUnauthorized: true });
-      controller.abort();
-      expect(requestOptions.signal?.aborted).toBe(true);
-    } finally {
-      lookup.mockRestore();
-    }
-  });
-
-  it('checks artifact admission after resolving a redirect and before connecting', async () => {
+  it('checks artifact admission before connecting to a redirect and again at the send', async () => {
     const revoked = new MemoryMapHostError('local-runtime-unavailable');
     let admitted = true;
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockImplementation(async host => {
-      if (host === 'artifacts.example.com') admitted = false;
-      return [{ address: '93.184.216.34', family: 4 }];
-    });
-    const { send } = mockArtifactHttps([{ status: 302, location: 'https://artifacts.example.com/model' }]);
-    try {
-      const download = await artifactDownloader();
-      await expect(download(MODEL_FILES[0].name, new AbortController().signal, () => {
-        if (!admitted) throw revoked;
-      })).rejects.toBe(revoked);
-      expect(state.artifactRequest).toHaveBeenCalledOnce();
-      expect(send).toHaveBeenCalledOnce();
-    } finally {
-      lookup.mockRestore();
-    }
-  });
+    const assertStillValid = () => { if (!admitted) throw revoked; };
+    const onRedirect = vi.fn<Send>(async () => { admitted = false; return Response.redirect(redirectedUrl, 302); });
+    await expect((await artifactDownloader(onRedirect))(MODEL_FILES[0].name, new AbortController().signal, assertStillValid)).rejects.toBe(revoked);
+    expect(onRedirect).toHaveBeenCalledOnce();
 
-  it('checks artifact admission again at the HTTP send after TLS connects', async () => {
-    const revoked = new MemoryMapHostError('local-runtime-unavailable');
-    let admitted = true;
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
-    const { dial, send } = mockArtifactHttps([], () => { admitted = false; });
-    try {
-      const download = await artifactDownloader();
-      await expect(download(MODEL_FILES[0].name, new AbortController().signal, () => {
-        if (!admitted) throw revoked;
-      })).rejects.toBe(revoked);
-      expect(dial).toHaveBeenCalledOnce();
-      expect(send).not.toHaveBeenCalled();
-    } finally {
-      lookup.mockRestore();
-    }
-  });
-
-  it('prevents an artifact fallback dial when admission is withdrawn after the first attempt', async () => {
-    const revoked = new MemoryMapHostError('local-runtime-unavailable');
-    let admitted = true;
-    const first = { address: '2606:4700:4700::1111', family: 6 };
-    const second = { address: '93.184.216.34', family: 4 };
-    const lookup = vi.spyOn(artifactDns, 'lookup').mockResolvedValue([first, second]);
-    const { dial, send } = mockArtifactHttps([], () => {
-      expect(dial).toHaveBeenCalledExactlyOnceWith(first.address);
+    admitted = true;
+    const written = vi.fn();
+    const atSend = vi.fn<Send>(async (_url, _init, beforeSend) => {
       admitted = false;
+      try { beforeSend(); } catch (cause) { throw new TypeError('fetch failed', { cause }); }
+      written();
+      return new Response('model');
     });
-    try {
-      const download = await artifactDownloader();
-      await expect(download(MODEL_FILES[0].name, new AbortController().signal, () => {
-        if (!admitted) throw revoked;
-      })).rejects.toBe(revoked);
-      expect(dial).toHaveBeenCalledExactlyOnceWith(first.address);
-      expect(send).not.toHaveBeenCalled();
-      expect(state.artifactRequest).toHaveBeenCalledOnce();
-      expect(state.artifactRequest.mock.calls[0]?.[1]).toMatchObject({ autoSelectFamily: false });
-    } finally {
-      lookup.mockRestore();
-    }
+    await expect((await artifactDownloader(atSend))(MODEL_FILES[0].name, new AbortController().signal, assertStillValid)).rejects.toBe(revoked);
+    expect(written).not.toHaveBeenCalled();
   });
 
   it.each(['sender', 'scope'] as const)('checks the original %s before delivering its protected result', async change => {

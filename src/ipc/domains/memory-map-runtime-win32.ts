@@ -17,7 +17,7 @@ import type { MemoryEmbeddingPurpose } from '../../memory/retrieval/embedding-pr
 import { runMemoryWorker, type OnInferenceAdmission } from '../../main/memory-map/worker-client-win32.js';
 import { BuildRegistry } from '../../main/memory-map/build-registry-win32.js';
 import { LocalModelManager, MemoryModelError, registerModelBuild } from '../../main/memory-map/model-manager-win32.js';
-import { downloadModelFile } from '../../main/memory-map/model-download-win32.js';
+import { createModelDownload } from '../../main/memory-map/model-download-win32.js';
 import { ManagedExitUnconfirmedError } from '../../main/managed-child-processes.js';
 import { MxcProcessCleanupError } from '../../permissions/mxc-extension-errors.js';
 import { MemoryMapHost, MemoryMapHostError } from '../../main/memory-map/host-win32.js';
@@ -91,7 +91,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
   let settingsWrite: Promise<unknown> = Promise.resolve();
   const model = new LocalModelManager({
     refreshAdmission: refreshLocalAdmission,
-    downloadFile: downloadModelFile,
+    downloadFile: createModelDownload(deps.providerFetch("vendor")),
     readPath: () => deps.settingsService.get('memoryEmbedding')?.localModelPath,
     savePath: async (path, assertStillValid) => {
       try {

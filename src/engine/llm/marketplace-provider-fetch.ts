@@ -171,7 +171,10 @@ export function createGuardedMarketplaceProviderFetch(
 export type ProviderEndpoint = "vendor" | "configured";
 
 /** The host transport every model provider call goes through. */
-export type ProviderFetch = (endpoint: ProviderEndpoint) => typeof fetch;
+export type ProviderFetch = (endpoint: ProviderEndpoint) => typeof fetch & {
+  /** Sends one hop without following redirects; `beforeSend` runs after the connection is made and before the headers. */
+  sendWithHandoff?(input: string, init: RequestInit, beforeSend: () => void): Promise<Response>;
+};
 
 /** Every provider gets the same host transport; presets and saved self-hosted servers add their origin lock around it. */
 export function selectProviderRuntimeFetch(args: {
