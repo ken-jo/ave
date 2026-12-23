@@ -13,7 +13,6 @@ import { Label } from "../../../components/ui/label.js";
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -31,10 +30,8 @@ import {
 } from "../../../components/ui/dropdown-menu.js";
 import {
   getReasoningDepths,
-  VENDORS,
   budgetToDepthIndex,
   reasoningBudgetLabel,
-  getVendorOption,
   visibleVendorsFor,
   type VendorOption,
 } from "../constants.js";
@@ -71,8 +68,8 @@ import { ModelCatalogRefreshSection } from "./ModelCatalogRefreshSection.js";
 import { useTranslation, type I18nContextValue } from "../../../i18n/react.js";
 import { compactionModelSelection } from "../../../shared/compaction-model.js";
 import { memoryManagerModelSelection } from "../../../shared/memory-manager-model.js";
-import { sameSystemSubagentModel, systemSubagentModelKey } from "../../../shared/system-subagent-model.js";
-import type { PermissionJudgeSettings, PermissionJudgeSnapshot } from "../../../shared/permission-judge-settings.js";
+import { sameSystemSubagentModel } from "../../../shared/system-subagent-model.js";
+import type { PermissionJudgeSnapshot } from "../../../shared/permission-judge-settings.js";
 import {
   SUBSCRIPTION_RUNTIME_ROW_PARTNER,
   openAiLoginTypeFor,
@@ -92,14 +89,11 @@ import { apiModelBillingRoute } from "../utils/model-billing.js";
 import {
   type ModelListState,
   type ProviderOption,
-  normalizeProviderSearch,
   getVendorInfo,
   providerOptionFromPreset,
   providerOptionsForPresets,
   credentialCandidateKeyFor,
-  modelOptionsFor,
   modelRetirementOn,
-  modelRetiredOn,
   unlistedSavedModel,
   reasoningFallsToHost,
   type UnifiedModelOption,
@@ -127,8 +121,10 @@ import {
   rememberedSubscriptionModels,
   toggledModelPins,
   shouldSyncModelList,
+  apiModelOption,
+  rowModelChoices,
 } from "../utils/model-options.js";
-import { ModelSelectItemContent } from "../components/ModelSelectItemContent.js";
+import { SystemSubagentModelSelect, type SystemModel } from "../components/SystemSubagentModelSelect.js";
 import { UnifiedModelSelect } from "../components/UnifiedModelSelect.js";
 import { formatTokensExact } from "../../../lib/cost-format.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -235,119 +231,6 @@ function forgetModelListLaunchRefresh(key: string): void {
 
 /** A stable empty list, so an absent drafts prop is not a new identity a render. */
 const NO_CREDENTIAL_DRAFTS: readonly ProviderCredentialDraft[] = [];
-
-/** Catalog-specific bounds for the provider/model popups. Anchoring and width come from `SelectContent`; what is local is the
- * size of the list: `min-w-64` keeps a narrow trigger's popup readable, and the height is the smaller of a scannable list and
- * the room Radix reports. */
-const SELECT_POPUP_LAYOUT =
-  "min-w-64 max-h-[min(386px,var(--radix-select-content-available-height))]";
-
-interface ProviderSelectProps {
-  value: string;
-  onValueChange: (value: string) => void;
-  triggerId?: string;
-  triggerClassName?: string;
-  triggerTestId?: string;
-  placeholder?: string;
-  vendorOptions?: readonly ProviderOption[];
-  disabledOptionIds?: readonly string[];
-}
-
-function ProviderSelect({
-  value,
-  onValueChange,
-  triggerId,
-  triggerClassName,
-  triggerTestId,
-  placeholder,
-  vendorOptions = VENDORS,
-  disabledOptionIds = [],
-}: ProviderSelectProps) {
-  const { t } = useTranslation();
-  const [query, setQuery] = useState("");
-
-  const options = useMemo(
-    () => vendorOptions.map((vendor) => ({
-      id: vendor.id,
-      label: vendor.label,
-      searchText: `${vendor.id} ${vendor.label}`,
-      marketplaceInstalled: marketplaceProviderPresetIdFromSecretId(vendor.id) !== undefined,
-    })),
-    [vendorOptions],
-  );
-
-  const normalizedQuery = normalizeProviderSearch(query);
-  const filteredOptions = useMemo(
-    () => normalizedQuery
-      ? options.filter((option) => normalizeProviderSearch(option.searchText).includes(normalizedQuery))
-      : options,
-    [normalizedQuery, options],
-  );
-
-  return (
-    <Select
-      value={value}
-      onValueChange={(nextValue) => {
-        onValueChange(nextValue);
-        setQuery("");
-      }}
-      onOpenChange={(open) => {
-        if (!open) setQuery("");
-      }}
-    >
-      <SelectTrigger
-        id={triggerId}
-        className={triggerClassName}
-        data-testid={triggerTestId}
-        data-settings-transient={triggerTestId === "llm-tab:add-provider" ? "provider-composition" : undefined}
-      >
-        <SelectValue placeholder={placeholder} />
-      </SelectTrigger>
-      <SelectContent
-        className={SELECT_POPUP_LAYOUT}
-        data-testid="llm-tab:vendor-content"
-      >
-        <div className="sticky top-0 z-10 border-b border-border/(--opacity-medium) bg-popover p-2">
-          <Input
-            data-settings-transient="provider-filter"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => event.stopPropagation()}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => event.stopPropagation()}
-            placeholder={t("llmTab.vendorSearchPlaceholder")}
-            aria-label={t("llmTab.vendorSearchAriaLabel")}
-            data-testid="llm-tab:vendor-search"
-            className="h-8 text-micro"
-          />
-        </div>
-        <SelectGroup className="p-1" data-testid="llm-tab:vendor-options">
-          {filteredOptions.length > 0 ? (
-            filteredOptions.map((option) => (
-              <SelectItem key={option.id} value={option.id} disabled={disabledOptionIds.includes(option.id)}>
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 truncate">{option.label}</span>
-                  {option.marketplaceInstalled && (
-                    <span
-                      className="inline-flex h-5 shrink-0 items-center rounded-full bg-secondary px-1.5 text-tiny font-medium text-secondary-foreground"
-                      data-testid={`llm-tab:vendor-marketplace-badge:${option.id}`}
-                    >
-                      {t("llmTab.marketplaceInstalledBadge")}
-                    </span>
-                  )}
-                </span>
-              </SelectItem>
-            ))
-          ) : (
-            <div className="px-2 py-3 text-center text-micro text-muted-foreground">
-              {t("llmTab.vendorNoResults")}
-            </div>
-          )}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  );
-}
 
 export interface LlmTabProps {
   retiredLlmProvider?: AppSettings["llm"]["retiredProvider"] | null;
@@ -496,90 +379,6 @@ interface ProviderConnection {
   /** A second subscription way into the same provider (OpenAI: ChatGPT plan usage beside the Codex CLI); see `SUBSCRIPTION_RUNTIME_ROW_PARTNER`. */
   planSubscription?: SubscriptionProviderView;
   connected: boolean;
-}
-
-type JudgeModel = NonNullable<PermissionJudgeSettings["model"]>;
-
-/** An unset system model follows the active chat model. */
-const UNSET_MODEL_VALUE = "unset::";
-
-function systemModelDestination(model: JudgeModel | undefined): string | undefined {
-  const route = model?.route;
-  if (!route) return undefined;
-  if (!route.baseUrl) return [route.vertexProject, route.vertexLocation].filter(Boolean).join(" / ") || undefined;
-  try {
-    const endpoint = new URL(route.baseUrl);
-    return `${endpoint.origin}${endpoint.pathname}`;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Shared system model choices come from connected routes. Stored unavailable choices remain visible. */
-export function SystemSubagentModelSelect({ id, snapshot, value, unsetLabel, placeholder, unavailableLabel, unavailableSelection, disabled, descriptionId, onChange }: {
-  id: string;
-  snapshot: PermissionJudgeSnapshot | null;
-  value: JudgeModel | undefined;
-  unsetLabel: string;
-  placeholder: string;
-  unavailableLabel: string;
-  unavailableSelection?: string;
-  disabled?: boolean;
-  descriptionId?: string;
-  onChange: (model: JudgeModel | undefined) => void;
-}) {
-  const offered = snapshot?.modelOptions ?? [];
-  const toOption = (model: JudgeModel, unlisted = false): UnifiedModelOption => {
-    const label = getVendorOption(model.vendor).label;
-    const presetId = model.route?.marketplaceProviderPresetId;
-    const providerLabel = presetId ? `${label} · ${presetId}` : label;
-    const endpoint = systemModelDestination(model);
-    return {
-      value: encodeURIComponent(systemSubagentModelKey(model)),
-      providerId: presetId ? `${apiProviderId(model.vendor)}:${presetId}` : apiProviderId(model.vendor),
-      providerLabel,
-      vendorLabel: providerLabel,
-      modelId: model.model,
-      ...(endpoint ? { facts: endpoint } : {}),
-      ...(unlisted ? { unlisted: true, facts: [endpoint, unavailableLabel].filter(Boolean).join(" · ") } : {}),
-    };
-  };
-  const options = offered.map((model) => toOption(model));
-  if (value && !offered.some((model) => sameSystemSubagentModel(model, value))) {
-    options.unshift(toOption(value, true));
-  }
-  if (unavailableSelection) options.unshift({
-    value: "unavailable::",
-    providerId: "unavailable",
-    providerLabel: unavailableLabel,
-    vendorLabel: unavailableLabel,
-    modelId: unavailableSelection,
-    unlisted: true,
-    facts: unavailableLabel,
-  });
-  const tabs = [...new Map(options.map((option) => [option.providerId, { id: option.providerId, label: option.providerLabel }])).values()];
-  const selectedDestination = systemModelDestination(value);
-  return (
-    <div className="space-y-1">
-      <UnifiedModelSelect
-        tabs={tabs}
-        disabled={disabled}
-        descriptionId={descriptionId}
-        triggerId={id}
-        testId={id}
-        options={options}
-        value={unavailableSelection ? "unavailable::" : value ? encodeURIComponent(systemSubagentModelKey(value)) : UNSET_MODEL_VALUE}
-        leadingOption={{ value: UNSET_MODEL_VALUE, label: unsetLabel }}
-        placeholder={placeholder}
-        onValueChange={(picked) => {
-          if (picked === UNSET_MODEL_VALUE) return onChange(undefined);
-          const model = offered.find((option) => encodeURIComponent(systemSubagentModelKey(option)) === picked);
-          if (model) onChange(model);
-        }}
-      />
-      {selectedDestination && <p data-testid={`${id}-destination`} className="break-all text-micro text-muted-foreground">{selectedDestination}</p>}
-    </div>
-  );
 }
 
 /** What the last handshake did, in one phrase. The row's subline and the chooser's status line read it from here so the two can never disagree. It separates a failure that left a previously synced catalogue
@@ -871,7 +670,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const subscription = useSubscriptionProviders(api);
   // Mirrored from settings rather than held locally: another window may pin a model too, and the chooser must show one truth.
   const [pinnedModels, setPinnedModels] = useState<readonly string[]>(mountView?.settings.llm?.pinnedModels ?? []);
-  const [compactionModel, setCompactionModel] = useState<JudgeModel | null>(mountView?.compaction.model ?? null);
+  const [compactionModel, setCompactionModel] = useState<SystemModel | null>(mountView?.compaction.model ?? null);
   const savedCompactionSelectionRef = useRef<ReturnType<typeof compactionModelSelection> | null>(mountView?.compaction ?? null);
   const [compactionUnavailableSelection, setCompactionUnavailableSelection] = useState<string | undefined>(mountView?.compaction.unavailableLabel);
   const [compactionSnapshot, setCompactionSnapshot] = useState<PermissionJudgeSnapshot | null>(mountView?.judgeSnapshot ?? null);
@@ -880,14 +679,14 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const [compactionSaveFailed, setCompactionSaveFailed] = useState(false);
   const compactionModelDirtyRef = useRef(false);
   // The memory manager model shares the compaction picker's option snapshot and save rules; null follows the chat model.
-  const [memoryManagerModel, setMemoryManagerModel] = useState<JudgeModel | null>(
+  const [memoryManagerModel, setMemoryManagerModel] = useState<SystemModel | null>(
     mountView ? memoryManagerModelSelection(mountView.settings.llm) : null);
-  const savedMemoryManagerModelRef = useRef<JudgeModel | null | undefined>(
+  const savedMemoryManagerModelRef = useRef<SystemModel | null | undefined>(
     mountView ? memoryManagerModelSelection(mountView.settings.llm) : undefined);
   const [memoryManagerSaving, setMemoryManagerSaving] = useState(false);
   const [memoryManagerSaveFailed, setMemoryManagerSaveFailed] = useState(false);
   const memoryManagerModelDirtyRef = useRef(false);
-  const handleMemoryManagerModelChange = async (nextModel: JudgeModel | null) => {
+  const handleMemoryManagerModelChange = async (nextModel: SystemModel | null) => {
     if (memoryManagerSaving || JSON.stringify(nextModel) === JSON.stringify(memoryManagerModel)) return;
     if (savedMemoryManagerModelRef.current === undefined) { setMemoryManagerSaveFailed(true); return; }
     setMemoryManagerSaving(true);
@@ -908,7 +707,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       setMemoryManagerSaving(false);
     }
   };
-  const handleCompactionModelChange = async (nextModel: JudgeModel | null) => {
+  const handleCompactionModelChange = async (nextModel: SystemModel | null) => {
     if (compactionSaving || JSON.stringify(nextModel) === JSON.stringify(compactionModel) && !compactionUnavailableSelection) return;
     if (savedCompactionSelectionRef.current === null) { setCompactionSaveFailed(true); return; }
     setCompactionSaving(true);
@@ -1429,6 +1228,31 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     },
   ), [apiCatalog, connections, pinnedModels, rowChatBlocker, subscription.activeRuntime, subscription.providers, t]);
 
+  /** What the fallback chain can hold: a vendor's own API route. The engine builds a fallback on that vendor's saved endpoint, without
+   * the route's report, so its reasoning and tool answers are read the same way here. */
+  const fallbackOptions = useMemo(() => unifiedOptions.map((option): UnifiedModelOption => {
+    const provider = option.providerId.startsWith(API_PROVIDER_PREFIX) ? option.providerId.slice(API_PROVIDER_PREFIX.length) : "";
+    if (!isLLMVendor(provider) || (provider === "openai-compatible" && marketplaceProviderPresetId)) {
+      return { ...option, blocked: t(isSubscriptionRuntimeId(option.providerId) ? "modelPicker.noSubscription" : "modelPicker.notForThisJob") };
+    }
+    const route = {
+      vendor: provider,
+      model: option.modelId,
+      ...(provider !== "vertex-ai" && savedVendorBlocks[provider]?.baseUrl ? { baseUrl: savedVendorBlocks[provider]!.baseUrl } : {}),
+    };
+    const reasoning = resolveReasoningSupport(route);
+    const toolCall = resolveToolCallSupport(route);
+    const { reasoning: _reasoning, toolCall: _toolCall, reasoningUnstatedVendor: _unstated, ...shared } = option;
+    return {
+      ...shared,
+      // The closed field names the provider the entry is saved with.
+      vendorLabel: option.providerLabel,
+      ...(toolCall ? { toolCall } : {}),
+      ...(reasoning ? { reasoning } : {}),
+      ...(reasoningFallsToHost({ ...route, ...(reasoning !== undefined ? { reasoning } : {}) }) ? { reasoningUnstatedVendor: provider } : {}),
+    };
+  }), [marketplaceProviderPresetId, savedVendorBlocks, t, unifiedOptions]);
+
   const handleTogglePin = useCallback((option: UnifiedModelOption) => {
     const next = [...toggledModelPins(pinnedModels, option, unifiedOptions)];
     setPinnedModels(next);
@@ -1528,7 +1352,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     setRowToReveal(rowId);
   }, []);
 
-  const openProviderFromChooser = useCallback((tabId: string) => {
+  const [addProviderOpen, setAddProviderOpen] = useState(false);
+  const openProviderFromChooser = useCallback((tabId?: string) => {
+    if (tabId === undefined) return setAddProviderOpen(true);
     const row = connections.find((candidate) => candidate.apiVendorId
       ? apiProviderId(rowCredentialId(candidate)) === tabId
       : candidate.id === tabId || candidate.planSubscription?.descriptor.id === tabId);
@@ -2256,7 +2082,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <DropdownMenu>
+        <DropdownMenu open={addProviderOpen} onOpenChange={setAddProviderOpen}>
           <DropdownMenuTrigger asChild>
             <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-micro" data-testid="llm-tab:add-provider">
               <Plus className="size-3.5" aria-hidden={true} />
@@ -2385,6 +2211,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 is what selects the provider — there is no second "switch"
                 control, because there was never a second choice to make. */}
             <div data-setting-id={`llm.vendors.${vendor}.model`} data-settings-section="llm-model-chooser"><UnifiedModelSelect
+              job="chat"
               options={unifiedOptions}
               tabs={providerTabs}
               value={selectedUnifiedValue}
@@ -2450,6 +2277,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             placeholder={t("compactionSettings.currentModel")}
             unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
             disabled={!settingsLoaded || !compactionSnapshot || compactionSaving}
+            onOpenProvider={openProviderFromChooser}
             onChange={(model) => { void handleCompactionModelChange(model ?? null); }}
           />
           <p id="compaction-model-description" className="text-micro text-muted-foreground">
@@ -2475,6 +2303,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             placeholder={t("memoryManagerSettings.currentModel")}
             unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
             disabled={!settingsLoaded || !compactionSnapshot || memoryManagerSaving}
+            onOpenProvider={openProviderFromChooser}
             onChange={(model) => { void handleMemoryManagerModelChange(model ?? null); }}
           />
           <p id="memory-manager-model-description" className="text-micro text-muted-foreground">
@@ -2586,82 +2415,40 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               {fallbackChain.map((entry, idx) => {
                 const trimmedFallbackModel = entry.model.trim();
                 const fallbackModelListKey = vendorModelListKey(entry.provider);
-                const fallbackModelRetired = modelRetiredOn(savedModelListCache, fallbackModelListKey, entry.provider);
                 const savedFallbackModel = trimmedFallbackModel;
                 // A saved fallback at a retired or deprecated model stays unselected until the user picks another; it is not swapped for a default.
                 const fallbackRetirement = modelRetirementOn(savedModelListCache, fallbackModelListKey, entry.provider)(savedFallbackModel);
                 const retiredFallbackModel = fallbackRetirement ? savedFallbackModel : null;
                 const fallbackModelValue = retiredFallbackModel ? "" : savedFallbackModel;
-                const fallbackModelList = modelLists[fallbackModelListKey];
-                const fallbackModelOptions = modelOptionsFor(
-                  entry.provider,
-                  fallbackModelValue,
-                  optionsFromModelListState(fallbackModelList),
-                  undefined,
-                  undefined,
-                  fallbackModelRetired,
-                );
+                // A saved entry stays visible although its provider is not connected or no longer lists it.
+                const savedFallback = fallbackModelValue ? apiModelOption({ vendor: entry.provider, model: fallbackModelValue }) : undefined;
+                const unlistedFallback = savedFallback && !fallbackOptions.some((option) => option.value === savedFallback.value) ? savedFallback : undefined;
                 return (
                   <div key={idx} className="flex min-w-0 flex-col gap-2 sm:flex-row">
-                    <ProviderSelect
-                      value={entry.provider}
-                      onValueChange={(value) => {
-                        if (!isLLMVendor(value)) return;
-                        const next = [...fallbackChain];
-                        next[idx] = {
-                          ...next[idx]!,
-                          provider: value,
-                          model: "",
-                        };
-                        setFallbackChain(next);
-                      }}
-                      triggerClassName="w-full text-micro sm:w-36"
-                      vendorOptions={visibleVendorsFor()}
-                      disabledOptionIds={marketplaceProviderPresetId ? ["openai-compatible"] : []}
-                    />
-                    <Select
-                      value={fallbackModelValue}
-                      onValueChange={(value) => {
-                        const next = [...fallbackChain];
-                        next[idx] = { ...next[idx]!, model: value };
-                        setFallbackChain(next);
-                      }}
-                    >
-                      <SelectTrigger className="min-w-0 flex-1 text-micro">
-                        <SelectValue
-                          placeholder={retiredFallbackModel && fallbackRetirement
-                            ? retiredModelPlaceholder(t, fallbackRetirement, retiredFallbackModel)
-                            : t("llmTab.model")}
-                        />
-                      </SelectTrigger>
-                      <SelectContent className={SELECT_POPUP_LAYOUT}>
-                        {fallbackModelOptions.map((option) => {
-                          // The engine builds a fallback on its vendor block's saved endpoint (provider.ts) and matches it under that endpoint's identity, with no route catalog entry or report.
-                          const fallbackRoute = {
-                            vendor: entry.provider,
-                            model: option,
-                            ...(entry.provider !== "vertex-ai" && savedVendorBlocks[entry.provider]?.baseUrl
-                              ? { baseUrl: savedVendorBlocks[entry.provider]!.baseUrl }
-                              : {}),
-                          };
-                          const fallbackReasoning = resolveReasoningSupport(fallbackRoute);
-                          const fallbackReasoningUnstated = reasoningFallsToHost({
-                            ...fallbackRoute,
-                            ...(fallbackReasoning !== undefined ? { reasoning: fallbackReasoning } : {}),
-                          });
-                          return (
-                            <SelectItem key={option} value={option}>
-                              <ModelSelectItemContent
-                                option={option}
-                                toolCall={resolveToolCallSupport(fallbackRoute)}
-                                {...(fallbackReasoning ? { reasoning: fallbackReasoning } : {})}
-                                {...(fallbackReasoningUnstated ? { reasoningUnstatedVendor: entry.provider } : {})}
-                              />
-                            </SelectItem>
-                          );
-                        })}
-                      </SelectContent>
-                    </Select>
+                    <div className="min-w-0 flex-1">
+                      <UnifiedModelSelect
+                        job="chat"
+                        triggerId={`fallback-chain-model-${idx}`}
+                        testId={`fallback-chain-model-${idx}`}
+                        ariaLabel={t("llmTab.fallbackModel", { number: idx + 1 })}
+                        {...rowModelChoices({ options: fallbackOptions, tabs: providerTabs }, unlistedFallback ? [unlistedFallback] : [])}
+                        value={savedFallback?.value ?? unifiedValue(apiProviderId(entry.provider), "")}
+                        pinned={pinnedModels}
+                        onTogglePin={handleTogglePin}
+                        onOpenProvider={openProviderFromChooser}
+                        placeholder={retiredFallbackModel && fallbackRetirement
+                          ? retiredModelPlaceholder(t, fallbackRetirement, retiredFallbackModel)
+                          : t("llmTab.model")}
+                        onValueChange={(value) => {
+                          const picked = parseUnifiedValue(value);
+                          const provider = picked?.providerId.slice(API_PROVIDER_PREFIX.length);
+                          if (!picked || !provider || !isLLMVendor(provider)) return;
+                          const next = [...fallbackChain];
+                          next[idx] = { ...next[idx]!, provider, model: picked.modelId };
+                          setFallbackChain(next);
+                        }}
+                      />
+                    </div>
                     <div className="flex h-8 shrink-0 items-center gap-2">
                       <Switch
                         id={`fallback-chain-mid-conversation-${idx}-switch`}
