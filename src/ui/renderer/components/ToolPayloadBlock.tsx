@@ -9,7 +9,7 @@ export function ToolPayloadBlock({ value, isError = false, result = false, sourc
   value: unknown; isError?: boolean; result?: boolean; source?: object;
 }) {
   const formatted = useMemo(() => formatToolPayloadValue(value), [value]);
-  const progressive = formatted.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow;
+  const progressive = formatted.length > BLOCK_UNITS;
   const match = useContentMatch(formatted, result);
   const code = useRef<HTMLPreElement>(null);
   useLayoutEffect(() => {

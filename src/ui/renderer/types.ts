@@ -2015,7 +2015,6 @@ declare global {
       documentEngine: DocumentEngineApi;
       workspace: AveWorkspaceApi;
       env: {
-        transcriptWindow?: boolean;
         isDev: boolean;
         isE2E: boolean;
         enableDevConsole: boolean;

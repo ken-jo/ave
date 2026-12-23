@@ -1,6 +1,6 @@
 import { triggerIntersection } from "../../../../test/renderer/setup.js";
 import { act, fireEvent, render, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { TooltipProvider } from "../../../components/ui/tooltip.js";
@@ -80,8 +80,6 @@ function layOut(host: HTMLElement, rowHeight: (row: HTMLElement) => number, widt
 }
 
 describe("transcript window", () => {
-  beforeEach(() => { vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } }); });
-
   it("keeps fractional corrections across canvas boundaries and ignores hidden observations", () => {
     const tree = new TranscriptHeights();
     tree.resize(300000);

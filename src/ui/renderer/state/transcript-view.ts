@@ -347,7 +347,7 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
         const occurrence = seen.get(tool.toolUseId) ?? 0;
         seen.set(tool.toolUseId, occurrence + 1);
         const callKey = JSON.stringify([key, tool.sourceGroupId ?? entry.groupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]);
-        const capture = window.ave?.env?.transcriptWindow && typeof tool.result === "string" && isToolResultStubContent(tool.result)
+        const capture = typeof tool.result === "string" && isToolResultStubContent(tool.result)
           ? { view, prompt, key: JSON.stringify([callKey, "capture", textRevision(tool.result)]) }
           : undefined;
         return { view, prompt, input: tool.input, key: callKey, capture };

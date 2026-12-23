@@ -3145,7 +3145,7 @@ describe("ChatView", () => {
     }
   });
 
-  it("coalesces streaming bottom-follow into one immediate pin without smooth scroll", async () => {
+  it("follows a streamed answer to the bottom at once, without a smooth scroll", async () => {
     const scrollMetrics = installDeterministicScrollMetrics();
     const scrollToSpy = vi.fn();
     Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -3179,12 +3179,6 @@ describe("ChatView", () => {
       });
 
       await waitFor(() => expect(container.textContent).toContain("두 번째 문단"));
-      expect(rafCallbacks).toHaveLength(1);
-
-      await act(async () => {
-        rafCallbacks.shift()?.(0);
-      });
-
       expect(scrollMetrics.assignedScrollTop).toBe(2400);
       expect(scrollToSpy).not.toHaveBeenCalled();
     } finally {

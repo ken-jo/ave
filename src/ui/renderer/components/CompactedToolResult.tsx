@@ -119,7 +119,7 @@ export function CompactedToolResult({
         <div className="tre-body min-w-0 rounded-b-md border-t max-h-[16rem] overflow-y-auto px-3 py-1 font-mono text-tiny leading-[1.4]"
           style={{ backgroundColor: "hsl(var(--code-bg))", color: "hsl(var(--code-fg))" }}
         >
-          {formattedContent.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
+          {formattedContent.length > BLOCK_UNITS
             ? <ProgressiveContent source={state} text={formattedContent} /> : (() => {
             const MAX_DISPLAY_LINES = 1000;
             const { lines: displayLines, truncated } = splitLines(formattedContent, MAX_DISPLAY_LINES);

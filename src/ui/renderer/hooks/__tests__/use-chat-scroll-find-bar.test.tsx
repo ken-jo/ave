@@ -39,7 +39,7 @@ function Find({ api, match, windowed, entries }: { api: AveApi; match?: number; 
   });
   return <TooltipProvider><ContentSearchContext.Provider value={{ query }}>
     {open && <UnifiedSearchPanel api={api} open query={query} caseSensitive={false} entries={entries} conversationMatches={matches}
-      currentConversationMatch={0} sessions={[]} starred={[]} onChangeQuery={noop} onToggleCase={noop} onNextConversationMatch={noop}
+      currentConversationMatch={0} sessions={[]} starred={[]} onChangeQuery={noop} onToggleCase={noop} onToggleExtended={noop} onNextConversationMatch={noop}
       onPrevConversationMatch={noop} onJumpToConversationMatch={noop} onOpen={noop} onClose={noop} onLoadSession={noop}
       onOpenMemoryView={noop} onOpenRoutinesView={noop} />}
     <div><div ref={scrollViewportRef} data-testid="viewport"><div data-testid="content" role="log">

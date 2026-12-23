@@ -34,7 +34,7 @@ export interface UnifiedSearchPanelProps {
   query: string;
   caseSensitive: boolean;
   extended?: boolean;
-  onToggleExtended?: () => void;
+  onToggleExtended: () => void;
   progress?: number;
   entries: ChatEntry[];
   conversationMatches: number[];
@@ -161,7 +161,7 @@ export function UnifiedSearchPanel({
 
   const conversationResults = useMemo<ConversationMatch[]>(
     () =>
-      (onToggleExtended ? conversationMatches.slice(0, 8) : conversationMatches)
+      conversationMatches.slice(0, 8)
         .map((entryIndex, matchIndex) => {
           const entry = entries[entryIndex];
           if (entry?.kind === "tool_group" && extended) {
@@ -184,9 +184,8 @@ export function UnifiedSearchPanel({
             text: entry.text,
           } satisfies ConversationMatch;
         })
-        .filter((item): item is ConversationMatch => item !== null)
-        .slice(0, 8),
-    [conversationMatches, entries, extended, onToggleExtended, query, caseSensitive, t],
+        .filter((item): item is ConversationMatch => item !== null),
+    [conversationMatches, entries, extended, query, caseSensitive, t],
   );
 
   const sessionResultsByTitle = useMemo(
@@ -263,7 +262,7 @@ export function UnifiedSearchPanel({
             onFocus={onOpen}
             onChange={(event) => onChangeQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (onToggleExtended && (event.nativeEvent.isComposing || event.keyCode === 229)) return;
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 if (event.shiftKey) onPrevConversationMatch();
@@ -306,16 +305,14 @@ export function UnifiedSearchPanel({
             className="max-h-[min(48dvh,380px)] overflow-y-auto rounded-md border bg-background/(--opacity-solid)"
             data-testid="unified-search-results"
           >
-            {onToggleExtended && (
-              <label className="flex items-center gap-2 px-3 py-2 text-dense">
-                <input type="checkbox" checked={!!extended} onChange={onToggleExtended} />
-                {t("unifiedSearchPanel.extended")}
-                {progress !== undefined && <progress aria-label={t("unifiedSearchPanel.searching")} max={100} value={progress} />}
-              </label>
-            )}
+            <label className="flex items-center gap-2 px-3 py-2 text-dense">
+              <input type="checkbox" checked={!!extended} onChange={onToggleExtended} />
+              {t("unifiedSearchPanel.extended")}
+              {progress !== undefined && <progress aria-label={t("unifiedSearchPanel.searching")} max={100} value={progress} />}
+            </label>
             <SearchSection
               title={t("unifiedSearchPanel.sectionCurrentConversation")}
-              count={onToggleExtended ? conversationMatches.length : conversationResults.length}
+              count={conversationMatches.length}
               loading={progress !== undefined}
               icon={<Search className="h-3.5 w-3.5" />}
             >
@@ -326,8 +323,7 @@ export function UnifiedSearchPanel({
                   meta={t("unifiedSearchPanel.metaCurrentSession")}
                   onClick={() => onJumpToConversationMatch(result.matchIndex)}
                 >
-                  {onToggleExtended ? conversationPreview(result.text, trimmedQuery, caseSensitive)
-                    : highlightText(previewText(result.text), trimmedQuery, { caseSensitive }) ?? previewText(result.text)}
+                  {conversationPreview(result.text, trimmedQuery, caseSensitive)}
                 </SearchResultButton>
               ))}
             </SearchSection>
@@ -359,7 +355,7 @@ export function UnifiedSearchPanel({
                   key={`starred:${item.id}`}
                   label={item.messageIndex === -1 ? t("unifiedSearchPanel.labelSessionStarred") : t("unifiedSearchPanel.labelMessageStarred")}
                   meta={formatMediumDateTime(item.starredAt, locale)}
-                  onClick={() => handleLoadSession(item.sessionId, onToggleExtended && item.messageIndex >= 0 ? item.messageIndex : undefined)}
+                  onClick={() => handleLoadSession(item.sessionId, item.messageIndex >= 0 ? item.messageIndex : undefined)}
                 >
                   {highlightText(previewText(item.text), trimmedQuery, { caseSensitive }) ?? previewText(item.text)}
                 </SearchResultButton>

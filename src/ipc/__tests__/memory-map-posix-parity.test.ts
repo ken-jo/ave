@@ -151,7 +151,7 @@ it('leaves provider work suspended when model consent fails', async () => {
 });
 
 const transcriptsOn = () => {
-  for (const name of ['AVE_TRANSCRIPT_WINDOW', 'AVE_TRANSCRIPT_PAGES', 'AVE_TRANSCRIPT_INDEX']) vi.stubEnv(name, '1');
+  for (const name of ['AVE_TRANSCRIPT_PAGES', 'AVE_TRANSCRIPT_INDEX']) vi.stubEnv(name, '1');
   onTestFinished(() => { vi.unstubAllEnvs(); });
 };
 

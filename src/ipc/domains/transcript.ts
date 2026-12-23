@@ -16,8 +16,7 @@ export function registerTranscriptHandlers(
   capture: (event: IpcMainInvokeEvent, group: string, channel: string) => PageOwner | undefined,
 ) {
   const service = new TranscriptPageService();
-  const enabled = () => process.env.AVE_TRANSCRIPT_WINDOW === "1";
-  if (enabled()) void expireTranscriptCopies().catch(() => {});
+  void expireTranscriptCopies().catch(() => {});
   const sessionId = z.string().max(128).refine(isValidSessionId);
   const transfer = z.union([
     z.strictObject({ action: z.literal("copy"), sessionId, text: z.string().min(1) }),
@@ -26,7 +25,6 @@ export function registerTranscriptHandlers(
   ipcMain.handle(CHANNELS.transcript.transfer, (event, input: unknown, group: unknown) => {
     const channel = CHANNELS.transcript.transfer;
     const refused = { ok: false, error: "transfer-failed" };
-    if (!enabled()) return refused;
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame ||
       typeof group !== "string" || !group.trim() || group !== group.trim() || group.length > 1024) {
       auditUnauthorized(channel);

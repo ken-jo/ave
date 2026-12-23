@@ -675,7 +675,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(previewEntries), [previewEntries]);
 
-  const windowed = !!window.ave?.env?.transcriptWindow && !viewMode && !!currentSessionId;
+  const windowed = !viewMode && !!currentSessionId;
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
     view: transcriptView,
     entries,
