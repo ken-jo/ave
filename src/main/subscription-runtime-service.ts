@@ -57,6 +57,10 @@ import {
   type CodexConversationRuntimeOptions,
   type CodexConversationTokenUsage,
 } from "./codex-conversation-runtime.js";
+import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
+import { SUBSCRIPTION_SERVICE_FAILURE_CODES } from "./subscription-service-failure.js";
+import { isRecord } from "../shared/is-record.js";
+import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
 import {
@@ -343,8 +347,6 @@ export class AcpSubscriptionRuntimeRegistry {
     return Object.freeze({ runtimeHome, workspaceDir, runtimeTempDir });
   }
 }
-
-const MAX_QUEUED_EVENTS = 256;
 
 export type SubscriptionOpenAuthorizationUrl = OpenOAuthLogin;
 
@@ -638,8 +640,9 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
     }
   }
   if (error instanceof AcpSubscriptionSessionError) {
+    if (error.serviceFailure) return SUBSCRIPTION_SERVICE_FAILURE_CODES[error.serviceFailure];
     return error.code === "acp-session-authentication-required"
-      ? "subscription-chat-unavailable"
+      ? "subscription-sign-in-rejected"
       : "subscription-operation-failed";
   }
   if (error instanceof ClaudeCodeSubscriptionError) {
@@ -706,7 +709,9 @@ function stableError(error: unknown): Error {
 // Preserve sanitized transport recovery facts; other diagnostic failures must invalidate the session safety proof and throw.
 function transportDiagnosticFailure(error: unknown): Extract<StreamEvent, { type: "error" }> | undefined {
   const providerError = projectedSubscriptionTransportDiagnosticsFromError(error);
-  return providerError && !providerError.transport
+  // A failure that the service names, such as a spent plan, is never a short rate limit.
+  const named = providerError?.classification === "rate-limit" && isRecord(error) && error.serviceFailure !== undefined;
+  return providerError && !providerError.transport && !named
     ? {
       type: "error",
       error: "Subscription runtime operation failed.",
@@ -735,68 +740,6 @@ function codexReportedSubscriptionUsage(
       : {}),
     ...(usage.modelContextWindow !== undefined ? { contextWindow: usage.modelContextWindow } : {}),
   });
-}
-
-// Bounded single-consumer bridge from callback-style Codex events.
-class SubscriptionEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private waiter: {
-    resolve: (value: IteratorResult<T>) => void;
-    reject: (reason: Error) => void;
-  } | null = null;
-  private completed = false;
-  private failure: Error | null = null;
-
-  push(value: T): void {
-    if (this.completed || this.failure) return;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value, done: false });
-      return;
-    }
-    this.values.push(value);
-    if (this.values.length > MAX_QUEUED_EVENTS) {
-      this.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed"));
-    }
-  }
-
-  finish(): void {
-    if (this.completed || this.failure) return;
-    this.completed = true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value: undefined as never, done: true });
-    }
-  }
-
-  fail(error: Error): void {
-    if (this.failure) return;
-    // A late native-host rejection or transport failure must invalidate a scheduled tool boundary rather than letting already-buffered events run.
-    this.completed = false;
-    this.values.length = 0;
-    this.failure = error;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.reject(error);
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: (): Promise<IteratorResult<T>> => {
-        const value = this.values.shift();
-        if (value !== undefined) return Promise.resolve({ value, done: false });
-        if (this.failure) return Promise.reject(this.failure);
-        if (this.completed) return Promise.resolve({ value: undefined as never, done: true });
-        return new Promise<IteratorResult<T>>((resolve, reject) => {
-          this.waiter = { resolve, reject };
-        });
-      },
-    };
-  }
 }
 
 class CodexSubscriptionTextSession implements SubscriptionTextSession {
@@ -842,7 +785,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     if (this.stopped) throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
     if (abortSignal?.aborted) throw abortError();
 
-    const queue = new SubscriptionEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new SubscriptionRuntimeServiceError("subscription-operation-failed"));
     let completed = false;
     let toolBoundary = false;
     let aborted = false;
@@ -878,6 +821,12 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
       return new Promise<never>(() => undefined);
     });
 
+    const answer = new SubscriptionAnswerText();
+    const finishedItems = new Set<string>();
+    let openItem: string | null = null;
+    const pushAnswer = (event: SubscriptionAnswerEvent | null) => {
+      if (event && !toolBoundary && !aborted) queue.push(event);
+    };
     const turn = this.runtime.startTurn(
       {
         text,
@@ -888,8 +837,19 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
       },
       {
         onTextDelta: (event) => {
-          if (!toolBoundary && !aborted) queue.push({ type: "text_delta", text: event.delta });
+          if (finishedItems.has(event.itemId)) return;
+          // Codex does not announce every retry. A new message means that the open one will not be finished.
+          if (event.itemId !== openItem) pushAnswer(answer.settle(""));
+          openItem = event.itemId;
+          pushAnswer(answer.append(event.delta));
         },
+        onTextCompleted: (event) => {
+          if (finishedItems.has(event.itemId)) return;
+          finishedItems.add(event.itemId);
+          openItem = null;
+          pushAnswer(answer.settle(event.text));
+        },
+        onRequestRetried: () => pushAnswer(answer.settle("")),
         onReasoningDelta: (event) => {
           if (!toolBoundary && !aborted) queue.push({ type: "reasoning_delta", text: event.delta });
         },
@@ -927,7 +887,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
             : undefined;
           queue.push({
             type: "message_complete",
-            stopReason: "end_turn",
+            stopReason: result.stopReason ?? "end_turn",
             ...(subscriptionUsage ? { subscriptionUsage } : {}),
           });
           queue.finish();
@@ -942,7 +902,9 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         }
         queue.fail(result.status === "interrupted"
           ? abortError()
-          : stableError(result));
+          : result.serviceFailure
+            ? new SubscriptionRuntimeServiceError(SUBSCRIPTION_SERVICE_FAILURE_CODES[result.serviceFailure])
+            : stableError(result));
       },
       (error: unknown) => {
         if (aborted) {
@@ -1016,7 +978,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     if (this.stopped) throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
     if (abortSignal?.aborted) throw abortError();
 
-    const queue = new SubscriptionEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new SubscriptionRuntimeServiceError("subscription-operation-failed"));
     let completed = false;
     let toolBoundary = false;
     let aborted = false;

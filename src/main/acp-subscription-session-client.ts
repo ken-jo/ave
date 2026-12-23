@@ -25,6 +25,7 @@ import {
   type AcpSubscriptionMcpServerConfig,
 } from "./acp-subscription-runtime-config.js";
 import { forceKillManagedChildProcess, spawnManaged } from "./managed-child-processes.js";
+import { subscriptionServiceFailure, type SubscriptionServiceFailure } from "./subscription-service-failure.js";
 import {
   projectSubscriptionTransportErrorDiagnostics,
   subscriptionTransportFailure,
@@ -36,6 +37,7 @@ import {
   SubscriptionAttachmentTransportError,
   type SubscriptionPromptAttachment,
 } from "./subscription-attachment-input.js";
+import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { isRecord } from "../shared/is-record.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
@@ -57,7 +59,6 @@ export const ACP_SUBSCRIPTION_IMAGE_ATTACHMENT_LIMITS: SubscriptionImageAttachme
 });
 const MAX_PROMPT_TEXT_BYTES = 512 * 1024;
 const MAX_STREAM_CHUNK_BYTES = 256 * 1024;
-const MAX_QUEUED_STREAM_EVENTS = 256;
 const MAX_SESSION_ID_LENGTH = 512;
 const MAX_RPC_METHOD_LENGTH = 256;
 const MAX_RPC_ID_LENGTH = 512;
@@ -138,6 +139,7 @@ export class AcpSubscriptionSessionError extends Error {
   constructor(
     readonly code: AcpSubscriptionSessionErrorCode,
     readonly providerError?: SubscriptionTransportDiagnosticError["providerError"],
+    readonly serviceFailure?: SubscriptionServiceFailure,
   ) {
     super(code);
     this.name = "AcpSubscriptionSessionError";
@@ -218,7 +220,7 @@ export interface AcpSubscriptionPromptHandle {
 
 interface StartedPrompt {
   requestId: number;
-  readonly queue: AsyncEventQueue<StreamEvent>;
+  readonly queue: SubscriptionEventQueue;
   readonly resolve: (result: AcpSubscriptionPromptResult) => void;
   readonly reject: (error: Error) => void;
   readonly abortSignal?: AbortSignal;
@@ -231,67 +233,6 @@ class AcpRemoteRpcError extends Error {
   constructor(readonly authenticationRequired: boolean) {
     super("acp-remote-rpc-error");
     this.name = "AcpRemoteRpcError";
-  }
-}
-
-// Minimal bounded async queue used by the one active ACP prompt.
-class AsyncEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private waiter: {
-    resolve: (result: IteratorResult<T>) => void;
-    reject: (reason: Error) => void;
-  } | null = null;
-  private failure: Error | null = null;
-  private done = false;
-
-  push(value: T): boolean {
-    if (this.done || this.failure) return true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value, done: false });
-      return true;
-    }
-    if (this.values.length >= MAX_QUEUED_STREAM_EVENTS) return false;
-    this.values.push(value);
-    return true;
-  }
-
-  finish(): void {
-    if (this.done || this.failure) return;
-    this.done = true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value: undefined as never, done: true });
-    }
-  }
-
-  fail(error: Error): void {
-    if (this.failure || this.done) return;
-    this.values.length = 0;
-    this.failure = error;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.reject(error);
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () => this.next(),
-    };
-  }
-
-  private async next(): Promise<IteratorResult<T>> {
-    if (this.failure) throw this.failure;
-    const value = this.values.shift();
-    if (value !== undefined) return { value, done: false };
-    if (this.done) return { value: undefined as never, done: true };
-    return new Promise<IteratorResult<T>>((resolveWaiter, rejectWaiter) => {
-      this.waiter = { resolve: resolveWaiter, reject: rejectWaiter };
-    });
   }
 }
 
@@ -436,7 +377,7 @@ export class AcpSubscriptionSessionClient {
     const prompt = this.promptBlocks(text, input.attachments);
     this.assertPromptFitsRpcLimit(sessionId, prompt, prompt.length > 1);
 
-    const queue = new AsyncEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new AcpSubscriptionSessionError("acp-session-operation-failed"));
     let resolveCompletion: (result: AcpSubscriptionPromptResult) => void = () => {};
     let rejectCompletion: (error: Error) => void = () => {};
     const completion = new Promise<AcpSubscriptionPromptResult>((resolvePrompt, rejectPrompt) => {
@@ -779,11 +720,9 @@ export class AcpSubscriptionSessionClient {
       const pending = this.pending.take(message.id);
       if (!pending) return;
       if (message.error !== undefined) {
-        const providerError = pending.method === "session/prompt"
-          ? projectSubscriptionTransportErrorDiagnostics(message.error)
-          : undefined;
-        pending.reject(providerError
-          ? new AcpSubscriptionSessionError("acp-session-operation-failed", providerError)
+        pending.reject(pending.method === "session/prompt"
+          ? new AcpSubscriptionSessionError("acp-session-operation-failed",
+            projectSubscriptionTransportErrorDiagnostics(message.error), subscriptionServiceFailure(message.error))
           : new AcpRemoteRpcError(authenticationRequired(message.error)));
       } else if (Object.prototype.hasOwnProperty.call(message, "result")) {
         pending.resolve(message.result);
@@ -871,9 +810,14 @@ export class AcpSubscriptionSessionClient {
       active.reject(aborted);
       return;
     }
+    if (stopReason === "refusal") {
+      this.rejectPrompt(active, new AcpSubscriptionSessionError("acp-session-operation-failed", undefined, "declined"));
+      return;
+    }
     const terminalEvent: StreamEvent = {
       type: "message_complete",
-      stopReason: stopReason === "max_tokens" ? "max_tokens" : "end_turn",
+      // Both limits cut the answer: what arrived is kept, and the person is told that it ended early.
+      stopReason: stopReason === "end_turn" ? "end_turn" : "max_tokens",
     };
     // Never finish a full queue without its required terminal event. Failing closed clears partial output and retains a single unambiguous outcome.
     if (!active.queue.push(terminalEvent)) {

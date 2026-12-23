@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpSubscriptionRuntimeConfigStore } from "../acp-subscription-runtime-config.js";
 import { AcpSubscriptionRuntimeClient } from "../acp-subscription-runtime-client.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
+import { FallbackProvider } from "../../engine/llm/vercel/fallback-chain.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 import { SubscriptionToolBridgeClient, readSubscriptionToolMcpServerConfig } from "../subscription-tool-mcp-server.js";
 import { createSubscriptionLlmProvider } from "../subscription-llm-provider.js";
@@ -85,9 +86,14 @@ class AnsweringAcpChild extends EventEmitter {
   readonly exitCode = null;
   readonly kill = vi.fn(() => true);
   prompt = "";
+  prompts = 0;
   private input = "";
 
-  constructor(private readonly commands: "before" | "after", private readonly answer: readonly object[]) {
+  constructor(
+    private readonly commands: "before" | "after",
+    private readonly answer: readonly object[],
+    private readonly outcome: object = { result: { stopReason: "end_turn" } },
+  ) {
     super();
     this.stdin.on("data", (chunk) => {
       this.input += String(chunk);
@@ -98,19 +104,20 @@ class AnsweringAcpChild extends EventEmitter {
   }
 
   private reply({ id, method, params }: { id: number; method: string; params: { prompt?: { text: string }[] } }): void {
-    const send = (updates: readonly object[], result: object, resultFirst: boolean) => {
+    const send = (updates: readonly object[], outcome: object, resultFirst: boolean) => {
       const frames: object[] = updates.map((update) => ({ method: "session/update", params: { sessionId: "session-1", update } }));
-      frames.splice(resultFirst ? 0 : frames.length, 0, { id, result });
+      frames.splice(resultFirst ? 0 : frames.length, 0, { id, ...outcome });
       this.stdout.write(frames.map((frame) => `${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`).join(""));
     };
-    if (method === "initialize") send([], { protocolVersion: 1, authMethods: [{ id: "login" }, { id: "cached_token" }] }, true);
+    if (method === "initialize") send([], { result: { protocolVersion: 1, authMethods: [{ id: "login" }, { id: "cached_token" }] } }, true);
     else if (method === "session/new") {
-      send([{ sessionUpdate: "available_commands_update", availableCommands: [] }], { sessionId: "session-1" }, this.commands === "after");
+      send([{ sessionUpdate: "available_commands_update", availableCommands: [] }], { result: { sessionId: "session-1" } }, this.commands === "after");
     }
     else if (method === "session/prompt") {
       this.prompt = params.prompt?.[0]?.text ?? "";
-      send(this.answer, { stopReason: "end_turn" }, false);
-    } else send([], {}, true);
+      this.prompts += 1;
+      send(this.answer, this.outcome, false);
+    } else send([], { result: {} }, true);
   }
 }
 
@@ -167,7 +174,7 @@ class ToolCallingAcpChild extends EventEmitter {
 
 async function withProvider<T>(
   provider: AcpSubscriptionProviderId,
-  spawn: () => EventEmitter,
+  spawn: () => EventEmitter | undefined,
   run: (llm: ReturnType<typeof createSubscriptionLlmProvider>) => Promise<T>,
 ): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), "ave-acp-answer-"));
@@ -201,10 +208,12 @@ async function withProvider<T>(
   }
 }
 
-function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringAcpChild) {
-  return withProvider(provider, () => child, (llm) => collectAsyncIterable(llm.streamTurn({
-    model: "default", systemPrompt: "Answer.", messages: [{ role: "user", content: "Show me\nan example." }],
-  })));
+// Goes through the repeats of the engine; each send starts the next child.
+function answerFrom(provider: AcpSubscriptionProviderId, ...children: AnsweringAcpChild[]) {
+  return withProvider(provider, () => (children.length > 1 ? children.shift() : children[0]), (llm) =>
+    collectAsyncIterable(new FallbackProvider(llm, [], () => "").streamTurn({
+      model: "default", systemPrompt: "Answer.", messages: [{ role: "user", content: "Show me\nan example." }],
+    })));
 }
 
 afterEach(async () => {
@@ -293,6 +302,49 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
       { type: "message_complete", stopReason: "end_turn" },
     ]);
     expect(child.prompt).toContain("an example.");
+  });
+
+  it.each([
+    ["kimi-code", "a usage limit", { error: { code: -32_603, message: "You've reached your weekly usage limit.", data: { code: "provider.api_error" } } }, "subscription-usage-limit"],
+    ["grok-build", "a usage limit", { error: { code: -32_603, message: "private detail", data: { status: 402 } } }, "subscription-usage-limit"],
+    ["grok-build", "a spent free plan (text)", { error: { code: -32_003, message: "Rate limited", data: "429: subscription:free-usage-exhausted" } }, "subscription-usage-limit"],
+    ["grok-build", "a spent free plan (object)", { error: { code: -32_003, message: "Rate limited", data: { message: "subscription:free-usage-exhausted" } } }, "subscription-usage-limit"],
+    ["kimi-code", "a rejected sign-in", { error: { code: -32_000, message: "private detail" } }, "subscription-sign-in-rejected"],
+    ["grok-build", "a rejected sign-in", { error: { code: -32_603, message: "private detail", data: { status: 401 } } }, "subscription-sign-in-rejected"],
+    ["kimi-code", "a declined request", { result: { stopReason: "refusal" } }, "subscription-request-declined"],
+  ] as const)("names %s's answer to %s and sends the message once", async (provider, _what, outcome, code) => {
+    const child = new AnsweringAcpChild("after", [], outcome);
+    const events = await answerFrom(provider, child);
+    expect(events).toEqual([expect.objectContaining({
+      type: "error", error: code, providerError: expect.objectContaining({ providerCode: code, isRetryable: false }),
+    })]);
+    expect(child.prompts).toBe(1);
+  });
+
+  it.each([
+    ["kimi-code", { code: -32_603, message: "private detail", data: { code: "provider.rate_limit" } }],
+    ["grok-build", { code: -32_603, message: "Too many requests" }],
+    ["grok-build", { code: -32_003, message: "Rate limited", data: "Too many requests" }],
+  ] as const)("sends the message again after a short rate limit of %s", async (provider, error) => {
+    const limited = new AnsweringAcpChild("after", [], { error });
+    const answering = new AnsweringAcpChild("after", [
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } },
+    ]);
+    await expect(answerFrom(provider, limited, answering)).resolves.toEqual([
+      { type: "text_delta", text: "answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]);
+    expect([limited.prompts, answering.prompts]).toEqual([1, 1]);
+  });
+
+  it("keeps an answer that the program cut at its own request limit and reports that it ended early", async () => {
+    const child = new AnsweringAcpChild("after", [
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first part" } },
+    ], { result: { stopReason: "max_turn_requests" } });
+    await expect(answerFrom("kimi-code", child)).resolves.toEqual([
+      { type: "text_delta", text: "first part" },
+      { type: "message_complete", stopReason: "max_tokens" },
+    ]);
   });
 
   it.each([

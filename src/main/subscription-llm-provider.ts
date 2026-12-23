@@ -57,7 +57,7 @@ import {
 } from "./subscription-attachment-input.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { projectSubscriptionImageHistory } from "./subscription-image-history.js";
-import { projectedSubscriptionTransportDiagnosticsFromError } from "./subscription-transport-error-diagnostics.js";
+import { projectedSubscriptionTransportDiagnosticsFromError, subscriptionRateLimit } from "./subscription-transport-error-diagnostics.js";
 import { ChatGptPlanTransport } from "./chatgpt-plan/transport.js";
 
 const MAX_SERIALIZED_INPUT_BYTES = 700 * 1024;
@@ -151,14 +151,12 @@ function safeNonNegativeNumber(value: unknown): number | undefined {
     : undefined;
 }
 
-function safeTpmDiagnostics(
+function safeRateLimitDiagnostics(
   diagnostics: ProviderErrorDiagnostics,
 ): ProviderErrorDiagnostics | undefined {
   const rateLimit = diagnostics.rateLimit;
-  if (rateLimit?.kind !== "tokens-per-minute") return undefined;
-  const projected: NonNullable<ProviderErrorDiagnostics["rateLimit"]> = {
-    kind: "tokens-per-minute",
-  };
+  if (!rateLimit) return undefined;
+  const projected: NonNullable<ProviderErrorDiagnostics["rateLimit"]> = { kind: rateLimit.kind };
   const limit = safeNonNegativeNumber(rateLimit.limit);
   const used = safeNonNegativeNumber(rateLimit.used);
   const requested = safeNonNegativeNumber(rateLimit.requested);
@@ -167,15 +165,8 @@ function safeTpmDiagnostics(
   if (used !== undefined) projected.used = used;
   if (requested !== undefined) projected.requested = requested;
   if (retryAfterSeconds !== undefined) projected.retryAfterSeconds = retryAfterSeconds;
-  return {
-    origin: diagnostics.origin,
-    providerType: "tokens",
-    providerCode: "rate_limit_exceeded",
-    classification: "rate-limit",
-    // This is deliberately a normalized diagnostic, never provider text.
-    messagePreview: "subscription runtime tokens-per-minute rate limit",
-    rateLimit: projected,
-  };
+  // This is deliberately a normalized diagnostic, never provider text.
+  return { ...subscriptionRateLimit(projected), origin: diagnostics.origin };
 }
 
 // Preserve only recovery signals the engine can act on. The raw third-party error remains confined to this function: renderer-facing `error` is always
@@ -271,15 +262,15 @@ function subscriptionFailure(
     };
   }
 
-  const tpmDiagnostics = classification === "rate-limit"
-    ? safeTpmDiagnostics(diagnostics)
+  const rateLimitDiagnostics = classification === "rate-limit"
+    ? safeRateLimitDiagnostics(diagnostics)
     : undefined;
-  if (tpmDiagnostics) {
+  if (rateLimitDiagnostics) {
     return {
       type: "error",
       error: SUBSCRIPTION_CHAT_UNAVAILABLE,
       classification: "subscription-chat-unavailable",
-      providerError: tpmDiagnostics,
+      providerError: rateLimitDiagnostics,
     };
   }
 
