@@ -8,6 +8,7 @@ import { MemoryMapHostError } from '../../main/memory-map/errors.js';
 import { WindowsSessionRepository } from '../../memory/session-repository-win32.js';
 import { registerChatHandlers } from '../domains/chat.js';
 import { registerMemoryMapHandlers } from '../domains/memory-map.js';
+import { registerTranscriptHandlers } from '../domains/transcript.js';
 import { expectForeignFramesRefused } from '../domains/__tests__/test-helpers.js';
 import { UNAUTHORIZED_FRAME } from '../gated.js';
 import type { IpcDeps } from '../types.js';
@@ -147,17 +148,44 @@ it('leaves provider work suspended when model consent fails', async () => {
   expect(state.resume).not.toHaveBeenCalled();
 });
 
+const transcriptsOn = () => {
+  for (const name of ['AVE_TRANSCRIPT_WINDOW', 'AVE_TRANSCRIPT_PAGES', 'AVE_TRANSCRIPT_INDEX']) vi.stubEnv(name, '1');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+};
+
 it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, memory, starred and feedback channel (%s)', async (platform) => {
   setProcessPlatform(platform);
   registerChatHandlers(deps);
+  transcriptsOn();
   const { chat, transcript } = CHANNELS;
   await expectForeignFramesRefused(state.handles, 60, {
     [chat.getVerbatimToolResult]: null, [chat.getWriteDiff]: null, [chat.mainActiveState]: null,
     [chat.listShellTasks]: [], [chat.listAllShellTasks]: [], [chat.sessions]: { current: '', sessions: [] },
-    // Paging is switched off in this fixture, for every page alike.
-    ...Object.fromEntries(Object.values(transcript).filter(channel => state.handles.has(channel)).map(channel => [channel, 'disabled'])),
     [transcript.transfer]: 'transfer-failed',
   });
+});
+
+it('checks the page of every transcript channel before it looks for the conversation', async () => {
+  const capture = vi.fn(() => undefined);
+  registerTranscriptHandlers(capture);
+  transcriptsOn();
+  expect(state.handles.size).toBe(Object.values(CHANNELS.transcript).filter(channel => state.handles.has(channel)).length);
+  expect(state.handles.size).toBeGreaterThanOrEqual(7);
+  const request = { action: 'copy', sessionId: '6f1c2a34-5b6d-4e7f-8a9b-0c1d2e3f4a5b', text: 'shown text' };
+  const frame = nativeChatFrameEvent().senderFrame as unknown as { url: string };
+  const own = frame.url;
+  const call = async (channel: string, url = own) => {
+    frame.url = url;
+    return await invokeNativeChatHandler(state.handles, channel, request, 'main');
+  };
+  for (const channel of state.handles.keys()) {
+    expect(await call(channel, 'https://example.test'), channel).toMatchObject({ ok: false });
+    expect(capture, channel).not.toHaveBeenCalled();
+    // The same request from the app's own page gets that far.
+    await call(channel);
+    expect(capture, channel).toHaveBeenCalledOnce();
+    capture.mockClear();
+  }
 });
 
 it('returns session search results on POSIX', async () => {
@@ -184,4 +212,20 @@ it('refuses the Windows session search reply when its sender navigates during th
 
   await expect(pending).resolves.toEqual(UNAUTHORIZED_FRAME);
   expect(logs.events).toContainEqual({ event: 'ipc_sender_refused', channel: CHANNELS.memory.sessionsSearch });
+});
+
+it.each([
+  ['conversations change before the reply', { rows: true, refuse: true }, { unanswered: 'busy' }],
+  ['the index has no answer', { answer: { unanswered: 'unavailable' } }, { unanswered: 'unavailable' }],
+  ['the reply is still current', { rows: true }, [{ sessionId: 'fixture-session' }]],
+])('answers the Windows session search when %s', async (_name, { rows, refuse, answer }: { rows?: boolean; refuse?: boolean; answer?: unknown }, expected) => {
+  setProcessPlatform('win32');
+  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
+    searchSessionsWithCurrentPolicy: async (_query: string, _options: unknown, onAdmission: (assertLive: () => void) => void) => {
+      if (rows) onAdmission(() => { if (refuse) throw new Error('changed'); });
+      return rows ? [{ sessionId: 'fixture-session' }] : answer;
+    },
+  });
+  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+  expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term')).toEqual(expected);
 });

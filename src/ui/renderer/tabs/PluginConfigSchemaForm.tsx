@@ -4,6 +4,7 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
+import type { InvalidPluginConfigOption } from "../../../shared/plugin-config.js";
 import type { PluginConfigSchemaPropertySummary, PluginConfigSchemaSummary } from "../types.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { t } from "../../../i18n/runtime.js";
@@ -32,6 +33,20 @@ export function pluginConfigFieldLabel(key: string, prop: PluginConfigSchemaProp
 
 function deriveDescription(prop: PluginConfigSchemaPropertySummary, locale: string): string | undefined {
   return resolvePluginLocalizedText(prop, prop.locales, locale, ["description"]);
+}
+
+/** A refused save whose message names the option and may be shown as it is. */
+export class PluginConfigOptionError extends Error {}
+
+export function invalidOptionError(
+  schema: PluginConfigSchemaSummary, values: PluginConfigFormValues, { key, format }: InvalidPluginConfigOption, locale: string,
+): PluginConfigOptionError {
+  const prop = schema.properties[key];
+  const reason = (prop && fieldError(prop, values[key], schema.required?.includes(key) ?? false))
+    ?? (format ? t("pluginConfigSchemaForm.errorFormat", { format }) : t("pluginConfigSchemaForm.errorInvalidValue"));
+  return new PluginConfigOptionError(t("pluginConfigSchemaForm.errorOption", {
+    option: prop ? pluginConfigFieldLabel(key, prop, locale) : key, reason,
+  }));
 }
 
 function coerceNumber(raw: string): number | undefined {
@@ -193,8 +208,8 @@ export function PluginConfigSchemaForm({
     try {
       await onSave(payload);
       return true;
-    } catch {
-      setSaveErrors((prev) => ({ ...prev, [key]: t("pluginConfigTab.errorSave") }));
+    } catch (error) {
+      setSaveErrors((prev) => ({ ...prev, [key]: error instanceof PluginConfigOptionError ? error.message : t("pluginConfigTab.errorSave") }));
       return false;
     } finally {
       setFieldSaving((prev) => ({ ...prev, [key]: false }));

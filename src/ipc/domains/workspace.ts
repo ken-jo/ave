@@ -1,7 +1,8 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { createWindowsDriveOperation } from "../../shared/windows-boot-path-facts.js";
-import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
+import { createCoreCommands } from "../core-command.js";
+import { askPath } from "../core-dialogs.js";
 import { ipcMain, shell } from "electron";
 import { t } from "../../i18n/index.js";
 import { promises as fs, type Dirent } from "node:fs";
@@ -79,9 +80,9 @@ function searchOptions(raw: unknown): { folder?: string; box?: string } | null {
 
 const ACK_TOKEN_TTL_MS = 60_000;
 
-// Keep warned picks in main behind one-time tokens; acknowledgment never accepts a renderer path.
-/** Tokens main handed to one window: each is redeemed once, before it expires, and only by the window it was handed to. */
-const pendingPicks = new Map<string, { path: string; expires: number; gesture: PickGesture; senderId: number }>();
+// Keep warned picks in the core behind one-time tokens; acknowledgment never accepts a renderer path.
+/** Tokens handed to one page (`asker`): each is redeemed once, before it expires, and only by the page it was handed to. */
+const pendingPicks = new Map<string, { path: string; expires: number; gesture: PickGesture; asker: number }>();
 
 // Native workspace gestures retain their direct-UI boundary; agent folder approval uses its own pipeline.
 function validateWorkspaceDirectoryAddition(rawPath: string): ReturnType<typeof validateDirectoryAddition> {
@@ -440,7 +441,7 @@ export function registerWorkspaceHandlers(
       throw error;
     }
   });
-  const { getMainWindow } = deps;
+  const { command } = createCoreCommands();
   type WorkspaceMemoryLifecycle = {
     allowProjectRoot?: (root: string) => unknown;
     detachSessionsFromProject?: (root: string) => unknown;
@@ -926,8 +927,7 @@ export function registerWorkspaceHandlers(
     };
   }
 
-  ipcMain.handle(CHANNELS.workspace.listRoots, async (e): Promise<WorkspaceListRootsResult> => {
-    if (!admitHostRendererSender(e, CHANNELS.workspace.listRoots)) return { ok: false, error: "unauthorized" };
+  const listRoots = command(CHANNELS.workspace.listRoots, async (): Promise<WorkspaceListRootsResult> => {
     const reconciliation = await reconcileWorkspaceRoots({
       source: "list-roots",
       permissionManager: deps.conversationLoop?.permissionManager,
@@ -970,38 +970,30 @@ export function registerWorkspaceHandlers(
         : {}),
     };
   });
+  ipcMain.handle(CHANNELS.workspace.listRoots, async (e): Promise<WorkspaceListRootsResult> =>
+    admitHostRendererSender(e, CHANNELS.workspace.listRoots) ? listRoots({}) : { ok: false, error: "unauthorized" });
 
-  ipcMain.handle(
+  const pickRoot = command(
     CHANNELS.workspace.pickRoot,
-    async (e, opts?: { ackToken?: string }): Promise<WorkspacePickRootResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.pickRoot)) return { ok: false, error: "unauthorized" };
-      // Consume the acknowledgment token before validation and persist only its main-owned bound path.
-      const ackToken =
-        typeof opts?.ackToken === "string" && opts.ackToken.length > 0 ? opts.ackToken : null;
+    async ({ ackToken, asker, parentWindowId }: { ackToken?: string; asker: number; parentWindowId?: number }): Promise<WorkspacePickRootResult> => {
+      // Consume the acknowledgment token before validation and persist only the path it is bound to.
       if (ackToken) {
         const now = Date.now();
         const pending = pendingPicks.get(ackToken);
         if (pending) pendingPicks.delete(ackToken); // consume regardless of validity
         if (!pending) return { ok: false, error: "ack-unknown" };
         // Another window's token is unknown here.
-        if (pending.senderId !== e.sender.id) return { ok: false, error: "ack-unknown" };
+        if (pending.asker !== asker) return { ok: false, error: "ack-unknown" };
         if (now > pending.expires) return { ok: false, error: "ack-expired" };
         return persistValidatedRoot(pending.path, pending.gesture);
       }
 
-      const win = getMainWindow();
-      const { filePaths, canceled } = win
-        ? await pickNativeFiles(win, {
-            title: t("chatPreviewRail.pickRootTitle"),
-            properties: ["openDirectory", "createDirectory"],
-          })
-        : await pickNativeFiles({
-            title: t("chatPreviewRail.pickRootTitle"),
-            properties: ["openDirectory", "createDirectory"],
-          });
-      if (canceled || !filePaths[0]) return { ok: true, canceled: true, roots: computeRoots() };
+      const dialogPath = await askPath({
+        title: t("chatPreviewRail.pickRootTitle"),
+        properties: ["openDirectory", "createDirectory"],
+      }, parentWindowId);
+      if (!dialogPath) return { ok: true, canceled: true, roots: computeRoots() };
 
-      const dialogPath = filePaths[0];
       const verdict = validateWorkspaceDirectoryAddition(dialogPath);
       if (!verdict.ok) {
         return { ok: false, error: directoryDenyCode(verdict.reason), warnings: verdict.adjacencyWarnings };
@@ -1014,7 +1006,7 @@ export function registerWorkspaceHandlers(
           path: dialogPath,
           expires: now + ACK_TOKEN_TTL_MS,
           gesture: "dialog",
-          senderId: e.sender.id,
+          asker,
         });
         return {
           ok: true,
@@ -1028,11 +1020,15 @@ export function registerWorkspaceHandlers(
       return persistValidatedRoot(dialogPath, "dialog");
     },
   );
+  ipcMain.handle(CHANNELS.workspace.pickRoot, async (e, opts?: { ackToken?: string }): Promise<WorkspacePickRootResult> => {
+    if (!admitHostRendererSender(e, CHANNELS.workspace.pickRoot)) return { ok: false, error: "unauthorized" };
+    const ackToken = typeof opts?.ackToken === "string" && opts.ackToken.length > 0 ? opts.ackToken : undefined;
+    return pickRoot({ ackToken, asker: e.sender.id, parentWindowId: deps.getMainWindow()?.id });
+  });
 
-  ipcMain.handle(
+  const listDir = command(
     CHANNELS.workspace.listDir,
-    async (e, rawPath: string): Promise<WorkspaceListDirResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.listDir)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
+    async ({ rawPath }: { rawPath: string }): Promise<WorkspaceListDirResult> => {
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "not-a-dir", message: "path must be a non-empty string" };
       }
@@ -1118,7 +1114,7 @@ export function registerWorkspaceHandlers(
           if (candidate.type === "link") {
             // Replaced by something else since readdir; the next listing shows what it became.
             if (!info.isSymbolicLink()) continue;
-            // Listed for display only; the target is resolved here solely to decide `outside` and never leaves main. A target
+            // Listed for display only; the target is resolved here solely to decide `outside` and never leaves the core. A target
             // that names a network or device location is outside without being touched: resolving `\\host\share` would make
             // Windows authenticate to that host (NTLM) and a hung mount would stall the whole listing.
             let outside = true;
@@ -1143,13 +1139,14 @@ export function registerWorkspaceHandlers(
       }
     },
   );
+  ipcMain.handle(CHANNELS.workspace.listDir, async (e, rawPath: string): Promise<WorkspaceListDirResult> =>
+    admitHostRendererSender(e, CHANNELS.workspace.listDir) ? listDir({ rawPath }) : { ok: false, error: "unauthorized", message: "sender frame not authorized" });
 
-  // Autocomplete accepts only a query; derive current roots in main and read-guard every returned path. The folder view
+  // Autocomplete accepts only a query; derive current roots in the core and read-guard every returned path. The folder view
   // also names the folder it searches: it must pass the read guard and lie inside a registered root.
-  ipcMain.handle(
+  const searchFiles = command(
     CHANNELS.workspace.searchFiles,
-    async (e, rawQuery: unknown, rawOptions?: unknown): Promise<WorkspaceSearchFilesResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.searchFiles)) return { ok: false, error: "unauthorized" };
+    async ({ rawQuery, rawOptions }: { rawQuery?: unknown; rawOptions?: unknown }): Promise<WorkspaceSearchFilesResult> => {
       if (typeof rawQuery !== "string" || rawQuery.length > WORKSPACE_FILE_QUERY_MAX_CHARS) {
         return { ok: false, error: "invalid-query" };
       }
@@ -1220,6 +1217,8 @@ export function registerWorkspaceHandlers(
       return { ok: true, ...result };
     },
   );
+  ipcMain.handle(CHANNELS.workspace.searchFiles, async (e, rawQuery: unknown, rawOptions?: unknown): Promise<WorkspaceSearchFilesResult> =>
+    admitHostRendererSender(e, CHANNELS.workspace.searchFiles) ? searchFiles({ rawQuery, rawOptions }) : { ok: false, error: "unauthorized" });
 
   // The removal preview (case 31) refuses exactly what removal refuses, then asks each store removal changes how much it would
   // change, with the removal's own root and preserved child roots. A store it cannot ask fails the preview: reporting zero
@@ -1286,13 +1285,9 @@ export function registerWorkspaceHandlers(
     }
   };
   workspaceRootRemovalPreviewer = previewRemoval;
-  ipcMain.handle(
-    CHANNELS.workspace.previewRemoveRoot,
-    async (e, rawPath: unknown): Promise<WorkspacePreviewRemoveRootResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.previewRemoveRoot)) return { ok: false, error: "unauthorized" };
-      return previewRemoval(rawPath);
-    },
-  );
+  const previewRemoveRoot = command(CHANNELS.workspace.previewRemoveRoot, ({ rawPath }: { rawPath?: unknown }) => previewRemoval(rawPath));
+  ipcMain.handle(CHANNELS.workspace.previewRemoveRoot, async (e, rawPath: unknown): Promise<WorkspacePreviewRemoveRootResult> =>
+    admitHostRendererSender(e, CHANNELS.workspace.previewRemoveRoot) ? previewRemoveRoot({ rawPath }) : { ok: false, error: "unauthorized" });
 
   // Removal may target only an existing additional root; the default root is not removable.
   const removeRoot = async (rawPath: unknown): Promise<WorkspaceRootRemovalOutcome> => {
@@ -1338,20 +1333,19 @@ export function registerWorkspaceHandlers(
     };
   };
   workspaceRootRemover = removeRoot;
-  ipcMain.handle(
-    CHANNELS.workspace.removeRoot,
-    async (e, rawPath: unknown): Promise<WorkspaceRemoveRootResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.removeRoot)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
-      const { result, undoPath } = await removeRoot(rawPath);
-      if (undoPath === undefined) return result;
-      // Undo re-adds only this main-owned path through the ack flow (same TTL and one-time consumption).
-      const now = Date.now();
-      prunePendingPicks(now);
-      const undoToken = randomBytes(32).toString("base64url");
-      pendingPicks.set(undoToken, { path: undoPath, expires: now + ACK_TOKEN_TTL_MS, gesture: "undo", senderId: e.sender.id });
-      return { ...result, undoToken };
-    },
-  );
+  const removeRootWithUndo = command(CHANNELS.workspace.removeRoot, async ({ rawPath, asker }: { rawPath?: unknown; asker: number }): Promise<WorkspaceRemoveRootResult> => {
+    const { result, undoPath } = await removeRoot(rawPath);
+    if (undoPath === undefined) return result;
+    // Undo re-adds only this path through the ack flow (same TTL and one-time consumption).
+    const now = Date.now();
+    prunePendingPicks(now);
+    const undoToken = randomBytes(32).toString("base64url");
+    pendingPicks.set(undoToken, { path: undoPath, expires: now + ACK_TOKEN_TTL_MS, gesture: "undo", asker });
+    return { ...result, undoToken };
+  });
+  ipcMain.handle(CHANNELS.workspace.removeRoot, async (e, rawPath: unknown): Promise<WorkspaceRemoveRootResult> =>
+    admitHostRendererSender(e, CHANNELS.workspace.removeRoot)
+      ? removeRootWithUndo({ rawPath, asker: e.sender.id }) : { ok: false, error: "unauthorized", message: "sender frame not authorized" });
 
   // The two user-click hand-offs of one in-project file (the OS default app, the user's editor command) share every check up
   // to the hand-off itself: the app window's main frame, the user gesture, a registered project root, a path with no `.` or
@@ -1530,10 +1524,9 @@ export function registerWorkspaceHandlers(
   );
 
   // Reveal selects an item's location without executing it; do not substitute open semantics.
-  ipcMain.handle(
+  const revealTarget = command(
     CHANNELS.workspace.reveal,
-    async (e, rawPath: string): Promise<WorkspaceRevealResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.reveal)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
+    async ({ rawPath }: { rawPath: string }): Promise<WorkspaceRevealResult & { target?: string }> => {
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "not-found", message: "path must be a non-empty string" };
       }
@@ -1549,16 +1542,20 @@ export function registerWorkspaceHandlers(
       } catch {
         return { ok: false, error: "not-found", message: "path no longer exists" };
       }
-      shell.showItemInFolder(target);
-      return { ok: true };
+      return { ok: true, target };
     },
   );
+  ipcMain.handle(CHANNELS.workspace.reveal, async (e, rawPath: string): Promise<WorkspaceRevealResult> => {
+    if (!admitHostRendererSender(e, CHANNELS.workspace.reveal)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
+    const { target, ...reply } = await revealTarget({ rawPath });
+    if (target !== undefined) shell.showItemInFolder(target);
+    return reply;
+  });
 
   // A dropped path grants no authority; prepare validates it and mints a confirmation token.
-  ipcMain.handle(
+  const prepareDrop = command(
     CHANNELS.workspace.dropPrepare,
-    async (e, rawPath: string): Promise<WorkspaceDropPrepareResult> => {
-      if (!admitHostRendererSender(e, CHANNELS.workspace.dropPrepare)) return { ok: false, error: "unauthorized" };
+    async ({ rawPath, asker }: { rawPath: string; asker: number }): Promise<WorkspaceDropPrepareResult> => {
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "invalid-path" };
       }
@@ -1580,7 +1577,7 @@ export function registerWorkspaceHandlers(
         path: rawPath,
         expires: now + ACK_TOKEN_TTL_MS,
         gesture: "drop",
-        senderId: e.sender.id,
+        asker,
       });
       return {
         ok: true,
@@ -1590,4 +1587,6 @@ export function registerWorkspaceHandlers(
       };
     },
   );
+  ipcMain.handle(CHANNELS.workspace.dropPrepare, async (e, rawPath: string): Promise<WorkspaceDropPrepareResult> =>
+    admitHostRendererSender(e, CHANNELS.workspace.dropPrepare) ? prepareDrop({ rawPath, asker: e.sender.id }) : { ok: false, error: "unauthorized" });
 }

@@ -5,6 +5,7 @@ export { type CiSuitePlan, readPlanFile } from "./verify-ci-shard-count.mjs";
 
 export const MUST_RUN_TESTS_PATH: string;
 export const AFFECTED_TEST_LIMIT: number;
+export const BENCHMARK_DIRECTORY: string;
 
 export declare function loadsComputedImport(text: string): boolean;
 export declare function namedRepositoryPaths(testPath: string, text: string): string[];
@@ -21,6 +22,7 @@ export declare function selectCiTests(input: {
 }): CiSuitePlan & { traced?: boolean };
 export declare function runsRepoCodeOutOfProcess(text: string): boolean;
 export declare function testRunsRepoCodeOutOfProcess(testPath: string, readText: (path: string) => string | null): boolean;
+export declare function testNamesBenchmarks(test: string, readText: (path: string) => string | null): boolean;
 export declare function parseCiShard(value: string | undefined): string | null;
 export declare function ciSuiteArguments(plan: CiSuitePlan, coverage: boolean, shard?: string | null): string[];
 export declare function isCategoryMergeToMain(headRef: string | undefined, baseRef: string | undefined): boolean;

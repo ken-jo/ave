@@ -1,8 +1,9 @@
-import { workBoardProjectAllows } from "../work-board-project-scope.js";
+import { isShownWorkBoardProject, stillShowsWorkBoardProject, workBoardProjectOf } from "../work-board-project-scope.js";
 // Work approvals ("확인 필요"): a read-only projection over the stores that own each work-level decision. The change broadcast is wired at boot
 // (boot/steps/work-approvals-wiring.ts). Every action (accept or dismiss a proposal,
 // open or acknowledge a routine) stays on that source's own channel; this domain only lists and signals.
 import { ipcMain } from "electron";
+import { createCoreCommands } from "../core-command.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { WORK_APPROVALS } from "../../shared/ipc-channels.js";
@@ -117,8 +118,8 @@ function invalidRoutineView(invalid: InvalidRoutine): RoutineAttentionApprovalVi
 export function registerWorkApprovalsHandlers(deps: IpcDeps): void {
   const { workBoardStore, workBoardEngine, routinesStore } = deps;
 
-  ipcMain.handle(WORK_APPROVALS.list, async (e, raw?: unknown): Promise<WorkApprovalListResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!admitHostRendererSender(e, WORK_APPROVALS.list)) return UNAUTHORIZED_FRAME;
+  // `shown` is the project the asking window's board shows; only a run of that project is listed with its content.
+  const listApprovals = createCoreCommands().command(WORK_APPROVALS.list, async ({ raw, shown }: { raw?: unknown; shown?: string }): Promise<WorkApprovalListResult> => {
     const request = parseListRequest(raw);
     if (!request.ok) return { ok: false, error: "invalid-input" };
     let homeRoot: string | null = null;
@@ -150,7 +151,7 @@ export function registerWorkApprovalsHandlers(deps: IpcDeps): void {
       const scope = planScope(item, projects);
       return scope !== null && (homeRoot === null || scope.type !== "project" || projectRootEquals(scope.projectRoot, homeRoot));
     });
-    const canReadRun = (item: WorkItem) => homeRoot !== null && e.senderFrame === e.sender?.mainFrame && workBoardProjectAllows(e.sender, item.projectRoot);
+    const canReadRun = (item: WorkItem) => homeRoot !== null && isShownWorkBoardProject(shown, item.projectRoot);
     const workflowRows = scopedRows.filter(item => item.templateId !== undefined);
     if (workflowRows.some(item => item.runId !== undefined) && !workBoardEngine) {
       return { ok: false, error: "work-approvals-source-unavailable", source: "stage-gate" };
@@ -167,5 +168,14 @@ export function registerWorkApprovalsHandlers(deps: IpcDeps): void {
     const items: WorkApprovalView[] = [...planViews, ...workflowViews, ...(homeRoot === null ? sharedViews.map(toNavigation) : sharedViews)];
     const total = items.filter(item => !("phase" in item) || item.phase === "pending").length;
     return { ok: true, items, total, projects };
+  });
+  ipcMain.handle(WORK_APPROVALS.list, async (e, raw?: unknown): Promise<WorkApprovalListResult | typeof UNAUTHORIZED_FRAME> => {
+    if (!admitHostRendererSender(e, WORK_APPROVALS.list)) return UNAUTHORIZED_FRAME;
+    const shown = e.senderFrame === e.sender?.mainFrame ? workBoardProjectOf(e.sender) : undefined;
+    const reply = await listApprovals({ raw, shown });
+    if (!reply.ok || shown === undefined || (e.senderFrame === e.sender.mainFrame && stillShowsWorkBoardProject(e.sender, shown))) return reply;
+    // The board moved to another project meanwhile: what belongs to runs keeps only its place in the list.
+    return { ...reply, items: reply.items.map(view =>
+      view.kind === "navigation" || view.kind === "proposal" || view.kind === "routine-attention" ? view : toNavigation(view)) };
   });
 }

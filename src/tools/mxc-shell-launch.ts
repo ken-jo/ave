@@ -33,6 +33,7 @@ import {
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
+import { holdGitFolders } from "../permissions/windows-directory-hold.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
@@ -67,6 +68,8 @@ export interface MxcShellPolicyLists {
   /** Write denies stated on their own (the sensitive floor, configured rows): kept at a required row's spelling, with their own outcome. */
   readonly independentWriteDenies?: readonly string[];
   readonly requiredWriteDenies?: readonly string[];
+  /** Spellings of write denies on the launch's own `config.worktree` names. They mark rows of the lists above and add none. */
+  readonly ownWorktreeConfigs?: readonly string[];
   /** The protected read floor. A grant at or beneath a row is dropped. */
   readonly protectedFloor: readonly string[];
   /** The user's read denies. A grant at or beneath a row is dropped, and no pierce covers one. */
@@ -82,13 +85,15 @@ export interface MxcShellPolicyLists {
 export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFloors: readonly PolicyFloorRow[] = [],
   literalLaunchGrants = false): PolicyModel {
   const required = new Set(lists.requiredWriteDenies);
+  const own = new Set(lists.ownWorktreeConfigs);
+  const marked = (row: PolicyFloorRow): PolicyFloorRow => own.has(row.path) ? { ...row, ownWorktreeConfig: true } : row;
   return buildPolicyModel({
     floors: [
       ...literalAndPatternFloors,
       ...lists.denyRead.map((path) => policyFloorRow(path, "denied", "read-boundary", false)),
-      ...lists.denyWrite.filter(path => !required.has(path)).map((path) => policyFloorRow(path, "ro", "protected-name", false)),
-      ...(lists.independentWriteDenies ?? []).map((path) => policyFloorRow(path, "ro", "protected-name", false)),
-      ...[...required].map((path) => requiredWriteDenyRow(path)),
+      ...lists.denyWrite.filter(path => !required.has(path)).map((path) => marked(policyFloorRow(path, "ro", "protected-name", false))),
+      ...(lists.independentWriteDenies ?? []).map((path) => marked(policyFloorRow(path, "ro", "protected-name", false))),
+      ...[...required].map((path) => marked(requiredWriteDenyRow(path))),
       ...lists.protectedFloor.map((path) => policyFloorRow(path, "denied", "secrets", false)),
       ...(lists.userDenyRead ?? []).map((path) => policyFloorRow(path, "denied", "user-deny", false)),
     ],
@@ -249,8 +254,10 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
     if (writeDenies.some(entry => typeof entry === "string" && (!winPath.isAbsolute(entry) || /[*?[\]{}]/u.test(entry)))) {
       throw new Error("Enclosing repository cannot represent the configured write deny");
     }
-    const enclosingControls = enclosing === undefined ? [] : [
-      ...enclosing.rows.controls.map(({ path }) => policyFloorRow(path, "ro", "protected-name", true)),
+    const ownConfigs = enclosing === undefined ? [] : [enclosing.gitdir, enclosing.common].map(store => winPath.join(store, "config.worktree"));
+    const enclosingControls: readonly PolicyFloorRow[] = enclosing === undefined ? [] : [
+      ...enclosing.rows.controls.map(({ path }): PolicyFloorRow => ({ ...policyFloorRow(path, "ro", "protected-name", true),
+        ...(ownConfigs.includes(path) ? { ownWorktreeConfig: true as const } : {}) })),
       ...writeDenies.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
     ];
     const model = shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }, enclosingControls);
@@ -370,6 +377,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
     preparedReadPolicy.seal.verify();
   }
+  // A parser launch runs no command code.
+  if (input.rowScope === undefined) lifecycle.defer(holdGitFolders(input.filesystem.allowWrite));
   const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined
     || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined

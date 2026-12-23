@@ -1121,6 +1121,35 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
     expect(screen.getByTestId("pcfg:with-schema:endpoint:save")).toBeInTheDocument();
   });
 
+  it("says which option was refused and why", async () => {
+    const configSchema = { properties: { endpoint: { type: "string" as const, format: "uri" as const, title: "Endpoint", default: "" } } };
+    const set = vi.fn(async () => ({
+      ok: false as const, error: "plugin-config-save-failed", invalidOption: { key: "endpoint", format: "uri" },
+    }));
+    Object.defineProperty(window, "ave", {
+      value: { pluginConfig: {
+        get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: configSchema, config: {} })), set,
+        listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
+      } },
+      writable: true,
+      configurable: true,
+    });
+    stubPluginCards(vi.fn(async () => [makePluginCard({ id: "with-schema", configSchema })]));
+    Object.defineProperty(window, "aveHost", {
+      value: { takePluginMarketplaceApi: () => null },
+      writable: true,
+      configurable: true,
+    });
+    render(<PluginConfigTab />);
+    // The form is built anew once the settings source is known.
+    await waitFor(() => expect(screen.getByLabelText(/^Endpoint/)).toBeEnabled());
+    fireEvent.change(screen.getByLabelText(/^Endpoint/), { target: { value: "nowhere" } });
+    fireEvent.click(screen.getByTestId("pcfg:with-schema:endpoint:save"));
+    const reason = "Endpoint: uri 형식이어야 합니다.";
+    await waitFor(() => expect(screen.getAllByText(reason).some((shown) => shown.getAttribute("role") === "alert")).toBe(true));
+    expect(set).toHaveBeenCalledExactlyOnceWith("with-schema", "installed", { endpoint: "nowhere" });
+  });
+
   it("falls back to the legacy raw key/value editor when manifest has NO configSchema", async () => {
     // Use the original mock from the outer `beforeEach`. Re-install here explicitly because this describe block does not share
     // the parent's hooks.
