@@ -6670,6 +6670,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "tailnetAccessTab.duration1h": "1시간",
   "tailnetAccessTab.duration8h": "8시간",
   "tailnetAccessTab.duration24h": "24시간",
+  "tailnetAccessTab.durationUntilOff": "끌 때까지",
   "tailnetAccessTab.createInvitation": "일회용 코드 생성",
   "tailnetAccessTab.createdInvitationTitle": "지금 코드를 복사하세요",
   "tailnetAccessTab.createdInvitationDescription": "이 화면에 저장되지 않으며, 화면을 떠난 뒤에는 다시 표시되지 않습니다.",

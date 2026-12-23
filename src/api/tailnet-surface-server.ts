@@ -29,7 +29,7 @@ import type {
   TailnetPairedShareAuthorizer,
 } from "../main/tailnet-paired-share-authorizer.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
-import { sanitizeTailnetDeviceLabel, TAILNET_DEVICE_LABEL_MAX_LENGTH } from "../shared/tailnet-sharing.js";
+import { isTailnetShareOver, sanitizeTailnetDeviceLabel, TAILNET_DEVICE_LABEL_MAX_LENGTH } from "../shared/tailnet-sharing.js";
 import type { TailnetShareActorId } from "../main/tailnet-pairing-share-store.js";
 import {
   createTailnetControllerActor,
@@ -3224,7 +3224,7 @@ function handleEvents(
   };
 
   const reauthorizeIfPairingShareExpired = (): boolean => {
-    if (pairedShare === undefined || Date.now() < pairedShare.expiresAt) return false;
+    if (pairedShare === undefined || !isTailnetShareOver(pairedShare.expiresAt, Date.now())) return false;
     if (!writeOrClose(formatReauthorizeRequiredEvent(scope.value))) return true;
     endStream();
     return true;

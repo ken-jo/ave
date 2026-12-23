@@ -132,7 +132,8 @@ control rather than widening the P1 controller into a general remote API.
 When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Tailnet access**
 page is the local-owner control plane. The owner can issue a one-time invitation,
 activate a claimed pairing, create an observe/control share for only the current
-main conversation, and revoke either share or pairing. A claimed invitation is
+main conversation, and revoke either share or pairing. The owner chooses how long
+a share lasts, also until they turn it off; nothing ends it after a fixed time. A claimed invitation is
 pending only: it grants no observer or controller access until the owner
 activates it and creates a scoped share. Claiming, activation and share creation require the peer actor to match the current locally verified owner; identity lookup failure refuses the operation.
 

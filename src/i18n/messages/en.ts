@@ -6668,6 +6668,7 @@ export const en = {
   "tailnetAccessTab.duration1h": "1 hour",
   "tailnetAccessTab.duration8h": "8 hours",
   "tailnetAccessTab.duration24h": "24 hours",
+  "tailnetAccessTab.durationUntilOff": "Until you turn it off",
   "tailnetAccessTab.createInvitation": "Create one-use code",
   "tailnetAccessTab.createdInvitationTitle": "Copy this code now",
   "tailnetAccessTab.createdInvitationDescription": "It is not stored in this screen or shown again after you leave it.",
