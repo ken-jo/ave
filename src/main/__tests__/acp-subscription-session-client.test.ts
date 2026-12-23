@@ -20,6 +20,7 @@ import {
 import type { AcpSubscriptionMcpServerConfig } from "../acp-subscription-runtime-config.js";
 import { MAX_SUBSCRIPTION_ATTACHMENT_BYTES } from "../subscription-attachment-input.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { collectAsyncIterable } from "../../__tests__/test-helpers.js";
 
 interface RpcMessage {
   jsonrpc?: unknown;
@@ -317,32 +318,28 @@ describe("AcpSubscriptionSessionClient", () => {
     await expect(prompt.completion).resolves.toEqual({ stopReason: "end_turn" });
   });
 
-  it("fails closed when exactly the bounded event capacity leaves no terminal-event slot", async () => {
+  it.each([
+    { label: "keeps an answer of many small records", count: 5_000, text: "word ", fits: true },
+    { label: "fails closed on more unread text than the limit", count: 40, text: "x".repeat(250_000), fits: false },
+  ])("$label that waits to be read", async ({ count, text, fits }) => {
     const { client, agent } = createHarness();
     await client.start();
-    const prompt = await client.startPrompt({ text: "fill the bounded stream queue" });
-    const events = prompt.events[Symbol.asyncIterator]();
-    const promptRequest = requestFor(agent, "session/prompt");
-    const notificationClient = client as unknown as {
-      handleNotification(method: string, params: unknown): void;
-    };
-
-    // Drive the parsed-notification boundary synchronously so all 256 accepted deltas occupy the queue before the corresponding JSON-RPC completion.
-    for (let index = 0; index < 256; index += 1) {
-      notificationClient.handleNotification("session/update", {
-        sessionId: "session-123",
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "queued-" + index },
-        },
-      });
+    const prompt = await client.startPrompt({ text: "write a long answer" });
+    for (let index = 0; index < count; index += 1) {
+      agent.sessionUpdate("session-123", { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
     }
-    agent.respond(promptRequest.id as number, { stopReason: "end_turn" });
-    await nextTurn();
+    agent.respond(requestFor(agent, "session/prompt").id as number, { stopReason: "end_turn" });
 
-    await expect(events.next()).rejects.toMatchObject({ code: "acp-session-operation-failed" });
-    await expect(prompt.completion).rejects.toMatchObject({ code: "acp-session-operation-failed" });
-    expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
+    if (fits) {
+      await expect(prompt.completion).resolves.toEqual({ stopReason: "end_turn" });
+      const events = await collectAsyncIterable(prompt.events);
+      expect(events).toHaveLength(count + 1);
+      expect(events.at(-1)).toEqual({ type: "message_complete", stopReason: "end_turn" });
+    } else {
+      await expect(prompt.completion).rejects.toMatchObject({ code: "acp-session-operation-failed" });
+      await expect(collectAsyncIterable(prompt.events)).rejects.toMatchObject({ code: "acp-session-operation-failed" });
+      expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
+    }
   });
 
   it("sends original image blocks only after ACP image capability negotiation", async () => {

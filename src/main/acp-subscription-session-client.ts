@@ -37,6 +37,7 @@ import {
   SubscriptionAttachmentTransportError,
   type SubscriptionPromptAttachment,
 } from "./subscription-attachment-input.js";
+import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { isRecord } from "../shared/is-record.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
@@ -58,7 +59,6 @@ export const ACP_SUBSCRIPTION_IMAGE_ATTACHMENT_LIMITS: SubscriptionImageAttachme
 });
 const MAX_PROMPT_TEXT_BYTES = 512 * 1024;
 const MAX_STREAM_CHUNK_BYTES = 256 * 1024;
-const MAX_QUEUED_STREAM_EVENTS = 256;
 const MAX_SESSION_ID_LENGTH = 512;
 const MAX_RPC_METHOD_LENGTH = 256;
 const MAX_RPC_ID_LENGTH = 512;
@@ -221,7 +221,7 @@ export interface AcpSubscriptionPromptHandle {
 
 interface StartedPrompt {
   requestId: number;
-  readonly queue: AsyncEventQueue<StreamEvent>;
+  readonly queue: SubscriptionEventQueue;
   readonly resolve: (result: AcpSubscriptionPromptResult) => void;
   readonly reject: (error: Error) => void;
   readonly abortSignal?: AbortSignal;
@@ -234,67 +234,6 @@ class AcpRemoteRpcError extends Error {
   constructor(readonly authenticationRequired: boolean) {
     super("acp-remote-rpc-error");
     this.name = "AcpRemoteRpcError";
-  }
-}
-
-// Minimal bounded async queue used by the one active ACP prompt.
-class AsyncEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private waiter: {
-    resolve: (result: IteratorResult<T>) => void;
-    reject: (reason: Error) => void;
-  } | null = null;
-  private failure: Error | null = null;
-  private done = false;
-
-  push(value: T): boolean {
-    if (this.done || this.failure) return true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value, done: false });
-      return true;
-    }
-    if (this.values.length >= MAX_QUEUED_STREAM_EVENTS) return false;
-    this.values.push(value);
-    return true;
-  }
-
-  finish(): void {
-    if (this.done || this.failure) return;
-    this.done = true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value: undefined as never, done: true });
-    }
-  }
-
-  fail(error: Error): void {
-    if (this.failure || this.done) return;
-    this.values.length = 0;
-    this.failure = error;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.reject(error);
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () => this.next(),
-    };
-  }
-
-  private async next(): Promise<IteratorResult<T>> {
-    if (this.failure) throw this.failure;
-    const value = this.values.shift();
-    if (value !== undefined) return { value, done: false };
-    if (this.done) return { value: undefined as never, done: true };
-    return new Promise<IteratorResult<T>>((resolveWaiter, rejectWaiter) => {
-      this.waiter = { resolve: resolveWaiter, reject: rejectWaiter };
-    });
   }
 }
 
@@ -442,7 +381,7 @@ export class AcpSubscriptionSessionClient {
     const prompt = this.promptBlocks(text, input.attachments);
     this.assertPromptFitsRpcLimit(sessionId, prompt, prompt.length > 1);
 
-    const queue = new AsyncEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new AcpSubscriptionSessionError("acp-session-operation-failed"));
     let resolveCompletion: (result: AcpSubscriptionPromptResult) => void = () => {};
     let rejectCompletion: (error: Error) => void = () => {};
     const completion = new Promise<AcpSubscriptionPromptResult>((resolvePrompt, rejectPrompt) => {

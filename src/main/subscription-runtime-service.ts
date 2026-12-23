@@ -58,6 +58,7 @@ import {
   type CodexConversationTokenUsage,
 } from "./codex-conversation-runtime.js";
 import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
+import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
 import {
@@ -346,8 +347,6 @@ export class AcpSubscriptionRuntimeRegistry {
     return Object.freeze({ runtimeHome, workspaceDir, runtimeTempDir });
   }
 }
-
-const MAX_QUEUED_EVENTS = 256;
 
 export type SubscriptionOpenAuthorizationUrl = OpenOAuthLogin;
 
@@ -736,68 +735,6 @@ function codexReportedSubscriptionUsage(
   });
 }
 
-// Bounded single-consumer bridge from callback-style Codex events.
-class SubscriptionEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private waiter: {
-    resolve: (value: IteratorResult<T>) => void;
-    reject: (reason: Error) => void;
-  } | null = null;
-  private completed = false;
-  private failure: Error | null = null;
-
-  push(value: T): void {
-    if (this.completed || this.failure) return;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value, done: false });
-      return;
-    }
-    this.values.push(value);
-    if (this.values.length > MAX_QUEUED_EVENTS) {
-      this.fail(new SubscriptionRuntimeServiceError("subscription-operation-failed"));
-    }
-  }
-
-  finish(): void {
-    if (this.completed || this.failure) return;
-    this.completed = true;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.resolve({ value: undefined as never, done: true });
-    }
-  }
-
-  fail(error: Error): void {
-    if (this.failure) return;
-    // A late native-host rejection or transport failure must invalidate a scheduled tool boundary rather than letting already-buffered events run.
-    this.completed = false;
-    this.values.length = 0;
-    this.failure = error;
-    if (this.waiter) {
-      const waiter = this.waiter;
-      this.waiter = null;
-      waiter.reject(error);
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: (): Promise<IteratorResult<T>> => {
-        const value = this.values.shift();
-        if (value !== undefined) return Promise.resolve({ value, done: false });
-        if (this.failure) return Promise.reject(this.failure);
-        if (this.completed) return Promise.resolve({ value: undefined as never, done: true });
-        return new Promise<IteratorResult<T>>((resolve, reject) => {
-          this.waiter = { resolve, reject };
-        });
-      },
-    };
-  }
-}
-
 class CodexSubscriptionTextSession implements SubscriptionTextSession {
   readonly provider = "codex" as const;
   private stopped = false;
@@ -841,7 +778,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     if (this.stopped) throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
     if (abortSignal?.aborted) throw abortError();
 
-    const queue = new SubscriptionEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new SubscriptionRuntimeServiceError("subscription-operation-failed"));
     let completed = false;
     let toolBoundary = false;
     let aborted = false;
@@ -1032,7 +969,7 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
     if (this.stopped) throw new SubscriptionRuntimeServiceError("subscription-operation-failed");
     if (abortSignal?.aborted) throw abortError();
 
-    const queue = new SubscriptionEventQueue<StreamEvent>();
+    const queue = new SubscriptionEventQueue(() => new SubscriptionRuntimeServiceError("subscription-operation-failed"));
     let completed = false;
     let toolBoundary = false;
     let aborted = false;
