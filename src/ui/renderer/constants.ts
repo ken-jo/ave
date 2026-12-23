@@ -130,7 +130,10 @@ export function getReasoningDepths(outputTokenLimit?: number, route?: {
   vendor: LLMVendor; model: string; baseUrl?: string; catalogModel?: string; reasoning?: ResolvedReasoningSupport;
 }) {
   const plan = route ? planReasoning({ ...route, enableThinking: true, budgetTokens: 8_000, request: { hasTools: false } }) : undefined;
-  const acceptsMax = route ? catalogModelFor(route.vendor, route.model, route.catalogModel, route.baseUrl)?.model.reasoning?.effort?.includes("max") === true : false;
+  const reportedEfforts = route?.reasoning?.source === "endpoint-report" ? route.reasoning.efforts : undefined;
+  const acceptsMax = route
+    ? (reportedEfforts ?? catalogModelFor(route.vendor, route.model, route.catalogModel, route.baseUrl)?.model.reasoning?.effort)?.includes("max") === true
+    : false;
   const qualitative = plan?.kind === "openai-effort" || plan?.kind === "anthropic-adaptive"
     || (plan?.kind === "endpoint-reasoning" && plan.control !== "include_reasoning");
   const rungs = qualitative ? REASONING_EFFORT_RUNGS.filter((rung) => rung.key !== "max" || acceptsMax)
