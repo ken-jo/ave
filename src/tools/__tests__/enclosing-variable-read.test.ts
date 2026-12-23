@@ -265,6 +265,16 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     expect(await run("$p='..\\docs\\a.md'; Get-Content $p")).toMatchObject({ isError: false, launches: 1 });
   });
 
+  it("refuses an alias before any scan, but not another letter case", async () => {
+    symlinkSync(join(root, "docs"), join(root, "alias"), "junction");
+    const observe = vi.spyOn(shellLaunch, "observeMxcShellFilesystem");
+    expect(await run("$p='..\\alias'; Get-ChildItem $p")).toMatchObject(incomplete);
+    expect(observe).not.toHaveBeenCalled();
+    const read = await run("$p='..\\DOCS\\A.md'; Get-Content $p");
+    expect(read).toMatchObject({ isError: false, launches: 1 });
+    expect(granted(read)).toEqual([project, join(root, "docs", "a.md")]);
+  });
+
   it("limits a named folder, not the repository around a named file", async () => {
     for (let index = 0; index < 1_001; index++) writeFileSync(join(root, "docs", `${index}.md`), "");
     expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject(incomplete);

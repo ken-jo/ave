@@ -56,7 +56,7 @@ import { z } from "zod";
 
 import { spawnWindowsJobProcess } from "../main/windows-job-launcher.js";
 import { t } from "../i18n/index.js";
-import type { HeldWindowsPolicy, HeldWindowsRun, WindowsHoldVerdict } from "../shared/windows-path-facts.js";
+import { type HeldWindowsPolicy, type HeldWindowsRun, type WindowsHoldVerdict, windowsPathKey } from "../shared/windows-path-facts.js";
 import {
   createDynamicTool,
   ZodTool,
@@ -5603,6 +5603,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
   if (usedBindings.size !== bindings.size) return;
   const resolvedAst = { ...ast, commands: resolvedCommands };
   const enclosingReads = new Set<string>();
+  let aliased = false;
   const pathJudgment = withLocalityDecision(() => {
     const violation = findPowerShellAstPathViolationInDecision(resolvedAst, cwd, project, [], true, command, undefined, enclosingReadRoot);
     if (violation) return { violation };
@@ -5616,8 +5617,9 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
         if (enclosingReadRoot === undefined || !within(enclosingReadRoot)) {
           return { violation: { kind: "sandbox-boundary", reason: "PowerShell path is outside the project", candidate: label } satisfies ShellPathPolicyViolation };
         }
-        // The spelling the command opens: when it passes a link, it differs from the admitted target and the launch is refused.
-        enclosingReads.add(win32Path.resolve(canonicalizePathForMatch(cwd), value));
+        // The command opens its own spelling, and only the target is granted: a link or short name on the way refuses before any scan.
+        aliased ||= windowsPathKey(win32Path.resolve(canonicalizePathForMatch(cwd), value)) !== windowsPathKey(canonical);
+        enclosingReads.add(canonical);
       }
       const protectedName = [absolute, canonical].some(path => {
         const spelling = `/${path.replaceAll("\\", "/").toLowerCase()}/`;
@@ -5628,6 +5630,7 @@ export function proveContainedVariableReads(parse: PreCardPowerShellParse, proje
     }
   });
   if (pathJudgment) return { violation: pathJudgment.violation };
+  if (aliased) return;
   // Pin the expected variable values before the child issues any read.
   const guard = [...guards].map(([name, value]) => `(${name} -isnot [string] -or ${name} -cne ${quotePowerShellPath(value)})`).join(" -or ");
   const guardedCommand = `${command.slice(0, end)}; if (${guard}) { throw 'PowerShell path value changed' }${command.slice(end)}`;
