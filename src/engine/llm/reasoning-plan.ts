@@ -128,6 +128,11 @@ function planReasoningLevel(params: {
       : { kind: "endpoint-reasoning", control: support.control, requestedEffort, effort: accepted?.length ? nearestAcceptedEffort(requestedEffort, accepted) : requestedEffort, source: "endpoint-report" };
   }
   if (params.vendor === "claude") {
+    const reportedEfforts = support?.source === "endpoint-report" ? support.efforts : undefined;
+    if (reportedEfforts) {
+      const requestedEffort = params.requestedEffort ?? reasoningEffortForBudget(params.budgetTokens);
+      return { kind: "anthropic-adaptive", requestedEffort, effort: nearestAcceptedEffort(requestedEffort, reportedEfforts), source: "endpoint-report" };
+    }
     const source = "model-catalog";
     const shape = claudeRequestShape(entry);
     if (shape.numericThinking) {
