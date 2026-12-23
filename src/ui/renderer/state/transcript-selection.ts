@@ -5,6 +5,14 @@ interface Point { turn: number; offset: number }
 /** One content for the clipboard, plain and formatted. */
 export interface CopyText { text: string; html: string }
 interface Projection { revision: TranscriptTurn; text: string; changed?: boolean }
+/** An end of a selection with the text that its offset was counted in. */
+interface End extends Point { text: string }
+
+/** Whether an offset is the same place in this text: only after the same characters. */
+function holds(text: string, end: { text: string; offset: number }) {
+  return text.startsWith(end.text.slice(0, end.offset));
+}
+
 // Keep the logical selection in memory with its view, independent of the
 // lifetime of a mounted viewport or of the browser's native selection.
 export class TranscriptSelection {
@@ -134,7 +142,9 @@ export function read(elements: Element[], turn = 0) {
   return { runs, text, filled };
 }
 
-function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean) {
+/** Reads the mounted turns. A text saved before is only marked when it changed, unless `renew` lets the current one replace it. */
+function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean,
+  renew?: (turn: number, text: string, saved: Projection) => boolean) {
   const all: Run[] = [];
   for (const marker of root.querySelectorAll<HTMLElement>("[data-window-turn]")) {
     const turn = Number(marker.dataset.windowTurn);
@@ -142,7 +152,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
     const { runs, text } = read(rowsAfter(marker), turn);
     for (const run of runs) all.push(run);
     const saved = rows.get(turn);
-    if (!saved && turns[turn]) rows.set(turn, { revision: turns[turn], text });
+    if (turns[turn] && (!saved || renew?.(turn, text, saved))) rows.set(turn, { revision: turns[turn], text });
     else if (saved && saved.text !== text) saved.changed = true;
   }
   return all;
@@ -241,9 +251,9 @@ export function bindTranscriptSelection(
   let frame = 0;
   let highlight: Highlight | undefined;
   // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
-  let caret: Point & { message: string; elements: Element[]; node: Node | null; at: number } | undefined;
+  let caret: { message: string; elements: Element[]; node: Node | null; at: number; data: string; end?: End } | undefined;
   // Where a click with Shift starts from while that row is not mounted, with the row as it was.
-  let origin: Point & { message: string; elements: Element[] } | undefined;
+  let origin: End & { message: string; elements: Element[] } | undefined;
   let clicked: typeof origin;
   let pressed = false;
   // Every row is in the page for the length of a copy.
@@ -347,13 +357,15 @@ export function bindTranscriptSelection(
       if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
       return;
     }
-    const runs = project(root, turns(), rows);
+    // Both ends are counted now, so the texts are saved as they are now.
+    const runs = project(root, turns(), rows, undefined, () => true);
     const range = selection.getRangeAt(0);
     const forward = range.startContainer === selection.anchorNode && range.startOffset === selection.anchorOffset;
     const start = point(runs, selection.anchorNode, selection.anchorOffset, forward);
     const end = point(runs, selection.focusNode, selection.focusOffset, !forward);
     if (start && end) {
       state.anchor = origin ?? start;
+      if (origin) rows.set(origin.turn, { revision: turns()[origin.turn], text: origin.text });
       state.focus = end;
       // The selection is saved now and needs no rows.
       if (kept.length) keep();
@@ -392,18 +404,24 @@ export function bindTranscriptSelection(
     if (dy) root.scrollTop += dy;
     const caret = doc.caretRangeFromPoint?.(pointer.clientX, Math.max(bounds.top + 4, Math.min(y, bounds.bottom - 4)));
     if (caret && state.retained) {
-      const runs = project(root, turns(), rows);
-      state.focus = point(runs, caret.startContainer, caret.startOffset) ?? state.focus;
+      const { anchor } = state;
+      const runs = project(root, turns(), rows, undefined, (turn, text, { text: saved }) =>
+        turn !== anchor.turn || holds(text, { text: saved, offset: anchor.offset }));
+      const place = point(runs, caret.startContainer, caret.startOffset);
+      // Both ends of one turn are counted in the same text.
+      if (place && !rows.get(place.turn)?.changed) state.focus = place;
       paint(runs);
     }
     if (dy) frame = win.requestAnimationFrame(extend);
   };
-  // The browser's own selection, from one point to another. Its rows and those up to the view are mounted for it.
-  const select = (from: Point, to: Point) => {
+  // The browser's own selection, from one end to another. Its rows and those up to the view are mounted for it.
+  // False if the text before an end is not the one that it was counted in.
+  const select = (from: End, to: End) => {
     keep(Math.min(from.turn, to.turn), Math.max(from.turn, to.turn));
-    const runs = project(root, turns(), new Map(), turn => turn === from.turn || turn === to.turn);
-    const [start, end] = [from, to].map(({ turn, offset }) => {
-      const run = runs.findLast(item => item.turn === turn && item.offset <= offset);
+    const [start, end] = [from, to].map(item => {
+      const { runs, text } = read(elementsOf(item.turn), item.turn);
+      const { offset } = item;
+      const run = holds(text, item) ? runs.findLast(run => run.offset <= offset) : undefined;
       return run && { node: run.node, offset: Math.min(run.node.length, offset - run.offset) };
     });
     if (start && end) doc.getSelection()?.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
@@ -425,23 +443,30 @@ export function bindTranscriptSelection(
     if (!root.clientHeight) return;
     clear();
     if (!event.shiftKey || !caret || !root.contains(event.target as Node)) return;
-    const { message, elements } = caret;
-    // What the turn shows above the caret can have changed since the click.
-    const run = read(elements).runs.find(({ node }) => node === caret?.node);
-    const offset = run ? run.offset + caret.at : caret.offset;
+    const { message, elements, node, at, data } = caret;
     const turn = turns().findIndex(item => item.messageKey === message);
     const selection = doc.getSelection();
-    const held = selection && point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset);
-    // The browser extends its selection from the caret, and loses the caret with its row.
-    if (turn < 0 || (held?.turn === turn && held.offset === offset)) return;
-    if (mounted(turn)) {
-      select({ turn, offset }, { turn, offset });
+    // What the turn shows above the caret can have changed since the click.
+    const { runs: own, text } = read(elements);
+    const run = own.find(item => item.node === node && holds(item.node.data, { text: data, offset: at }));
+    const end = run ? { turn, text, offset: run.offset + at } : caret.end && { ...caret.end, turn };
+    if (turn < 0 || !end || !holds(text, end)) {
+      // The place is lost: this click starts anew.
+      caret = undefined;
+      selection?.removeAllRanges();
       return;
     }
     const runs = project(root, turns(), new Map());
+    const held = selection && point(runs, selection.anchorNode, selection.anchorOffset);
+    // The browser extends its selection from the caret, and loses the caret with its row.
+    if (held?.turn === turn && held.offset === end.offset) return;
+    if (mounted(turn)) {
+      select(end, end);
+      return;
+    }
     const edge = turn < (runs[0]?.turn ?? 0) ? runs[0] : runs[runs.length - 1];
     if (!edge) return;
-    origin = { turn, offset, elements, message };
+    origin = { ...end, text, elements, message };
     selection?.collapse(edge.node, edge === runs[0] ? 0 : edge.node.length);
   }, options);
   // The command that selects everything, from a key or a menu, starts at an element around the transcript.
@@ -467,11 +492,14 @@ export function bindTranscriptSelection(
   const release = (event: PointerEvent) => {
     if (secondary(event)) return;
     const selection = doc.getSelection();
-    if (root.clientHeight && !event.shiftKey) {
-      const place = selection && root.contains(selection.anchorNode)
-        ? point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset) : undefined;
-      caret = place && { ...place, message: turns()[place.turn].messageKey, elements: elementsOf(place.turn),
-        node: selection?.anchorNode ?? null, at: selection?.anchorOffset ?? 0 };
+    if (root.clientHeight && (!event.shiftKey || !caret)) {
+      const shown = new Map<number, Projection>();
+      const node = selection?.anchorNode ?? null;
+      const at = selection?.anchorOffset ?? 0;
+      const place = point(project(root, turns(), shown), node, at);
+      const turn = place?.turn ?? -1;
+      caret = turn < 0 ? undefined : { message: turns()[turn].messageKey, elements: elementsOf(turn), node, at, data: node?.nodeValue ?? "",
+        end: place && { ...place, text: shown.get(turn)?.text ?? "" } };
     }
     pointer = undefined;
     pressed = false;
@@ -544,7 +572,8 @@ export function bindTranscriptSelection(
       && turns().some((_, i) => i > Math.min(anchor.turn, focus.turn) && i < Math.max(anchor.turn, focus.turn) && !rows.has(i))) {
       const before = kept;
       copying = true;
-      const whole = select(anchor, focus) && !gapsOf(root).length;
+      const [from, to] = [anchor, focus].map(end => ({ ...end, text: rows.get(end.turn)?.text ?? "" }));
+      const whole = select(from, to) && !gapsOf(root).length;
       win.dispatchEvent(new win.Event("copy"));
       win.setTimeout(() => {
         selection?.removeAllRanges();

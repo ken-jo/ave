@@ -475,6 +475,37 @@ describe("transcript window", () => {
     }
   });
 
+  it("copies a drag in an answer being written from its text at the last step of the drag", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = Array.from({ length: 31 }, (_, i) => makeTurn(i, [{ kind: "user", text: String(i) }], i === 30));
+    const marker = document.createElement("span");
+    marker.dataset.windowTurn = "30";
+    const step = document.createElement("p");
+    const answer = document.createElement("p");
+    step.textContent = "9s";
+    answer.textContent = "One two";
+    host.append(marker, step, answer);
+    const state = new TranscriptSelection();
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, vi.fn(), vi.fn(), () => ({ text: "", html: "" }));
+    const drag = (end: number) => {
+      document.getSelection()?.setBaseAndExtent(answer.firstChild as Text, 0, answer.firstChild as Text, end);
+      document.dispatchEvent(new Event("selectionchange"));
+      return state.anchor && state.focus && selectedText(turns, state.rows, state.anchor, state.focus);
+    };
+    try {
+      expect(drag(3)).toBe("One");
+      step.textContent = "10s";
+      answer.textContent = "One two three";
+      expect(drag(13)).toBe("One two three");
+    } finally {
+      document.getSelection()?.removeAllRanges();
+      release?.();
+      host.remove();
+    }
+  });
+
   it("copies what was selected of an answer that has grown since, and nothing of a finished one that changed", () => {
     const part = { kind: "assistant", text: "First words", streaming: true } as const;
     const before = makeTurn(0, [{ kind: "user", text: "Q" }, part], true);
@@ -1091,10 +1122,10 @@ describe("transcript window", () => {
       expect(copy()).toBe("99\n300\n30");
     });
 
-    it("gives the browser every row for a drag that jumped over turns, and drops them again", () => {
-      const { around, text, mounted, select, copy, settled } = selectable(100);
+    /** Drags from a place in the text of row 100 over turns that never were in the page to row 400. */
+    function jump({ around, text, select }: ReturnType<typeof selectable>, offset: number) {
       fireEvent.pointerDown(text(100).parentElement as HTMLElement);
-      select(text(100), 1, text(101), 1);
+      select(text(100), offset, text(101), 1);
       const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
       onTestFinished(() => { frames.mockRestore(); Reflect.deleteProperty(document, "caretRangeFromPoint"); });
       fireEvent.pointerMove(document, { buttons: 1, clientY: 100 });
@@ -1104,12 +1135,52 @@ describe("transcript window", () => {
       Object.defineProperty(document, "caretRangeFromPoint", { value: () => range, configurable: true });
       act(() => { frames.mock.lastCall?.[0](0); });
       fireEvent.pointerUp(document);
+    }
+
+    it("gives the browser every row for a drag that jumped over turns, and drops them again", () => {
+      const page = selectable(100);
+      const { text, mounted, copy, settled } = page;
+      jump(page, 1);
       const few = mounted();
       expect(copy()).toBeUndefined();
       expect(document.getSelection()?.containsNode(text(250))).toBe(true);
       expect([document.getSelection()?.anchorNode, document.getSelection()?.focusNode]).toEqual([text(100), text(400)]);
       settled();
       expect(mounted()).toBe(few);
+    });
+
+    /** Row 100 is the answer to row 99, so its text can change while the message stays the same one. */
+    const answered = (answer: string): ChatEntry[] => [...rows(100), { kind: "assistant", text: answer, messageId: "answer" },
+      ...rows(500).map((_, i) => user(`later ${i}`))];
+
+    it.each([
+      ["refuses the copy of a jumped drag when the text before its end changed", "The first answer", true],
+      ["copies a jumped drag when text came after its end only", "Answer one and more", false],
+    ])("%s", (_name, now, refused) => {
+      const page = selectable(100, answered("Answer one"));
+      const { show, send, settled } = page;
+      jump(page, 7);
+      show(answered(now));
+      const setData = vi.fn();
+      expect(send("copy", { clipboardData: { setData } })).toBe(refused);
+      expect(setData).not.toHaveBeenCalled();
+      if (!refused) expect(document.getSelection()?.anchorOffset).toBe(7);
+      settled();
+    });
+
+    it("starts anew with a far click with Shift when the row of the last click came back with other text", () => {
+      const { around, row, text, show, select, selection } = selectable(100, answered("Answer one"));
+      const target = text(100).parentElement as HTMLElement;
+      fireEvent.pointerDown(target);
+      select(text(100), 7, text(100), 7);
+      fireEvent.pointerUp(target);
+      around(400);
+      expect(row(100)).toBeNull();
+      show(answered("The first answer"));
+      around(101);
+      expect(text(100).data).toBe("The first answer");
+      fireEvent.pointerDown(text(101).parentElement as HTMLElement, { shiftKey: true });
+      expect(selection.rangeCount).toBe(0);
     });
 
     it("copies the turns at the ends and between without hidden text, and as the page shows mentions, pasted texts and lists", () => {
