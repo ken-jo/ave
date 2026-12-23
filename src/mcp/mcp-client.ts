@@ -9,7 +9,7 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { waitForMcpExit } from "./stdio-ownership.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -74,6 +74,8 @@ export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   processExists,
+  launchGateKeepsEnvironment,
+  spawnGatedManagedProcess,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
@@ -2166,22 +2168,40 @@ class StdioTransport implements McpTransport {
     }
     // Killing a launcher such as npx or uv leaves the server it started. Their own process group ends them together.
     const processGroup = process.platform !== "win32";
-    this.process = this.attempt.createChild("legacy", () => {
-      assertCreate();
-      return spawn(executable, spawnCommand.args, {
-        stdio: ["pipe", "pipe", "pipe"],
-        detached: processGroup,
-        // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
-        windowsHide: true,
-        env: baseEnv,
-        ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+    // The gate's watcher also ends that group when Ave is killed. It cannot hand on every variable name a config may set.
+    const gated = processGroup && launchGateKeepsEnvironment(baseEnv);
+    const label = `mcp:${this.config.id}`;
+    const options: SpawnOptions = {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: processGroup,
+      // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
+      windowsHide: true,
+      env: baseEnv,
+      ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+    };
+    let released: Promise<ChildProcess> | undefined;
+    try {
+      this.process = this.attempt.createChild("legacy", () => {
+        assertCreate();
+        if (!gated) return spawn(executable, spawnCommand.args, options);
+        let launched: ChildProcess | undefined;
+        released = spawnGatedManagedProcess(executable, spawnCommand.args, options,
+          { label, onSpawn: (child) => { launched = child; }, assertStillValid: () => this.assertLaunchCurrent() });
+        released.catch(() => undefined);
+        if (!launched) throw new Error("MCP server launch gate did not start");
+        return launched;
       });
-    });
+    } catch (error) {
+      // The gate's own refusal says why there is no process.
+      await released;
+      throw error;
+    }
 
-    trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}`, killProcessGroup: processGroup });
+    if (!gated) trackManagedChildProcess(this.process, { label, killProcessGroup: processGroup });
     this.processStdin = this.process.stdin;
     this.processStdout = this.process.stdout;
     this.setupProcessHandlers();
+    await released;
   }
 
 

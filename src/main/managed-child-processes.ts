@@ -74,6 +74,11 @@ const PROCESS_GROUP_LAUNCH_GATE = [
   'exec "$@"',
 ].join("\n");
 
+/** The gate is a shell: macOS strips `DYLD_*` from its environment, and it does not hand on names it cannot hold itself. */
+export function launchGateKeepsEnvironment(env: NodeJS.ProcessEnv): boolean {
+  return Object.keys(env).every((name) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) && name !== "IFS" && !name.startsWith("DYLD_"));
+}
+
 type LaunchBoundary = "before-registration" | "registration-written" | "acknowledged" | "released";
 
 interface GatedLaunchOptions {

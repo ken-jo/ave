@@ -48,6 +48,8 @@ vi.mock("node:child_process", async original => ({
     if (typeof callback === "function") callback(new Error("execFile is not faked in mcp-client tests"));
   },
 }));
+vi.mock("../../main/managed-child-processes.js", async original => (await import("../../__tests__/support/ungated-managed-spawn.js"))
+  .withoutLaunchGate(await original()));
 // These tests fake the plain start; the Windows job start has its own.
 vi.mock("../../shared/host-program-path.js", async original => ({
   ...await original<typeof import("../../shared/host-program-path.js")>(),
