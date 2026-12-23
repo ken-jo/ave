@@ -54,8 +54,10 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly searchIndexQueue: SearchIndexWork[] = [];
   private searchIndexBatch: typeof this.searchIndexQueue = [];
   private searchIndexDrain: Promise<void> | undefined;
-  /** Rows the index still owes. `true` starts a check for the row; `false` waits for the next one or for a search. */
-  private readonly pendingSearchWrites = new Map<string, boolean>();
+  /** Rows the index still owes. `turn` waits while a turn of that conversation runs, but not for a search or another row. */
+  private readonly pendingSearchWrites = new Map<string, "now" | "turn">();
+  private searchRepairOwed = false;
+  private searchSettling = false;
   private searchSourceRevision = 0;
   private searchSourceWrites = 0;
   private readonly liveSearchRecovery = new Set<string>();
@@ -75,6 +77,8 @@ export class WindowsSessionRepository extends SessionRepository {
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
     this.runSearchBatch([...this.searchIndexBatch.splice(0), ...this.searchIndexQueue.splice(0)], () => "inactive", () => "inactive");
     this.pendingSearchWrites.clear();
+    this.searchRepairOwed = false;
+    this.searchSettling = false;
     this.lastProjection = undefined;
   }
 
@@ -107,6 +111,8 @@ export class WindowsSessionRepository extends SessionRepository {
         const admit = (): SessionSearchIndexPolicy => revision === this.searchSourceRevision && this.searchSourceWrites === 0
           ? readPolicy() : "inactive";
         this.runSearchBatch(this.searchIndexBatch.splice(0), admit, readPolicy);
+        // A write that is still going on asks again when it ends.
+        if (revision !== this.searchSourceRevision && this.searchSourceWrites === 0 && this.searchWritesDue()) this.scheduleSearchWrites();
       }
     } finally {
       this.searchIndexDrain = undefined;
@@ -170,7 +176,7 @@ export class WindowsSessionRepository extends SessionRepository {
       this.searchSourceRevision += 1;
       this.searchSourceWrites -= 1;
     }
-    this.finishSearchMutation(sessionId, messages);
+    this.finishSearchMutation(sessionId, "turn", messages);
   }
 
   protected override async appendSessionProgressLocked(
@@ -236,9 +242,11 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override onTurnJournalEnded(sessionId: string): void {
-    if (!this.liveSearchRecovery.has(sessionId)) return;
-    this.markSessionChanged(sessionId);
-    this.liveSearchRecovery.delete(sessionId);
+    if (this.liveSearchRecovery.has(sessionId)) {
+      this.markSessionChanged(sessionId);
+      this.liveSearchRecovery.delete(sessionId);
+    }
+    this.settleSearchIndex();
   }
 
   override clearTurnJournal(sessionId: string): void {
@@ -247,6 +255,24 @@ export class WindowsSessionRepository extends SessionRepository {
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
     this.markSessionChanged(sessionId);
     removeTurnInflightRecord(path);
+    this.settleSearchIndex();
+  }
+
+  /** Once per end of a turn: its caller drops the sidecar right after, which would void a check started here. */
+  private settleSearchIndex(): void {
+    if (!this.refreshSearchIndexPolicy || this.searchSettling) return;
+    this.searchSettling = true;
+    queueMicrotask(() => {
+      if (!this.searchSettling) return;
+      this.searchSettling = false;
+      if (this.searchIndexState === "stale") this.searchRepairOwed = true;
+      if (this.searchSourceWrites === 0 && this.searchWritesDue()) this.scheduleSearchWrites();
+    });
+  }
+
+  private searchWritesDue(): boolean {
+    return this.refreshSearchIndexPolicy === undefined || this.searchRepairOwed
+      || [...this.pendingSearchWrites].some(([sessionId, when]) => when === "now" || !this.isTurnJournalLive(sessionId));
   }
 
   private beginSearchMutation(): void {
@@ -264,13 +290,13 @@ export class WindowsSessionRepository extends SessionRepository {
     if (!this.searchSourceWrites && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size && this.hasSearchRepairIntent()) this.searchIndexState = "stale";
   }
 
-  private finishSearchMutation(sessionId: string, messages?: unknown[]): void {
+  private finishSearchMutation(sessionId: string, when: "now" | "turn", messages?: unknown[]): void {
     if (!this.refreshSearchIndexPolicy && !this.searchSourceWrites && !this.pendingSearchWrites.size) {
       this.indexSessionForSearch(sessionId, messages);
       return;
     }
-    this.pendingSearchWrites.set(sessionId, true);
-    if (!this.searchSourceWrites) this.scheduleSearchWrites();
+    this.oweSearchRow(sessionId, when);
+    if (!this.searchSourceWrites && this.searchWritesDue()) this.scheduleSearchWrites();
   }
 
   protected override mutateSessionSearchSource(sessionId: string, write: () => void): void {
@@ -281,7 +307,7 @@ export class WindowsSessionRepository extends SessionRepository {
       this.searchIndexState = "stale";
       throw error;
     }
-    this.finishSearchMutation(sessionId);
+    this.finishSearchMutation(sessionId, "now");
   }
 
   private scheduleSearchWrites(): void {
@@ -300,7 +326,11 @@ export class WindowsSessionRepository extends SessionRepository {
       return;
     }
     this.beginSearchMutation();
-    this.pendingSearchWrites.set(sessionId, this.pendingSearchWrites.get(sessionId) ?? false);
+    this.oweSearchRow(sessionId, "turn");
+  }
+
+  private oweSearchRow(sessionId: string, when: "now" | "turn"): void {
+    if (when === "now" || !this.pendingSearchWrites.has(sessionId)) this.pendingSearchWrites.set(sessionId, when);
   }
 
   private async withSearchSourceWrite<T>(sessionId: string, write: () => Promise<T>): Promise<T> {
@@ -314,7 +344,7 @@ export class WindowsSessionRepository extends SessionRepository {
     } finally {
       this.searchSourceRevision += 1;
       this.searchSourceWrites -= 1;
-      if (this.searchSourceWrites === 0 && [...this.pendingSearchWrites.values()].includes(true)) this.scheduleSearchWrites();
+      if (this.searchSourceWrites === 0 && this.searchWritesDue()) this.scheduleSearchWrites();
     }
   }
 
@@ -330,9 +360,10 @@ export class WindowsSessionRepository extends SessionRepository {
 
   private flushSearchWrites(...[admit, readPolicy]: Parameters<SearchIndexWork>): void {
     const pending = this.pendingSearchWrites;
-    if (pending.size === 0) return;
+    if (pending.size === 0 && !this.searchRepairOwed) return;
     // The sources moved during the check. The rows stay owed; only a refused policy asks for a full repair.
     if (admit() === "inactive" && readPolicy() !== "inactive") return;
+    this.searchRepairOwed = false;
     // Recovery may have already projected every pending source change.
     if (!this.canUseSearchIndex("write", admit) || pending.size === 0) return;
     try {
@@ -389,6 +420,7 @@ export class WindowsSessionRepository extends SessionRepository {
     this.searchIndex.discard();
     this.clearSearchRepairIntent();
     this.pendingSearchWrites.clear();
+    this.searchRepairOwed = false;
     this.searchIndexState = "discarded";
   }
 
@@ -439,6 +471,7 @@ export class WindowsSessionRepository extends SessionRepository {
       this.searchIndex.writeRebuiltSessions(() => this.sessionSearchInputs());
       this.clearSearchRepairIntent();
       this.pendingSearchWrites.clear();
+      this.searchRepairOwed = false;
       this.searchIndexState = "current";
       this.searchIndexChecked = true;
     } finally {
@@ -563,6 +596,7 @@ export class WindowsSessionRepository extends SessionRepository {
       }
     });
 
+    this.searchRepairOwed = this.refreshSearchIndexPolicy !== undefined;
     this.withSearchIndexPolicy((admit) => this.repairAdmittedSearchRowsForProjectDetach(admit));
     return detachedCount;
   }
