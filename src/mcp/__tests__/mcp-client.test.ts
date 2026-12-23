@@ -58,7 +58,7 @@ vi.mock("../../main/uv-runtime.js", () => ({
 }));
 
 // Import after mocks so transport bindings use the test doubles.
-import { McpClient } from "../mcp-client.js";
+import { McpClient, type McpTransport } from "../mcp-client.js";
 import { t } from "../../i18n/index.js";
 import { userServerApproval } from "../user-server-trust.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
@@ -2381,6 +2381,65 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
       await connecting;
       expect(client.getState().status).toBe("error");
       expect(methodsOf(fetchMock)).toEqual(["server/discover", "tools/list"]);
+    });
+
+    describe("a stdio server that is slow to start", () => {
+      const timeout = (ms: string, method: string) => `[mcp-client] ${t("be_mcpClient.requestTimeout", { timeout: ms, method })}`;
+      const slowServer = () => {
+        type Message = { id?: number; method?: string };
+        type Handler<K extends "onMessage" | "onClose"> = Parameters<McpTransport[K]>[0];
+        const peer = { exit: (() => undefined) as Handler<"onClose">, answer: (() => undefined) as Handler<"onMessage">,
+          sent: [] as Message[], ready: false, closed: vi.fn() };
+        const reply = ({ id, method }: Message) => {
+          if (id === undefined || !peer.ready) return;
+          const result = method === "initialize" ? { protocolVersion: "2025-03-26", capabilities: { tools: {} } } : { tools: [TOOL] };
+          peer.answer({ jsonrpc: "2.0", id, result });
+        };
+        const transport: McpTransport = {
+          kind: "stdio", open: async () => undefined, close: async () => { peer.closed(); }, isAlive: () => true,
+          send: async (message) => { peer.sent.push(message as Message); queueMicrotask(() => reply(message as Message)); },
+          onMessage: (handler) => { peer.answer = handler; }, onClose: (handler) => { peer.exit = handler; },
+        };
+        const client = new McpClient({ id: "slow", transport: "stdio", command: "slow-server" },
+          governanceWithPolicy(buildPolicy([stdioApproval("slow", "slow-server")])), new ToolRegistry(), stubbedGlobalNetworkFetch, transport);
+        // Like a real pipe, what was sent before the server was ready is read then.
+        return { client, peer, becomeReady: () => { peer.ready = true; peer.sent.filter(({ method }) => method === "initialize").forEach(reply); } };
+      };
+
+      it.each([[true, "50000", 60_000], [false, "10000", 20_000]])("is stopped with a reason in its own time (asked for by the user: %s)", async (requested, last, total) => {
+        const { client, peer } = slowServer();
+        fakeClientTimers();
+        const failed = client.connect(undefined, { requested }).catch((error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(total - 1);
+        expect(client.getState().status).toBe("connecting");
+        await vi.advanceTimersByTimeAsync(1);
+        const text = t("be_mcpClient.startTimeout", { detail: `${timeout("10000", "server/discover")}; ${timeout(last, "initialize")}` });
+        expect(await failed).toBe(text);
+        expect(client.getState().lastError).toBe(text);
+        expect(peer.closed).toHaveBeenCalled();
+      });
+
+      it("connects after 32 seconds when the user asked for the start", async () => {
+        const { client, becomeReady } = slowServer();
+        fakeClientTimers();
+        const connected = client.connect(undefined, { requested: true });
+        connected.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(32_000);
+        becomeReady();
+        await connected;
+        expect(client.getState()).toMatchObject({ status: "connected", registeredTools: ["mcp_slow_alpha"] });
+        await client.disconnect();
+      });
+
+      it("shows its own reason when it exits while Ave waits", async () => {
+        const { client, peer } = slowServer();
+        fakeClientTimers();
+        const failed = client.connect(undefined, { requested: true }).catch((error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(15_000);
+        peer.exit("process exited (code=1)");
+        expect(await failed).toContain("process exited (code=1)");
+        expect(client.getState().lastError).toBe(await failed);
+      });
     });
 
     it("says the server wants a sign-in", async () => {

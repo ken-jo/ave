@@ -1128,6 +1128,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_mcpClient.requestTimeout": "요청 타임아웃 ({timeout}ms): {method}",
   "be_mcpClient.jsonRpcError": "JSON-RPC 오류 [{code}]: {message}",
   "be_mcpClient.noAnswer": "서버가 제때 응답하지 않아 연결하지 못했습니다. ({detail})",
+  "be_mcpClient.startTimeout": "서버가 제한 시간 안에 시작을 끝내지 못해 Ave가 종료했습니다. 첫 다운로드나 로그인에는 이만큼 걸릴 수 있습니다. 다시 연결하세요. ({detail})",
   "be_mcpClient.signInRequired": "서버가 로그인이나 API 키를 요구합니다. 이 서버의 인증 설정을 확인하세요. ({detail})",
   "be_mcpClient.invalidAnswer": "서버의 응답이 MCP 형식에 맞지 않습니다. ({method})",
   "be_mcpClient.toolPageLimit": "서버의 도구 목록이 한도인 {max}쪽을 넘습니다.",

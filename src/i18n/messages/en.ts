@@ -1126,6 +1126,7 @@ export const en = {
   "be_mcpClient.requestTimeout": "Request timeout ({timeout}ms): {method}",
   "be_mcpClient.jsonRpcError": "JSON-RPC error [{code}]: {message}",
   "be_mcpClient.noAnswer": "The server did not answer in time, so Ave could not connect. ({detail})",
+  "be_mcpClient.startTimeout": "The server did not finish starting in time, so Ave stopped it. A first download or a sign-in can take this long. Connect it again. ({detail})",
   "be_mcpClient.signInRequired": "The server requires a sign-in or an API key. Check this server's authentication settings. ({detail})",
   "be_mcpClient.invalidAnswer": "The server's answer is not valid MCP. ({method})",
   "be_mcpClient.toolPageLimit": "The server's tool list is longer than the limit of {max} pages.",
