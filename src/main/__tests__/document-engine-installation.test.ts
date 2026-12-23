@@ -85,7 +85,7 @@ vi.mock("../codex-executable-location.js", async (original) => ({ ...await origi
 }, createPrivateTempDirectory: () => mkdtemp(join(home, "conversion-")) }));
 vi.mock("../managed-child-processes.js", async original => ({
   ...await original<typeof import("../managed-child-processes.js")>(),
-  spawnManaged: vi.fn(() => { throw new Error("Unexpected conversion launch"); }),
+  spawnGatedManagedProcess: vi.fn(() => { throw new Error("Unexpected conversion launch"); }),
 }));
 vi.mock("../document-engine-release-pins.js", async () => {
   const { createHash } = await import("node:crypto");
@@ -403,7 +403,7 @@ it("reports an engine integrity error when the publisher check refuses a start",
   fixtures.verifyPlatform.mockRejectedValue(new Error("Document engine signature is invalid"));
 
   const { createDocumentObservationEngine } = await import("../../observation/libreoffice-engine.js");
-  const { spawnManaged } = await import("../managed-child-processes.js");
+  const { spawnGatedManagedProcess } = await import("../managed-child-processes.js");
   const engine = createDocumentObservationEngine();
   // The simulated macOS resident needs a UID to derive its instance pipe before launch verification.
   const lentUid = process.getuid === undefined;
@@ -412,7 +412,7 @@ it("reports an engine integrity error when the publisher check refuses a start",
     await expect.soft(engine.parse(Buffer.from("table"), "xlsx", 0, signal, { sessionId: "conversion" })).rejects.toMatchObject({
       name: "TableDocumentError", code: "engine-integrity-failed", cause: { code: "signature-failed" },
     });
-    expect.soft(spawnManaged).not.toHaveBeenCalled();
+    expect.soft(spawnGatedManagedProcess).not.toHaveBeenCalled();
     await expect.soft(installer.getVerifiedDocumentEngineInstallation(signal)).rejects.toMatchObject({ code: "signature-failed" });
     expect(() => admitted.assertCurrent()).toThrow(expect.objectContaining({ code: "signature-failed" }));
   } finally {
