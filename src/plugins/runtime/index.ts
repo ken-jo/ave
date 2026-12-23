@@ -1686,6 +1686,8 @@ abstract class PluginRuntimeState {
   protected readonly pluginLifecycleGenerations = new Map<string, number>();
   /** Quarantine unknowable in-process work for the process lifetime; uncancellable bodies must not overlap a new incarnation. */
   protected readonly quarantinedPluginLifecycles = new Map<string, string>();
+  /** Quarantines whose only cause is one stop past its limit beside the running plugin; a retirement retry that sees it end lifts them. */
+  protected readonly lateStops = new Map<string, { readonly running: LoadedPlugin; readonly instance: RuntimePlugin }>();
   /** HostApi incarnations whose plugin factory has not committed an instance. */
   private readonly pendingHostApiIncarnations = new Map<string, Set<() => void>>();
   /** A RuntimePlugin instance's stop hook must execute at most once. */
@@ -2510,6 +2512,27 @@ abstract class PluginRuntimeState {
     this.markFailed(canonicalId);
   }
 
+  /** Quarantine for a stop still running past its limit; a retirement retry that sees it end lifts the quarantine. */
+  private quarantineLateStop(pluginId: string, reason: string, instance: RuntimePlugin): void {
+    const running = this.plugins.get(pluginId);
+    const known = this.lateStops.get(pluginId);
+    const only = known ? known.instance === instance && known.running === running : !this.isPluginLifecycleQuarantined(pluginId);
+    this.quarantinePluginLifecycle(pluginId, reason);
+    if (only && running && running.instance !== instance) this.lateStops.set(pluginId, { running, instance });
+  }
+
+  /** The predecessor's stop, which includes its verified exit, succeeded after its limit: use the running successor. */
+  private recoverFromLateStop(pluginId: string, instance: RuntimePlugin): void {
+    const late = this.lateStops.get(pluginId);
+    if (late?.instance !== instance) return;
+    this.lateStops.delete(pluginId);
+    if (this.isShuttingDown() || this.plugins.get(pluginId) !== late.running || this.inactivePluginIds.has(pluginId)) return;
+    for (const id of [pluginId, ...(this.knownInstallAliases.get(pluginId) ?? [])]) this.quarantinedPluginLifecycles.delete(id);
+    this.failedPluginIds.delete(pluginId);
+    log.info(`${pluginId} recovered: its previous process ended after the stop limit`);
+    this.onRuntimeUpdated?.(pluginId);
+  }
+
   protected adoptPluginLifecycleIdentity(
     requestedPluginId: string,
     canonicalPluginId: string,
@@ -2655,6 +2678,7 @@ abstract class PluginRuntimeState {
         () => new Error(`stop timeout (>${stopBudgetMs}ms)`),
       );
       logPluginLifecycle("debug", { pluginId, phase: PluginPhase.STOP_OK }, "plugin stopped");
+      this.recoverFromLateStop(pluginId, instance);
       return true;
     } catch (err) {
       if (err instanceof PluginRuntimeShutdownError) return false;
@@ -2664,7 +2688,9 @@ abstract class PluginRuntimeState {
           failure = mxcRetirement.quarantine(err);
           this.quarantinePluginLifecycle(pluginId, errorMessage(failure));
         }
-      } else if (settled || quarantineOnTimeout) {
+      } else if (!settled && quarantineOnTimeout) {
+        this.quarantineLateStop(pluginId, (err as Error).message, instance);
+      } else if (settled) {
         this.quarantinePluginLifecycle(pluginId, (err as Error).message);
       }
       logPluginLifecycle("error", { pluginId, phase: PluginPhase.STOP_FAIL, err: failure }, "plugin stop failed");
@@ -2838,6 +2864,8 @@ abstract class PluginRuntimeState {
     attempt?: PluginLoadAttemptResources,
   ): void {
     this.failedPluginIds.add(pluginId);
+    // Any further failure is a reason of its own, which a late stop does not settle.
+    this.lateStops.delete(pluginId);
     this.disabledPluginIds.delete(pluginId);
     if (stub) {
       this.failedPluginStubs.set(pluginId, stub);
@@ -6508,6 +6536,11 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
       throw new Error("Reload local content to restart a local build");
     };
     if (!requiresRestart()) return undefined;
+    if (this.lateStops.has(canonicalPluginId)) {
+      // The predecessor may still end in time; its retirement attempts bound this wait.
+      await Promise.allSettled((this.generationLifecycle?.listRetiringGenerations() ?? [])
+        .filter((retiring) => retiring.pluginId === canonicalPluginId).map((retiring) => retiring.retired));
+    }
     this.assertPluginLifecycleAvailable(canonicalPluginId);
     if (!this.plugins.has(canonicalPluginId) && !this.confinedRestartClaims.has(canonicalPluginId)
       && this.loadFailureInfo.get(canonicalPluginId)?.installFailureKind === "sandbox-grant-outside-ceiling") {
