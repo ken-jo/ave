@@ -86,6 +86,21 @@ describe("the proxy page", () => {
     expect(writer).toHaveBeenCalledExactlyOnceWith({ manualUrl: "http://proxy.test:3128", bypass: ".lan", username: "", checkOnly: true });
   });
 
+  it("keeps the form open when the proxy refuses the stored password on the switch to manual", async () => {
+    const stored = view({ ...MANUAL, mode: "system" }, { hasCredentials: true, username: "alice" });
+    const { writer } = await mountPage(stored, (patch) => (patch.password
+      ? { ok: true, view: { ...stored, settings: { ...stored.settings, mode: "manual" } } }
+      : { ok: false, error: "proxy-password-rejected" }));
+    fireEvent.click(screen.getByTestId("proxy-mode-manual"));
+    await waitFor(() => expect(screen.getByTestId("proxy-error").textContent).not.toBe(""));
+    expect(writer).toHaveBeenCalledExactlyOnceWith({ mode: "manual" });
+    expect(screen.getByTestId("proxy-mode-manual").getAttribute("aria-checked")).toBe("true");
+    type("password", "new");
+    fireEvent.click(screen.getByTestId("proxy-save"));
+    await waitFor(() => expect(writer).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "manual", password: "new" })));
+    await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t("proxyTab.saved")));
+  });
+
   it("says that a refused password is held back until a check succeeds", async () => {
     await mountPage(view(MANUAL, { hasCredentials: true, username: "alice", passwordHeldBack: true }), () => ({ ok: true, check: "ok", view: view(MANUAL, { hasCredentials: true, username: "alice" }) }));
     expect(screen.getByTestId("proxy-held-back").textContent).toBe(t("proxyTab.heldBack"));
