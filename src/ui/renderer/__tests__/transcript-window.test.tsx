@@ -591,6 +591,39 @@ describe("transcript window", () => {
     }
   });
 
+  it("keeps an opened compaction summary and a closed diff while their rows are away and the conversation grows", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    entries.splice(4, 0, { kind: "checkpoint", removedMessages: 3, freedTokens: 10, summary: "what was said" },
+      { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done", tools: [{ name: "edit_file", displayOrder: 0, status: "done",
+        toolUseId: "edit", input: { path: "a.ts", oldText: "one", newText: "two" }, result: "ok" }] });
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s" entries={items}
+      streaming={false} windowing={{ viewport: { current: host }, hidden: false }} workGroupsForceOpen /></TooltipProvider>;
+    const mounted = render(draw(entries), { container: host });
+    const summary = () => within(host).queryByTestId<HTMLDetailsElement>("summary-toast");
+    const diff = () => within(host).getByTestId("file-edit-diff").querySelector("button");
+    try {
+      act(() => windowNavigation(host)?.around(3));
+      await act(async () => {
+        summary()?.querySelector("summary")?.click();
+        diff()?.click();
+        await new Promise(done => setTimeout(done)); // The details element reports its change in a later task.
+      });
+      expect(summary()?.open).toBe(true);
+      expect(diff()?.getAttribute("aria-expanded")).toBe("false");
+      act(() => windowNavigation(host)?.latest());
+      expect(summary()).toBeNull();
+      mounted.rerender(draw([...entries, { kind: "assistant", text: "next", messageId: "next" }]));
+      act(() => windowNavigation(host)?.around(3));
+      expect(summary()?.open).toBe(true);
+      expect(diff()?.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  });
+
   it.each([
     { size: 1, evicted: false },
     { size: 1024 * 1024, evicted: true },

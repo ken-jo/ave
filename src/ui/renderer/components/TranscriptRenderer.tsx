@@ -33,6 +33,7 @@ import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js
 import { AssistantCard } from "./AssistantCard.js";
 import { SentMessageBody } from "./SentMessageBody.js";
 import { sentMessageControls } from "../utils/sent-message.js";
+import { KeptDetails } from "./KeptDetails.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
 import { UserMessageEditor } from "./UserMessageEditor.js";
 import { ToolGroupCard, toolSandboxModes } from "./ToolGroupCard.js";
@@ -416,7 +417,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
     const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
-    if (commands.length > 0) rendered.push(<TerminalObservationCommands key={key} observation={terminalObservation} commands={commands} />);
+    if (commands.length > 0) rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
   };
   // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
@@ -732,6 +733,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
       rendered.push(
         <CheckpointDivider
           key={`cp-${idx}`}
+          view={view}
           rowKey={control(idx, "checkpoint", entry).key}
           trigger={entry.trigger}
           messageCount={entry.removedMessages}
@@ -1045,7 +1047,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     const refusedCommands = terminalObservation.commands.filter((command) =>
       command.route?.kind === "not-run" && !callCounts.has(command.toolUseId));
     if (refusedCommands.length > 0 || terminalObservation.error) {
-      rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
+      rendered.push(<TerminalObservationCommands view={view} key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
     }
   }
   if (last) pushScheduleRecordsThrough(Infinity);
@@ -1230,10 +1232,12 @@ function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; prea
   );
 }
 
-export function SummaryToast({ summary }: { summary: string }) {
+export function SummaryToast({ summary, view, rowKey }: { summary: string; view?: TranscriptView; rowKey?: string }) {
   const { t } = useTranslation();
   return (
-    <details
+    <KeptDetails
+      view={view}
+      foldKey={`summary:${rowKey}`}
       data-testid="summary-toast"
       className="group w-full min-w-0 max-w-full text-foreground"
     >
@@ -1249,7 +1253,7 @@ export function SummaryToast({ summary }: { summary: string }) {
           {summary}
         </ReactMarkdown>
       </div>
-    </details>
+    </KeptDetails>
   );
 }
 
@@ -1438,6 +1442,7 @@ const TRIGGER_VARIANTS: Record<CheckpointTrigger | "default", Variant> = {
 };
 
 export function CheckpointDivider({
+  view,
   rowKey,
   trigger,
   messageCount,
@@ -1449,6 +1454,7 @@ export function CheckpointDivider({
   onEnterView,
   onBranchFrom,
 }: {
+  view?: TranscriptView;
   rowKey?: string;
   trigger?: CheckpointTrigger;
   messageCount: number;
@@ -1536,7 +1542,7 @@ export function CheckpointDivider({
           )}
         </div>
       )}
-      {summary && <SummaryToast summary={summary} />}
+      {summary && <SummaryToast summary={summary} view={view} rowKey={rowKey} />}
     </div>
   );
 }
