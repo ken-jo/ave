@@ -30,11 +30,12 @@ function Find({ api, match, windowed, entries }: { api: AveApi; match?: number; 
   const view = useTranscriptView({ tile: "main", scope: "main", lineage: "s" });
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const open = match !== undefined;
-  const matches = useMemo(() => match === undefined ? [] : [match], [match]);
+  // Like the app, a changed transcript publishes a new list even when the hit stays the same.
+  const matches = useMemo(() => match === undefined || !entries.length ? [] : [match], [match, entries]);
   const query = open ? "needle" : "";
   const { scrollViewportRef } = useChatScroll({
     view, entries, currentSessionId: "s", chatEndRef, viewMode: null, hidden: false,
-    searchOpen: open, searchHighlight: windowed ? query : undefined, searchMatches: matches, searchIdx: 0,
+    searchOpen: open, searchQuery: query, searchMatches: matches, searchIdx: 0, windowed,
   });
   return <TooltipProvider><ContentSearchContext.Provider value={{ query }}>
     {open && <UnifiedSearchPanel api={api} open query={query} caseSensitive={false} entries={entries} conversationMatches={matches}
@@ -59,33 +60,39 @@ function flushFrames() {
   });
 }
 
-// jsdom has no layout. Give every entry a fixed place that follows the scroll offset and the room above the transcript.
+// jsdom has no layout. Stack the mounted entries between the spacers of the windowed transcript, below the room above them.
 let barHeight = 0;
-let count = 0;
+/** Set while smooth scrolls take their time; `arrive` ends the one on its way. Setting the offset cancels it, as in the browser. */
+let slow = false;
+let arrive: (() => void) | undefined;
 const viewport = () => document.querySelector<HTMLElement>('[data-testid="viewport"]');
 const room = () => parseFloat(document.querySelector<HTMLElement>('[data-testid="content"]')?.style.marginTop ?? "") || 0;
 const heightOf = (index: number) => index === LONG_ANSWER || index === CODE ? TALL : ROW;
-const offsetOf = (index: number) => Array.from({ length: index }, (_, i) => heightOf(i)).reduce((sum, h) => sum + h, 0);
+const spacer = (side: "start" | "end") => parseFloat(document.querySelector<HTMLElement>(`[data-window-${side}]`)?.style.height ?? "") || 0;
+const mounted = () => [...document.querySelectorAll("[data-chat-entry-index]")].map(entry => Number(entry.getAttribute("data-chat-entry-index")));
+const offsetOf = (index: number) => mounted().filter(i => i < index).reduce((sum, i) => sum + heightOf(i), spacer("start"));
+const entryTop = (index: number) => VIEW.top + room() + offsetOf(index) - (viewport()?.scrollTop ?? 0);
 function rectOf(node: Element): DOMRect {
   const view = viewport();
   if (node === view) return new DOMRect(0, VIEW.top, VIEW.width, VIEW.height);
   if (node.matches('[data-testid="unified-search-panel"]')) return new DOMRect(70, 12, 760, barHeight);
+  if (view && node.matches("[data-window-end]")) return new DOMRect(0, entryTop(Infinity), VIEW.width, spacer("end"));
   const entry = node.closest("[data-chat-entry-index]");
   if (!view || !entry) return new DOMRect();
   const index = Number(entry.getAttribute("data-chat-entry-index"));
-  const top = VIEW.top + room() + offsetOf(index) - view.scrollTop;
+  const top = entryTop(index);
   return node.matches("mark") ? new DOMRect(400, top + (index === CODE ? 700 : 10), 60, 20) : new DOMRect(0, top, VIEW.width, heightOf(index));
 }
 
 const originals = ["getBoundingClientRect", "scrollIntoView"].map(name => [name, Object.getOwnPropertyDescriptor(Element.prototype, name)] as const);
 const scrolls: unknown[] = [];
 beforeEach(() => {
-  frames = new Map(); nextFrame = 0; scrolls.length = 0;
+  frames = new Map(); nextFrame = 0; scrolls.length = 0; slow = false; arrive = undefined;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame; });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this === viewport() ? VIEW.height : 0; });
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return this === viewport() ? Math.max(VIEW.height, room() + offsetOf(count)) : 0;
+    return this === viewport() ? Math.max(VIEW.height, room() + offsetOf(Infinity) + spacer("end")) : 0;
   });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return rectOf(this).height; });
   Object.defineProperty(Element.prototype, "getBoundingClientRect", { configurable: true, writable: true, value(this: Element) { return rectOf(this); } });
@@ -94,10 +101,14 @@ beforeEach(() => {
     const view = viewport();
     if (!view) return;
     scrolls.push(options);
-    const inset = parseFloat(view.style.scrollPaddingTop) || 0;
-    const { top, height } = rectOf(this);
-    view.scrollTop += top - VIEW.top - inset - (options.block === "center" ? (VIEW.height - inset - height) / 2 : 0);
-    view.dispatchEvent(new Event("scroll"));
+    const align = () => {
+      const inset = parseFloat(view.style.scrollPaddingTop) || 0;
+      const { top, height } = rectOf(this);
+      view.scrollTop += top - VIEW.top - inset - (options.block === "center" ? (VIEW.height - inset - height) / 2 : 0);
+      view.dispatchEvent(new Event("scroll"));
+    };
+    if (slow && options.behavior === "smooth") arrive = align;
+    else align();
   } });
 });
 afterEach(() => {
@@ -110,9 +121,10 @@ afterEach(() => {
 });
 
 function mount(windowed: boolean, entries = ENTRIES) {
-  count = entries.length;
   const { api } = makeMockAveApi();
-  const draw = (match?: number) => <Find api={api as unknown as AveApi} match={match} windowed={windowed} entries={entries} />;
+  let shown = entries;
+  let current: number | undefined;
+  const draw = () => <Find api={api as unknown as AveApi} match={current} windowed={windowed} entries={shown} />;
   const { rerender } = render(draw());
   flushFrames();
   const view = viewport();
@@ -120,9 +132,12 @@ function mount(windowed: boolean, entries = ENTRIES) {
   // The offset has the browser's limits: a hit in the first message can only move down when there is room above it.
   let offset = Math.max(0, view.scrollHeight - VIEW.height);
   Object.defineProperty(view, "scrollTop", { configurable: true,
-    get: () => Math.min(offset, view.scrollHeight - VIEW.height),
-    set: (value: number) => { offset = Math.max(0, Math.min(value, view.scrollHeight - VIEW.height)); } });
-  return { view, find: (match?: number) => { rerender(draw(match)); flushFrames(); } };
+    get: () => offset = Math.min(offset, view.scrollHeight - VIEW.height),
+    set: (value: number) => { arrive = undefined; offset = Math.max(0, Math.min(value, view.scrollHeight - VIEW.height)); } });
+  const update = () => { rerender(draw()); flushFrames(); };
+  return { view,
+    find: (match?: number) => { current = match; update(); },
+    stream: (next: ChatEntry[]) => { shown = next; update(); } };
 }
 
 function hitTop(index: number) {
@@ -131,6 +146,7 @@ function hitTop(index: number) {
   return rectOf(entry.querySelector("mark") ?? entry).top;
 }
 const barBottom = () => 12 + barHeight;
+const resizeBar = (height: number) => { barHeight = height; act(() => { setContainerWidths({ canvasWidth: VIEW.width }); }); flushFrames(); };
 
 describe.each([{ windowed: true }, { windowed: false }])("find bar over the transcript, windowed: $windowed", ({ windowed }) => {
   it("keeps every hit below the bar", () => {
@@ -161,14 +177,54 @@ describe.each([{ windowed: true }, { windowed: false }])("find bar over the tran
     barHeight = 60;
     const { view, find } = mount(windowed);
     find(10);
-    const grow = (height: number) => { barHeight = height; act(() => { setContainerWidths({ canvasWidth: VIEW.width }); }); flushFrames(); };
-    grow(420);
+    resizeBar(420);
     expect(hitTop(10)).toBeGreaterThanOrEqual(barBottom());
     fireEvent.wheel(view);
     act(() => { view.scrollTop += 300; fireEvent.scroll(view); });
     const reading = hitTop(10);
-    grow(440);
+    resizeBar(440);
     expect(hitTop(10)).toBe(reading);
+  });
+
+  it("keeps the text in place when find closes at the end of the conversation", () => {
+    barHeight = 420;
+    const { view, find } = mount(windowed);
+    find(39);
+    act(() => { view.scrollTop = view.scrollHeight; fireEvent.scroll(view); });
+    const reading = entryTop(39);
+    find();
+    expect(entryTop(39)).toBe(reading);
+  });
+
+  it("still reaches the hit when the bar shrinks during the scroll", () => {
+    barHeight = 420;
+    const { find } = mount(windowed);
+    slow = true;
+    find(10);
+    resizeBar(200);
+    arrive?.();
+    expect(hitTop(10)).toBeGreaterThanOrEqual(barBottom());
+    expect(hitTop(10)).toBeLessThan(VIEW.top + VIEW.height);
+  });
+
+  it("leaves the reader alone while an answer streams, once they have scrolled", () => {
+    barHeight = 420;
+    const { view, find, stream } = mount(windowed);
+    const answer = (length: number): ChatEntry[] => [...ENTRIES, ...Array.from({ length }, (_, i): ChatEntry => ({ kind: "user", messageId: `new ${i}`, text: "more" }))];
+    find(10);
+    fireEvent.wheel(view);
+    act(() => { view.scrollTop += 200; fireEvent.scroll(view); });
+    const reading = hitTop(10);
+    stream(answer(1));
+    expect(hitTop(10)).toBe(reading);
+    // At the end the reader follows the answer.
+    fireEvent.wheel(view);
+    act(() => { view.scrollTop = view.scrollHeight; fireEvent.scroll(view); });
+    stream(answer(2));
+    expect(view.scrollTop).toBe(view.scrollHeight - VIEW.height);
+    // Stepping to another hit scrolls again.
+    find(12);
+    expect(hitTop(12)).toBeGreaterThanOrEqual(barBottom());
   });
 });
 
