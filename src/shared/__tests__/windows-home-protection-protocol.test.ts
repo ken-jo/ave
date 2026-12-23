@@ -8,6 +8,7 @@ import { decodeWindowsHomeProtectionReply, encodeWindowsHomeProtectionRequest } 
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { AVE_HOME_PROTECTED_DIRECTORIES, ensureAveHomePrivate, isAveHomePrivacyApprovable, readWindowsDirectoryDacls } from "../ave-home.js";
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", { spy: true });
 
 afterEach(() => vi.restoreAllMocks());
