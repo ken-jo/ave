@@ -44,9 +44,22 @@ vi.mock("../../../scripts/lib/windows-locked-executable.mjs", async original => 
   lockWindowsExecutable: io.lockHelper,
 }));
 vi.mock("node:child_process", () => ({ execFile: vi.fn(), spawnSync: io.spawnHelper }));
+const notification = vi.hoisted(() => ({
+  created: vi.fn(),
+  isSupported: vi.fn(() => true),
+  handleActivation: vi.fn(),
+}));
 vi.mock("electron", () => ({
+  Notification: class {
+    static isSupported = notification.isSupported;
+    static handleActivation = notification.handleActivation;
+    constructor() { notification.created(); }
+    show() {}
+    on() {}
+  },
   app: {
     isPackaged: false,
+    commandLine: { hasSwitch: () => false },
     getPath: () => "C:\\profile",
     getPreferredSystemLanguages: () => ["en"],
   },
@@ -155,6 +168,31 @@ describe("desktop host resource startup", () => {
       resetMainWindowsForTests();
       await host.close();
     }
+  });
+
+  it.each([
+    { start: "isolated", home: "C:\\Temp\\ave-copy", used: false },
+    { start: "normal", home: undefined, used: true },
+  ])("creates the OS notification presenter in a packaged $start start: $used", async ({ home, used }) => {
+    vi.stubEnv("AVE_HOME", home);
+    const { app } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
+    const { NotificationService } = await import("../notification-service.js");
+    const host = createDesktopBootHost(PROJECT_ROOT);
+    try {
+      const { desktop } = host;
+      if (!desktop) throw new Error("Missing desktop host");
+      expect(await desktop.initializeNotificationPresenter()).toBe(used);
+      const service = new NotificationService({
+        ...desktop.notificationOptions, getMainWindow: () => null, isReady: () => true, isTestEnv: () => false, isAnyWindowFocused: () => false,
+      });
+      service.fire({ kind: "system", title: "title", body: "body" });
+      const calls = used ? 1 : 0;
+      expect(notification.isSupported).toHaveBeenCalledTimes(calls);
+      expect(notification.handleActivation).toHaveBeenCalledTimes(calls);
+      expect(notification.created).toHaveBeenCalledTimes(calls);
+    } finally { await host.close(); }
   });
 
   it("routes retirement through the shared partition owner during unattended cleanup", async () => {

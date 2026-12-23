@@ -183,8 +183,8 @@ and available app logs.
 
 The harness's `--hosted-silent` mode needs a disposable hosted Windows
 runner. It installs silently, checks protected install ACLs, requires the
-isolated app to report boot readiness, and verifies elevated silent uninstall
-with user data retained. Keep manual disposable validation available for
+installed app to report boot readiness on the runner's normal profile, and
+verifies elevated silent uninstall with user data retained. Keep manual disposable validation available for
 fallback and for interactive or filtered-token coverage. Packaged MXC
 positive checks require a suitable interactive host.
 

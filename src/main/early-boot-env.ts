@@ -17,6 +17,7 @@ import {
   readPersistedHardwareAccelerationSync,
   resolveHardwareAcceleration,
 } from "./persisted-hardware-acceleration.js";
+import { isIsolatedPackagedStart } from "./isolated-start.js";
 import { isWindowsNotificationCleanupInProgress } from "./windows-notification-cleanup-lock.js";
 
 const log = createLogger("ave");
@@ -128,5 +129,8 @@ export function runEarlyBootEnv(allowNoticeWindow = true): void {
     scrubPackagedProcessEnv(process.env);
     // Force production mode in packaged builds; the runtime does not set it and inherited development values enable dev affordances.
     process.env.NODE_ENV = "production";
+    // Pages can create the OS presenter too, which would point the installed app's notification entry at this copy
+    // (see desktop-host-runtime.ts).
+    if (process.platform === "win32" && isIsolatedPackagedStart()) app.commandLine.appendSwitch("disable-notifications");
   }
 }
