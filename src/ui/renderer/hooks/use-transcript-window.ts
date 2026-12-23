@@ -1,5 +1,5 @@
 import type { TranscriptView } from "../state/transcript-view.js";
-import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
+import { bindTranscriptSelection, TranscriptSelection, WHOLE_TURNS } from "../state/transcript-selection.js";
 import type { Transfer, TransferResult } from "../../../shared/transcript-blocks.js";
 import { type RefObject, useLayoutEffect, useMemo, useReducer } from "react";
 import { flushSync } from "react-dom";
@@ -28,9 +28,6 @@ interface Anchor {
 
 // How far a step may go and still mount every row on its way.
 const HOLD_VIEWS = 6;
-
-// Up to this many turns every row is mounted. Such a list opens in about a tenth of a second and keeps its real heights.
-const WHOLE_TURNS = 30;
 
 // Read each sibling once. A scroll correction changes the viewport-relative
 // coordinates uniformly, so capturing its next anchor can reuse the batch.
@@ -180,7 +177,7 @@ export function useTranscriptWindow(
     }, state.selection, index => windowNavigation(root)?.around(index), (first, last) => {
       if (first === state.span?.first && last === state.span?.last) return;
       state.span = first === undefined || last === undefined ? undefined : { first, last };
-      flushSync(redraw);
+      if (state.turns.length > WHOLE_TURNS) flushSync(redraw);
     }, part => state.copy(part));
   }, [state, element, enabled, scope, transfer, hidden]);
 

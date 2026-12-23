@@ -1193,6 +1193,41 @@ describe("transcript window", () => {
       expect(setData).not.toHaveBeenCalled();
     });
 
+    it("reads no text for a selection while every row is in the page", () => {
+      const { text, select, send } = selectable(3, rows(30));
+      const [from, to] = [text(3), text(5)];
+      const walk = vi.spyOn(document, "createTreeWalker");
+      onTestFinished(() => walk.mockRestore());
+      fireEvent.pointerDown(from.parentElement as HTMLElement);
+      select(from, 0, to, 1);
+      fireEvent.pointerMove(document, { buttons: 1, clientY: 100 });
+      fireEvent.pointerUp(to.parentElement as HTMLElement);
+      expect(send("copy", { clipboardData: { setData: vi.fn() } })).toBe(false);
+      fireEvent.pointerDown(to.parentElement as HTMLElement, { shiftKey: true });
+      fireEvent.pointerUp(to.parentElement as HTMLElement, { shiftKey: true });
+      expect(walk).not.toHaveBeenCalled();
+    });
+
+    it("keeps the selected rows, and the place of a click, when the conversation outgrows the page", () => {
+      const { text, row, show, around, select, selection, copy } = selectable(3, rows(30));
+      const [from, to] = [text(3), text(5)];
+      fireEvent.pointerDown(from.parentElement as HTMLElement);
+      select(from, 0, to, 1);
+      fireEvent.pointerUp(to.parentElement as HTMLElement);
+      show(rows(200));
+      around(100);
+      expect([selection.anchorNode, selection.focusNode]).toEqual([from, to]);
+      expect(from.isConnected && to.isConnected).toBe(true);
+      select(from, 0, from, 0);
+      around(150);
+      expect(row(3)).toBeNull();
+      const last = text(150);
+      fireEvent.pointerDown(last.parentElement as HTMLElement, { shiftKey: true });
+      act(() => { selection.extend(last, 1); document.dispatchEvent(new Event("selectionchange")); });
+      fireEvent.pointerUp(last.parentElement as HTMLElement, { shiftKey: true });
+      expect(copy()?.split("\n\n").slice(0, 2)).toEqual(["3", "4"]);
+    });
+
     it("copies the turns at the ends and between without hidden text, and as the page shows mentions, pasted texts and lists", () => {
       const mention = formatFileMentionReference(1, { path: "a.ts", startLine: 1, endLine: 2, turnId: "t" });
       const paste = "----- Pasted text #1 (2 lines) -----\none\ntwo\n----- end Pasted text #1 -----";

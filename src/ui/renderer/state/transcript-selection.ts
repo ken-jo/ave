@@ -8,6 +8,10 @@ interface Projection { revision: TranscriptTurn; text: string; changed?: boolean
 /** An end of a selection with the text that its offset was counted in. */
 interface End extends Point { text: string }
 
+/** Up to this many turns every row is mounted, and the browser selects and copies without help. Such a list opens in about a tenth
+ * of a second and keeps its real heights. */
+export const WHOLE_TURNS = 30;
+
 /** Whether an offset is the same place in this text: only after the same characters. */
 function holds(text: string, end: { text: string; offset: number }) {
   return text.startsWith(end.text.slice(0, end.offset));
@@ -265,6 +269,7 @@ export function bindTranscriptSelection(
     kept = span;
     mount(...span);
   };
+  const short = () => turns().length <= WHOLE_TURNS;
   const mounted = (turn: number) => !!root.querySelector(`[data-window-turn="${turn}"]`);
   // The browser writes the line ends of the system. It leaves those of a text that a page sets.
   const write = (data: DataTransfer, { text, html }: { text: string; html?: string }) => {
@@ -362,6 +367,13 @@ export function bindTranscriptSelection(
       if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
       return;
     }
+    if (short()) {
+      // Nothing leaves the page. Should the conversation outgrow that, the turns selected stay.
+      const [from, to] = [turnOf(selection.anchorNode), turnOf(selection.focusNode)];
+      state.clear();
+      if (from >= 0 && to >= 0) keep(Math.min(from, to), Math.max(from, to));
+      return;
+    }
     // Both ends are counted now, so the texts are saved as they are now.
     const runs = project(root, turns(), rows, undefined, () => true);
     const range = selection.getRangeAt(0);
@@ -447,7 +459,7 @@ export function bindTranscriptSelection(
     pressed = true;
     if (!root.clientHeight) return;
     clear();
-    if (!event.shiftKey || !caret || !root.contains(event.target as Node)) return;
+    if (!event.shiftKey || !caret || short() || !root.contains(event.target as Node)) return;
     const { message, elements, node, at, data } = caret;
     const turn = turns().findIndex(item => item.messageKey === message);
     const selection = doc.getSelection();
@@ -501,8 +513,9 @@ export function bindTranscriptSelection(
       const shown = new Map<number, Projection>();
       const node = selection?.anchorNode ?? null;
       const at = selection?.anchorOffset ?? 0;
-      const place = point(project(root, turns(), shown), node, at);
-      const turn = place?.turn ?? -1;
+      // Without rows that leave, the row itself is enough to count in later.
+      const place = short() ? undefined : point(project(root, turns(), shown), node, at);
+      const turn = place?.turn ?? (short() ? turnOf(node) : -1);
       caret = turn < 0 ? undefined : { message: turns()[turn].messageKey, elements: elementsOf(turn), node, at, data: node?.nodeValue ?? "",
         end: place && { ...place, text: shown.get(turn)?.text ?? "" } };
     }
@@ -559,6 +572,7 @@ export function bindTranscriptSelection(
   doc.addEventListener("copy", event => {
     const { anchor, focus } = state;
     let { retained } = state;
+    if (!retained && short()) return;
     if (!event.isTrusted || event.defaultPrevented || !root.clientHeight || doc.hidden) return;
     const covers = !retained && gapsOf(root).length > 0;
     if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
@@ -619,7 +633,7 @@ export function bindTranscriptSelection(
     write(dataTransfer, content);
   }, options);
   const observer = new win.MutationObserver(() => {
-    const current = caret ? elementsOf(turns().findIndex(({ messageKey }) => messageKey === caret?.message)) : [];
+    const current = caret && !short() ? elementsOf(turns().findIndex(({ messageKey }) => messageKey === caret?.message)) : [];
     if (caret && current.length) caret.elements = current;
     refresh();
   });
