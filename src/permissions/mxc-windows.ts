@@ -1769,7 +1769,7 @@ function rankAdmittedMxcFilesystem(
     if (!denied.includes(deny) && reads.some(grant => inside(grant, deny))) denied.push(deny);
   }
   // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not. The same goes for the
-  // absent alternates names: there is no content to scan, and a name that appears is found through its folder or by its watch.
+  // absent alternates names: there is no content to scan, and a name that appears is found through its folder, stays under the deny on `.git`, or meets its watch.
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
     [...writes, ...reads].filter(entry => (entry.origin.source !== "git-discovery" || entry.kind !== "missing") && !heldAbsent.includes(entry)),
     denied, spend, gitLayouts, ordinaryReadRoot,
